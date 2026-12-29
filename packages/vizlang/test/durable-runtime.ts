@@ -610,7 +610,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-redirect-silent", what: "11.5: a unit answered with a redirect that says nothing handed again without a stop, the operator told nothing", file: HTTP,
     edits: [["          lasting.set(h, { why: `it was answered ${r.status}", "          void ({ why: `it was answered ${r.status}"]] },
   { name: "http-steperror-one-report", what: "rule H: the error of a timer's step goes to onError alone, and what came with it nowhere", file: HTTP,
-    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
+    edits: [["all.forEach((x, k) => { if (!late(x)) report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
   { name: "http-retry-copies", what: "Q16: the transport tries a unit again after a try with no answer, handing a copy the publisher did not count", file: HTTP,
     edits: [["        if (r === null) { done(\"unknown\"); return; }","        if (r === null) continue;"]] },
   { name: "http-max-body-ignored", what: "the option maxBody ignored: every body is capped at 1 MiB", file: HTTP,
@@ -646,7 +646,7 @@ const MUTATIONS: Mutation[] = [
   { name: "id-horizon-zero", what: "Q10: an idHorizon of 0 taken (`slice(-0)` keeps every id: the ids unbounded)", file: DUR,
     edits: [["    wholeOption(\"idHorizon\", opts.idHorizon, 1);\n",""]] },
   { name: "occurrences-skip-report", what: "PO11, rule H: an onOccurrences that throws after a step skips its breach report", file: "runtime/index.ts",
-    edits: [["      try { this.identify(entity, fresh); } catch (e) { met.push(hook = { hook: \"onOccurrences\", args: [entity], e }); }", "      this.identify(entity, fresh);"]] },
+    edits: [["      try { this.identify(entity, fresh); } catch (e) { met.push(hook = { hook: \"onOccurrences\", args: [entity], e }); hold.untold ||= ownError(e); }", "      this.identify(entity, fresh);"]] },
   { name: "occurrences-second-error-wins", what: "PO11, rule H: after a step, an onBreach that throws after an onOccurrences that threw replaces the first error", file: "runtime/index.ts",
     edits: [["{ hook: \"onBreach\", args: [entity, list, d], e }; met.push(m);", "{ hook: \"onBreach\", args: [entity, list, d], e }; met.unshift(m);"]] },
   { name: "occurrences-replace-steperror", what: "PO11, rule H: an onOccurrences that throws after a step that throws replaces its StepError", file: "runtime/index.ts",
@@ -1401,7 +1401,7 @@ const MUTATIONS: Mutation[] = [
   { name: "refused-rounds-by-last-entry", what: "11.5: the rounds of a refused unit counted by its last entry: begun, and reported, again once a lazy receipt has settled that one", file: HTTP,
     edits: [["const q = queueOf(h), { unit } = h;", "const q = queueOf(h), unit = String(h.keys[h.keys.length - 1]);"]] },
   { name: "operator-first-queue", what: "OU: only the first queue of a port looked at (the unit of another conversation is not settled while the first waits)", file: DUR,
-    edits: [["const [head, twin] = heads.filter(", "const [head, twin] = heads.filter(({ u }, k) => k === heads.findIndex((o) => o.u.queue.port === u.queue.port)).filter("]] },
+    edits: [["const [found, twin] = heads.filter(", "const [found, twin] = heads.filter(({ u }, k) => k === heads.findIndex((o) => o.u.queue.port === u.queue.port)).filter("]] },
   { name: "operator-no-reason", what: "OU: a unit settled on the operator's word with no reason", file: DUR,
     edits: [["    if (typeof reason !== \"string\" || !reason.trim()) throw new Error(\"settleUnit:", "    if (false) throw new Error(\"settleUnit:"]] },
   { name: "operator-any-word", what: "OU: a command that asserts neither `taken` nor `lost` taken", file: DUR,
@@ -1796,9 +1796,9 @@ const MUTATIONS: Mutation[] = [
   { name: "host-error-unheld", what: "rule H: an error of the host lost when the entry's own error cannot hold it", file: DUR,
     edits: [["if (others.length && !given) giveNotice(this.opts,", "if (others.length && !given) giveNotice({},"]] },
   { name: "clock-reading-unmarked", what: "rule O: a clock reading that is refused (NaN) leaves the instance owing nothing (the timer is lost)", file: DUR,
-    edits: [["if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`), arms);", "if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);"], ["if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", ""]] },
+    edits: [["if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`), arms);", "if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);"]] },
   { name: "aged-xi-unmarked", what: "rule O: a reading retention by age refuses leaves the instance owing nothing", file: DUR,
-    edits: [["throw this.clockError(new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`));", "throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);"], ["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"]] },
+    edits: [["throw this.clockError(new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`));", "throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);"]] },
   { name: "owed-error-value", what: "rule O: an error of the store that is no object is not known as the store's", file: DUR,
     edits: [[": this.owedValue !== null && same(this.owedValue.e, e) ? this.owedValue.from : undefined; }", ": undefined; }"]] },
   { name: "owed-hook-hides", what: "rule O: an onOwed that throws hides the store's error", file: DUR,
@@ -1832,9 +1832,9 @@ const MUTATIONS: Mutation[] = [
   { name: "entry-undefined-lost", what: "rule H: a thrown undefined that came with an entry's own error, read as none", file: ERRORS,
     edits: [["host = all[0] === undefined && all.length === 1 ? new SeveralErrors(all) : one(all);", "host = one(all);"]] },
   { name: "http-timer-host-error-silent", what: "rule H: an error of the host that a refused timer brought with it not reported", file: HTTP,
-    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).slice(0, 1).forEach((x, k) => { report("]] },
+    edits: [["all.forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).slice(0, 1).forEach((x, k) => { report("]] },
   { name: "http-timer-error-silent", what: "an error of a timer's step not reported", file: HTTP,
-    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).forEach((x, k) => { if (!late(x) && (k || isA(e, StepError))) report("]] },
+    edits: [["all.forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).forEach((x, k) => { if (!late(x) && (k || isA(e, StepError))) report("]] },
   { name: "http-owed-hook-dropped", what: "rule O: the onOwed a host gives serveDurable is not called", file: HTTP,
     edits: [["onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },", "onOwed: (x: string) => { rewake(x); },"]] },
   { name: "no-peer-constant-delay", what: "11.5: a unit kept in flight on a port with no peer URL handed again every retryDelay, for ever", file: HTTP,
@@ -1928,7 +1928,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-wake-host-error-silent", what: "rule H: an error that came with a wake's own written nowhere", file: HTTP,
     edits: [["        try { during(where, () => { runtime.wake(entity); }); } catch (e) { cutBefore(entity, e); tell(where, e); }", "        try { during(where, () => { runtime.wake(entity); }); } catch (e) { if (!(isA(e, RunStopped))) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }"]] },
   { name: "http-timer-breach-hook-silent", what: "Q12: at a timer, the error of an onStoreBreach that throws not reported", file: HTTP,
-    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "(isA(e, StoreBreach) ? [e] : errorsOf(e)).forEach((x, k) => { report("]] },
+    edits: [["all.forEach((x, k) => { if (!late(x)) report(", "(isA(e, StoreBreach) ? [e] : errorsOf(e)).forEach((x, k) => { report("]] },
   { name: "http-answered-error-told", what: "a request's own error, which its answer says, written to standard error too", file: HTTP,
     edits: [["if ((k || own) && !(isA(x", "if (!(isA(x"]] },
   { name: "http-breach-told-twice", what: "Q12: a store breach its hook has got written to standard error too", file: HTTP,
@@ -2214,7 +2214,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
     edits: [["if (!unread) { over = true;", "if (true) { over = true;"]] },
   { name: "clock-getter-unmarked", what: "rule O: a clock of the durable runtime that cannot be read (a getter that throws) is no error of the clock, and leaves nothing owed", file: DUR,
-    edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"], ["if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", ""]] },
+    edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"]] },
   { name: "error-read-again", what: "rule H: an error that several lists hold is read again for each of them", file: ERRORS,
     edits: [["if (!this.held.has(v)) { this.held.set(v, NONE); next.push(v); }", "this.held.set(v, NONE); next.push(v);"]] },
   { name: "several-with-dropped", what: "rule H: what came with a SeveralErrors of the host is lost", file: ERRORS,
@@ -2311,7 +2311,7 @@ const MUTATIONS: Mutation[] = [
   { name: "text-several-each-its-own", what: "rule H: the message of several errors writes each with a bound of its own, and none together", file: ERRORS,
     edits: [["errors.map((e) => describeThrown(e, room))", "errors.map((e) => describeThrown(e))"], ["    const room = roomFor();\n", ""]] },
   { name: "timer-text-each-its-own", what: "rule H: the reports of one timer's step in serveDurable are not bounded together", file: HTTP,
-    edits: [["a callback of the host threw ${say(x, room)}`), t, room);", "a callback of the host threw ${say(x)}`), t);"]] },
+    edits: [["a callback of the host threw ${say(x, room)}`), t, room, comes);", "a callback of the host threw ${say(x)}`), t);"]] },
   { name: "record-shared", what: "rule H: the record of a value that holds nothing is one for all, and what is read of a function that is a list is written on it", file: ERRORS,
     edits: [["|| e === null) return none();", "|| e === null) return NONE as Held;"], ["Object.freeze({ ...none(), own: Object.freeze([]) as unknown as unknown[], came: Object.freeze([]) as unknown as unknown[] })", "none()"]] },
   { name: "entry-zero-twice", what: "rule H: a thrown -0 is given again as another error of its entry", file: ERRORS,
@@ -2343,7 +2343,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-firing-after-close-silent", what: "serveDurable: at a firing whose reading closed the adapter, no other error is reported either", file: HTTP,
     edits: [["{ if (!late(x)) report(", "{ if (!closed) report("]] },
   { name: "timer-firing-after-close-misnamed", what: "serveDurable: at such a firing, what a callback of the host threw is reported as thrown by the step", file: HTTP,
-    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).filter((x) => !late(x)).forEach((x, k) => { report("]] },
+    edits: [["all.forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).filter((x) => !late(x)).forEach((x, k) => { report("]] },
   { name: "clock-told-after-close", what: "serveDurable: the clock's error of a request, whose reading closed the adapter, written after the close", file: HTTP,
     edits: [["!(isA(x, RunStopped)) && !unarmed(x)", "!(isA(x, RunStopped))"]] },
   { name: "commit-after-quarantine", what: "Q12: a commit is made on an instance that a callback had quarantined since the entry began", file: DUR,
@@ -14369,6 +14369,13 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
     r.dr.wake("x");
     f.ok(/not a safe integer/.test(says(e)) && r.told.join() === "x" && early === 0 && r.armed.join() === "x.T", `[${b}] a timer whose step retention by age refuses for its clock is owed, and armed at the next entry, not by its own (${says(e)}; told ${r.told.join()}; ${early}, then ${r.armed.join()})`);
   }
+  // (a message that such a reading refuses before its step has begun: the instance is owed something for all this entry knows, and the host is told so)
+  for (const how of ["NaN", "a getter that throws", "an expiry instant that is not safe"]) {
+    const aged = how.startsWith("an"), r = make(backendOf(mod, b), 1, {}, aged ? { aged: { cli: { expiry: 9000, skew: 0 } } } : {});
+    if (how === "NaN") r.at.t = NaN; else if (aged) r.at.t = Number.MAX_SAFE_INTEGER; else Object.defineProperty((r.dr as unknown as { opts: object }).opts, "clock", { configurable: true, get: () => { throw new Error("the clock is down"); } });
+    const e = tryIt(() => send(r, "Go", "g1"));
+    f.ok(says(e) !== "" && r.told.join() === "x", `[${b}] a message refused at its first reading, ${how}: the host is told that the instance is owed (${says(e)}; told ${r.told.join() || "nothing"})`);
+  }
   // (and one that went back: below the instance's last instant, T late)
   {
     const r = make(backendOf(mod, b), 1);
@@ -18023,7 +18030,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "a timer whose step reads NaN is owed, and armed at the next entry": [
       "owes-clock-at-once",
-      "clock-reading-unmarked",
     ],
     "a frozen Error thrown by a callback, then another error: the first is thrown, the second is in a notice": ["host-error-swallowed"],
     "a frozen StepError thrown by a callback, then another error: the first is thrown, the second is in a notice": [
@@ -18031,7 +18037,9 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "entry-first-error-only",
       "steperror-hook-full",
     ],
-    "a timer whose step retention by age refuses for its clock is owed, and armed at the next entry, not by its own": ["aged-xi-unmarked"],
+    "a message refused at its first reading, NaN: the host is told that the instance is owed": ["clock-reading-unmarked"],
+    "a message refused at its first reading, a getter that throws: the host is told that the instance is owed": ["clock-getter-unmarked"],
+    "a message refused at its first reading, an expiry instant that is not safe: the host is told that the instance is owed": ["aged-xi-unmarked"],
     "an error of the store that is no object is known as the store's": ["owed-error-value"],
     "an onOwed that throws does not hide the store's error": ["owed-hook-hides"],
     "the host is not told that a quarantined instance is owed": [
@@ -18402,7 +18410,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "serveDurable, a close: the close ends": ["durable-close-never-ends"],
     "serveHttp, peers that cannot be read: the close ends": ["peers-uncaught"],
-    "serveDurable, a getter of the clock, the firing's reading throws twice: the timer fires once": ["clock-getter-unmarked"],
     "serveHttp, a clock whose reading closes the adapter and throws, at the firing": ["timer-firing-after-close"],
     "serveDurable, a clock whose reading closes the adapter and throws, at the firing": ["timer-firing-after-close-durable"],
     "serveDurable, a firing whose arming of the timer throws, whose onBreach throws then, and then its store, which closes the adapter: both are reported, as what they are": [

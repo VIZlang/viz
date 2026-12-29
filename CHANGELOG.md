@@ -32,6 +32,8 @@ breaking changes.
   instance; one at the end of an entry no longer keeps the instance locked.
   An instance that an earlier version left with a message in flight and no outbox entry goes on, and the host is told of that message once in a run. The breach of a late timer is no
   longer lost where such an error cuts its report. An error that each try of a hand-off throws is written at the first and every 32nd time.
+  Such a message could keep a full queue shut for good: `settleUnit` now settles it by its id, as `"lost"` alone, and the notice names the call. A breach of a late timer is told once
+  also where the error cuts its report after the step is done. An error of the host that comes back at a timer beside one of the runtime is told the first time and at every 32nd.
 - An error of the host that throws as it is read (a getter, a proxy, a `toString`), and a request to a peer that fails before it is sent, no longer end the process or stop a retry: one
   line on standard error says that the error could not be written.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,

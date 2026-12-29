@@ -1366,8 +1366,11 @@ export class DurableRuntime {
     // (nothing is given of a quarantined instance, Q12: the breach stays pending in the store's payload)
     if (!tell || m.quarantined || m.reported.has(b.id)) return;
     m.reported.add(b.id);
-    for (const o of b.occ ?? []) m.occ.set(o, b.id);
-    tell.call(this.opts, x, b.breach, d, b.id);
+    // (an error of the runtime itself that kept the call from the host: the payment of rule O tells it)
+    try {
+      for (const o of b.occ ?? []) m.occ.set(o, b.id);
+      tell.call(this.opts, x, b.breach, d, b.id);
+    } catch (e) { if (ownError(e)) m.reported.delete(b.id); throw e; }
   }
   /** a notice, on standard error where the host takes none */
   private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
@@ -2717,9 +2720,9 @@ export class DurableRuntime {
       m.acked = new Set();
       m.lostTold.clear();
       this.toTell(m, lost);
-      for (const [id, q] of strays) if (!m.strays?.has(id)) {
+      for (const [id, q] of strays) if (!m.strays?.has(id) && inst?.inflight.some(([, ids]) => ids.includes(id))) {
         (m.strays ??= new Set()).add(id);
-        this.says(`the message '${id}' of '${x}' on '${this.inner.sem.ports[Number(q.split("|")[0])].name}' is in flight in the store, and has no entry in the outbox: an earlier version of the runtime committed its step without it. This version cannot hand it over; it stays in flight, on a queue in order until a later message there is settled`);
+        this.says(`the message '${id}' of '${x}' on '${this.inner.sem.ports[Number(q.split("|")[0])].name}' is in flight in the store, and has no entry in the outbox: an earlier version of the runtime committed its step without it. This version cannot hand it over; it stays in flight, and counts for the bound of its queue, until a later message of a queue in order is settled, or until settleUnit('${x}', { unit: '${id}', as: 'lost', reason, log }) settles it`);
       }
       // PO11 (i): the occurrences this run reported that the committed instance has absorbed (the one rule,
       // `Runtime.absorbed`, as `Payload.known` drops them) are forgotten: no attempt from it finds them again
@@ -2811,6 +2814,16 @@ export class DurableRuntime {
       if (lost !== undefined) throw new Error(`internal error: the message '${lost}' in flight on ${q} has no entry in the outbox`);
     }
     return gone;
+  }
+
+  /** the message `id` in flight in the state of `D` with no entry in the outbox (`settledBy`), as a unit at the head of a queue is given */
+  private strayOf(D: Snapshot, id: string): { q: string; u: { keys: RecordKey[]; entries: OutboxEntry[]; queue: Queue } } | undefined {
+    const { inst } = this.payloadOf(D), strays = new Map<string, string>();
+    this.settledBy(D, inst, inst, [], strays);
+    const on = strays.get(id);
+    if (on === undefined) return undefined;
+    const at = on.indexOf("|"), queue: Queue = { port: this.inner.sem.ports[Number(on.slice(0, at))].name, ...(at + 1 < on.length ? { conv: JSON.parse(on.slice(at + 1)) as Json } : {}) };
+    return { q: queueKey(queue), u: { keys: [], entries: [], queue } };
   }
 
   /** `tick` (3.7): time passes; a commit only when a ledger of PO11 changed (an observation commit) */
@@ -3286,17 +3299,21 @@ export class DurableRuntime {
       this.checkX(x, D);
       checked = true;
       const heads = this.queuesOf(D).map((q) => ({ q, u: this.headUnit(D, q)! })), idsOf = (u: { entries: OutboxEntry[] }) => u.entries.map((e) => messageOf(e).id);
-      const [head, twin] = heads.filter(({ u }) => unitName(this.sid, u.entries) === unit);
+      const [found, twin] = heads.filter(({ u }) => unitName(this.sid, u.entries) === unit);
+      const stray = found ? undefined : this.strayOf(D, unit), head = found ?? stray;
+      // (no run hands a message but from its entry)
+      if (stray && as === "taken") throw new Error(`settleUnit: the message '${unit}' of '${x}' on '${stray.u.queue.port}' has no entry in the outbox: no run handed it to a receiver, so it is settled as 'lost'; nothing is changed`);
       if (!head) throw new Error(`settleUnit: ${unit} is not the unit at the head of a queue of '${x}' (\`HandOff.unit\` is a unit's name); ${heads.map(({ u }) => `${unitName(this.sid, u.entries)} (${idsOf(u).join(", ")}) is, on '${u.queue.port}'`).join("; ") || "no queue of it holds one"}; nothing is changed`);
       // (two queues of one commit whose hashes collide: which of them the operator means is not known)
       if (twin) throw new Error(`settleUnit: ${unit} names two units, one of '${head.u.queue.port}' (${idsOf(head.u).join(", ")}) and one of '${twin.u.queue.port}' (${idsOf(twin.u).join(", ")}): which is meant is not known; nothing is changed`);
-      const { q, u } = head, port = u.queue.port, ids = idsOf(u), named = `the unit ${unit} (${ids.join(", ")}) of '${x}' on '${port}'`;
+      const { q, u } = head, port = u.queue.port, ids = stray ? [unit] : idsOf(u), named = `the unit ${unit} (${ids.join(", ")}) of '${x}' on '${port}'`;
       const runs = as === "lost" ? [...new Set(u.keys.flatMap((k) => mayAct({ read: D, r6 }, k, this.g)))].sort((a, b) => a - b) : [];
       if (runs.length) throw new Error(`settleUnit: ${named} is not settled lost while run ${runs.join(", run ")}, which has no stop record, may still hand it, as far as the store still shows (O3; of a unit whose commit record was released, every earlier run may): once its process has ended, operatorStop writes the record; nothing is changed`);
       const P = this.payloadOf(D), p = this.pub(x, q), turn = p.token, its = p.unit.some((k) => u.keys.includes(k)), under = p.busy && its && p.h !== undefined;
       if (this.agedPorts.size) this.agedSafe(x, P);
       this.importFrom(x, D, P, true);
       for (const e of u.entries) { const s = messageOf(e); this.inner.settle(x, s.port, s.ref ?? s.id, as); }
+      if (stray) this.inner.settle(x, port, unit, as);
       // logged first: a settlement the store has is never missing from the log
       hear(o.log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`), rejected("log", []));
       // (a callback of the host, the log or one the commit calls, took an entry that handed it: the operator's word is of before that
