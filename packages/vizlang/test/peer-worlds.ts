@@ -45,8 +45,9 @@ interface Inner {
 }
 
 /** a message of the component on its way: `n`, `old` once a timeout discarded it or its transport gave it up, `x` the
- *  exchange it belongs to, `of` the message that an `Ack` or a `Nack` is for, and `nth` its delivery */
-interface Out { n: number; m: number; old: boolean; x: number; of?: string; nth?: number }
+ *  exchange it belongs to, `of` the message that an `Ack` or a `Nack` is for, and `nth` its delivery; `ref`: the record of `dedup` gave the message `n` again (f9-redelivery-proof.md, rule 12), and this is the
+ *  runtime's name of that one, `n~k` */
+interface Out { n: number; m: number; old: boolean; x: number; of?: string; nth?: number; ref?: string }
 /** a place of the peer: its state, and the messages it had not passed there (`un`, their numbers) */
 interface Place { e: number; un: number[] }
 /** a message of the peer on its way, and the places of the peer from its send to the next one. `re`: a broker delivered it
@@ -72,6 +73,8 @@ interface Data { inst: { state: { mv: string[]; cv: { k?: unknown; o: number; mv
 /** the runtime itself, with a component that sends what its port `adm` tells it: each step of the world is made on it */
 export interface Real { rt: Runtime; clock: { now: number } }
 
+/** the number of the message that the runtime calls `id` */
+const nof = (id: string) => Number(id.split("~")[0]);
 const KEY = "#a", QK = `0|"#a"`;
 const S = (e: number) => `S${e}`;
 const named = (c: Small, p: Port, m: number) => (m >= c.mine ? `A${m - c.mine}` : p.broker && m === 0 ? "Ack" : p.broker && m === 1 ? "Nack" : `X${m}`);
@@ -119,9 +122,9 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     const s = sideOf(w.d!), from = s ? w.sent.length - s.n : 0;
     // (what the ledger of a broker's port says of its messages; not the numbers of the steps, nor the breaches told)
     const b = w.d!.inst?.broker, id = (x: { id?: string }) => (x.id === undefined ? "" : same(x.id)), over = (l: [string, { how: string; d: number }][]) => l.map(([k, x]) => [same((JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0]), x.how, x.d]);
-    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined, b.kept.some(([, k]) => k.e === a.e)]), over(b.done), over(b.dead), b.kept.map(([, k]) => (k as { upto?: string[] }).upto?.map((x) => num(Number(x)))), (b as { past?: [string, string[]][] }).past?.map(([, l]) => l.map((x) => num(Number(x)))), b.work.map(([, a]) => [id(a), a.d, b.kept.some(([, k]) => k.e === a.e)]),
+    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined, b.kept.some(([, k]) => k.e === a.e)]), over(b.done), over(b.dead), b.kept.map(([, k]) => (k as { upto?: string[] }).upto?.map((x) => num(nof(x)))), (b as { past?: [string, string[]][] }).past?.map(([, l]) => l.map((x) => num(nof(x)))), b.work.map(([, a]) => [id(a), a.d, b.kept.some(([, k]) => k.e === a.e)]),
       [...w.d!.inst!.state.cv[0], ...b.rest.map(([, c]) => c)].map((c) => { const { nk, gu, rd, co } = c as { nk?: number; gu?: 1; rd?: { m: string }; co?: { g?: 1 }[] }; return [nk, gu, rd?.m, co?.map((m) => m.g)]; })];
-    return JSON.stringify([brokers, flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined, (x as { skip?: boolean }).skip]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
+    return JSON.stringify([brokers, flight(w.d!).map((x) => `${num(nof(x))}${x.includes("~") ? "c" : ""}`), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined, (x as { skip?: boolean }).skip]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
   };
   /** the same worlds with other numbers are one */
   const text = (w: World) => {
@@ -129,7 +132,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     const strays = (l: Stray[]) => l.map((i) => `${i.m}${i.re ? "r" : ""}${i.old === false ? "a" : ""}${same(i.id)}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}`).sort();
     const at = new Map<number, number>(), num = (n: number) => { if (!at.has(n)) at.set(n, at.size); return `${at.get(n)}:${w.sent[n]}`; };
     const places = (ps: Place[]) => ps.map((q) => `${q.e}(${q.un.map(num)})`).join();
-    return `${w.d ? stored(w, num, same) : ""}${w.m}|${w.took === undefined || !p.broker ? "" : `${same(w.took)}${w.tookN! >= (p.broker.deadLetter ?? Infinity) ? "!" : ""}`}|${w.due.map((i) => `${strays([i])}${i.last ? "l" : ""}`)}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
+    return `${w.d ? stored(w, num, same) : ""}${w.m}|${w.took === undefined || !p.broker ? "" : `${same(w.took)}${w.tookN! >= (p.broker.deadLetter ?? Infinity) ? "!" : ""}`}|${w.due.map((i) => `${strays([i])}${i.last ? "l" : ""}`)}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.ref ? (flight(w.d!).includes(o.ref) ? "c" : "C") : ""}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
   };
   /** the places from which the next message that comes is explained: after each send that a timeout discarded and that has
    *  not come, the peer went on. So it did after a redelivery that moved nothing: it asks for no place, and the runtime
@@ -175,24 +178,24 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     const ids = new Map(inst.inflight), i = 0;
     for (const x of inst.state.cv?.[i] ?? []) {
       const at = [...ids.keys()].find((q) => q.startsWith(`${i}|`) && (p.kind !== "keyed" || q === `${i}|${JSON.stringify(x.k)}`)), held = at === undefined ? [] : ids.get(at)!;
-      if (held.length !== x.co.length || held.some((id, k) => name(sent[Number(id)]) !== x.co[k].m)) return `a state whose queue is ${x.co.map((m) => m.m).join() || "empty"}, with ${held.join() || "nothing"} in flight`;
+      if (held.length !== x.co.length || held.some((id, k) => name(sent[nof(id)]) !== x.co[k].m)) return `a state whose queue is ${x.co.map((m) => m.m).join() || "empty"}, with ${held.join() || "nothing"} in flight`;
     }
     return null;
   };
-  const on = (w: World, act: (rt: Runtime) => { outcome: string; reason?: string; replayed?: true; violation?: { kind: string } }, at = w.d!.now): { d: Data; got: string } => {
+  const on = (w: World, act: (rt: Runtime) => { outcome: string; reason?: string; replayed?: true; violation?: { kind: string }; sent?: { id: string; ref?: string }[] }, at = w.d!.now): { d: Data; got: string; sent: { id: string; ref?: string }[] } => {
     const { rt: r, clock } = real!, all = r as unknown as { instances: Map<string, unknown>; importInstance(e: string, d: unknown): void; exportInstance(e: string): Data["inst"] };
     all.instances.clear();
     clock.now = at;
     if (w.d!.inst) all.importInstance("e", structuredClone(w.d!.inst));
     const a = act(r);
-    return { d: { inst: structuredClone(all.exportInstance("e")), now: at }, got: a.violation ? `violation ${a.violation.kind}` : `${a.outcome}${a.reason ? `/${a.reason}` : ""}${a.replayed ? ", as before" : ""}` };
+    return { d: { inst: structuredClone(all.exportInstance("e")), now: at }, got: a.violation ? `violation ${a.violation.kind}` : `${a.outcome}${a.reason ? `/${a.reason}` : ""}${a.replayed ? ", as before" : ""}`, sent: a.sent ?? [] };
   };
   /** what is wrong with the runtime's instance in `w` */
   const wrong = (w: World): string | null => {
     const apart = w.d!.inst && unlike(w.d!.inst, w.sent);
     if (apart) return apart;
     const side = sideOf(w.d!), ids = new Set(flight(w.d!)), last = w.in.length ? w.in[w.in.length - 1].at : w.base, un = last[last.length - 1].un;
-    const lost = w.out.find((o) => !o.old && un.includes(o.n) && !ids.has(`${o.n}`));
+    const lost = w.out.find((o) => !o.old && !o.ref && un.includes(o.n) && !ids.has(`${o.n}`));
     if (lost) return `${name(w.sent[lost.n])} is settled, and the peer has not passed it`;
     if (!side) return null;
     return held(w, { log: side.log.filter((x) => side.w === undefined || x.n > side.w), all: rt.peerClosure(0, side.log.filter((x) => side.w === undefined || x.n > side.w), side.cfg) }, w.sent.length - side.n) ? null : `no configuration of the side is there: ${JSON.stringify(side)}`;
@@ -200,7 +203,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
   /** the component's state that the runtime has */
   const state = (d: Data): number => { if (plain) return Number(d.inst?.state.mv[0].slice(1) ?? 0); const v = d.inst?.state.cv[0][0]; return v && v.o === 1 ? Number(v.mv.slice(1)) : -1; };
   /** the data `d`, in which the message `id` has its number in the world, `n`, for its id, and a new exchange its own, `x` */
-  const numbered = (d: Data, id: string, n: number, x: number): Data => {
+  const numbered = (d: Data, id: string, n: number | string, x: number): Data => {
     const inst = JSON.parse(JSON.stringify(d.inst).replaceAll(JSON.stringify(id), `"${n}"`)) as NonNullable<Data["inst"]>, it = inst.exch[0];
     if (it !== null && !/^x\d+$/.test(it)) inst.exch[0] = `x${x}`;
     return { ...d, inst };
@@ -251,7 +254,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         let id = "";
         const { d, got } = on(w, (r) => { const a = r.receive("e", "adm", `T${name(m)}`, [...(p.kind === "keyed" ? [KEY] : []), ...day], { id: `t${n}` }); id = a.sent[0]?.id ?? ""; return a; });
         // the messages that the peer has not passed: with `queue` of them there is no room, whatever has settled
-        const held = w.out.filter((o) => !o.old && now.un.includes(o.n)).length, room = c.queue === undefined || held < c.queue || closes(c, p, m, t);
+        const held = w.out.filter((o) => !o.old && !o.ref && now.un.includes(o.n)).length, room = c.queue === undefined || held < c.queue || closes(c, p, m, t);
         if (c.queue !== undefined && !room && got === "received") { count.early = (count.early ?? 0) + 1; if (!follows) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is taken with ${held} messages that the peer has not taken, and the queue is ${c.queue}`); }
         // (F9': of a broker the step waits for the settlement of what is on its way: f9-redelivery-proof.md, 9.4, "The room". It is refused only
         // where nothing is on its way, and then one message always has room)
@@ -282,7 +285,9 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     // the transport tells that one was taken
     const settled = (id: string, how: "taken" | "lost"): Data => on(w, (r) => { r.settle("e", "cli", id, how); return { outcome: "" }; }).d;
     if (w.d) for (const id of flight(w.d)) {
-      const n = Number(id), what = name(w.sent[n]);
+      const n = nof(id), what = name(w.sent[n]);
+      // (one that the record gave again is on its way by itself)
+      if (id.includes("~")) { if (!w.out.some((o) => o.ref === id)) go(`the ${what} that was given again settles`, { d: settled(id, "taken") }); continue; }
       if (w.up.includes(n)) { go(`${what} settles as lost`, { d: settled(id, "lost"), up: w.up.filter((x) => x !== n) }); continue; }
       if (!now.un.includes(n)) go(`${what} settles`, { d: settled(id, "taken") });
       // its transport gives it up, though the peer may have taken it (no answer came)
@@ -291,7 +296,8 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     // the peer passes a message: the oldest that is alive (or any, out of order), or any that was discarded or given up
     for (const [j, o] of w.out.entries()) {
       if (!o.old && ordered && w.out.findIndex((y) => !y.old) !== j) continue;
-      const out = w.out.filter((y) => y !== o), un = now.un.filter((n) => n !== o.n);
+      // (one that the record gave again is the same answer: where it comes first, the other is the copy)
+      const out = w.out.filter((y) => y !== o).map((y) => (o.ref && y.n === o.n ? { ...y, old: true } : y)), un = now.un.filter((n) => n !== o.n);
       // what ends a message at the broker: its `Ack`, in any state, and the `Nack` of its last delivery. After an `Ack` that its state does not have,
       // and after the last `Nack`, the broker is where it starts. An answer to a message that is over there says nothing
       const about = o.of !== undefined && p.broker, over = about && !w.due.some((i) => i.id === o.of), last = about && !over && o.m === 1 && o.nth! >= (p.broker!.deadLetter ?? Infinity);
@@ -308,8 +314,8 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       // (while it has a message it sends no other of the key; one that reads a log does)
       if (e !== undefined && !(p.broker && !p.broker.any && w.due.length)) for (const x of p.echo && w.read.length ? w.read : [0]) go(`the peer sends ${name(m)}${p.echo ? ` for exchange ${x}` : ""}`, { in: [...w.in, { m, old: false, at: [{ e, un: now.un }], x, id: `s${w.sent.length}.${w.left}`, ...(p.broker ? { nth: 1 } : {}) }], ...(p.broker ? { due: [...w.due.filter((i) => p.broker!.any || i.id === w.took).map((i) => ({ ...i, last: false })), { m, id: `s${w.sent.length}.${w.left}`, x: 0, last: true, nth: 1 }] } : {}), left: spend(1) });
     }
-    // a broker delivers one of these again, while it has not taken the `Ack` of it. That is a send, where its state has it
-    if (w.left[1]) for (const { last: _l, ...sent } of w.due) if (sent.nth! < (p.broker?.deadLetter ?? Infinity)) { const i = { ...sent, nth: sent.nth! + 1 }, e = next(now.e, i.m); go(`the broker delivers ${name(i.m)} again`, { in: [...w.in, { ...i, old: false, at: [{ e: e ?? now.e, un: now.un }], re: true, ...(e === undefined ? { still: true } : {}) }], due: w.due.map((y) => (y.id === i.id ? { ...y, nth: i.nth } : y)), left: spend(1) }); }
+    // a broker delivers one of these again, while it has not taken the `Ack` of it. That is a send, where its state has it. (Not while an `Ack` that the record gave again is on its way to it: that one comes in time, by A11 of f9-redelivery-proof.md)
+    if (w.left[1]) for (const { last: _l, ...sent } of w.due) if (sent.nth! < (p.broker?.deadLetter ?? Infinity) && !w.out.some((o) => o.ref && !o.old && o.of === sent.id)) { const i = { ...sent, nth: sent.nth! + 1 }, e = next(now.e, i.m); go(`the broker delivers ${name(i.m)} again`, { in: [...w.in, { ...i, old: false, at: [{ e: e ?? now.e, un: now.un }], re: true, ...(e === undefined ? { still: true } : {}) }], due: w.due.map((y) => (y.id === i.id ? { ...y, nth: i.nth } : y)), left: spend(1) }); }
     if (w.left[4] && can("loss")) for (const i of w.in) if (!i.old) go(`the peer's transport gives ${name(i.m)} up`, { in: w.in.map((y) => (y === i ? { ...i, old: true } : y)), left: spend(4) });
     // its timeout: what it has on its way is discarded too, and the component is not told
     if (w.left[3] && now.e === c.late) {
@@ -326,19 +332,31 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       if (w.left[4] && can("dup") && !w.copies.includes(i)) todo.push({ w: { ...w, copies: [...w.copies, i], left: spend(4) }, how: [how, `the network copies ${name(m)}`] });
       if (w.d) {
         const opts = { ...(p.bare ? {} : { id: i.id }), ...(p.broker && !p.bare && !p.broker.any ? { delivery: i.nth } : {}), ...(p.kind === "keyed" ? { key: KEY } : p.kind === "exchange" ? { key: p.echo && i.x ? `x${i.x}` : undefined } : {}) };
-        const { d, got } = on(w, (r) => r.receive("e", "cli", name(m), day, opts as never));
+        // (what the record gives again has a name of the runtime's own: here it is that of its message, with a count)
+        const given: Out[] = [], says1 = (x: ReturnType<typeof on>) => {
+          given.length = 0;
+          for (const { id, ref } of x.sent) if (ref) {
+            const n = nof(id), used = new Set([...flight(w.d!), ...w.out.map((o) => o.ref)]);
+            let k = 1;
+            while (used.has(`${n}~${k}`)) k++;
+            x.d = numbered(x.d, ref, `${n}~${k}`, w.x);
+            given.push({ n, m: w.sent[n], old: false, x: w.x, of: i.id, nth: i.nth, ref: `${n}~${k}` });
+          }
+          return x;
+        };
+        const { d, got } = says1(on(w, (r) => r.receive("e", "cli", name(m), day, opts as never)));
         // (a message of a unit is taken, or not, as one that comes alone, and leaves the same instance)
-        const u = on(w, (r) => r.receive("e", "cli", name(m), day, { ...opts, unit: true } as never));
+        const u = says1(on(w, (r) => r.receive("e", "cli", name(m), day, { ...opts, unit: true } as never)));
         if (u.got !== got || JSON.stringify(u.d) !== JSON.stringify(d)) return says(w, [...steps(how), `${name(m)} comes in a unit`], `it is ${u.got}, and not what it is alone, ${got}`);
         // F9': of a broker, a message whose `Ack` it took (its settlement says so, or the next message of the key) comes no more, but with a copy of the network; and the next one waits for the
         // settlement of an `Ack` that says how the last one ended (also of one that a timeout of the component took off)
         if (p.broker && got === "ignored/acknowledged" && !can("dup") && [...w.d.inst!.broker!.done, ...w.d.inst!.broker!.dead.filter(([, x]) => x.how === "presumed")].some(([k]) => k.includes(JSON.stringify(i.id)))) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, and the broker took its Ack`] }); return null; }
         // (nor does a send with a count that is not greater than the last make a step)
         if (p.broker && !p.bare && got.endsWith(", as before") && !can("dup")) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, sent before the last one`] }); return null; }
-        if (p.broker && got === "deferred/acknowledgement" && w.sent.some((x, n) => x === 0 && (flight(w.d!).includes(`${n}`) || w.d!.inst!.broker!.ans.some(([k, a]) => k === `${n}` && a.off !== undefined)))) return null;
+        if (p.broker && got === "deferred/acknowledgement" && w.sent.some((x, n) => x === 0 && (flight(w.d!).some((y) => nof(y) === n) || w.d!.inst!.broker!.ans.some(([k, a]) => nof(k) === n && a.off !== undefined)))) return null;
         const want = closed || (!p.provided && w.copies.length > to.copies.length) ? "discarded" : t < 0 ? "rejected/protocol" : "received";
         if (got !== want && !(p.dedup && got === "replayed")) return says(w, [...steps(how), `${name(m)} comes`], `it is ${got}, and not ${want}`);
-        todo.push({ w: { ...to, d, m: state(d), ...(got === "received" ? { ...kept(state(d) === -1 ? undefined : i.id, i.nth), ...(w.m === -1 ? { own: false } : {}) } : {}) }, how: [how, `${name(m)} comes, ${got}`] });
+        todo.push({ w: { ...to, d, m: state(d), out: [...w.out, ...given], ...(got === "received" ? { ...kept(state(d) === -1 ? undefined : i.id, i.nth), ...(w.m === -1 ? { own: false } : {}) } : {}) }, how: [how, `${name(m)} comes, ${got}`] });
         // (on a port with `dedup` the peer sends it again until it is answered: this one is answered from the record)
         if (w.left[4] && p.dedup && !can("dup") && got === "received") { const l = todo[todo.length - 1]; todo.push({ w: { ...l.w, copies: [...w.copies, i], left: spend(4) }, how: [l.how, `the peer sends ${name(m)} again`] }); }
         // its date is outside its window

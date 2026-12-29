@@ -2836,8 +2836,7 @@ time, and are not so for a log, which holds several:
 
 - *The breach `message_replaced`.* A job is taken, the next one of its key comes before the first has its `Ack`, and the breach is told of a log that did
   nothing wrong, with `dedup` and without. The later `Ack` names the last delivery of its own job. With `dedup` nothing else goes wrong: a job that comes again is answered from its record while that is there, and does not run twice (f9-redelivery-proof.md, 9.6). Without it the job
-  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting. (With `dedup` too, a job whose `Ack` was made in a later step and refused by the broker comes again without end, whether another one came or not: B18 of f9-redelivery-proof.md.
-  A log that commits offsets refuses none.)
+  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting. (With `dedup`, an `Ack` that the component made in a later step is in the record too, and is sent again when the job comes again: rule 12 of f9-redelivery-proof.md.)
 - *An inferred dead letter, on a port with `dead_letter` and `dedup`.* The first job had its last delivery and is still worked on, the next one comes, and the
   event `p~DeadLetter` is made of the first, whose `Ack` is sent later. docs/spec.md has no `dead_letter` for a log, but nothing refuses the pair.
 - *The room* (`shownPast`). The next message counts the `Ack` of the one before as passed, and a message that comes again all that was on its way, which a log need not have. It affects the room of the queue only: a step can be taken with more on its way than

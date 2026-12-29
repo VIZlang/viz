@@ -80,7 +80,7 @@ export interface Assumption { assumption: "broker_places" | "one_state_per_key" 
 export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
-  const timely = ports.filter((p) => answersInStep(impl, p));
+  const timely = service.ports.filter((p) => has(p.name) && answersInStep(impl, p.name, !!p.dedup)).map((p) => p.name);
   return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
     { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },

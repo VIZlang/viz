@@ -50,7 +50,7 @@ export interface Conv {
 }
 
 /** A record of a `dedup` port: the replies (`r`) the handler sent for the message `id` of conversation `k` of port
- *  `p`. It is kept while a copy of that message can still arrive. */
+ *  `p`, and on a port with a broker the `Ack` of a later step after them (rule 12). It is kept while a copy of that message can still arrive. */
 export interface Ded { p: number; k: Value; id: number; r: Msg[] }
 
 /** The state of docs/spec.md "The state". Arrays indexed by port follow the service's port order. */
@@ -1834,7 +1834,8 @@ export class Semantics {
         if (b < 0 || !m || m.d) throw new Error(`dup ${a.port} is not enabled`);
         // on a requires port a copy is told apart from its original by id: the first copy gives the message one
         if (!p.provided && m.id === undefined) qu[a.index] = { ...m, id: this.freshId(n) };
-        qu.push(copyOf(qu[a.index]));
+        // (nothing tells the broker a copy that the network made of an answer from the answer: it has no id)
+        qu.push(copyOf(p.provided && a.queue === "from_component" ? { m: m.m, a: m.a } : qu[a.index]));
         if (qu[a.index].g) qu.at(-1)!.g = 1;
         this.spend(n, b);
         return { k: "ok", state: n, events: [] };
@@ -1892,7 +1893,8 @@ export class Semantics {
         // returned to its state when the request was refused (RR-R)
         if (isRR(p)) return { k: "ok", state: n, events: [], outcome: "replayed" };
         for (const x of rec.r) {
-          (conv ? conv.co : n.co[i]).push(copyOf(x));
+          // (the `Ack` of a later step that is still on its way and this one are one answer: rule 12 of the broker)
+          (conv ? conv.co : n.co[i]).push(copyOf(bk && x.m === "Ack" && conv.co.some((y) => y.id === rec.id) ? { ...x, id: rec.id } : x));
           if (m.g) conv!.co.at(-1)!.g = 1;
         }
         return { k: "ok", state: n, events: [], outcome: "replayed" };
@@ -2179,7 +2181,10 @@ export class Semantics {
     this.enter(c, j, tj);
     if (used(c.co) - (this.passed?.(j, key) ?? 0) >= pj.contract.queue && !(this.brokerOf(pj.name) && settles(snd.msg) && ![...pj.contract.trans.get(tj)!.keys()].some((m) => m[0] === "!"))) return { k: "queue_full", ev };
     const late = snd.msg === "Ack" && !!c.rd && !(by && by.i === j && (kind === "exchange" || by.key === key));
-    c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}) });
+    // rule 12 of the broker: the record of the message has that `Ack` from now on, and the `Ack` has the message's id, so one given again is known to be a copy of it
+    const kept = late && !c.gu && pj.dedup ? withAck(done.dd!, j, c.k, c.rd!.id!, snd.args) : done.dd;
+    c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(kept !== done.dd ? { id: c.rd!.id } : {}), ...(c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}) });
+    done.dd = kept;
     return { k: "ok", ev };
   }
 
@@ -2290,12 +2295,12 @@ export class Semantics {
 
   /** Whether something is to come of the message that the broker keeps for `c`, a conversation of port `i`, once the time of its late `Ack` ended: a broker that does not take that `Ack` sends the message
    *  again and again, and then the component handles it, or the broker gives it up in the end. If it takes the `Ack`, another run has that state (f9-redelivery-proof.md, "Is anything to come?").
-   *  (Where there is a record of the message it has no `Ack`, which would not be late, so nothing comes of it.) */
+   *  (With `dedup` the record of a message whose late `Ack` was sent has that `Ack`, rule 12, and the next delivery brings it.) */
   private againDoes(s: State, i: number, c: Conv): boolean {
     const p = this.ports[i], m = c.rd;
     if (!m?.l || this.held(s, i, c)) return false;
-    return this.brokerOf(p.name)!.deadLetter !== undefined
-      || (p.contract.trans.get(c.mv)!.has(Semantics.peerSendDir(p) + m.m) && !s.dd?.some((r) => r.p === i && r.id === m.id) && !this.outOfWindow(s, i, m));
+    if (this.brokerOf(p.name)!.deadLetter !== undefined || p.dedup) return true;
+    return p.contract.trans.get(c.mv)!.has(Semantics.peerSendDir(p) + m.m) && !this.outOfWindow(s, i, m);
   }
 
   /** What is still to come in `s`. `free`: an action that is not a fault. `quiet`: one of those that is not a client's new message either (rule 1 on a
@@ -2704,6 +2709,12 @@ const answersCross = (p: RPort): boolean => {
   return [...ends].some((st) => [...trans.get(st)!.keys()].some((dm) => dm[0] === send));
 };
 const settles = (msg: string): boolean => msg === "Ack" || msg === "Nack";
+/** The `dedup` records `dd`, once the component sent the `Ack` of the message `id` of port `p` in a later step than the one that took it: its record has that `Ack` too, so a
+ *  redelivery is answered with it (f9-redelivery-proof.md, rule 12). The first `Ack` alone: where there is none to change, `dd` itself */
+export const withAck = (dd: Ded[], p: number, k: Value | null, id: number, args: readonly Value[]): Ded[] => {
+  const x = dd.findIndex((r) => r.p === p && r.k === k && r.id === id && !r.r.some((m) => m.m === "Ack"));
+  return x < 0 ? dd : dd.map((r, y) => (y === x ? { ...r, r: [...r.r, { m: "Ack", a: zeroed(args) }] } : r));
+};
 const named1 = (t: RType): boolean => t.k === "opaque" || t.k === "ordered";
 /** For the tests of the search over brokers: what `brokerSearch` does, how many messages alike, kept without their keys, it counts, and
  *  another bound of the conversations */
@@ -2714,6 +2725,8 @@ export const body = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a]
 export const gone = (c: Conv): void => {
   delete c.rd; delete c.nk;
   for (const q of [c.ci, c.co]) q.forEach((m, k) => { if (!m.g) { const { l: _l, ...x } = m; q[k] = { ...x, g: 1 }; } });
+  // (an answer to a message that is over is ignored, whichever of its copies comes first: it needs no id, rule 12)
+  c.co.forEach((m, k) => { if (m.id !== undefined) { const { id: _id, ...x } = m; c.co[k] = x; } });
   if (c.last && !c.last.g) c.last = { ...c.last, g: 1 };
   if (c.o === 1) c.gu = 1;
 };

@@ -293,7 +293,7 @@ rebuild it (lemma L2):
   leave, and is bounded by the model's own state (on a plain port the client's last message, one commit; per
   conversation its `last` and `rd`, two commits). Ids and index are each counted, since either may be the fuller. Under
   the option they are equal, but on a port whose broker redelivers: an id on record is answered or refused, so one entry has it, a commit adds each id of its
-  entry to `seen` or `turned`, and they leave together. A broker's next delivery of an id is a commit of its own, so several entries can have the id there; it leaves, with its record, with the last of them (L9a), and the index is the fuller. But a run without the option drops by count, with a horizon for
+  entry to `seen` or `turned`, and they leave together. A broker's next delivery of an id is a commit of its own, so several entries can have the id there; it leaves, with its record, with the last of them (L9a), and the index is the fuller. One case is left out: where the commit at which the older entries leave is itself a delivery of that id, and the step rejected it, the id leaves at that commit though the new entry names it. No harm comes of it: that commit ran nothing, so there is no work that a later delivery could do twice. But a run without the option drops by count, with a horizon for
   each: it may leave more ids in the index (an id horizon of 1 and `R` = 3: two commits have their entries, and one id
   is left; so too a rejection of a store written before `turned`, whose id is in its entry alone), or fewer (`R` the
   shorter). The records are at most the ids, a record being found by its id: they are counted as a check of that.
@@ -308,7 +308,7 @@ rebuild it (lemma L2):
   `dedup` port the ids and the records are the 0.1 instance's, so the 0.1 runtime's retention (`prune` and
   `pruneRecords` in `runtime/index.ts`, by count on every other port) gains this rule by age: built with M4c, where
   `τ`, `ξ` and `σ̂_c` are stored once per commit, in its entry of the response index (below), and each id and record
-  reaches them through its commit's entry (what one commit added leaves together, so one copy per commit is enough;
+  reaches them through its commit's entry (what one commit added leaves together, but for an id that a later commit took too, which leaves with the last of them, as above; so one copy per commit is enough;
   the ids an earlier run kept with no entry are stamped by the first commit under the option as one commit, at its
   reading, and so are the entries such a run wrote with no `ξ`; a request with ids on the port that finds any of them
   not stamped makes that commit first, an observation commit, before its admission, so that a deferral, which
@@ -697,7 +697,7 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   does not run again a unit whose entry an earlier, smaller `R` dropped. (A payload written before that count is
   judged by its index being full, as before.) On a port with retention by age (Q10 amended, built with M4c) an
   id in `seen` and in no entry of the index is reported whatever `evicted` holds: by L9a it never arises from the
-  port's own entries (what one commit added leaves together, 3.2), so the report is L9a's monitor, and it also covers
+  port's own entries (what one commit added leaves together, and an id that came again with the last commit that took it, 3.2), so the report is L9a's monitor, and it also covers
   the ids an earlier run dropped by count before the option was set. The same holds, on an aged `dedup` port, of a
   copy whose `dedup` record was dropped while its id is kept (Q10's finding on a dropped record, 3.2): a record and
   its id leave together, so that finding too is L9a's monitor there.
@@ -2919,7 +2919,7 @@ before the refusal (3.7).
   index and, on a `dedup` port, each `dedup` record is kept until the reading is past its commit's instant plus `E + σ`
   (the `E` of the run that made the commit and `σ̂`, stored with the entry as its expiry instant `ξ`, section 11 (5);
   item 9's OI-11 shows that this retention from the commit suffices; a record the model keeps stays, and what one commit
-  added leaves together), never dropped by count, and `evicted` is never counted there; the counts (the id horizon, the
+  added leaves together, but for an id that a later commit took too, 3.2), never dropped by count, and `evicted` is never counted there; the counts (the id horizon, the
   record horizon and `R`) become one capacity (by default the id horizon, for `seen`, the index and the records alike, a
   unit taking one slot per id), and a new id that finds any of them full once the expired entries are set aside is
   deferred: 503 `deferred` with `Retry-After` from the oldest entry's expiry, nothing committed, the id not recorded
