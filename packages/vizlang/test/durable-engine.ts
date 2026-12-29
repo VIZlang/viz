@@ -189,7 +189,7 @@ const MUTATIONS: Mutation[] = [
   { name: "compact-fenced-ok", gate: "edges", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) { this.drop(tmp); return this.fenced(), \"fenced\"; }", to: "if (fd < 0) { this.drop(tmp); return this.fenced(), \"ok\"; }" },
   { name: "segment-below-base", gate: "edges", what: "4.1: a segment linked under a name a compaction freed, below the base, kept (the fence of the highest generation answers fenced)", file: "engine.ts",
     from: "if (top(this.fs.list(), BASE_RE) >= k) { this.made = -1; this.fs.close(fd); return -1; }", to: "" },
-  { name: "closed-goes-on", gate: "edges", what: "an operation after close taken", file: "engine.ts", from: "if (this.closed) throw new Error(\"the engine is closed\");", to: "" },
+  { name: "closed-goes-on", gate: "edges", what: "an operation after close taken", file: "engine.ts", from: "  private open(): void { if (this.closed)", to: "  private open(): void { if (this.closed && this.g < 0)" },
   { name: "real-no-fdatasync", gate: "edges", what: "the real file system: fdatasync does nothing", file: "fs.ts", from: "fdatasync(fd: number): void { fs.fdatasyncSync(fd); }", to: "fdatasync(fd: number): void { void fd; }" },
   { name: "real-create-unsynced", gate: "edges", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); made = true; }", to: "try { writeAll(fd, data); made = true; }" },
   { name: "real-unreadable-name-free", gate: "edges", what: "the real file system: a name that cannot be read (deleted while open, on Windows) taken as free (the writer's check passes a fence)", file: "fs.ts",
@@ -763,8 +763,9 @@ function gateEdges(E: Eng, f: Fails): void {
     const kept = emu.images({ dirBound: 4, sectorBound: 1, max: 64 }).map((i) => i.fs.list().includes("STOP-1"));
     f.ok(kept.length > 0 && kept.every(Boolean), `a stop record is durable once written (${kept.filter(Boolean).length} of ${kept.length} images have it)`);
     a.close();
-    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5))].map(String);
-    f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
+    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5)),
+      ...[() => { a.stop(1, { why: "y" }); }, () => { a.stop(3, { why: "y" }); }, () => a.stopRecord(1), () => a.stops(), () => a.newest(), () => a.last(), () => a.heir(), () => a.lost(), () => { a.mark(); }, () => a.current(), () => a.look()].map((g) => attempt(() => { g(); return "ok"; }))].map(String);
+    f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)) && !emu.list().includes("STOP-3"), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
     E.release(emu, 1, "c1");
     const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });
     f.ok(l.ok && l2.ok && l2.g === 2, `a run that stopped cleanly left its release mark (${l2.ok ? l2.g : l2.why})`);

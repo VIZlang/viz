@@ -1186,6 +1186,26 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       same([log, told.length], [[how === "a close" ? "closed" : "failed"], how === "a close" ? 0 : 1], `${how}: the end once the connection is gone, and the notices`);
     }
   },
+  /** What a host still holds of a service that has ended reaches no folder: neither its own, which a later run may have, nor that of another service of the process (on Linux a folder is reached by the number of an open file, which the next one that is
+   *  opened may get) */
+  after: async (w) => {
+    const dirs = [fresh(), fresh()], [A, B] = dirs as [string, string];
+    for (const d of dirs) { const s = await w.serve(d); await add(s.url, "e", "1"); await s.close({ stop: false }); }
+    const a = await w.serve(A), disk = (a.runtime as unknown as { store: { engine: { fs: Record<string, (...x: unknown[]) => unknown> } } }).store.engine.fs, log: string[] = [];
+    await a.close({ stop: false });
+    const names = (d: string) => fs.readdirSync(d).filter((n) => !n.startsWith("tmp-")).sort(), was = names(A), b = await w.serve(B), its = names(B);
+    const refused = (what: string, f: () => unknown) => {
+      let e: unknown;
+      try { f(); } catch (x) { e = x; }
+      must(e instanceof Error && /has ended.*the service that runs there now/.test(e.message), `${what} of a service that has ended: ${e instanceof Error ? e.message : "it is done"}`);
+      same([names(A), names(B), log], [was, its, []], `the two folders after ${what}, and what was logged`);
+    };
+    refused("stopRuns", () => a.runtime.stopRuns([1], { reason: "r", log: (x) => { log.push(x); } }));
+    refused("stop", () => { a.runtime.stop(); });
+    // (and by itself, whatever the engine above it lets through)
+    for (const [n, ...x] of [["list"], ["read", "RUN-2"], ["exists", "RUN-2"], ["create", "STOP-9", Buffer.from("x")], ["link", "RUN-2", "STOP-9"], ["unlink", "RUN-2"], ["openAppend", "RUN-2"], ["append", -1, Buffer.from("x")], ["fdatasync", -1], ["fstat", -1], ["close", -1], ["syncDir"], ["syncEntry"], ["sameDevice"], ["remove"], ["rename", "RUN-2", "STOP-9"]] as [string, ...unknown[]][]) refused(`the operation ${n}`, () => disk[n]!(...x));
+    same([await add(b.url, "e", "1"), b.runtime.stopRuns([1], { reason: "r", log: () => {} }).written], [got(1, true), [1]], "the service that runs");
+  },
   /** a compaction that finds a later run ends this one too, though no message comes any more */
   idle: async (w) => {
     const dir = fresh(), a = await w.serve(dir);
@@ -1600,6 +1620,9 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a close hides an end that comes as it closes", gate: "ends", edits: [{ file: "http.ts", from: "how ?? held.ending() ??", to: "how ??" }] },
   { name: "an end by itself has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "" }] },
   { name: "an end that comes as the host closes has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "    if (how) told(last, open);\n" }] },
+  { name: "a service that has ended writes into its folder", gate: "after", edits: [{ from: "if (this.over) throw ended(this.real);", to: "" }, { from: "  private on<T>(f: () => T): T {\n    if (this.closed) throw ended(this.folder);\n", to: "  private on<T>(f: () => T): T {\n" }, { file: "store/engine/engine.ts", from: "open(): void { if (this.closed)", to: "open(): void { if (this.closed && this.g < 0)" }] },
+  { name: "the files of a folder that was given back can be reached", gate: "after", edits: [{ from: "if (this.over) throw ended(this.real);", to: "" }] },
+  { name: "a stop of a service that has ended is said to be of a closed engine", gate: "after", edits: [{ from: "    if (this.closed) throw ended(this.folder);\n    this.last = true;", to: "    this.last = true;" }] },
   { name: "the end is told before the folder is free", gate: "again", edits: [{ file: "http.ts", from: "    for (const e of held.close())", to: "    told(last, open);\n    for (const e of held.close())" }, { file: "http.ts", from: "    told(last, open);\n    return last;", to: "    return last;" }] },
   { name: "the folder and the notice wait for a connection that the host has upgraded", gate: "again", edits: [{ file: "http.ts", from: "    if (!last) late ??=", to: "    if (last) late ??=" }] },
   { name: "a run that goes on as its adapter closes loses its folder", gate: "again", edits: [{ file: "http.ts", from: "if (how || o?.stop !== false) soon(how);", to: "soon(how);" }] },
@@ -1672,7 +1695,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a lock is taken as it is", gate: "damaged", edits: [{ file: "store/engine/lock.ts", from: "if (!valid) throw", to: "if (!valid && !o) throw" }] },
   { name: "a release mark by one that does not hold the lock", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "if (!mine) return;", to: "" }] },
   { name: "a stop record for the generation of another run", gate: "locks", edits: [{ file: "store/engine/engine.ts", from: "if (this.g === 0 && this.another(g)) return;", to: "" }] },
-  { name: "a run whose disk failed does not say where its log ended", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "ours = g === this.g && this.F === g && !this.closed", to: "ours = g === this.g && this.F === g && !this.closed && !this.broken" }] },
+  { name: "a run whose disk failed does not say where its log ended", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "ours = g === this.g && this.F === g;", to: "ours = g === this.g && this.F === g && !this.broken;" }] },
   { name: "a run says that its log ended with what it did not answer", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "this.end(this.storeId, g, this.n, this.acked)", to: "this.end(this.storeId, g, this.n, this.acked + 1)" }] },
   { name: "a full disk is no cause of a log that is cut", gate: "disk", edits: [{ from: ", or a disk that was full or failed: then", to: ": then" }] },
   { name: "a lock file that cannot be read is a damaged store", gate: "damaged", edits: [{ from: "if (e instanceof SyntaxError) throw unlocked(folder,", to: "if (e instanceof SyntaxError) throw damaged(folder," }] },

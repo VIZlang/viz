@@ -74,6 +74,8 @@ const moved = (folder: string): RuntimeError =>
 // ---------------------------------------------------------------------------------------------------------------------
 // The folder by its identity: a path may come to name another folder while the service runs
 
+/** what a host still holds of a service that has ended is asked for: the folder may be another run's now */
+const ended = (folder: string): Error => new Error(plain(`the service on the folder ${JSON.stringify(folder)} has ended, and nothing of the folder is read or written by it any more: this is to be asked of the service that runs there now`));
 const idOf = (at: string): string => { const s = fs.statSync(at, { bigint: true }); return `${s.dev}:${s.ino}`; };
 /** The files of the folder that `real` (a path without links) names now, and of no other. Before an operation that changes a name, and
  *  after one that reads, `real` must name it still; if not, the run ends. On Linux each name is moreover looked up in the folder itself,
@@ -82,6 +84,8 @@ const idOf = (at: string): string => { const s = fs.statSync(at, { bigint: true 
 export class HeldFolder extends RealFS {
   private readonly thrown = new WeakSet<object>();
   private gone = false;
+  /** given back (`shut`): on Linux the number by which the names are looked up may be that of another folder now */
+  private over = false;
   /** the error of a folder that was seen to be another, whoever caught it */
   lost: Error | undefined;
   private constructor(at: string, private readonly real: string, private readonly fd: number, private readonly id: string, private readonly error: () => Error) { super(at); }
@@ -107,7 +111,7 @@ export class HeldFolder extends RealFS {
     this.gone = true;
     throw (this.lost ??= this.error());
   }
-  private told<T>(f: () => T): T { try { return f(); } catch (e) { if (typeof e === "object" && e !== null) this.thrown.add(e); throw e; } }
+  private told<T>(f: () => T): T { if (this.over) throw ended(this.real); try { return f(); } catch (e) { if (typeof e === "object" && e !== null) this.thrown.add(e); throw e; } }
   private change<T>(f: () => T): T { return this.told(() => { this.same(); return f(); }); }
   /** (an error is an answer too: that a name is not there may be said of another folder) */
   private ask<T>(f: () => T): T { return this.told(() => { let v: T; try { v = f(); } catch (e) { this.same(); throw e; } this.same(); return v; }); }
@@ -135,10 +139,12 @@ export class HeldFolder extends RealFS {
     });
   }
   /** whether the folder is on the device of the one that it is in: else it is a volume of its own there (or a subvolume). One bound to another place of the same device is not told from any other folder */
-  sameDevice(): boolean { return fs.statSync(this.real, { bigint: true }).dev === fs.statSync(path.dirname(this.real), { bigint: true }).dev; }
+  sameDevice(): boolean { return this.told(() => fs.statSync(this.real, { bigint: true }).dev === fs.statSync(path.dirname(this.real), { bigint: true }).dev); }
   /** the folder, which holds nothing, deleted, if it is still the one that was opened (the time between the two calls is left) */
   remove(): void { this.change(() => { fs.rmdirSync(this.real); }); }
-  shut(): void { if (this.fd >= 0) fs.closeSync(this.fd); }
+  override rename(from: string, to: string) { this.change(() => { super.rename(from, to); }); }
+  /** from here on each of these throws */
+  shut(): void { if (this.over) return; this.over = true; if (this.fd >= 0) fs.closeSync(this.fd); }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -320,6 +326,8 @@ const coded = (code: RuntimeCode, text: string, values: Record<string, unknown>,
 /** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries */
 class Watched implements Store {
   ended = false;
+  /** the files are given back */
+  private closed = false;
   /** why the run cannot go on, while it is not known who has the folder, and is asked again */
   private asking: Question | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -409,6 +417,7 @@ class Watched implements Store {
   /** Each operation that reaches the files. A folder that was seen to be another ends the run, whichever of them saw it, and whoever caught its error: none begins after that. (On Linux the names are looked up in the folder that was
    *  opened, wherever it is, so that a run that ends can still write its last word there: that is no leave to go on) */
   private on<T>(f: () => T): T {
+    if (this.closed) throw ended(this.folder);
     const lost = this.lost();
     if (lost) { this.over("failed", lost); throw lost; }
     // (asked where it throws alone: nothing is run after an operation that stands, so nothing can make an error of it)
@@ -506,6 +515,7 @@ class Watched implements Store {
   stop(g: number, notice: Json) {
     // (that of another run, by the operator's word, is an operation as any; the run's own is its last, and is tried whatever ended it)
     if (g !== this.g) { this.on(() => { this.engine.stop(g, notice); }); return; }
+    if (this.closed) throw ended(this.folder);
     this.last = true;
     const reason = String((notice as { reason?: unknown }).reason);
     let e: unknown, wrote = false;
@@ -528,7 +538,7 @@ class Watched implements Store {
     clearTimeout(this.timer);
     if (its) this.anew(its, AGAIN.length);
   }
-  close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); this.engine.close(); }
+  close(): void { this.ended = this.closed = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); this.engine.close(); }
 }
 
 /** takes the lock (section 7): its owner's life is asked for first, apart, since a pipe answers in a later turn */
