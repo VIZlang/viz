@@ -8,7 +8,7 @@ import { orderedIn } from "../src/lang/ordered.js";
 import { comesBack } from "../src/check/waiting.js";
 import { Renderer } from "../src/run/render.js";
 import type { RService, RType, Value } from "../src/lang/typecheck.js";
-import { type Action, isFault, opaqueIn, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
+import { type Action, type Conv, isFault, opaqueIn, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
 import { load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
@@ -890,6 +890,38 @@ export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n:
     for (const { out } of next) if (out.k === "edge") todo.push(out.to);
   }
   return null;
+}
+/** A setup of `keptAcks` */
+export function keptSetup(n: number): { p: Setup; contract: string; all: boolean } {
+  const { rnd, pick } = random(n + 30_000), all = n % 4 === 3, contracts = { Deliver: CONTRACTS.Deliver, loop: CONTRACTS.loop, "Ack twice": "Working ! Ack After, Working ! Nack Ready, After ! Ack Done", "then More": RESTS["then More"], "then its own": RESTS["then its own"] };
+  const contract = all ? "Ack twice" : pick(Object.keys(contracts) as (keyof typeof contracts)[]), orderNone = rnd(4) === 0, bell = rnd(4) === 0 && !contract.startsWith("then"); // (with a bell the step function says a deadlock also where the component waits for the broker alone, and the model does not)
+  const says = (first: boolean): Setup["table"][number]["says"] => (first ? (all ? ["Ack"] : []) : pick<Setup["table"][number]["says"]>([[], all ? ["Ack"] : [], ["Nack"], bell ? ["Bell"] : []]));
+  const p: Setup = { contract: contractOf(contracts[contract]), ...(rnd(2) ? { limit: 2 + rnd(2) } : {}), loss: rnd(2), dup: rnd(4) ? 0 : 1, orderNone, ...(!orderNone && rnd(4) === 0 ? { reorder: 1 } : {}), dedup: true, queue: 1 + rnd(2), max: 1 + rnd(2), keys: 1 + rnd(2), bodies: 1,
+    table: [0, 1, 2].map((k) => ({ says: says(k === 0), next: rnd(3) })), go: ["Ack"], ...(rnd(2) ? { once: true as const } : {}), bell, ...(all ? { all } : {}) };
+  return { p, contract, all };
+}
+/** The same on ports with `dedup`, whose component answers in a later step (rule 12), and in one setup of four in the first step and in a later one too. A record that answers a delivery gives no event, and what follows is mostly what follows without it: so an answer
+ *  with an `Ack` is an event here, with how many it has, on both sides. `met`: the setups in which an `Ack` that only a later step sent is given again, and those in which a delivery comes after a second `Ack`, sent while the broker had the message and the record had the first */
+export function keptAcks(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks, met = { again: 0, second: 0 }): string | null {
+  const { p, contract, all } = keptSetup(n);
+  const s = source(p), was = hooks.forget, x = new Explorer(load("a setup", s.svc, s.comp), Sem), a = new Broker(p), b = new Steps(p, x);
+  let again = false, second = false;
+  /** the steps of a side, whose conversations have `jobs` on their way and `acks` among the answers */
+  const seen = <S>(m: { initial(): S; key(s: S): string; steps(s: S): { to: S | null; events: string[] }[] }, jobs: (s: S) => number[], acks: (s: S) => number[], told: (s: S, k: number) => void) => ({ initial: () => m.initial(), key: (s: S) => m.key(s), steps: (s: S) => m.steps(s).map((y) => {
+    if (!y.to || y.events.length) return y;
+    const [j0, j1, a0, a1] = [jobs(s), jobs(y.to), acks(s), acks(y.to)], k = j0.findIndex((v, i) => j1[i] === v - 1 && a1[i] > a0[i]);
+    if (k < 0) return y;
+    told(s, k);
+    return { ...y, events: [`${a1[k] - a0[k]} again ${k}`] };
+  }) });
+  const by = (f: (c: Conv) => number) => (s: State) => Array.from({ length: p.keys }, (_x, k) => { const c = s.cv![0].find((y) => y.k === `#${k + 1}`); return c ? f(c) : 0; });
+  hooks.forget = false; // (a message that comes back has another name)
+  try {
+    const d = compare(seen(a, (w) => w.keys.map((c) => c.jobs.length), (w) => w.keys.map((c) => c.replies.filter((m) => m.says === "Ack").length), () => {}), seen(b, by((c) => c.ci.length), by((c) => c.co.filter((m) => m.m === "Ack").length), (s, k) => { again = true; const c = s.cv![0].find((y) => y.k === `#${k + 1}`)!; if (all && c.rd && c.o === 0) second = true; }), 8, 120, 3_000);
+    if (again && !p.table.some((t) => t.says.includes("Ack"))) met.again++;
+    if (second) met.second++; // (only the second `Ack` ends the component's part there)
+    return d === null || d === "a limit" ? null : `${contract}, a record ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
+  } finally { hooks.forget = was; }
 }
 function traces(p: Setup, name: string, Sem: typeof Semantics, hooks: typeof searchHooks): string | null {
   const s = source(p), was = hooks.forget;

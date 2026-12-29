@@ -10,11 +10,11 @@ type Said = Answer | "Bell";
 export type Transition = [from: string, dir: "?" | "!", msg: string, to: string];
 /** A program: a component with a counter of 3 values, that says `table[n].says` to a job and goes to `table[n].next`. A job with no answer is kept, and `Go(k)`
  *  answers it with `go`. `limit`: `dead_letter`. */
-export interface Setup { contract: Transition[]; limit?: number; loss: number; dup: number; orderNone: boolean; reorder?: number; dedup: boolean; queue: number; max: number; keys: number; bodies: number; table: { says: Said[]; next: number }[]; go: Answer[] | null; /** `Go` comes once */ once?: true; bell: boolean }
+export interface Setup { contract: Transition[]; limit?: number; loss: number; dup: number; orderNone: boolean; reorder?: number; dedup: boolean; queue: number; max: number; keys: number; bodies: number; table: { says: Said[]; next: number }[]; go: Answer[] | null; /** `Go` comes once */ once?: true; /** each job is kept, also one with an answer: `Go` says more */ all?: true; bell: boolean }
 
 export function source(p: Setup): { svc: string; comp: string } {
   const more = p.contract.some((t) => t[2] === "More");
-  const send = (x: Said, m: string) => (x === "Bell" ? "send bell!Gone" : `send jobs[${m}]!${x}`), keeps = (says: Said[]) => p.go !== null && !says.some((x) => x !== "Bell");
+  const send = (x: Said, m: string) => (x === "Bell" ? "send bell!Gone" : `send jobs[${m}]!${x}`), keeps = (says: Said[]) => p.go !== null && (!!p.all || !says.some((x) => x !== "Bell"));
   const faults = ["redeliver on jobs", ...(p.limit ? [`dead_letter ${p.limit} on jobs`] : []), ...(p.loss ? [`loss ${p.loss} on jobs`] : []), ...(p.dup ? [`dup ${p.dup} on jobs`] : []), ...(p.reorder ? [`reorder ${p.reorder} on jobs`] : [])];
   const say = ({ says, next }: Setup["table"][number]) => `n = ${next}  ${says.map((x) => send(x, "m")).join("  ")}${keeps(says) ? "  add m to held" : ""}`;
   return { svc: `type K = opaque
@@ -150,7 +150,7 @@ export class Broker implements Model<World> {
         if (m.msg === "More") { if (p.dedup) s.record[m.id] = []; out.push({ ...this.say(s, k, [], [`more ${k}${BODY[m.body]}`], m.id), by: "comes" }); continue; }
         const { says, next } = p.table[s.n];
         s.n = next;
-        if (p.go && !says.some((x) => x !== "Bell")) s.held[k] = true;
+        if (p.go && (p.all || !says.some((x) => x !== "Bell"))) s.held[k] = true;
         if (p.dedup) s.record[m.id] = [];
         out.push({ ...this.say(s, k, says, [`job ${k}${BODY[m.body]}`], m.id), by: "comes" });
       }

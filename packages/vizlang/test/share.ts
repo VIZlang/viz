@@ -8,7 +8,8 @@
 // - in the frozen run, each copy of a state and of a conversation that `share` makes by a literal is compared with the one
 //   made key by key, and the two are counted apart;
 // - in the frozen run, every call of `Semantics.step` is checked: its input is the same after the step as before,
-//   strictly (-0, undefined properties and holes included), and the messages of the input are frozen.
+//   strictly (-0, undefined properties and holes included), the messages of the input are frozen, and no key of the state
+//   that it returns has the value undefined.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +93,29 @@ const hasNegZero = (x: unknown): boolean => {
   for (const y of Object.values(x)) if (hasNegZero(y)) return true;
   return false;
 };
+/** the first key of `x` whose value is undefined, at any depth: a state's text does not show it, but it is a key more, which the copy by literals and a comparison of the keys see. Else "" */
+const noValue = (x: unknown): string => {
+  if (x === null || typeof x !== "object") return "";
+  for (const [k, y] of Object.entries(x)) { if (y === undefined) return k; const z = noValue(y); if (z) return `${k}.${z}`; }
+  return "";
+};
+let empty = 0, firstEmpty = "";
+// a step on a keyed port without `dedup` whose handler answers: the state has the keys that it had
+{
+  const svc = "type K = opaque contract C { key k: K  message A  message B  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } } service X { provides p: C max 1 }";
+  const model = buildModel(parse(svc, "service"), parse("component W for X { on p[k]?A { send p[k]!B } }", "component"));
+  const keys = (Sem: typeof Semantics): string => {
+    const sem = new Sem(model.service, new DslComponent(model.component!, model.service)), s0 = (sem.initial() as { state: State }).state;
+    let s = s0;
+    for (const a of [{ type: "env_send", port: "p", key: "#1", msg: "A", values: [] }, { type: "deliver", port: "p", key: "#1" }] as Action[]) s = (sem.step(s, a) as { state: State }).state;
+    return s.cv![0][0].co.length !== 1 ? "no answer" : noValue(s) || (Object.keys(s).join() === Object.keys(s0).join() ? "" : Object.keys(s).join());
+  };
+  line(keys(Semantics) === "", `a step that answers on a port without dedup adds a key: ${keys(Semantics)}`);
+  await eachMutant([{ name: "a step without records writes them all the same", file: "run/step.ts", from: "if (kept !== done.dd) done.dd = kept;", to: "done.dd = kept;" }], async (m, _check, load) => {
+    const got = keys(((await load("run/step.ts")) as { Semantics: typeof Semantics }).Semantics);
+    line(got === "dd", `mutation "${m.name}": ${got || "not caught"}`);
+  }, false, false);
+}
 const step = Semantics.prototype.step;
 Semantics.prototype.step = function (this: Semantics, s: State, ...rest: unknown[]) {
   if (negZero) {
@@ -108,6 +132,8 @@ Semantics.prototype.step = function (this: Semantics, s: State, ...rest: unknown
   const r = step.call(this, s, ...(rest as [never]));
   steps++;
   if (!isDeepStrictEqual(before, s)) { changed++; firstChange ||= JSON.stringify(before).slice(0, 300); }
+  const lost = "state" in r && r.state ? noValue(r.state) : "";
+  if (lost) { empty++; firstEmpty ||= `${lost} after ${JSON.stringify(rest[0])}`; }
   const msgs = [...s.ci.flat(), ...s.co.flat(), ...(s.cv ?? []).flat().flatMap((c) => [...c.ci, ...c.co])];
   if (msgs.some((m) => !Object.isFrozen(m) || !Object.isFrozen(m.a))) unfrozen++;
   return r;
@@ -245,6 +271,7 @@ line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
 for (const [what, n] of Object.entries(shareHooks.compared)) line(n > 10_000, `the copy by literals was compared with the copy key by key, the order of the keys included (${n} ${what})`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
+line(empty === 0, `no step gives a state that has a key without a value (${empty} of ${steps}${firstEmpty ? `; the first: ${firstEmpty}` : ""})`);
 line(unfrozen === 0, `the messages of every step's input were frozen (${unfrozen} of ${steps} were not)`);
 
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);

@@ -2184,7 +2184,7 @@ export class Semantics {
     // rule 12 of the broker: the record of the message has that `Ack` from now on, and the `Ack` has the message's id, so one given again is known to be a copy of it
     const kept = late && !c.gu && pj.dedup ? withAck(done.dd!, j, c.k, c.rd!.id!, snd.args) : done.dd;
     c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(kept !== done.dd ? { id: c.rd!.id } : {}), ...(c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}) });
-    done.dd = kept;
+    if (kept !== done.dd) done.dd = kept; // (a state without records gets no key `dd`)
     return { k: "ok", ev };
   }
 

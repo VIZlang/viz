@@ -657,6 +657,19 @@ const scripts: Script[] = [
     is(h.answers.length, 0, "and no other");
     is(say(await h.send("j", { n: 3, rec: "j3" })), "ignored acknowledged", "the second one counted");
   } },
+  { name: "rule 12: the step that took the message sent an Ack, and a later one sends another: the record has the first alone", p: { faults: "redeliver on jobs", dedup: true, fin: "V  V ! Ack -> D" }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1, rec: "j1" });
+    const first = h.answers[0].id;
+    await h.settle("lost");
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "j1", "false"]], "the second Ack");
+    await h.settle("lost");
+    is(say(await h.send("j", { n: 2, rec: "j2", again: 1 })), "replayed", "j again");
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.id.startsWith(first)]), [["Ack", "j", "j2", true]], "one Ack, that of the first step");
+    await h.settle();
+    is(say(await h.send("j", { n: 3, rec: "j3" })), "ignored acknowledged", "it counts");
+  } },
   { name: "rule 12: a Nack of a later step is not given again", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
     next = "later";
     await h.send("j", { n: 1 });
@@ -2177,6 +2190,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.6: a log runs a job again that another one replaced", "dead?.how === \"replaced\" && this.answered(", "dead?.how === \"replaced\" && !this && this.answered(", undefined, "9.6: a log reads its batch"),
   m("a job goes on with the count of the one before it", "d: d ?? (same ? (kept?.d ?? 0) + 1 : 1)", "d: d !== undefined ? d + (same ? 0 : kept?.d ?? 0) : 1", undefined, "each message has its own count"),
   m("rule 12: the Ack of a later step is in no record", "late && !c.gu && pj.dedup ? withAck(", "late && !c.gu && pj.dedup && !this ? withAck(", "run/step.ts", "rule 12: the Ack of a later step that"),
+  m("rule 12: a second Ack goes into the record too", " && !r.r.some((m) => m.m === \"Ack\"));", ");", "run/step.ts", "rule 12: the step that took the message sent an Ack"),
   m("rule 12: its id does not go beside those of the record", "if (om.m === \"Ack\" && !om.d && this.redelivers(j) && this.sem.ports[j].dedup) this.keepsAck(", "if (false) this.keepsAck(", undefined, "rule 12: the Ack of a later step that"),
   m("rule 12: the Ack of a job that another one replaced is in no record", "      s.dd = withAck(s.dd!, j, c.k, n, om.a);\n", "", undefined, "rule 12: a job that another one replaced"),
   m("rule 12: a stale Ack goes into the record of any message", "if (x?.how !== \"replaced\" || !this.answered(inst, j, key, about, x)) return;", "if (!x || !this.answered(inst, j, key, about, x)) return;", undefined, "rule 12:"),

@@ -497,8 +497,9 @@ service Orders {
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
   recorded replies are sent again, with the message ids they were first sent with, so that a receiver can tell
-  them for copies (outcome `replayed`). On a port with `redeliver` the record also takes the first `Ack` that a later step sends
-  for the message while the broker has it (docs/design/f9-redelivery-proof.md, rule 12).
+  them for copies (outcome `replayed`). On a port with `redeliver`, a record that has no `Ack` also takes the `Ack` that a later step sends
+  for the message while the broker has it (docs/design/f9-redelivery-proof.md, rule 12). So it never has more than one from later steps, and none where
+  the step that handled the message sent one.
   - **Which message is a copy.** In the checker and `viz run`, a copy is the network's or the client's (rules 7 and
     8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
     the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
