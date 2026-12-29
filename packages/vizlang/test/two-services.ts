@@ -41,7 +41,7 @@ const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d
 /** the two ends: 0 provides the port `cli`, 1 requires it. `told`: per end, the messages its port `adm` may tell. `fills`: its
  *  ports hold back an opening at `max + 1` entries, and not 64 later */
 interface Program { name: string; fills?: true; ends: readonly [readonly [string, string], readonly [string, string]]; told: readonly [readonly string[], readonly string[]]; keyed: boolean; keys: number; exchange?: true }
-interface Code { serveHttp: typeof import("../src/runtime/http.js").serveHttp; serveDurable: typeof import("../src/runtime/http.js").serveDurable; Runtime: typeof import("../src/runtime/index.js").Runtime; DurableRuntime: typeof import("../src/runtime/durable/index.js").DurableRuntime }
+interface Code { serveHttp: typeof import("../src/runtime/http-store.js").serveHttp; serveDurable: typeof import("../src/runtime/http-store.js").serveDurable; Runtime: typeof import("../src/runtime/index.js").Runtime; DurableRuntime: typeof import("../src/runtime/durable/index.js").DurableRuntime }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The programs
@@ -825,7 +825,7 @@ async function killed(tmp: string): Promise<string | null> {
 const CHILD = "VIZ_TWO_SERVICES_CHILD";
 /** the service of `killed`, in its own process, on the files of `dir`: it writes its address, and serves until it is killed */
 async function child(o: { dir: string; src: [string, string]; peer: string }): Promise<void> {
-  const { Engine, RealFS, acquire } = await import("../src/runtime/store/engine/index.js"), { serveDurable } = await import("../src/runtime/http.js");
+  const { Engine, RealFS, acquire } = await import("../src/runtime/store/engine/index.js"), { serveDurable } = await import("../src/runtime/http-store.js");
   fs.mkdirSync(path.join(o.dir, "store"), { recursive: true });
   const gen = await loadGenerated(load(...o.src), path.join(o.dir, "gen"), `p${process.pid}`), files = new RealFS(path.join(o.dir, "store")), nonce = `p${process.pid}`;
   const got = acquire(files, { pid: process.pid, nonce, alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; } } });
@@ -880,7 +880,7 @@ async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {
     }
   }
   const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href) as Promise<Code>;
-  return { Runtime: (await at("index.ts")).Runtime, DurableRuntime: (await at("durable/index.ts")).DurableRuntime, serveHttp: (await at("http.ts")).serveHttp, serveDurable: (await at("http.ts")).serveDurable };
+  return { Runtime: (await at("index.ts")).Runtime, DurableRuntime: (await at("durable/index.ts")).DurableRuntime, serveHttp: (await at("http-store.ts")).serveHttp, serveDurable: (await at("http-store.ts")).serveDurable };
 }
 
 const t0 = performance.now(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-two-"));

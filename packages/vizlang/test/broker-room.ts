@@ -8,7 +8,7 @@ import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { check } from "../src/check/oracle.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as RunT from "../src/runtime/index.js";
-import type * as HttpT from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import type { CrossMod } from "./broker-cross.js";
 
 type Mod = CrossMod & { H: typeof HttpT };

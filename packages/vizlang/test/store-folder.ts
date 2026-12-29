@@ -18,7 +18,7 @@ import type { Generated } from "../src/runtime/index.js";
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), ROOT = path.resolve(PKG, "../..");
 interface Code {
-  http: typeof import("../src/runtime/http.js"); folder: typeof import("../src/runtime/store/folder.js"); engine: typeof import("../src/runtime/store/engine/index.js"); at: (file: string) => string;
+  http: typeof import("../src/runtime/http-store.js"); folder: typeof import("../src/runtime/store/folder.js"); engine: typeof import("../src/runtime/store/engine/index.js"); at: (file: string) => string;
 }
 const SERVICE = `contract Counter { message Add(k: int[1..3])  message Total(n: int[0..1000])  protocol { initial I  I ? Add -> W  W ! Total -> I } }
 service S { provides cli: Counter }`;
@@ -49,10 +49,12 @@ async function add(url: string, entity: string, id: string, k = 1): Promise<Repl
 }
 const got = (total: number, replayed = false): Reply => ({ status: 200, replayed, total: String(total) });
 
-/** what a gate works with: `serve` starts a run, and what is still open at its end is closed */
+/** whether a folder holds a file that a run makes once it has fenced */
+const holds = (d: string): boolean => { try { return fs.readdirSync(d).some((n) => /^(log|BASE|STOP|RUN|tail)-/.test(n)); } catch { return false; } };
+/** what a gate works with: `serve` starts a run (with `create` where the folder holds no store, if the gate does not say), and what is still open at its end is closed */
 interface World {
   code: Code;
-  serve(folder: string, o?: Record<string, unknown>, g?: Generated): ReturnType<Code["http"]["serveDurable"]> extends Promise<unknown> ? Promise<import("../src/runtime/http.js").FolderHttp> : never;
+  serve(folder: string, o?: Record<string, unknown>, g?: Generated): ReturnType<Code["http"]["serveDurable"]> extends Promise<unknown> ? Promise<import("../src/runtime/http.js").DurableHttp> : never;
   refused(folder: string, code: string, o?: Record<string, unknown>, g?: Generated): Promise<Record<string, unknown>>;
   notices: string[];
 }
@@ -230,7 +232,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const at = fresh(), blind = async () => false, zero = await w.serve(at, {}, old), stored = (e: unknown) => [(e as { code?: unknown } | undefined)?.code, (e as { coded?: { values?: { stored?: unknown } } } | undefined)?.coded?.values?.stored];
     await add(zero.url, "e", "1"); await zero.idle(); await wait(50); await zero.close();
     const run = (h: Awaited<ReturnType<Code["folder"]["openFolder"]>>, g: Generated) => w.code.http.serveDurable(g, { store: h.store, generation: h.generation, peers: { cli: urlOf(peer) }, onNotice: () => {} });
-    const B = await w.code.folder.openFolder(at, code, s.stored as string, blind), A = await w.code.folder.openFolder(at, old, undefined, blind);
+    const B = await w.code.folder.openFolder(at, code, { replaces: s.stored as string }, blind), A = await w.code.folder.openFolder(at, old, {}, blind);
     A.store.look!();
     const b2 = await run(B, code);
     same(await add(b2.url, "e", "2"), got(2), "the new program");
@@ -596,6 +598,91 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       next.close();
     }
   },
+  /** no store is made unless the host says so: a folder that is missing, or that holds none, is refused, and stays as it is; with `create` it begins there, and nowhere else */
+  first: async (w) => {
+    const none = fresh(), g = await program(), start = async (folder: unknown, o: Record<string, unknown> = {}, bare = false) => {
+      try { const s = await w.serve(folder as string, { create: undefined, ...o }); await s.close(); return "serves"; } catch (e) { return bare ? e : (e as { code?: string }).code ?? String(e); }
+    };
+    const every = (d: string) => (fs.existsSync(d) ? fs.readdirSync(d).sort().map((n) => [n, fs.statSync(path.join(d, n)).isFile() ? fs.readFileSync(path.join(d, n)).toString("base64") : ""]) : null);
+    const both = async (what: string, d: string, without: string, by: string, o: Record<string, unknown> = {}) => {
+      const was = every(d);
+      for (const create of [undefined, false]) { same(await start(d, { ...o, create }), without, `${what}, create: ${create}`); if (without === "runtime.store_missing") same(every(d), was, `${what}, after a start with create: ${create}`); }
+      same(await start(d, { ...o, create: true }), by, `${what}, with create`);
+    };
+    // a folder that is not there, its parent neither; an empty one; and what a new disk or an editor leaves
+    const e = await start(none, {}, true) as Error & { coded: { values: unknown } };
+    same([e.coded.values, fs.existsSync(none)], [{ folder: none }, false], "what the refusal of a missing folder names, and makes");
+    for (const x of [JSON.stringify(none), "does not exist", "not mounted", "path may be wrong", "create: true", "first start"]) must(e.message.includes(x), `the refusal of a missing folder does not say '${x}': ${e.message}`);
+    await both("a folder that is not there", none, "runtime.store_missing", "serves");
+    await both("a store", none, "serves", "serves");
+    const deep = path.join(fresh(), "data");
+    await both("a folder whose parent is not there", deep, "runtime.store_missing", "runtime.store_unusable");
+    same(fs.existsSync(path.dirname(deep)), false, "the parent, after them");
+    const folder = (names: Record<string, string>): string => { const d = fresh(); fs.mkdirSync(d); for (const [n, text] of Object.entries(names)) fs.writeFileSync(path.join(d, n), text); return d; };
+    await both("an empty folder", folder({}), "runtime.store_missing", "serves");
+    const disk = folder({ ".keep": "" });
+    fs.mkdirSync(path.join(disk, "lost+found"));
+    await both("a new disk", disk, "runtime.store_missing", "serves");
+    // what a first start leaves that ended before it had its store; and one that lives, and has none yet
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid, lock = JSON.stringify({ pid: dead, nonce: "n", start: 1 });
+    for (const names of [{ "tmp-0-n-0-a": "viz" }, { "LOCK-1.n.tmp": lock }, { "LOCK-1": lock, "tmp-1-n-log-000001.viz": "VI" }, { "LOCK-3": lock, "LOCK-3.released": "" }] as Record<string, string>[]) {
+      const d = folder(names);
+      if (names["LOCK-1"] ?? names["LOCK-3"]) must(/lock file/.test((await start(d, {}, true) as Error).message), "a folder with a lock file and no store is told as any");
+      await both(`the remains ${Object.keys(names).join(" ")}`, d, "runtime.store_missing", "serves");
+    }
+    const live = fresh(), one = await w.code.folder.openFolder(live, g, { create: true });
+    try { await both("a first start that lives, and has no store yet", live, "runtime.store_in_use", "runtime.store_in_use"); } finally { one.close(); }
+    await both("the same, once it has ended without one", live, "runtime.store_missing", "serves");
+    // the more exact refusal, with and without `create`: files of others, a file, a lock that nobody can read, a store without its log, damage, another format, another program
+    const file = fresh(), its = fresh(), a = await w.serve(its);
+    fs.writeFileSync(file, "x");
+    await add(a.url, "e", "1"); await a.idle(); await wait(50); await a.close();
+    const log = fs.readFileSync(path.join(its, "log-000001.viz")), cut = Buffer.from(log);
+    cut[300] ^= 1;
+    for (const [what, d, code] of [["files of others", folder({ "notes.txt": "x" }), "unusable"], ["files of others beside what a first start leaves", folder({ "notes.txt": "x", "LOCK-1": lock }), "unusable"], ["a file", file, "unusable"], ["a lock that cannot be read, and no store", folder({ "LOCK-1": "{" }), "damaged"],
+      ["the mark of a run, and no log", folder({ "RUN-1": "" }), "damaged"], ["a stop record, and no log", folder({ "STOP-1": "{}" }), "damaged"], ["a side file, and no log", folder({ "tail-1-9.viz": "x" }), "damaged"], ["damage", folder({ "RUN-1": "", "log-000001.viz": cut.toString("latin1") }), "damaged"], ["another format", folder({ "log-000001.viz": "VIZ2 and more" }), "format"]] as const)
+      if (what === "damage") { fs.writeFileSync(path.join(d, "log-000001.viz"), cut); await both(what, d, `runtime.store_${code}`, `runtime.store_${code}`); } else if (what === "a file") for (const create of [undefined, true]) same(await start(d, { create }), "runtime.store_unusable", what); else await both(what, d, `runtime.store_${code}`, `runtime.store_${code}`);
+    for (const create of [undefined, true]) same((await w.refused(its, "runtime.store_other_program", { create }, await program({ name: "Other" }))).component, "Count", "another program");
+    // a store that is there is the one that is opened, whatever `create` says, and nothing is told of a new one
+    w.notices.length = 0;
+    for (const create of [true, false, undefined]) { const s = await w.serve(its, { create }); same(await add(s.url, "e", "1"), got(1, true), `an answered step, create: ${create}`); await s.close(); }
+    same(w.notices.filter((n) => n.includes("new store")), [], "what is told of a store that is there");
+    // the files gone between the look and the lock, or between the lock and the fence: no second store is begun, with `create` either; nor in another folder that has come to its path
+    const away = (d: string) => { for (const n of fs.readdirSync(d)) if (!n.startsWith("LOCK-")) fs.rmSync(path.join(d, n)); };
+    for (const create of [undefined, true]) {
+      const d = fresh();
+      fs.cpSync(its, d, { recursive: true });
+      let once = 0;
+      const got = await patched("linkSync", (real) => ((f: string, to: string) => { if (/^LOCK-\d+$/.test(path.basename(to)) && !once++) away(d); real(f, to); }) as typeof fs.linkSync, () => start(d, { create }));
+      same([once, got, holds(d)], [1, "runtime.store_missing", false], `the files gone before the lock, create: ${create}`);
+      const l = fresh();
+      fs.cpSync(its, l, { recursive: true });
+      const h = await w.code.folder.openFolder(l, g, { create });
+      h.store.look!();
+      away(l);
+      let x: unknown;
+      try { h.store.fence(h.generation); } catch (y) { x = h.refusal(y); }
+      h.abandon("the start failed");
+      same([(x as { code?: unknown } | undefined)?.code, holds(l)], ["runtime.store_missing", false], `the files gone before the fence, create: ${create}`);
+      const m = fresh();
+      fs.cpSync(its, m, { recursive: true });
+      const moves = async () => { let n = 0; return patched("linkSync", (real) => ((f: string, to: string) => { if (/^LOCK-\d+$/.test(path.basename(to)) && !n++) { fs.renameSync(m, `${m}-moved`); fs.mkdirSync(m); } real(f, to); }) as typeof fs.linkSync, () => start(m, { create })); };
+      // (on Linux the names are looked up in the folder that is held, so the lock is made there; the start ends all the same)
+      same([await moves(), fs.readdirSync(m)], ["runtime.store_moved", []], `another folder at the path, create: ${create}`);
+    }
+    // two first starts at once make one store
+    const two = fresh(), at = await Promise.allSettled([w.serve(two, { create: true }), w.serve(two, { create: true })]);
+    same([at.filter((x) => x.status === "fulfilled").length, fs.readdirSync(two).filter((n) => n.startsWith("log-")).length], [1, 1], "two first starts at once");
+    // what is not of the form is refused by a text, before anything is made
+    const made = fresh(), H = await import(w.code.at("http.ts")) as { serveDurable(g: unknown, o?: unknown): Promise<unknown> }, S = await import(w.code.at("store/memory.ts")) as { MemoryStore: new () => unknown };
+    for (const [o, says] of [[undefined, "folder"], [null, "folder"], [{ peers: {} }, "folder"], [{ folder: "", peers: {} }, "folder"], [{ folder: made, create: "yes" }, "create"], [{ folder: made, create: 1 }, "create"], [{ folder: made, create: null }, "create"], [{ store: new S.MemoryStore(), generation: 1, peers: {} }, "'store'"],
+      [{ generation: 1, peers: {} }, "'generation'"], [{ folder: made, create: true, store: new S.MemoryStore(), peers: {} }, "'store'"], [{ folder: made, create: true, generation: 2, peers: {} }, "'generation'"]] as [unknown, string][]) {
+      let x: unknown;
+      try { await ((await H.serveDurable(g, o)) as { close(): Promise<void> }).close(); } catch (y) { x = y; }
+      must(x instanceof TypeError && x.message.includes(says) && x.message.includes("folder") === (says !== "create"), `${JSON.stringify(o)} gives ${String(x)}`);
+    }
+    same(fs.existsSync(made), false, "the folder, after options that are not of the form");
+  },
   /** folders that can hold no store */
   unusable: async (w) => {
     const file = fresh(), other = fresh(), later = fresh();
@@ -801,7 +888,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     try {
       await after("linkSync", () => after("unlinkSync", () => after("writeSync", () => after("openSync", async () => {
         let i = 0;
-        const run = async (n: number, o: { stop?: boolean }, f?: (s: import("../src/runtime/http.js").FolderHttp) => void) => { const s = await w.serve(dir, { horizon: 2 }); f?.(s); for (; n > 0; n--) await add(s.url, "e", `m${i += 1}`); await s.idle(); await s.close(o); };
+        const run = async (n: number, o: { stop?: boolean }, f?: (s: import("../src/runtime/http.js").DurableHttp) => void) => { const s = await w.serve(dir, { horizon: 2 }); f?.(s); for (; n > 0; n--) await add(s.url, "e", `m${i += 1}`); await s.idle(); await s.close(o); };
         await run(3, { stop: false });
         await run(2, {}, (s) => { s.runtime.stopRuns([1], { reason: "killed", log: () => {} }); });
         await run(12, { stop: false });
@@ -809,19 +896,28 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         await run(9, {}, (s) => { s.runtime.stopRuns([3, 4], { reason: "killed", log: () => {} }); });
       }))));
     } finally { taking = false; w.code.folder.COMPACT.floor = before; }
-    let refused = 0, empty = 0;
+    let refused = 0, empty = 0, before1 = 0;
     for (const at of taken.values()) {
-      const open = async (d: string) => { try { const h = await w.code.folder.openFolder(d, g); const ok = h.store.fence(h.generation); h.close(); return ok; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+      const open = async (d: string, create = false) => { try { const h = await w.code.folder.openFolder(d, g, { create }); const ok = h.store.fence(h.generation); h.close(); return ok; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
       const cut = fresh(), segs = fs.readdirSync(at).filter((n) => /^log-/.test(n)), names = fs.readdirSync(at).join(" ");
       if (segs.length) {
         const newest = segs.sort().at(-1)!, commits = w.code.engine.scan(fs.readFileSync(path.join(at, newest))).frames.filter((f) => f.type === w.code.engine.FT.COMMIT).length;
         fs.cpSync(at, cut, { recursive: true });
         fs.rmSync(path.join(cut, newest));
-        const r = await open(cut);
+        const other = fresh(), was = files(cut), made = holds(cut);
+        fs.cpSync(cut, other, { recursive: true });
+        // (without `create` no store is ever begun: not beside the names of one, and not where nothing says that there was one)
+        const plain = await open(other), r = await open(cut, true);
+        same(plain, r === "ok" && !Object.keys(was).some((n) => /^(log|BASE)-/.test(n)) ? "runtime.store_missing" : r, `without ${newest}, and without create: ${names}`);
+        if (!made) same(files(other), was, "a folder without a store, after a start without create");
         if (r === "runtime.store_damaged") refused++; else { must(!commits, `without ${newest}, which has ${commits} commits, a folder is taken (${r}): ${names}`); empty++; }
       }
+      // a first start that was killed before it had its store: refused without `create`, with nothing made there, and begun with it; from then on, as any
+      if (!holds(at)) { const was = fs.readdirSync(at).sort(); before1++; same([await open(at), fs.readdirSync(at).sort()], ["runtime.store_missing", was], `a first start that was killed, without create: ${names}`); same(await open(at, true), "ok", `the same with create: ${names}`); }
       same(await open(at), "ok", `a folder of a run that was killed: ${names}`);
+      same(await open(at, true), "ok", `the same with create: ${names}`);
     }
+    must(before1 > 5, `${before1} folders of a first start before its store`);
     must(taken.size > 150 && refused > 100 && empty > 0, `${taken.size} folders, ${refused} refused without their newest segment, ${empty} not`);
   },
   /** an error of the file system at any operation of a start is refused by a code of the store */
@@ -857,7 +953,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     // as it is refused says nothing of that run: no stop record, and no release mark, which would let a third one in
     const two = fresh(), g = await program();
     await (await w.serve(two)).close();
-    const A = await w.code.folder.openFolder(two, g);
+    const A = await w.code.folder.openFolder(two, g, { create: true });
     fs.rmSync(path.join(two, "LOCK-2"));
     const B = await w.serve(two);
     same([A.generation, B.runtime.g], [2, 2], "the generations of both");
@@ -874,7 +970,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
   fenced: async (w) => {
     const dir = fresh(), a = await w.serve(dir);
     await add(a.url, "e", "1");
-    const taker = await w.code.folder.openFolder(dir, await program(), undefined, async () => false);
+    const taker = await w.code.folder.openFolder(dir, await program(), {}, async () => false);
     same(taker.store.fence(taker.generation), "ok", "the fence of the later run");
     const answer = await add(a.url, "e", "2").catch(() => null);
     same(answer, null, "an answer of a fenced run");
@@ -1028,6 +1124,16 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a mark of an earlier run is one of a lost file", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "if (top(names, re) > last) return", to: "if (top(names, re) >= 2) return" }] },
   { name: "a date that is none is shown as it is", gate: "said", edits: [{ file: "../lang/dates.ts", from: "`${shownValue(text)} is not a date: write", to: "`'${text}' is not a date: write" }] },
   { name: "the names of a malformed request are as they are", gate: "said", edits: [{ file: "wire.ts", from: "{ constructor(message: string) { super(plain(message)); } }", to: "{}" }] },
+  { name: "a missing folder is made without create", gate: "first", edits: [{ file: "store/folder.ts", from: "if (create) fs.mkdirSync(folder);", to: "fs.mkdirSync(folder);" }] },
+  { name: "a folder that holds no store begins one without create", gate: "first", edits: [{ file: "store/folder.ts", from: "if (!had && !create) {", to: "if (false) {" }] },
+  { name: "a first start that lives is told as no store", gate: "first", edits: [{ file: "store/folder.ts", from: "if (owner) throw inUse(", to: "if (false) throw inUse(" }] },
+  { name: "a store whose files went before the lock begins anew", gate: "first", edits: [{ file: "store/folder.ts", from: "if (!hasLog(files) && (had || !create)) throw", to: "if (false) throw" }] },
+  { name: "a store whose files went before the fence begins anew", gate: "first", edits: [{ file: "store/folder.ts", from: "if (gone) throw (this.met = gone);", to: "" }] },
+  { name: "files of others beside no store are told as none", gate: "first", edits: [{ file: "store/folder.ts", from: "const had = stored(folder, files.list());", to: "let had = false; try { had = stored(folder, files.list()); } catch (e) { if (create) throw e; }" }] },
+  { name: "a lock file and no store is told as any", gate: "first", edits: [{ file: "store/folder.ts", from: "const locks = files.list().some((n) => n.startsWith(\"LOCK-\"));", to: "const locks = false;" }] },
+  { name: "create is anything that is true", gate: "first", edits: [{ file: "http.ts", from: "if (create !== undefined && typeof create !== \"boolean\")", to: "if (false)" }] },
+  { name: "a store and a generation of the host are passed over", gate: "first", edits: [{ file: "http.ts", from: "for (const k of [\"store\", \"generation\"])", to: "for (const k of [] as string[])" }] },
+  { name: "a store of the host is taken", gate: "first", edits: [{ file: "http.ts", from: "if (ownStore.has(opts))", to: "if (ownStore.has(opts) || (opts as { store?: unknown }).store !== undefined)" }] },
   { name: "a stop record does not say what is behind", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "const after = end ? -1 :", to: "const after =" }] },
   { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
   { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },
@@ -1040,7 +1146,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a lock file that cannot be read is a damaged store", gate: "damaged", edits: [{ from: "if (e instanceof SyntaxError) throw unlocked(folder,", to: "if (e instanceof SyntaxError) throw damaged(folder," }] },
   { name: "a damaged stop record refuses a store", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "return was?.hash === this.end(store, g, n as number, size as number).hash ?", to: "return was?.hash ?" }] },
   { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
-  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!files.list().some(", to: "if (files.list().length < 0 && !files.list().some(" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (fresh) notices.push(", to: "if (false) notices.push(" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "  quarantined() { return this.engine.quarantined(); }\n", to: "" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
@@ -1099,14 +1205,14 @@ async function codeOf(edits: Edit[]): Promise<Code> {
     }
   }
   const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href);
-  return { http: await at("http.ts") as Code["http"], folder: await at("store/folder.ts") as Code["folder"], engine: await at("store/engine/index.ts") as Code["engine"], at: (f) => pathToFileURL(path.join(dir, "runtime", f)).href };
+  return { http: await at("http-store.ts") as Code["http"], folder: await at("store/folder.ts") as Code["folder"], engine: await at("store/engine/index.ts") as Code["engine"], at: (f) => pathToFileURL(path.join(dir, "runtime", f)).href };
 }
 async function play(code: Code, gate: string): Promise<string | null> {
-  const open: import("../src/runtime/http.js").FolderHttp[] = [], notices: string[] = [];
+  const open: import("../src/runtime/http.js").DurableHttp[] = [], notices: string[] = [];
   const w: World = {
     code, notices,
     serve: (async (folder: string, o: Record<string, unknown> = {}, g?: Generated) => {
-      const s = await code.http.serveDurable(g ?? await program(), { folder, peers: { cli: urlOf(peer) }, onNotice: (n: string) => { notices.push(n); }, onStoreBreach: () => {}, ...o } as never) as unknown as import("../src/runtime/http.js").FolderHttp;
+      const s = await code.http.serveDurable(g ?? await program(), { folder, ...(typeof folder === "string" && !holds(folder) ? { create: true } : {}), peers: { cli: urlOf(peer) }, onNotice: (n: string) => { notices.push(n); }, onStoreBreach: () => {}, ...o } as never) as unknown as import("../src/runtime/http.js").DurableHttp;
       open.push(s);
       return s;
     }) as World["serve"],
@@ -1129,6 +1235,8 @@ async function play(code: Code, gate: string): Promise<string | null> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+/** what `vizlang/runtime/http` gives, but for its types */
+const NAMES = ["KEY_TAKEN_ANSWER", "MAX_BODY", "PEER_UNAUTHENTICATED", "RECORDED_NOT_RUN", "RefusedStep", "UNIT_OVER_CAPACITY", "answerString", "breachToStderr", "contractHash", "keyTaken", "peerViolation", "requestString", "scheduledName", "serveDurable", "serveHttp"];
 /** the package, as a user has it */
 async function installed(): Promise<string | null> {
   const newest = (d: string): number => fs.readdirSync(d, { withFileTypes: true }).reduce((m, e) => Math.max(m, e.isDirectory() ? newest(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).mtimeMs), 0);
@@ -1147,7 +1255,11 @@ async function installed(): Promise<string | null> {
     const host = `import { serveDurable } from "vizlang/runtime/http";
 import { generated } from "./counter.js";
 
-const service = await serveDurable(generated, { folder: "data", peers: { cli: process.argv[2]! } });
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone: node server.js --create
+  peers: { cli: process.argv[2]! },
+});
 console.log(service.url);
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 const { why } = await service.ended;
@@ -1155,13 +1267,33 @@ process.exit(why === "closed" ? 0 : 1);
 `;
     fs.writeFileSync(path.join(app, "server.ts"), host);
     fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").concat('setTimeout(() => { console.error(`${why}, and still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 2000).unref();\n'));
-    fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts", "left.ts"] }));
+    fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts", "left.ts", "types.ts"] }));
+    // the types that a host sees: a folder, and neither a store nor a generation; and the names that the package gives
+    fs.writeFileSync(path.join(app, "types.ts"), `import { serveDurable, type DurableHttp, type DurableHttpOptions } from "vizlang/runtime/http";
+import { generated } from "./counter.js";
+type Has<K extends string> = K extends keyof DurableHttpOptions ? 1 : 0;
+export const has: [Has<"folder">, Has<"create">, Has<"replaces">, Has<"peers">, Has<"store">, Has<"generation">, Has<"hook">, Has<"observe">] = [1, 1, 1, 1, 0, 0, 0, 0];
+export const first: DurableHttpOptions = { folder: "data", create: true, peers: {} };
+export const run = (): Promise<DurableHttp> => serveDurable(generated, { folder: "data", peers: {} });
+// @ts-expect-error a folder is needed
+export const a = () => serveDurable(generated, { peers: {} });
+// @ts-expect-error create is a boolean
+export const b = () => serveDurable(generated, { folder: "data", create: "yes", peers: {} });
+// @ts-expect-error the store is the folder's
+export const c = () => serveDurable(generated, { folder: "data", store: {}, peers: {} });
+// @ts-expect-error the generation is the folder's
+export const d = () => serveDurable(generated, { folder: "data", generation: 1, peers: {} });
+`);
+    fs.writeFileSync(path.join(app, "names.mjs"), 'const names = Object.keys(await import("vizlang/runtime/http")).sort(); let own = "exported"; try { await import("vizlang/runtime/http-store"); } catch (e) { own = e.code; } console.log(JSON.stringify([names, own]));\n');
+    const [names, own] = JSON.parse(cmd("the names of the package", process.execPath, ["names.mjs"])) as [string[], string];
+    same(own, "ERR_PACKAGE_PATH_NOT_EXPORTED", "the form of the tests");
+    same(names, NAMES, "the names of vizlang/runtime/http");
     cmd("tsc", process.execPath, [path.join(ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", "."]);
     fs.writeFileSync(path.join(app, "out", "package.json"), '{"type":"module"}');
     // (Windows has no signal to send: a line on the input, which is then let go of, raises it in the process)
     fs.writeFileSync(path.join(app, "out", "signal.js"), 'process.stdin.once("data", () => { process.stdin.destroy(); process.emit("SIGTERM"); });\nawait import(process.argv[3]);\n');
-    const run = async (file = "./server.js", to = urlOf(peer)): Promise<{ url: string; out: () => string; err: () => string; kid: ChildProcess; ended: Promise<number | null> }> => {
-      const kid = spawn(process.execPath, process.platform === "win32" ? ["out/signal.js", to, file] : [`out/${file}`, to], { cwd: app, stdio: ["pipe", "pipe", "pipe"] });
+    const run = async (file = "./server.js", to = urlOf(peer), more: string[] = []): Promise<{ url: string; out: () => string; err: () => string; kid: ChildProcess; ended: Promise<number | null> }> => {
+      const kid = spawn(process.execPath, process.platform === "win32" ? ["out/signal.js", to, file, ...more] : [`out/${file}`, to, ...more], { cwd: app, stdio: ["pipe", "pipe", "pipe"] });
       kids.push(kid);
       let out = "", err = "";
       kid.stdout!.on("data", (b) => { out += b; }); kid.stderr!.on("data", (b) => { err += b; });
@@ -1181,7 +1313,10 @@ process.exit(why === "closed" ? 0 : 1);
     };
     const kill = async (s: Awaited<ReturnType<typeof run>>) => { s.kid.kill("SIGKILL"); await s.ended; };
 
-    const a = await run();
+    // the first start: refused as it is written for the others, with nothing made; then with --create
+    const early = await run();
+    must(early.url === "" && await early.ended !== 0 && early.err().includes("runtime.store_missing") && !fs.existsSync(path.join(app, "data")), `a first start without create: ${early.url} ${early.err()}`);
+    const a = await run("./server.js", urlOf(peer), ["--create"]);
     must(a.url, `the service did not start: ${a.err()}`);
     same(await add(a.url, "e", "1", 2), got(2), "the first message");
     const second = await run();

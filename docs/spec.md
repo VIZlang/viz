@@ -2330,7 +2330,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
 import { serveDurable } from "vizlang/runtime/http";
 import { generated } from "./counter.js";
 
-const service = await serveDurable(generated, { folder: "data", peers: { cli: "http://localhost:9001" } });
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone: node server.js --create
+  peers: { cli: "http://localhost:9001" },
+});
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 
 const { why } = await service.ended; // "closed", "fenced" or "failed"
@@ -2339,11 +2343,18 @@ process.exit(why === "closed" ? 0 : 1);
 
 `serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
 folder. What was answered is there after a crash or a kill of the process: the next start goes on from it, and a retry gets its answer. After a loss of
-power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It takes the options of `serveDurable` above but `store` and `generation`, which the folder has of its own.
+power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It is the one form of `serveDurable`: the store and the generation are the folder's, and an option `store` or `generation` is refused (a TypeError).
 
-- **The folder** is one component's, on a disk of this machine. It is made if it is not there (its parent must be), with a notice that a new store
-  is made. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped, and it is not moved, replaced or deleted while it is served: the service then ends (`failed`, with an error whose code is
+- **The folder** is one component's, on a disk of this machine. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped, and it is not moved, replaced or deleted while it is served: the service then ends (`failed`, with an error whose code is
   `runtime.store_moved`) and leaves alone what is there now. A link to it that is pointed elsewhere counts from the next start.
+- **The first start.** A folder that is not there, or that holds no store, is refused (`runtime.store_missing`), and nothing is made, not the folder either. If the service has run before, its state is elsewhere: the path is wrong, or a volume is not mounted, and to begin a new
+  store there would take again every message that the old one answered. If the service is new, its first start is given `create: true`: it makes the store, and the folder too if it is not there (its parent must be), and the host is told (`onNotice`). Each later start is made without it.
+  - *Where there is a store*, `create` changes nothing: it is opened as without it, and each other refusal below is the same.
+  - *What is given up where `create: true` stays set for good:* exactly that refusal. A wrong path, an empty volume or a store whose files were all deleted then begins a new store, only a notice says so, and what the old one answered is taken again. So give it by hand or from the step that installs the service, not from a
+    configuration that stays, nor from a look at the folder (`existsSync`), which says the same as `create: true`.
+  - *A first start that was killed* before it had made its store leaves a folder with at most a lock file and temporary files. It had answered nothing. It is refused as any folder without a store, and is started again with `create`. Once the store is made, which is before anything is served, the next start is one without it, also when the first one failed later (its port
+    was in use, say).
+  - *Files of others*, with no store: `runtime.store_unusable`, with `create` too. `.keep` and the like, and `lost+found`, count as none.
 - **One process at a time.** A start on a folder that a live process serves is refused, and that process goes on. A process that was killed does not keep the folder. If two processes
   that cannot see each other (two containers) are given one folder, the later one has it and the earlier one ends (`fenced`): both never act.
 - **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
@@ -2368,10 +2379,11 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 
 | code | when |
 |---|---|
+| `runtime.store_missing` | the folder does not exist, or holds no store, and `create` is not true. One that a first start has, and has made no store in yet, is `runtime.store_in_use` |
 | `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
 | `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
-| `runtime.store_moved` | the folder was moved, replaced or deleted meanwhile (also the error of a service that ends for it) |
+| `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it) |
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 

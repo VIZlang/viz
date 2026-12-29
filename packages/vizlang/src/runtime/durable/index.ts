@@ -149,6 +149,9 @@ export interface InternalOptions { aged?: Record<string, AgedPort> }
 /** The internal entry of `serveDurable` (../http.ts): the internal options of the runtime it makes for the options
  *  object `opts` it is given, when this map holds them (the gate `retention` sets it; a host has no way to it) */
 export const internalOf = new WeakMap<object, InternalOptions>();
+/** The options objects that `serveDurable` takes with a `store` and a `generation` in place of a folder: those of VIZ's own tests, by
+ *  ../http-store.ts, which no export path of the package reaches. Whoever makes a store owes it what ../store/folder.ts does */
+export const ownStore = new WeakSet<object>();
 /** The delivery of the last entry of a runtime, when it ended with an error of the host in its place (rule H): for `serveDurable`, whose timers'
  *  steps have no caller, to tell a refused one all the same */
 export const unreturned = new WeakMap<object, unknown>();

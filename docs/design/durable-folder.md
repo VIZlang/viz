@@ -1,12 +1,12 @@
 # A store in a folder: the public form of the durable runtime
 
-Status: a trial, for the owner's review. The code is `packages/vizlang/src/runtime/store/folder.ts` and `serveFolder` in
+Status: form A, with `create` for the first start, is the public form of 0.2 (accepted by the owner, 2026-12-29). The code is `packages/vizlang/src/runtime/store/folder.ts` and `serveFolder` in
 `src/runtime/http.ts`; the tests are `packages/vizlang/test/store-folder.ts`. What a user reads is in docs/spec.md, "A service
 that keeps its state in a folder".
 
 ## 1. The gap
 
-`serveDurable` asks for a `store` and a `generation`, and the package exports nothing that makes either. By hand, as the tests
+`serveDurable` asked for a `store` and a `generation`, and the package exports nothing that makes either. By hand, as the tests
 do, a host owes the store seven things, and each one that it gets wrong takes a theorem away:
 
 | what a host owes | why (the document) | what goes wrong without it |
@@ -31,7 +31,8 @@ The runtime read none of `report.quarantined`, and nothing called `compact`: bot
   change in 0.4 without a break.
 - **C. `DurableRuntime` and `Engine` exported.** All of section 1 is the host's.
 
-**A is recommended, and built.** It adds two options and one field, and exports no new path. B can be added later under a path of its own, for a
+**A is the decision.** It has three options (`folder`, `create`, `replaces`) and one field (`ended`), and exports no new path. The form with a `store` and a `generation` is no longer public: neither is in the types, and a host in plain JavaScript that gives one is refused with a text, not passed over. VIZ's own tests
+still use it, through `src/runtime/http-store.ts`, which no path of the package's `exports` reaches (`ownStore`). B can be added later under a path of its own, for a
 host with another transport, on the same `openFolder`; A does not change then. Nothing of A shows a type of the engine.
 
 ## 3. What each guarantee rests on
@@ -74,6 +75,14 @@ host with another transport, on the same `openFolder`; A does not change then. N
 - **A lock that was deleted by hand** while its process lives makes room for a second start of the same generation, against the word of the error. The fence decides: one of the two makes the segment of that generation, and the other is refused (`runtime.store_in_use`). The one that is refused leaves nothing that speaks for the other: a release mark is
   made only beside a lock that has the run's own nonce, and a stop record is not written for a generation that the last segment gives to another nonce (it would say that the run that serves has stopped, against Fact S of durable-op6.md). What is left is a delay: when the start whose lock was deleted is the one that serves, no lock speaks for it, and the next start
   takes a higher generation and fences it. Nothing is lost, and no two act. To close it, a run would look at its own lock before each commit, and end when it is gone: one more call for each step, to end sooner what the next start ends.
+- **No store is begun but by the host's word** (`create: true`; without it `runtime.store_missing`). An empty folder in the place of a lost one (a volume that is not mounted, a wrong path) would begin a new store, and take again what the old one had answered. Refused is the default, since who does not know of the option is then safe; it costs each first start one word.
+  - *When.* There is a store from its first `log-000001.viz` or `BASE-M` on. The first segment gets its name whole and durable, at the fence, before anything is served or answered. So a folder with neither holds no answered step, unless files were deleted from it: a mark, a stop record or a side file with no log says so (`runtime.store_damaged`, with `create` too).
+  - *Without `create`* the start only reads: a folder that is refused has the same bytes, and one that was not there is not made. *With it*, the last folder of the path is made if it is not there, and not its parent: a parent that is missing speaks for a volume that is not mounted.
+  - *It is asked three times:* before anything is written; again under the lock; and before the first segment. A start that found a store, and finds none under the lock, is refused with `create` too: the files went meanwhile, and a second store is not begun in the place of the first. The time between the last question and the link of the segment is left; it takes a deletion by hand in that moment, under the lock of a run that lives.
+  - *Two first starts at once:* the lock lets one through, and the other gets `runtime.store_in_use`. In two containers, the fence decides (Lemma D), over one log.
+  - *A first start that was killed* leaves temporary files, a lock file, or both, at each of its operations before the first segment. The gate `kills` starts on each such folder: refused without `create`, with nothing changed, and served with it. From the first segment on it is a store, and is opened without it. One that lives, and has no store yet, is `runtime.store_in_use`.
+  - *What it cannot tell.* A lock file with no other file is what a killed first start leaves, and also what is left when someone deletes the log, the bases, the marks, the stop records and the side files, and nothing else. The refusal says both; with `create` a new store is begun there, and told. A release mark is not proof of a store either: a first start that was refused later leaves one.
+  - *The more exact refusal comes first*, with and without `create`: files of others and a file in the folder's place (`store_unusable`), damage, also a lock file that cannot be read (`store_damaged`), a later format (`store_format`), another program, a folder that was replaced (`store_moved`), a live owner (`store_in_use`).
 - **The generation is above every one that fenced the store**, by the lock files, or by the log when those were deleted by hand (`above`).
 - **What was answered is on the disk.** `fdatasync` before each answer (6.4), given FS1 to FS3 of durable-op6.md 4.6. The folder is tried at
   each start for what can be tried: an exclusive hard link, and a link count of 0 once an open file has lost its name. A file
@@ -128,15 +137,8 @@ Recovery and a snapshot read and write files over
    so a change of build tool asks for `replaces`; and a comparison of the shape across versions of vizlang says nothing. The solution: `viz gen` writes
    a hash of the program into the module, and the validator of PO17 checks it, which changes the module's form and rules R63 and R66 of po17-proof.md. Not done
    here: that proof comes first.
-2. **An empty folder in the place of a lost one** (a disk that is not mounted) begins a new store, and takes again what the old one had
-   answered. It is told (a notice at the start), not refused. A folder with a mark of a run, or a stop record, and no log is refused as damaged; one that has at most
-   a lock file is as a first start that was killed before its first segment, so it is told too. An option `mustExist: true` (not built: the owner's answer first) would refuse all of these:
-   - *When.* There is no log and no `BASE`, asked before the folder is made and again under the lock. A lock file is not enough: a killed first start leaves it. So a first start that was killed
-     is refused as well, and is started again without the option; it had answered nothing.
-   - *The code.* One of its own, `runtime.store_missing` (`folder`, `why`: there is no folder, or no store in it). Nothing is made, not the folder either. Files of others, damage and another program keep their codes.
-   - *What it does not see.* An old copy put back, and another store of the same program. The solution for both is a value kept outside the folder: the store's id and the least generation (item 6 has the same need), D-STO-10.
-   - *Its use.* The first start is made without it, once, as a step of the installation. A host that computes it from the folder (`existsSync`) has nothing. The other form is to refuse by default and to have
-     `create: true` for the first start: safer, since who does not know of it is safe, and it costs each first start one refusal. To change the default later is a break, so it is decided before 0.2 is out.
+2. **An older copy of the folder, and another store of the same program, are not told from the store.** A folder with no store is refused (section 3), but these have one. The solution for both is a value kept outside the
+   folder: the store's id and the least generation (item 6 has the same need), D-STO-10.
 3. **The stop record of a killed run is the operator's to write.** Where the lock proves that the owner ended (Linux, Windows), the start could write
    it itself. That puts a judgment of this machine in the place of the assumption OL, so durable-op6.md 6.4 has to be proved with it first.
 4. **A folder on macOS** has the pid alone (section 3). The solution there: a socket in the folder, as the pipe of Windows.
@@ -155,6 +157,6 @@ Recovery and a snapshot read and write files over
 
 ## 6. Gates
 
-`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `said`, `format`, `heldover`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
+`test/store-folder.ts`: `reopen`, `first`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `said`, `format`, `heldover`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
 sources, with a mutation for each rule; and the package itself, packed, installed offline in a folder of its own, with a module of `viz gen` and a host in TypeScript under `tsc --strict`:
-it is killed six times under requests, and every message answered is taken once, with its answer.
+it is refused without `create`, begun with it, and killed six times under requests, and every message answered is taken once, with its answer.

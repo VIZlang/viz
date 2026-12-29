@@ -242,7 +242,7 @@ import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import type * as RtT from "../src/runtime/index.js";
 import type * as EngT from "../src/runtime/store/engine/index.js";
-import type * as HttpT from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import type * as ErrorsT from "../src/runtime/errors.js";
 import type * as HarnessT from "../../../test/conformance/harness.js";
 import crypto from "node:crypto";
@@ -2644,7 +2644,7 @@ async function loadMod(mu?: Mutation): Promise<Mod> {
   return {
     name: mu?.name ?? "code", src,
     D, S: await import(url("runtime/store/index.ts")), R,
-    E: await import(url("runtime/store/engine/index.ts")), H: await import(url("runtime/http.ts")),
+    E: await import(url("runtime/store/engine/index.ts")), H: await import(url("runtime/http-store.ts")),
     X: await loadHarness(mu?.file === HARNESS ? mu : undefined),
     gens: new Map(),
   };
@@ -17230,7 +17230,7 @@ function agedTypeProbe(mod: Mod): string[] {
   fs.mkdirSync(dir, { recursive: true });
   const probe = path.join(dir, "probe.ts");
   const at = (...p: string[]) => JSON.stringify(path.join(mod.src, ...p).replace(/\\/g, "/"));
-  fs.writeFileSync(probe, `import type { DurableHttpOptions } from ${at("runtime", "http.js")};
+  fs.writeFileSync(probe, `import type { DurableHttpOptions } from ${at("runtime", "http-store.js")};
 import type { DurableOptions } from ${at("runtime", "durable", "index.js")};
 import type { RuntimeOptions } from ${at("runtime", "index.js")};
 export const a: "aged" extends keyof DurableHttpOptions ? 1 : 0 = 0;

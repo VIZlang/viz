@@ -40,6 +40,15 @@ const refused = (code: RuntimeCode, folder: string, text: string, values: Record
 const unusable = (folder: string, why: string): RuntimeError => refused("runtime.store_unusable", folder, `cannot hold a store: ${why}`, { why });
 const damaged = (folder: string, why: string): RuntimeError =>
   refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: keep this folder, whatever is done next. A copy of the whole folder that was made before can be served in its place, and it lacks each step that was answered after it was made`, { why });
+/** There is none, and none is begun but by the host's word (`create`): a service that has run would begin anew, and take again what it has answered */
+const missing = (folder: string, files?: EngineFS): RuntimeError => {
+  let what = "does not exist";
+  if (files) {
+    const locks = files.list().some((n) => n.startsWith("LOCK-"));
+    what = `holds no store${locks ? " (it has a lock file, and no other of a run: a first start that ended before it had made a store leaves that, and so does a store whose files were deleted)" : ""}`;
+  }
+  return refused("runtime.store_missing", folder, `${what}. Nothing is run, and no store is begun. If this service has run before, its state is elsewhere, and is to be found before anything else: the path may be wrong (a relative one is of the working folder of the process), or a volume is not mounted. If the service is new, give create: true, for its first start alone`);
+};
 /** another version of vizlang wrote it, in a form that this one does not know: no damage, and nothing for this version to write to */
 const ofFormat = (folder: string, stored: string, known: string): RuntimeError =>
   refused("runtime.store_format", folder, `holds a store that a later version of vizlang wrote: its files are of the format ${stored}, and this version knows ${known}. Nothing is run, and no file of it was changed: run it with that version. An older copy of the folder lacks each step that was answered after it was made`, { stored, known });
@@ -147,25 +156,36 @@ const OURS = /^(LOCK-|tmp-)/, MADE = /^(log-\d+\.viz|BASE-\d+|STOP-\d+|RUN-\d+|t
 /** the file systems of a network, by the number that Linux gives: NFS, SMB, SMB2, CIFS, AFS, Ceph (4.6: FS1 and FS2 do not hold there) */
 const REMOTE = new Set([0x6969, 0x517b, 0xfe534d42, 0xff534d42, 0x5346414f, 0x00c36400]);
 
-/** makes the folder if it is not there; its path without links, so that a link that is pointed elsewhere later changes nothing for this run */
-function prepare(folder: string): string {
-  try { fs.mkdirSync(folder); } catch (e) { if (codeOf(e) !== "EEXIST") throw e; }
-  if (!fs.statSync(folder).isDirectory()) throw unusable(folder, "it is a file");
+/** the path of the folder without links, so that a link that is pointed elsewhere later changes nothing for this run. `create`: makes it if it is not there */
+function prepare(folder: string, create: boolean): string {
+  try { if (create) fs.mkdirSync(folder); } catch (e) {
+    if (codeOf(e) === "ENOENT") throw unusable(folder, "the folder that it would be in does not exist, or a volume is not mounted: only the last folder of the path is made");
+    if (codeOf(e) !== "EEXIST") throw e;
+  }
+  let its: fs.Stats;
+  try { its = fs.statSync(folder); } catch (e) { if (codeOf(e) === "ENOENT" && !create) throw missing(folder); throw e; }
+  if (!its.isDirectory()) throw unusable(folder, "it is a file");
   const real = fs.realpathSync.native(folder);
   if (process.platform === "win32" ? /^\\\\(?![?.]\\)/.test(real) : process.platform === "linux" && REMOTE.has(fs.statfsSync(folder).type >>> 0))
     throw unusable(folder, "it is on a network file system, which does not keep what the store rests on (one writer, and a commit on the disk once it is answered)");
   return real;
 }
+/** the highest lock file (0: none), and the process that has it, when it lives, or when the file has gone meanwhile */
+async function holder(files: EngineFS, names: string[], alive: (o: Owner) => Promise<boolean>): Promise<{ top: number; owner?: Partial<Owner> }> {
+  const top = Math.max(0, ...names.map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)));
+  if (!top || names.includes(`LOCK-${top}.released`)) return { top };
+  let owner: Owner;
+  try { owner = ownerOf(files.read(`LOCK-${top}`)); } catch (e) { if (codeOf(e) === "ENOENT") return { top, owner: {} }; throw e; }
+  return await alive(owner) ? { top, owner } : { top };
+}
+/** whether there is a file of a log: a store is there from its first one on, which is made whole, and before anything is answered */
+const hasLog = (files: EngineFS): boolean => files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x));
+
 /** The temporary files of runs that have ended: they may hold the room that this start needs, so they go before anything is written. The
  *  run that holds the lock has ended, or so it is judged: a wrong judgment is a delay (its link of a file that is gone fails, and it is fenced) */
 async function sweep(files: EngineFS, alive: (o: Owner) => Promise<boolean>): Promise<void> {
-  const names = files.list(), top = Math.max(0, ...names.map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)));
-  if (!top) return;
-  if (!names.includes(`LOCK-${top}.released`)) {
-    let owner: Owner;
-    try { owner = ownerOf(files.read(`LOCK-${top}`)); } catch (e) { if (codeOf(e) === "ENOENT") return; throw e; }
-    if (await alive(owner)) return;
-  }
+  const names = files.list(), { top, owner } = await holder(files, names, alive);
+  if (!top || owner) return;
   for (const n of names) { const g = Number(/^tmp-(\d+)-/.exec(n)?.[1] ?? 0); if (g > 0 && g <= top) unlinkQuiet(files, n); }
 }
 
@@ -245,8 +265,8 @@ class Watched implements Store {
   private readonly named = new Set<string>();
   /** the count of the segments kept by one that is held up, at which the host is told again */
   private grown = 1;
-  /** `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending) => void) {}
+  /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending) => void, private readonly fresh: boolean, private readonly gone: () => Error | null) {}
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
   private on<T>(f: () => T): T {
     try { return f(); } finally {
@@ -291,6 +311,9 @@ class Watched implements Store {
   }
   fence(h: number) {
     if (this.met) throw this.met;
+    // (its files deleted since the start looked: a fence would begin a second store in the place of the first)
+    const gone = this.fresh ? null : this.gone();
+    if (gone) throw (this.met = gone);
     const r = this.on(() => this.engine.fence(h));
     if (r === "ok") this.on(() => { this.engine.mark(); });
     this.leftovers();
@@ -334,18 +357,25 @@ async function take(files: EngineFS, o: { nonce: string; proc?: string; pipe?: t
   }
 }
 
-/** Opens the store of `folder` for one run of `generated`: everything before the runtime's fence. A folder that is refused is as it was
- *  (a new one may have been made). `alive`: for a test */
-export async function openFolder(given: string, generated: Generated, replaces?: string, alive = lives, tell: (text: string) => void = () => { /* no host */ }): Promise<OpenFolder> {
+/** Opens the store of `folder` for one run of `generated`: everything before the runtime's fence. Where there is none it is refused, unless
+ *  `create`. A folder that is refused is as it was (with `create`, a new one may have been made). `alive`: for a test */
+export async function openFolder(given: string, generated: Generated, { replaces, create = false }: { replaces?: string; create?: boolean } = {}, alive = lives, tell: (text: string) => void = () => { /* no host */ }): Promise<OpenFolder> {
   // (at once: a host that changes its working folder later has the same store)
   const folder = path.resolve(given), nonce = newNonce(), mine = programOf(generated), notices: string[] = [];
   let pipe: net.Server | undefined, g = 0, held: HeldFolder | undefined;
   const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g, nonce); }];
   const end = (): unknown[] => { const errors: unknown[] = []; while (closing.length) try { closing.pop()!(); } catch (e) { errors.push(e); } return errors; };
   try {
-    const files = held = HeldFolder.open(prepare(folder), () => moved(folder));
+    const files = held = HeldFolder.open(prepare(folder, create), () => moved(folder));
     // read before anything is written: a folder of others, or of a later version, is left as it is
-    const engine = new Engine(files, { nonce, program: mine as unknown as Json }), newest = stored(folder, files.list()) ? engine.newest() : undefined;
+    const had = stored(folder, files.list());
+    if (!had && !create) {
+      // (a first start that is under way has the folder: that says more)
+      const { top, owner } = await holder(files, files.list(), alive);
+      if (owner) throw inUse(folder, owner.pid === undefined ? "another start has it" : `the process ${owner.pid} serves it`, owner.pid === undefined ? {} : { pid: owner.pid, generation: top });
+      throw missing(folder, files);
+    }
+    const engine = new Engine(files, { nonce, program: mine as unknown as Json }), newest = had ? engine.newest() : undefined;
     if (newest !== undefined) readable(folder, newest);
     await sweep(files, alive);
     const why = probe(files, nonce);
@@ -361,7 +391,10 @@ export async function openFolder(given: string, generated: Generated, replaces?:
     g = got.g;
     const lost = engine.lost();
     if (lost) throw damaged(folder, `a file of its log is gone: ${lost}`);
-    if (!files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x))) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered`);
+    // (asked again under the lock: a store that was there, and whose files are gone, is not begun anew either)
+    if (!hasLog(files) && (had || !create)) throw missing(folder, files);
+    const fresh = !hasLog(files);
+    if (fresh) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
     /** D-EVO-1: the state is of the program that made the last commit. A start that commits nothing leaves it to that one */
     const check = (of: Json | undefined): string | null => {
       if (of === undefined) return null;
@@ -370,7 +403,7 @@ export async function openFolder(given: string, generated: Generated, replaces?:
       return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
     };
     let ends: (e: Ending) => void;
-    const over = new Promise<Ending>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); });
+    const over = new Promise<Ending>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)));
     closing.push(() => { store.close(); });
     return { store, generation: g, notices, over, close: end,
       abandon: (reason) => {

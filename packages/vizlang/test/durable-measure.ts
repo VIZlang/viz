@@ -65,7 +65,7 @@ function rowOf(raw: Raw, out: string): Row {
 }
 
 async function child(kind: "memory" | "engine", size: number, dir: string): Promise<void> {
-  const [{ serveDurable }, S, E, X] = await Promise.all([import("../src/runtime/http.js"), import("../src/runtime/store/index.js"), import("../src/runtime/store/engine/index.js"), import("../../../test/conformance/harness.js")]);
+  const [{ serveDurable }, S, E, X] = await Promise.all([import("../src/runtime/http-store.js"), import("../src/runtime/store/index.js"), import("../src/runtime/store/engine/index.js"), import("../../../test/conformance/harness.js")]);
   const B = "contract B { message Out(a: K) protocol { initial I  I ? Out -> I } }\n";
   const sg = await X.loadGenerated(X.load(`type K = opaque\ncontract C { message V(a: K) protocol { initial I  I ? V -> I } }\n${B}service S { provides u: C requires b: B }`,
     "component X for S { on u?V(a) { send b!Out(a) } }"), path.join(dir, "gen"), "measure");

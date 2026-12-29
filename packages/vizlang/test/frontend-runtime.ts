@@ -10,8 +10,8 @@ import path from "node:path";
 import { generate } from "../src/check/oracle.js";
 import type * as DurableT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import type * as HttpT from "../src/runtime/http.js";
-import * as http from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as http from "../src/runtime/http-store.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { FaultyStore } from "../src/runtime/store/faulty.js";
@@ -1290,7 +1290,7 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
   // the adapters' files are loaded for their gate alone
   const adapters = m.gate === null || m.gate === "refusals" || m.gate === "stored";
-  const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
+  const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http-store.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
   const bad = async (g: Gate): Promise<string | null> => { try { await all[g](); return null; } catch (e) { return (e as Error).message; } };
   run++;
   if (m.gate === null) {

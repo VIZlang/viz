@@ -20,7 +20,7 @@ import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import { serveDurable, serveHttp } from "../src/runtime/http.js";
+import { serveDurable, serveHttp } from "../src/runtime/http-store.js";
 import { Engine } from "../src/runtime/store/engine/index.js";
 import { MemoryStore, newNonce } from "../src/runtime/store/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
@@ -864,8 +864,8 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
     stored: async () => storedRules(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     entries: async () => storedEntries(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     renamed: async () => { const D2 = (await loadFile("runtime/durable/index.ts")) as Dur; return episodes(R, D2) ?? renamed(R, D2); },
-    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
-    adapter: async () => adapterTimer(((await loadFile("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
+    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http-store.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
+    adapter: async () => adapterTimer(((await loadFile("runtime/http-store.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
   };
   run++;
   if (m.gate === null) {

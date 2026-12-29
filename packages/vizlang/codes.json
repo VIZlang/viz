@@ -405,6 +405,15 @@
       ]
     },
     {
+      "code": "runtime.store_missing",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that does not exist, or that holds no store, without create: true. The path may be wrong, or a volume not mounted; or the service is new, and this is its first start. Nothing is run, and no store is begun.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
       "code": "runtime.store_moved",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",

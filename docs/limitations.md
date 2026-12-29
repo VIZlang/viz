@@ -230,7 +230,7 @@ suggests. The language reference is [spec.md](spec.md).
 - **The runtime (0.1).**
   - `Runtime` and `serveHttp` keep their instances, their state and their `dedup` records in memory: a restart loses them.
     `serveDurable` with a `folder` (0.2) keeps them on a disk ("A service that keeps its state in a folder" of docs/spec.md); it does
-    not take a program with request clauses yet.
+    not take a program with request clauses yet, and it cannot tell an older copy of the folder from the folder itself (docs/design/durable-folder.md, section 5).
   - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the

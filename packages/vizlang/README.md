@@ -156,7 +156,32 @@ curl -X POST http://localhost:8080/v0/order-1/cli/Authorize -H "Idempotency-Key:
 ```
 
 A message that the protocol does not allow gets a 409, and a body over 1 MiB a 413. `serveHttp` keeps its state in memory: it
-does not outlive the process. `viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service.
+does not outlive the process.
+
+`serveDurable` (0.2) keeps the state in a folder. What was answered is there after a crash, and a repeated request gets its answer:
+
+```ts
+// durable.ts
+import { serveDurable } from "vizlang/runtime/http";
+import { generated } from "./payment.js";
+
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone
+  port: 8080,
+  peers: { cli: "http://localhost:9001", acq: "http://localhost:9002" },
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
+
+const { why } = await service.ended; // "closed", or it ended by itself: "fenced" or "failed"
+process.exit(why === "closed" ? 0 : 1);
+```
+
+The first start is `npx tsx durable.ts --create`, and each later one is without `--create`. A folder that holds no store is then refused
+(`runtime.store_missing`): a wrong path, or a volume that is not mounted, does not begin an empty service. More is in the
+[language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md), "A service that keeps its state in a folder".
+
+`viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service.
 
 ## What it does not promise
 

@@ -101,7 +101,7 @@ const post = (url: string, target: string, id?: string): Promise<{ status: numbe
 const fell: string[] = [];
 const lines: string[] = [];
 const textOf = (e: Any): string => { try { return [String(e?.message ?? e), ...(e?.hookError !== undefined ? [textOf(e.hookError)] : []), ...(e?.hostError !== undefined ? [textOf(e.hostError)] : [])].join(", with "); } catch { return "what cannot be written"; } };
-type Mod = { R: typeof import("../src/runtime/index.js"); D: typeof import("../src/runtime/durable/index.js"); H: typeof import("../src/runtime/http.js"); M: typeof import("../src/runtime/store/memory.js") };
+type Mod = { R: typeof import("../src/runtime/index.js"); D: typeof import("../src/runtime/durable/index.js"); H: typeof import("../src/runtime/http-store.js"); M: typeof import("../src/runtime/store/memory.js") };
 /** a peer that answers as `how` says, request by request, and then 200 */
 async function peerOf(how: (n: number) => number): Promise<{ url: string; n: () => number; close: () => void }> {
   let n = 0;
@@ -866,7 +866,7 @@ const MUTATIONS: Mutation[] = [
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-host-hooks-")), t0 = Date.now(), i = process.argv.indexOf("--mutations"), real = console.error;
 process.on("unhandledRejection", (e) => { fell.push(textOf(e)); }); process.on("uncaughtException", (e) => { fell.push(textOf(e)); });
 console.error = (...x: unknown[]) => { lines.push(x.join(" ")); };
-const from = async (src: string): Promise<Mod> => { const of = (f: string) => import(pathToFileURL(path.join(src, "runtime", f)).href); return { R: await of("index.ts"), D: await of("durable/index.ts"), H: await of("http.ts"), M: await of("store/memory.ts") }; };
+const from = async (src: string): Promise<Mod> => { const of = (f: string) => import(pathToFileURL(path.join(src, "runtime", f)).href); return { R: await of("index.ts"), D: await of("durable/index.ts"), H: await of("http-store.ts"), M: await of("store/memory.ts") }; };
 /** what is wrong; a scene that throws is wrong too (the handlers above would take its error, and the program would end as if all had passed) */
 const whole = async (...x: Parameters<typeof all>): Promise<string[]> => { try { return await all(...x); } catch (e) { return [`a scene threw ${e instanceof Error ? e.stack : String(e)}`]; } };
 let failed = 0, ended = false;

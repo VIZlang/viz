@@ -597,7 +597,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   }
   // and serveDurable: an id on record from before the host gave `authenticate`
   {
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`), store = new MemoryStore();
     for (const generation of [1, 2]) {
@@ -620,11 +620,12 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
     expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     // and with a folder: one that a live process serves, one of another program, one that is damaged, and a file
-    const folder = path.join(dir, "store"), refused = async (code: Parameters<typeof expect>[0], what: string, at: string, of = g) => {
-      try { await (await serveDurable(of, { folder: at, peers: {}, onNotice: () => {} })).close(); got = null; } catch (e) { got = e; }
+    const folder = path.join(dir, "store"), refused = async (code: Parameters<typeof expect>[0], what: string, at: string, of = g, create = false) => {
+      try { await (await serveDurable(of, { folder: at, create, peers: {}, onNotice: () => {} })).close(); got = null; } catch (e) { got = e; }
       expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     };
-    const s = await serveDurable(g, { folder, peers: {}, onNotice: () => {} });
+    await refused("runtime.store_missing", "a first start that does not say so", folder);
+    const s = await serveDurable(g, { folder, create: true, peers: {}, onNotice: () => {} });
     s.runtime.receive("e", "cli", "Ping", [1], { id: "a" });
     try { await refused("runtime.store_in_use", "a second start on a folder", folder); } finally { await s.close(); }
     await refused("runtime.store_other_program", "a start of another program on it", folder, { ...g, component: { ...g.component, name: "Other" } });
@@ -637,7 +638,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     const real = fs.statSync, its = fs as unknown as { statSync: unknown };
     let turn = 0n;
     its.statSync = (f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(s, { ino: s.ino + (turn += 1n) }) : s; };
-    try { await refused("runtime.store_moved", "a start whose folder is replaced", path.join(dir, "moved")); } finally { its.statSync = real; }
+    try { await refused("runtime.store_moved", "a start whose folder is replaced", path.join(dir, "moved"), g, true); } finally { its.statSync = real; }
     await refused("runtime.store_unusable", "a start on a file", path.join(dir, "file"));
   }
   // and, under 'key fresh', an opening with a used key
@@ -699,7 +700,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   // peerAuth keys, and one whose signature does not verify, are refused with 403 and the code
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const { generateKeyPairSync } = await import("node:crypto");
     const peer = generateKeyPairSync("ed25519"), own = generateKeyPairSync("ed25519");
@@ -717,7 +718,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   // request whose commit left it is not run, and refused with 500 and the code
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const s = await serveDurable(g, { store: new MemoryStore(), generation: 1, peers: {}, horizon: 1, onBreach: () => {}, onNotice: () => {} });
     try {
@@ -732,7 +733,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   // given through `internalOf`): a unit of two messages, none recorded, on a port of capacity 1 is refused with 422
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { internalOf } = await import("../src/runtime/durable/index.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const opts = { store: new MemoryStore(), generation: 1, peers: {}, peerAuth: "none" as const, onBreach: () => {}, onNotice: () => {} };

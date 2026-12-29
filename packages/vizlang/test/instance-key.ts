@@ -12,8 +12,8 @@ import path from "node:path";
 
 import type * as DurableT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import type * as HttpT from "../src/runtime/http.js";
-import * as httpOf from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as httpOf from "../src/runtime/http-store.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
@@ -696,7 +696,7 @@ console.log("[the mutations: each must fail its gate]");
 let copies = 0;
 await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
-  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile(HTTP)) as typeof HttpT };
+  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile("runtime/http-store.ts")) as typeof HttpT };
   const bad = async (g: string): Promise<string | null> => { try { await GATES[g](mod); return null; } catch (e) { return (e as Error).message; } };
   copies++;
   if (m.gate === null) {
