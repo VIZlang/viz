@@ -159,11 +159,11 @@ const answers = (nonce: string): Promise<boolean> => new Promise((resolve) => {
   s.setTimeout(5000, () => { end(true); });
   s.on("connect", () => { end(true); }).on("error", (e) => { end(codeOf(e) !== "ENOENT"); });
 });
-/** whether the process that made a lock is there still */
-export async function lives(o: Owner): Promise<boolean> {
+/** whether the process that made a lock is there still. `known`: only where that is known; else one that cannot be told from another process of its number counts as there */
+export async function lives(o: Owner, known = false): Promise<boolean> {
   try { process.kill(o.pid, 0); } catch (e) { if (codeOf(e) !== "EPERM") return false; }
-  if (o.proc !== undefined) { const now = procOf(o.pid); return now === undefined || (now.id === o.proc && !now.gone); }
-  return o.pipe ? answers(o.nonce) : true;
+  if (o.proc !== undefined) { const now = procOf(o.pid); return now === undefined ? !known : (now.id === o.proc && !now.gone); }
+  return o.pipe ? answers(o.nonce) : !known;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -319,14 +319,17 @@ class Watched implements Store {
   /** why the run cannot go on, while it is not known who has the folder, and is asked again */
   private asking: Question | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** the runtime has stopped: no operation comes any more */
+  private last = false;
+  private readonly owners = new Map<number, boolean | undefined>();
   private due: ReturnType<typeof setImmediate> | undefined;
   /** the size of the log at which a compaction that was put off is tried again */
   private wait = 0;
   private readonly named = new Set<string>();
   /** the count of the segments kept by one that is held up, at which the host is told again */
   private grown = 1;
-  /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string) {}
+  /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host; `alive`: whether the owner of a lock is known to live */
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string, private readonly alive: (lock: number) => Promise<boolean>) {}
   /** (`ended` once the host has it: an error in that call leaves the end to the next operation) */
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.end({ why, error }); this.ended = true; } }
   /** The run cannot go on, for `what`, thrown as `cause` if anything was: `ended` says `failed` for it only once the log was read whole and no later run has the store. Whatever this one met, a host that starts it again would fence
@@ -335,13 +338,23 @@ class Watched implements Store {
   private stopped(what: string, cause?: unknown, more = "", peer = false): void {
     if (this.ended) return;
     if (this.asking) { this.asking.more ||= more; return; }
-    const its: Question = { what, cause, more, peer }, now = this.answer(its, false);
-    if (now) this.over(...now); else this.again(its, 0);
+    const its: Question = { what, cause, more, peer };
+    try {
+      const now = this.answer(its, false);
+      if (now) this.over(...now); else this.again(its, 0);
+    // (an error of the runtime's own: the next operation asks anew; but none comes once the runtime has stopped)
+    } catch (e) { if (!this.last) throw e; this.anew(its, 0); }
   }
   private answer({ what, cause, more, peer }: Question, last: boolean): [why: Ending["why"], error: Error] | null {
     const met = `${what === CHANGED ? "" : `; ${what}`}${more}`;
     try {
       const its = this.engine.heir();
+      if (its?.lock) {
+        const is = this.living(its.lock), held = `a later run has taken the lock of the folder (generation ${its.lock})`;
+        if (is) return ["fenced", coded("runtime.store_taken", `${held}${met}`, { folder: this.folder, generation: its.lock }, cause)];
+        if (is === undefined && !last) return null;
+        return ["fenced", coded("runtime.store_taken_unknown", `${held}, and whether it goes on is not known${met}`, { folder: this.folder }, cause)];
+      }
       if (its) return ["fenced", coded(its.ended ? "runtime.store_taken_ended" : "runtime.store_taken", `a later run ${its.ended ? "had" : "has"} the folder (generation ${its.g})${its.ended ? ", and has ended" : ""}${met}`, { folder: this.folder, generation: its.g }, cause)];
       if (peer) return ["fenced", coded("runtime.store_taken_unknown", `${what}${more}; no later run is in the folder, so it is not known where the one is that the receiver has heard of (this may be an older copy of its folder)`, { folder: this.folder }, cause)];
       return ["failed", new Error(`${what}${what === CHANGED ? ", and no later run is there that did it" : ""}${more}`, cause === undefined ? undefined : { cause })];
@@ -355,14 +368,32 @@ class Watched implements Store {
       return ["fenced", coded("runtime.store_taken_unknown", `${what}${more}; whether a later run has the folder is not known, since its files could not be read whole`, { folder: this.folder }, cause ?? e)];
     }
   }
-  /** asks in a later turn. `asking` is set once the timer is: where a full stack cuts that call too, the next operation asks anew */
+  /** asks in a later turn, the `k`-th time. `asking` is set once the timer is: where a full stack cuts that call too, the next operation asks anew */
   private again(its: Question, k: number): void {
     this.timer = setTimeout(() => {
       if (this.ended) return;
-      const now = this.answer(its, k + 1 === AGAIN.length);
-      if (now) this.over(...now); else this.again(its, k + 1);
+      // (nobody would catch an error here)
+      try {
+        const now = this.answer(its, k + 1 === AGAIN.length);
+        if (now) this.over(...now); else this.again(its, k + 1);
+      } catch { this.anew(its, k + 1); }
     }, AGAIN[k]);
     this.asking = its;
+  }
+  /** after an error of the runtime's own in the asking itself, before the `k`-th time: in a later turn once more, the last time; and where that cannot be, now. Never throws, and never goes round: what it cannot end the next operation does */
+  private anew(its: Question, k: number): void {
+    this.asking = undefined;
+    if (k < AGAIN.length) try { this.again(its, AGAIN.length - 1); return; } catch { /* now, then */ }
+    try { const now = this.answer(its, true); if (now) this.over(...now); } catch { /* see above */ }
+  }
+  /** whether the owner of the lock `n` is known to live; undefined: not known yet, and asked, since a pipe answers in a later turn */
+  private living(n: number): boolean | undefined {
+    if (!this.owners.has(n)) {
+      const asked = this.alive(n);
+      this.owners.set(n, undefined);
+      asked.then((is) => { this.owners.set(n, is); }, () => { this.owners.set(n, false); });
+    }
+    return this.owners.get(n);
   }
   /** the run found that it is fenced: by a later run; or something else deleted or changed the newest file of the log, which looks the same to the writer's check */
   private beaten(): void { this.stopped(CHANGED); }
@@ -462,6 +493,7 @@ class Watched implements Store {
   stop(g: number, notice: Json) {
     // (that of another run, by the operator's word, is an operation as any; the run's own is its last, and is tried whatever ended it)
     if (g !== this.g) { this.on(() => { this.engine.stop(g, notice); }); return; }
+    this.last = true;
     const reason = String((notice as { reason?: unknown }).reason);
     let e: unknown, wrote = false;
     try { this.engine.stop(g, notice); wrote = true; } catch (x) { e = x; throw x; } finally {
@@ -535,7 +567,7 @@ export async function openFolder(given: string, generated: Generated, { replaces
       return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
     };
     let ends: (e: Ending | Stopped) => void;
-    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder);
+    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder, async (n) => lives(ownerOf(files.read(`LOCK-${n}`)), true));
     closing.push(() => { store.close(); });
     return { store, generation: g, notices, over, close: end,
       abandon: (reason) => {

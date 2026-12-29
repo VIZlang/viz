@@ -438,7 +438,7 @@
       "code": "runtime.store_taken",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "The service has ended, because a later run has its folder ('generation'; not given when a later version of vizlang wrote that run's files). That run goes on, and the service is not to be started again beside it.",
+      "summary": "The service has ended, because a later run has its folder, or has taken its lock and is starting ('generation'; not given when a later version of vizlang wrote that run's files). That run goes on, and the service is not to be started again beside it.",
       "values": [
         "folder",
         "generation"
@@ -448,7 +448,7 @@
       "code": "runtime.store_taken_ended",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "The service has ended, because a later run ('generation') had its folder; that run has ended too, so the service may be started again.",
+      "summary": "The service has ended, because a later run ('generation') had its folder; that run has ended too, and no other was there, so the service may be started again.",
       "values": [
         "folder",
         "generation"
@@ -458,7 +458,7 @@
       "code": "runtime.store_taken_unknown",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "The service has ended, and whether a later run goes on is not known: the files of its folder could not be read whole, asked again for about a second and a half; or a peer refused the service as an older run, and no later run is in the folder. Whoever starts it again looks first whether another process serves it.",
+      "summary": "The service has ended, and whether a later run goes on is not known: the files of its folder could not be read whole, asked again for about a second and a half; or a run has taken its lock, and is not known to live; or a peer refused the service as an older run, and no later run is in the folder. Whoever starts it again looks first whether another process serves it.",
       "values": [
         "folder"
       ]
