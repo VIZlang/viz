@@ -2164,6 +2164,8 @@ the segment (6.5, step 4). A crash before `CURRENT` names M leaves the old log w
 at recovery, step 1); after it, the old segments are not read and are deleted. The roadmap's "compaction by rewrite
 and rename". Compaction drops the commit frames of the past: a trace log that PO4 must keep is exported before (8.3).
 
+When a host has its state in a folder, the runtime compacts by itself (durable-folder.md, section 4, which also has the lock, the program on record and the end).
+
 ### 6.7 The engine's obligation, and what 0.2 proves
 
 **EO (crash refinement).** For every sequence of operations and every crash point of the engine (between any two

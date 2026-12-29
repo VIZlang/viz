@@ -111,6 +111,9 @@ export interface Store {
    *  fence (VIZ's engine, durable-op6.md 4.7); of another, a look before the fence uses those two. A run that serves the
    *  store may be ahead of what it answers, so only a refusal may rest on it */
   look?(): Look;
+  /** optional: once fenced, the instances of which the store may have lost an acknowledged commit, with what an operator is
+   *  told: the run takes no step on them (Q12) */
+  quarantined?(): { x: string; why: string }[];
   /** the state record of `x` (or none), every commit record and outbox entry of `x`, and `F`, as one snapshot */
   read(x: string): Snapshot;
   /** at one instant: if `g < F`, nothing changes and the answer is `fenced`; if the version of `x` is `expect` (0: no

@@ -464,7 +464,7 @@ function storedEntries(R: Rt, D: Dur, stores: () => () => StoreT.Store): string 
 const gSender = await loadGenerated(load("contract In { message Do  protocol { initial I  I ? Do -> I } }\ncontract C { message Ping  protocol { initial I  I ? Ping -> I } }\nservice S {\n  provides in: In\n  requires cli: C\n}\n", "component X for S {\n  on in?Do { send cli!Ping }\n}\n"), tmp, `m${++made}`);
 /** over HTTP: a message to such an instance is answered 503, to be sent again, and nothing of it is recorded */
 /** the same with the order of item 9 (a host that gives `cors`), whose answers are its own */
-const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } });
+const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } } as never);
 async function storedOverHttp(serve: typeof serveDurable): Promise<string | null> {
   const at = T("2027-03-28T00:30Z"), st = newStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
   a.dr.receive("e", "cli", "Ping", [], { id: "p1", from: "SQ", generation: 2 });

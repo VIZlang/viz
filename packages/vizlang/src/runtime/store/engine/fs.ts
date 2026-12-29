@@ -45,7 +45,16 @@ export class RealFS implements EngineFS {
   constructor(readonly dir: string) {}
   private p(name: string): string { return path.join(this.dir, name); }
   list(): string[] { return fs.readdirSync(this.dir); }
-  read(name: string): Uint8Array { return fs.readFileSync(this.p(name)); }
+  // (in parts: `readFileSync` refuses a file of 2 GiB, and a snapshot that no start can read would be a store lost)
+  read(name: string): Uint8Array {
+    const fd = fs.openSync(this.p(name), "r");
+    try {
+      const all = Buffer.allocUnsafe(fs.fstatSync(fd).size);
+      let off = 0;
+      for (let n = 1; n > 0 && off < all.length; off += n) n = fs.readSync(fd, all, off, Math.min(PART, all.length - off), off);
+      return all.subarray(0, off);
+    } finally { fs.closeSync(fd); }
+  }
   exists(name: string): boolean {
     try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; return true; }
   }
@@ -102,6 +111,8 @@ export class CopyFS implements EngineFS {
   syncDir(): void { /* nothing to make durable */ }
 }
 
+/** the most bytes of one read or write: Node takes less than 2^31 */
+const PART = 2 ** 30;
 function writeAll(fd: number, data: Uint8Array): void {
-  for (let off = 0; off < data.length;) off += fs.writeSync(fd, data, off, data.length - off);
+  for (let off = 0; off < data.length;) off += fs.writeSync(fd, data, off, Math.min(PART, data.length - off));
 }

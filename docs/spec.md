@@ -2324,6 +2324,46 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
   that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
 
+### A service that keeps its state in a folder
+
+```ts
+import { serveDurable } from "vizlang/runtime/http";
+import { generated } from "./counter.js";
+
+const service = await serveDurable(generated, { folder: "data", peers: { cli: "http://localhost:9001" } });
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
+
+const { why } = await service.ended; // "closed", "fenced" or "failed"
+if (why !== "closed") process.exitCode = 1;
+```
+
+`serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
+folder. What was answered is there after a crash or a kill of the process: the next start goes on from it, and a retry gets its answer. After a loss of
+power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It takes the options of `serveDurable` above but `store` and `generation`, which the folder has of its own.
+
+- **The folder** is one component's, on a disk of this machine. It is made if it is not there (its parent must be), with a notice that a new store
+  is made. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped.
+- **One process at a time.** A start on a folder that a live process serves is refused, and that process goes on. A process that was killed does not keep the folder. If two processes
+  that cannot see each other (two containers) are given one folder, the later one has it and the earlier one ends (`fenced`): both never act.
+- **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
+  has ended, by `close` or by itself: `fenced`, when another run has the folder or a peer refused this one as an older run; `failed`, when the disk did (`error` says what). Then the port and the folder are free, and the operator is told
+  (`onNotice`, or standard error). The service is not started again in the process: the host does that, or whatever runs the host.
+- **Another program.** The folder records which program it is of: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
+  one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) With other contracts, properties or variables, the component needs a folder of its own.
+- **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
+  kill: it writes that run's stop record, which `settleUnit` may ask for. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
+- **The size.** The files are written anew as they grow, so the folder has about three times what is alive, and 32 MiB, at most. All of it is in memory too.
+
+The errors of the start are `RuntimeError`s with a `code`, before anything is run; each has the `folder` in its `values`:
+
+| code | when |
+|---|---|
+| `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
+| `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
+| `runtime.store_damaged` | a part of what was acknowledged cannot be read (`why`) |
+| `runtime.store_unusable` | it cannot be made, read or written; it has other files; a later version of vizlang wrote it; it is on a network's file system, or on one without hard links (`why`) |
+
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
 branch of the examples (see `test/conformance/`).

@@ -110,7 +110,7 @@ const MUTATIONS: Mutation[] = [
   { name: "no-dir-fsync", gate: "g4", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
     from: "private syncNewSegment(): void { this.fs.syncDir(); }", to: "private syncNewSegment(): void { }" },
   { name: "lock-rename", gate: "g8lock", what: "the lock taken over by rename (the first draft of section 7)", file: "lock.ts",
-    from: "    const g = top + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
+    from: "    const g = Math.max(top, o.above ?? 0) + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
   { name: "no-next-check", gate: "g8fence", what: "the writer's check of its next segment removed (durable-op6.md 4.3)", file: "engine.ts",
     from: "if (this.fs.exists(segName(this.n + 1))) return this.fenced();", to: "" },
   { name: "no-R1-commit", gate: "g8fence", what: "R1 removed from the commit: the generation is not compared", file: "engine.ts",

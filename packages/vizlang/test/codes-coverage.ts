@@ -619,6 +619,18 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     store.write("e", { ...S, payload: { ...(S.payload as object), needs: ["limits"] } });
     try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
     expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // and with a folder: one that a live process serves, one of another program, one that is damaged, and a file
+    const folder = path.join(dir, "store"), refused = async (code: Parameters<typeof expect>[0], what: string, at: string, of = g) => {
+      try { await (await serveDurable(of, { folder: at, peers: {}, onNotice: () => {} })).close(); got = null; } catch (e) { got = e; }
+      expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    };
+    const s = await serveDurable(g, { folder, peers: {}, onNotice: () => {} });
+    try { await refused("runtime.store_in_use", "a second start on a folder", folder); } finally { await s.close(); }
+    await refused("runtime.store_other_program", "a start of another program on it", folder, { ...g, component: { ...g.component, name: "Other" } });
+    fs.rmSync(path.join(folder, "PROGRAM-1"));
+    await refused("runtime.store_damaged", "a start on a store without its program", folder);
+    fs.writeFileSync(path.join(dir, "file"), "");
+    await refused("runtime.store_unusable", "a start on a file", path.join(dir, "file"));
   }
   // and, under 'key fresh', an opening with a used key
   {

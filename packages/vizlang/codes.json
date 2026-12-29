@@ -373,6 +373,49 @@
       ]
     },
     {
+      "code": "runtime.store_damaged",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store is damaged ('why' says where): a part of what was acknowledged cannot be read. Nothing is run, and what is there is kept as it is.",
+      "values": [
+        "folder",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.store_in_use",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that a live process serves ('pid', with the 'generation' of its run, when they are known). Nothing is run, and that process goes on.",
+      "values": [
+        "folder",
+        "pid",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_other_program",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder with the state of another program than the module's, or of another version of it: 'stored' and 'given' are their ids, and 'component' the name of the one on record. Nothing is run, and what is stored is kept as it is; 'replaces', with the id stored, goes on from it when the contracts, the properties and the variables are the same.",
+      "values": [
+        "folder",
+        "stored",
+        "given",
+        "component"
+      ]
+    },
+    {
+      "code": "runtime.store_unusable",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that cannot hold a store ('why'): it cannot be made, read or written, it holds other files, a later version of vizlang wrote it, or its file system is one of a network or lacks what the store needs.",
+      "values": [
+        "folder",
+        "why"
+      ]
+    },
+    {
       "code": "runtime.stored_needs",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",

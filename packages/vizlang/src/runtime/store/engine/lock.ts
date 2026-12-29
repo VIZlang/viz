@@ -5,12 +5,18 @@
 // overwritten, and the highest one is never deleted.
 import { codeOf, type EngineFS } from "./fs.js";
 
+/** what a lock file records of its owner. `proc`: which process the pid was (`procOf` of ../folder.ts), and `pipe`: whether it
+ *  holds a pipe of its nonce, both to tell a pid given to another process; a lock without them has the pid alone */
+export interface Owner { pid: number; nonce: string; start: number; proc?: string; pipe?: true }
 export interface LockOptions {
   /** what the lock file records of its owner */
   pid: number; nonce: string; start?: number;
   /** the judgment "the process `pid` is alive" (`process.kill(pid, 0)` on a real system). A wrong "dead" takes over a
    *  live run, which fencing makes a delay (Lemma D); a wrong "alive" refuses the start: the safe side. */
-  alive: (pid: number) => boolean;
+  alive: (pid: number, owner: Owner, g: number) => boolean;
+  proc?: string; pipe?: true;
+  /** the highest generation that fenced the store, by its log: the one taken is above it, also when the lock files are gone */
+  above?: number;
 }
 export type Acquired = { ok: true; g: number } | { ok: false; why: string };
 
@@ -32,15 +38,15 @@ export function acquire(fs: EngineFS, o: LockOptions): Acquired {
     const names = fs.list();
     const top = highest(names);
     if (top > 0 && !names.includes(`${lockName(top)}.released`)) {
-      let owner: { pid: number };
-      try { owner = JSON.parse(Buffer.from(fs.read(lockName(top))).toString("utf8")) as { pid: number }; }
+      let owner: Owner;
+      try { owner = JSON.parse(Buffer.from(fs.read(lockName(top))).toString("utf8")) as Owner; }
       catch (e) { if (codeOf(e) === "ENOENT") continue; throw e; } // deleted by the owner of a higher one: list again
-      if (o.alive(owner.pid)) return { ok: false, why: `generation ${top} is held by a live process (${owner.pid})` };
+      if (o.alive(owner.pid, owner, top)) return { ok: false, why: `generation ${top} is held by a live process (${owner.pid})` };
     }
     // a generation is never taken over: the next one is created (no rename, section 7)
-    const g = top + 1;
+    const g = Math.max(top, o.above ?? 0) + 1;
     const tmp = `${lockName(g)}.${o.nonce}.tmp`;
-    fs.create(tmp, Buffer.from(JSON.stringify({ pid: o.pid, nonce: o.nonce, start: o.start ?? 0 }), "utf8"));
+    fs.create(tmp, Buffer.from(JSON.stringify({ pid: o.pid, nonce: o.nonce, start: o.start ?? 0, ...(o.proc !== undefined ? { proc: o.proc } : {}), ...(o.pipe ? { pipe: true } : {}) }), "utf8"));
     try { fs.link(tmp, lockName(g)); }
     catch (e) {
       unlinkQuiet(fs, tmp);

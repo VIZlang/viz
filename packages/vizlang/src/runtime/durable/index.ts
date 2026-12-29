@@ -68,7 +68,7 @@ import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../
 import { refuseClauses } from "../frontend.js";
 import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
 import {
-  canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
+  canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
 } from "../store/index.js";
 
@@ -1006,6 +1006,13 @@ export class DurableRuntime {
    *  and as `lost` while an earlier run with no stop record may still hand the unit (`operatorStop` writes one, OL). Then the
    *  next unit of the queue is handed */
   settleUnit(entity: string, o: UnitSettlement): void { this.drive(entity, this.operatorSteps(entity, o)); }
+  /** OL, the operator's command (`operatorStop`), on this run's store: the stop records of earlier runs whose processes have ended,
+   *  which one that was killed did not write. Never of this run, or of a later one */
+  stopRuns(generations: readonly number[], o: { reason: string; log: (line: string) => void; at?: string }): { written: number[]; already: number[] } {
+    const not = generations.find((g) => g >= this.g);
+    if (not !== undefined) throw new Error(`stopRuns: generation ${not} is ${not === this.g ? "this run, which has not ended" : "above this run's"}: nothing is written`);
+    return operatorStop(this.store, generations, o);
+  }
   /** a clean stop: the stop flag, then the stop record (R6) */
   stop(): void { this.stopRun("a clean stop"); }
 
@@ -1542,7 +1549,9 @@ export class DurableRuntime {
     let hwm = -Infinity;
     // item9-proof.md 3.12: the key of each instance, as it is on record (the host is not asked), and the keys of two or more
     const pairs = new Map<string, string[]>(), byCaller: string[] = [];
-    for (const x of this.store.list()) {
+    // (Q12: an instance whose last commit the store may have lost is quarantined, as one whose check fails)
+    const torn = new Map((this.store.quarantined?.() ?? []).map((q) => [q.x, q.why]));
+    for (const x of new Set([...this.store.list(), ...torn.keys()])) {
       const D = this.store.read(x), needs = refusalOf(x, D.state);
       // (3.14: one that a later version wrote since the look before the fence, or that no look could read)
       if (needs) { this.stopRun("the store has a payload that this version cannot read"); throw needs; }
@@ -1554,7 +1563,11 @@ export class DurableRuntime {
         const k = this.payloadOf(D).inst?.state.ik as string | undefined, others = k === undefined ? [] : this.inner.ownKey(x, k);
         if (others.length) pairs.set(k!, [...others, x]);
       } catch { giveNotice(this.opts, `the record of the instance '${x}' cannot be read, nor its key: a second name of that key would not be refused`); }
-      try { this.checkX(x, D, false); } catch (e) {
+      try {
+        const why = torn.get(x);
+        if (why !== undefined) { m.quarantined = true; throw this.storeBreach(x, { verdict: "breach", failed: [why], named: { ...namedOf(D), operator: this.operatorRecords() } }); }
+        this.checkX(x, D, false);
+      } catch (e) {
         // a breach quarantines x; the others go on
         if (isA(e, StoreBreach)) { if (e.hookFailed) this.keep(errs, e.hookError); continue; }
         throw e;

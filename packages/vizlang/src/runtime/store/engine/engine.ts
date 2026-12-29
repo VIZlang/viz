@@ -69,12 +69,17 @@ export class Engine implements Store {
   private n = 0;
   private fd = -1;
   private size = 0;
+  /** the open file of the segment that a fence under way has made */
+  private made = -1;
   private storeId = "";
   /** the generations that fenced the store (durable-op6.md 3.1, `stops()`) */
   private gens = new Set<number>();
   private closed = false;
   private broken: unknown = null;
   report: Report = { notices: [], quarantined: [] };
+  /** the bytes of the snapshot the log starts from, and of the segments after it (6.6: what a compaction would drop) */
+  private based = 0;
+  private logged = 0;
 
   constructor(private readonly fs: EngineFS, private readonly o: EngineOptions) {}
 
@@ -87,6 +92,20 @@ export class Engine implements Store {
   id(): string {
     if (!this.storeId) throw new Error("the engine is not open: its store id is read by its fence");
     return this.storeId;
+  }
+  /** the error of the file system, or of recovery, that this engine stopped at (6.4: a panic); none while it works */
+  get failure(): unknown { return this.broken; }
+  /** the bytes of the snapshot, and those of the log after it: a host compacts when the second pass the first (6.6) */
+  sizes(): { base: number; log: number } { return { base: this.based, log: this.logged }; }
+  /** the instances whose last commit in the log is damaged, and may have been acknowledged (6.5 step 3, Q12) */
+  quarantined(): { x: string; why: string }[] {
+    return this.report.quarantined.map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there` }));
+  }
+  /** the generation that fenced the store last, as its files say, before this run's fence (0: a new store). It changes nothing */
+  last(): number {
+    const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE);
+    if (n > M) return this.segHead(n)?.g ?? 0;
+    return M > 0 ? Math.max(0, ...(this.readBase(M)?.gens ?? [])) : 0;
   }
   /** the version of `x` in the index */
   version(x: string): number { return this.idx.version(x); }
@@ -114,7 +133,11 @@ export class Engine implements Store {
     if (this.broken || this.closed) this.usable();
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
     if (h <= this.F) return "fenced";
-    return this.guard(() => this.fenceAt(h));
+    return this.guard(() => {
+      this.made = -1;
+      // (a recovery that stops leaves no file open: on Windows its temporary name would stay until the process ends)
+      try { return this.fenceAt(h); } catch (e) { if (this.made >= 0) try { this.fs.close(this.made); } catch { /* the error is recovery's */ } throw e; }
+    });
   }
 
   /** the store as its log is now, before this run's fence (durable-op6.md 4.7): a recovery of a copy, whose fence and
@@ -234,7 +257,8 @@ export class Engine implements Store {
     for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.unlinkQuiet(name); }
     if (this.fd >= 0) this.fs.close(this.fd);
     gens.add(h);
-    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, gens, report: { notices, quarantined } });
+    const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined } });
     return "ok";
   }
 
@@ -254,6 +278,7 @@ export class Engine implements Store {
       if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
       const body: SegBody = { g: h, nonce: this.o.nonce, store };
       const fd = this.newSegment(n + 1, body, h);
+      this.made = fd;
       if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
     }
   }
@@ -315,14 +340,14 @@ export class Engine implements Store {
 
   /** a snapshot: SNAP (its segment, the store, the generations that fenced the store), then one BASE frame per
    *  instance; null if it has no name any more */
-  private readBase(m: number): { store: string; gens: number[]; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
+  private readBase(m: number): { bytes: number; store: string; gens: number[]; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
     let buf: Uint8Array;
     try { buf = this.fs.read(baseName(m)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
     const { frames, bad } = scan(buf);
     const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number } | undefined;
     if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))
       throw damage(`${baseName(m)} is not a whole snapshot`);
-    return { store: head!.store, gens: head!.gens, insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
+    return { bytes: buf.length, store: head!.store, gens: head!.gens, insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
   }
 
   /** the log: the highest base and every segment above it, read whole; again if a file loses its name meanwhile (a
@@ -366,7 +391,7 @@ export class Engine implements Store {
     const frame = placed(this.size, frameOf(FT.COMMIT, x, commitBody(x, expect, g, this.o.nonce, t)));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
-      this.size += frame.length;
+      this.size += frame.length; this.logged += frame.length;
       this.fs.fdatasync(this.fd); // step 4
       return this.writerCheck(); // step 5
     });
@@ -442,7 +467,8 @@ export class Engine implements Store {
       this.fs.close(this.fd);
       this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length;
       const tmp = this.tmp(baseName(n), this.g);
-      this.fs.create(tmp, this.snapshot(n));
+      const snap = this.snapshot(n);
+      this.fs.create(tmp, snap);
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
         this.unlinkQuiet(tmp);
@@ -454,6 +480,7 @@ export class Engine implements Store {
       const names = this.fs.list();
       for (const k of nums(names, SEG_RE)) if (k <= n) this.unlinkQuiet(segName(k)); // in increasing order (E2)
       for (const m of nums(names, BASE_RE)) if (m < n) this.unlinkQuiet(baseName(m));
+      this.based = snap.length; this.logged = this.size;
       return "ok";
     });
   }

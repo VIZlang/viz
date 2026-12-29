@@ -96,6 +96,7 @@ import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePa
 import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
+import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -1074,6 +1075,19 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   peerAuth?: PeerAuth;
 }
 
+/** `serveDurable` with its state in a folder: the form for a host (docs/design/durable-folder.md) */
+export interface FolderOptions extends Omit<DurableHttpOptions, "store" | "generation" | "hook" | "observe"> {
+  /** the folder of this component's state, on a disk of this machine: made if it is not there (its parent must be). It holds one
+   *  component, and one process serves it at a time */
+  folder: string;
+  /** the id of the program whose state in the folder this one goes on from (`runtime.store_other_program` gives it as `stored`): the
+   *  host's word that every state of that one is a state that this one may start from. It says so of that program alone */
+  replaces?: string;
+}
+/** how a run on a folder ended: by `close`, or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
+ *  older run; `failed`: the disk). In each case nothing is served any more, and the port and the folder are free */
+export type Ended = { why: "closed"; error?: undefined } | Ending;
+
 /** A private key: a `KeyObject`, or what `node:crypto`'s `createPrivateKey` takes (PEM or DER) */
 export type PrivateKeyLike = KeyObject | Parameters<typeof createPrivateKey>[0];
 /** A public key: a `KeyObject`, or what `node:crypto`'s `createPublicKey` takes (PEM or DER) */
@@ -1302,6 +1316,12 @@ export interface DurableHttp {
   close(o?: { stop?: boolean }): Promise<void>;
 }
 
+/** a service whose state is in a folder */
+export interface FolderHttp extends DurableHttp {
+  /** resolves once the service has ended, whatever ended it; it never rejects. A host that is to serve again starts again */
+  ended: Promise<Ended>;
+}
+
 const UNIT_PATH = /^\/v0\/([^/]+)\/([^/]+)$/;
 
 /** The sender's fencing headers of a request, as the runtime takes them; a string (the reason, answered 400) when they are malformed. */
@@ -1330,7 +1350,46 @@ export function breachToStderr(entity: string, breach: string[], _d?: Delivery, 
 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
  *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
-export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+export function serveDurable(generated: Generated, opts: FolderOptions): Promise<FolderHttp>;
+/** VIZ's own form, for its tests: the store and the generation are made by the caller, who then owes them what `folder` does */
+export function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp>;
+export async function serveDurable(generated: Generated, opts: DurableHttpOptions | FolderOptions): Promise<DurableHttp> {
+  if ((opts as FolderOptions | undefined)?.folder !== undefined) return serveFolder(generated, opts as FolderOptions);
+  return serveStore(generated, opts as DurableHttpOptions);
+}
+
+/** `serveDurable` on a folder: opened, served, and given back in the one order that the proofs ask for (store/folder.ts) */
+async function serveFolder(generated: Generated, opts: FolderOptions): Promise<FolderHttp> {
+  const { folder, replaces } = opts;
+  if (typeof folder !== "string" || !folder.trim() || folder.includes("\0")) throw new TypeError("folder is the path of a folder");
+  if (replaces !== undefined && typeof replaces !== "string") throw new TypeError("replaces is the id of a program, a string");
+  for (const k of ["store", "generation"]) if ((opts as unknown as Record<string, unknown>)[k] !== undefined) throw new TypeError(`with a folder, '${k}' is not given: the folder has its own`);
+  checkModuleVersion(generated);
+  const tell = (text: string) => { if (heldBy(opts, "onNotice")) giveNotice(calledSafely(opts), text); else line(`viz runtime: ${text}`); };
+  const held = await openFolder(folder, generated, replaces);
+  let served: DurableHttp;
+  try {
+    for (const n of held.notices) tell(n);
+    served = await serveStore(generated, optionsOver(opts, { store: held.store, generation: held.generation, folder: undefined, replaces: undefined }));
+  } catch (e) { const its = held.refusal(e); held.abandon("the start failed"); throw its; }
+  let over: (e: Ended) => void, closing: Promise<void> | undefined;
+  const ended = new Promise<Ended>((ok) => { over = ok; });
+  /** once, whoever asks: the adapter first, which ends every answer and every timer, and with them all that uses the store */
+  const finish = (how: Ended, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
+    try { await served.close(o); } catch (e) { line(`viz runtime: the end of the service: ${say(e)}`); }
+    for (const e of held.close()) line(`viz runtime: the end of the store: ${say(e)}`);
+    over(how);
+  })());
+  void held.over.then((e) => {
+    if (closing) return;
+    const done = finish(e);
+    tell(`the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
+    return done;
+  });
+  return { ...served, ended, close: (o) => finish({ why: "closed" }, o) };
+}
+
+async function serveStore(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
   // durable-proof.md 3.2: retention by age is internal until item 9's M3 builds OI-11's expiry check; a host that
   // passes it anyway is refused at the start
   if (opts && typeof opts === "object" && "aged" in opts) throw new TypeError("serveDurable takes no option 'aged': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
