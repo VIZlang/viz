@@ -17,6 +17,19 @@ const COMP = "component C for S per m: K { timer T on a?Job { send o!Out send a!
 type Cutting = "delivery" | "timer" | "settlement" | "operator";
 class Cut extends RangeError {}
 
+/** Waits for `is`, and says whether it came. How long a machine takes is no fault: the wait ends once nothing that the test counts (`moves`) has
+ *  moved for longer than the adapter's own deadline of a try (10 s: a connection may hang that long, and the unit is handed again then), and at two minutes, for what moves for ever */
+export const comes = async (is: () => boolean, moves: () => number = () => 0): Promise<boolean> => {
+  const from = performance.now();
+  for (let at = from, seen = moves(), turns = 0; !is(); turns++) {
+    const now = performance.now(), n = moves();
+    if (n !== seen) { seen = n; at = now; turns = 0; }
+    if ((turns > 200 && now - at > 12_000) || now - from > 120_000) return false;
+    await new Promise((go) => { setTimeout(go, 5); });
+  }
+  return true;
+};
+
 export async function brokerTorn(mod: CrossMod, tmp: string, every: number): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(SVC, COMP), tmp, "torn") as never;
   let armed = false, count = 0, at = 0, where = "";
@@ -775,7 +788,7 @@ export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp
       let answer: (() => void) | undefined, tries = 0;
       const peer = http.createServer((q, r) => { q.resume(); answer = () => { r.end("{}"); }; });
       await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
-      const to = http.ClientRequest.prototype as Any, { getHeaders: heads } = to, until = async (is: () => boolean) => { for (let k = 0; k < 1000 && !is(); k++) await new Promise((go) => { setTimeout(go, 5); }); };
+      const to = http.ClientRequest.prototype as Any, { getHeaders: heads } = to, until = (is: () => boolean) => comes(is, () => tries);
       back.push(() => { to.getHeaders = heads; peer.closeAllConnections(); peer.close(); });
       const s = await mod.H.serveDurable(gen, { store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none", peers: { ev: `http://127.0.0.1:${(peer.address() as Any).port}/after` }, retryDelay: 5, externals: { ok: () => true }, onNotice: () => {}, onError: () => {}, onBreach: () => {} }), rt = s.runtime;
       const lines = () => said.filter((l) => l.includes("the next unit's")).length, settle = (unit: string) => { rt.settleUnit("e", { unit, as: "taken", reason: "r", log: () => {} }); };
@@ -876,7 +889,7 @@ const OWED = [DUE[0].replace("service S { provides a: D requires o: O", "contrac
  *  had done, and `onError` and `onOwed` hear of the cut once; a message that was cut is sent again by its sender, and the timers of its step fire. Then what goes on for long, what the host threw, a wake of the host's, a close and a restart */
 export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp: string, on: string, open: () => Any, every = 1): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(...OWED), tmp, "owed"), back: (() => void)[] = [], tell = console.error, errors = new Map<string, string[]>(), owed = new Map<string, number>();
-  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0;
+  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0, moves = 0;
   const wrap = (x: Any, name: string, k: string) => {
     const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
     if (k === "constructor" || typeof f !== "function") return;
@@ -886,7 +899,7 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
       return Reflect.apply(f, this, a) as unknown;
     } });
   };
-  const its = open(), store = new Proxy(its, { get: (_o, k) => { const f = its[k]; return typeof f !== "function" ? f : (...a: unknown[]) => { const was = inside; inside = true; try { return f.apply(its, a); } finally { inside = was; } }; } });
+  const its = open(), store = new Proxy(its, { get: (_o, k) => { const f = its[k]; return typeof f !== "function" ? f : (...a: unknown[]) => { const was = inside; inside = true; if (k === "commit") moves++; try { return f.apply(its, a); } finally { inside = was; } }; } });
   const serve = (generation: number, more: object = {}) => mod.H.serveDurable(gen, { store, generation, peerAuth: "none", peers: { a: url, o: url, n: url }, retryDelay: 5, externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {},
     onError: (e: Any, t: Any) => { errors.set(t.entity, [...errors.get(t.entity) ?? [], String(e?.message)]); }, onOwed: (x: string) => { owed.set(x, (owed.get(x) ?? 0) + 1); }, ...more });
   const wait = (ms: number) => new Promise((go) => { setTimeout(go, ms); });
@@ -894,7 +907,7 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
   // (while `held` is a list, its answers wait in it: an answer is an entry on the instance, which gives what that is owed)
   let held: (() => void)[] | undefined;
   const answers = () => { const all = held ?? []; held = undefined; for (const go of all) go(); };
-  const got = new Map<string, Set<string>>(), peer = http.createServer((q, r) => { q.resume(); q.on("end", () => { const [, , e, port] = q.url!.split("/"); if (port === "n" && !got.has(e)) got.set(e, new Set()); if (port === "n") got.get(e)!.add(String(q.headers["message-id"])); const go = () => { r.writeHead(200, { "content-type": "application/json" }).end("{\"outcome\":\"received\"}"); }; if (held) held.push(go); else go(); }); });
+  const got = new Map<string, Set<string>>(), peer = http.createServer((q, r) => { q.resume(); q.on("end", () => { moves++; const [, , e, port] = q.url!.split("/"); if (port === "n" && !got.has(e)) got.set(e, new Set()); if (port === "n") got.get(e)!.add(String(q.headers["message-id"])); const go = () => { r.writeHead(200, { "content-type": "application/json" }).end("{\"outcome\":\"received\"}"); }; if (held) held.push(go); else go(); }); });
   await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", go); });
   const url = `http://127.0.0.1:${(peer.address() as { port: number }).port}`, loose: unknown[] = [], falls = (e: unknown) => { loose.push(e); };
   process.on("uncaughtException", falls); process.on("unhandledRejection", falls);
@@ -918,8 +931,10 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     cutting(s.runtime);
     const vars = (e: string) => its.read(e).state && s.runtime.payload(e).inst.state.v, done = (e: string) => { const v = vars(e); return v?.n >= 1 && v.l >= 1 && (got.get(e)?.size ?? 0) >= 2 && !s.runtime.payload(e).inst.inflight.some((x: Any) => x[1].length); };
     const send = (e: string) => { for (let k = 0; k < 2; k++) try { s.runtime.receive(e, "a", "Inc", [], { id: e, retry: k > 0 }); return; } catch { /* its sender sends it again */ } };
-    const until = async (is: () => boolean) => { for (let k = 0; k < 200 && !is(); k++) await wait(10); return is(); };
-    const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every(done)); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1 && done(e) && got.get(e)!.size === 2); }); };
+    const until = (is: () => boolean) => comes(is, () => moves);
+    // (one in the code of the component is an answer: the step is refused, and is not made again)
+    const refused = (e: string) => ENTRIES.some((k) => names.get(`${k} ${e}`)?.refused);
+    const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every((e) => refused(e) || done(e))); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1 && done(e) && got.get(e)!.size === 2); }); };
     await play(["warm"]);
     for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
     for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);

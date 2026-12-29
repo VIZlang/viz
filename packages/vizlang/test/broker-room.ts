@@ -10,6 +10,7 @@ import type * as DurT from "../src/runtime/durable/index.js";
 import type * as RunT from "../src/runtime/index.js";
 import type * as HttpT from "../src/runtime/http-store.js";
 import type { CrossMod } from "./broker-cross.js";
+import { comes } from "./broker-torn.js";
 
 type Mod = CrossMod & { H: typeof HttpT };
 /** the kind of the step that sends: a message of a port of its own, one in a unit, a request with its reply, a client's message on a port with a read, a reply to the component, a timer, one of a map's entry, a
@@ -255,7 +256,7 @@ async function refusedTimer(mod: Mod, host: (typeof HOSTS)[number], by: "settlem
   D?.start();
   const rt = (srv?.runtime ?? D ?? R)!, quiet = (f: () => void) => { try { f(); } catch { said++; } };
   const fire = () => { const t = arms.shift()!; clock.now = Math.max(clock.now, t.at); return rt.fire(E, t.timer, t.generation, t.key).outcome; };
-  const settle = async (until: () => boolean) => { for (let k = 0; k < 200 && !hands.length; k++) await wait(5); const h = hands.shift(); if (!h) return; quiet(h); if (srv) for (let k = 0; k < 100 && !until(); k++) await wait(5); };
+  const settle = async (until: () => boolean) => { await comes(() => hands.length > 0); const h = hands.shift(); if (!h) return; quiet(h); if (srv) await comes(until); };
   try {
     let last = "";
     for (let j = 0; j < 4; j++) { rt.receive(E, "jobs", "Job", [], { id: `j${j >> 1}`, delivery: 1 + (j % 2), key: E } as never); last = fire(); }
@@ -384,7 +385,7 @@ async function overHttp(mod: Mod, kind: "say" | "front" | "timer", durable: bool
     const res = await fetch(`${srv.url}/v0/${encodeURIComponent(E)}/${port}/${msg}`, { method: "POST", headers: { "content-type": "application/json", "message-id": id, "conversation-key": E, ...more }, body: "{}" });
     return { status: res.status, after: res.headers.get("retry-after"), body: await res.json() as { reason?: string; error?: string } };
   };
-  const wait = (ms: number) => new Promise((done) => { setTimeout(done, ms); }), until = async (n: number) => { for (const t = Date.now(); got.length < n && Date.now() - t < 5_000;) await wait(5); return got.length === n; };
+  const wait = (ms: number) => new Promise((done) => { setTimeout(done, ms); }), until = async (n: number) => { await comes(() => got.length >= n, () => got.length); return got.length === n; };
   try {
     let n = 0;
     for (const [id, d] of [["j", 1], ["j", 2], ["k", 1], ["k", 2]] as const) {

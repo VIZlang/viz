@@ -9674,11 +9674,14 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // And one low reading at some wait before the deadline: it fires at the deadline, which the readings before gave
   for (const how of ["serveHttp", "serveDurable"] as const) for (const what of ["right", "high", "midway"] as const) cases.push((async () => {
     const t0 = performance.now();
-    let on = false, due = Infinity, ahead = 0, low = 0, late = -1, up = what === "high", lowAt = Infinity, lag = 0, done = false;
+    let on = false, due = Infinity, ahead = 0, low = 0, late = -1, up = what === "high", lowAt = Infinity, lag = 0, done = false, deadline = 0;
     const clock = () => {
       // (the time taken once: taken again for the answer, it could be past the deadline with the low reading still to come, which then
       // fell on the firing's own reading, and was reported)
       const at = performance.now();
+      // (the deadline is so long after the first reading, and not after the step that armed the timer: a loop that stood still between the two,
+      // for the cases that start together, made the high reading late, and a timer that remembers it was no more held long enough to be seen)
+      if (on && due === Infinity) { due = at + (what === "midway" ? 800 : 1300); lowAt = what === "midway" ? due - 300 : due; ahead = deadline - 1e9 - Math.floor(due - t0); }
       if (on && up) { up = false; return 1e9 + ahead + Math.floor(due - t0) - 10; }
       if (on && !low && Math.floor(at - t0) >= Math.floor(lowAt - t0)) { low = at; return 1e9 + ahead + Math.floor(due - t0) - 5000; }
       return 1e9 + ahead + Math.floor(at - t0);
@@ -9687,8 +9690,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const fired = () => (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers?.T === undefined;
     try {
       s.rt.receive("e", "cli", "Go", [], { id: "g1" });
-      const at = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!;
-      due = performance.now() + (what === "midway" ? 800 : 1300); lowAt = what === "midway" ? due - 300 : due; ahead = at - 1e9 - Math.floor(due - t0); on = true;
+      deadline = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!; on = true;
       // (`lag`: from the last look before the low reading may come, for a callback that came late to it has the timer held as long again)
       done = await until(() => { if (performance.now() < lowAt) lag = stood(); return low > 0 && fired(); }, 20_000); late = performance.now() - Math.max(low, due); lag = stood() - lag;
     } finally { await s.close(); }
