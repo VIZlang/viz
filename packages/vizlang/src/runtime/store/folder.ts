@@ -217,7 +217,11 @@ export async function openFolder(given: string, generated: Generated, replaces?:
     g = got.g;
     // again, under the lock: another run may have been there meanwhile
     const at = recorded(folder, files);
-    if (at) matches(folder, at.is, mine, replaces); else notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where it is`);
+    if (at) matches(folder, at.is, mine, replaces);
+    // (a fence makes the first segment before any stop record or side file, and a segment is deleted only once a later file has what it had)
+    const names = files.list(), logged = names.some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x));
+    if (!logged && names.some((x) => MADE.test(x))) throw damaged(folder, "it has the records of earlier runs, and none of their log (log-…, BASE-…)");
+    if (!logged) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where it is`);
     if (!at || at.is.id !== mine.id) {
       // (a name that is linked once whole, as every other of the store: never written again)
       const tmp = `tmp-${g}-${nonce}-program`, n = (at?.n ?? 0) + 1;

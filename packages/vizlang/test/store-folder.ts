@@ -140,6 +140,17 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const was = files(dir);
     for (let i = 0; i < 3; i++) must(String((await w.refused(dir, "runtime.store_damaged")).why).includes(path.basename(file)), "the damage is not placed");
     same(files(dir), was, "the folder after three starts");
+    // (the log is gone, and records of its runs are there; with none, it is as a first start that was killed: told, not refused)
+    const gone = fresh(), away = (re: RegExp) => { for (const n of fs.readdirSync(gone)) if (re.test(n)) fs.rmSync(path.join(gone, n)); };
+    await (await w.serve(gone)).close();
+    away(/^log-/);
+    const left = files(gone);
+    await w.refused(gone, "runtime.store_damaged");
+    same(files(gone), left, "the folder without its log, after a start");
+    away(/^(STOP|LOCK)-/);
+    w.notices.length = 0;
+    await (await w.serve(gone)).close();
+    must(w.notices.some((n) => n.includes("a new store is made")), "a store begun again is not told");
     const none = fresh();
     await (await w.serve(none)).close();
     fs.rmSync(path.join(none, "PROGRAM-1"));
@@ -242,6 +253,41 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(!a.server.listening, "a run whose disk failed keeps its port");
     same(await add((await w.serve(dir)).url, "e", "1"), got(1, true), "the next run");
   },
+  /** a file of 2 GiB and more is read and written in parts that Node takes, whatever each call gives: no such file is made, the calls are asked */
+  parts: async (w) => {
+    type Call = (fd: number, b: Uint8Array, at: number, n: number, pos?: number | null) => number;
+    const dir = fresh();
+    fs.mkdirSync(dir);
+    const its = new w.code.engine.RealFS(dir), calls = <T>(by: (real: Call) => Call, f: () => T): Promise<T> =>
+      patched("readSync", (r) => by(r as unknown as Call) as unknown as typeof r, () => patched("writeSync", (r) => by(r as unknown as Call) as unknown as typeof r, async () => f()));
+    // a real file, with calls that take 7 bytes at most: each part is in its place
+    for (const size of [0, 1, 6, 7, 8, 14, 15, 1000]) {
+      const all = Buffer.from(Array.from({ length: size }, (_, i) => (i * 31 + (i >> 8)) & 255));
+      const back = await calls((real) => (fd, b, at, n, pos) => real(fd, b, at, Math.min(n, 7), pos), () => { its.create(`f${size}`, all); return its.read(`f${size}`); });
+      must(fs.readFileSync(path.join(dir, `f${size}`)).equals(all), `a file of ${size} bytes written in parts of 7 is another`);
+      must(all.equals(back), `a file of ${size} bytes read in parts of 7 is another`);
+    }
+    // sizes that no memory is taken for: a buffer that has a length alone, and calls that refuse what Node refuses
+    for (const size of [2 ** 31 - 1, 2 ** 31, 2 ** 31 + 5, 2 ** 32 + 1]) {
+      const whole = { length: size, subarray: (a: number, b: number) => ({ length: b - a }) } as unknown as Buffer;
+      let next = 0;
+      const take = (): Call => (_fd, _b, at, n, pos) => {
+        must(n < 2 ** 31, `one call for ${n} bytes, of a file of ${size}`);
+        must(at === next && (pos === undefined || pos === null || pos === at), `a part at ${at} (${pos}), after ${next} bytes`);
+        next += n;
+        return n;
+      };
+      await calls(take, () => { its.append(-1, whole); });
+      same(next, size, "the bytes written");
+      next = 0;
+      const alloc = Buffer.allocUnsafe;
+      const back = await patched("fstatSync", () => (() => ({ size })) as unknown as typeof fs.fstatSync, () => calls(take, () => {
+        Buffer.allocUnsafe = () => whole as ReturnType<typeof alloc>;
+        try { return its.read("f7"); } finally { Buffer.allocUnsafe = alloc; }
+      }));
+      same([next, back.length], [size, size], "the bytes read");
+    }
+  },
   /** who holds a lock: a pid that another process has now is not its owner */
   owner: async (w) => {
     const { lives, procOf } = w.code.folder, dead = spawnSync(process.execPath, ["-e", ""]).pid;
@@ -283,6 +329,8 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the program that goes on is not on record", gate: "program", edits: [{ from: "if (!at || at.is.id !== mine.id) {", to: "if (!at) {" }] },
   { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "if (this.met) throw this.met; ", to: "" }] },
   { name: "a store with no name of a program is a new one", gate: "damaged", edits: [{ from: "if (names.some((x) => MADE.test(x)))", to: "if (!names)" }, { from: "!OURS.test(x) &&", to: "!OURS.test(x) && !MADE.test(x) &&" }] },
+  { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (!logged && names", to: "if (logged && !names" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!logged) notices", to: "if (!at) notices" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "  quarantined() { return this.engine.quarantined(); }\n", to: "" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
@@ -294,6 +342,11 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: engine.last()", to: "above: 0" }] },
   { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'if (g === this.g) this.over("fenced"', to: 'if (g < 0) this.over("fenced"' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'this.over("failed", new', to: 'if (this.g < 0) this.over("failed", new' }] },
+  { name: "a file is read by one call of Node", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: '    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all', to: '    if (name) return fs.readFileSync(this.p(name));\n    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all' }] },
+  { name: "a part is of more than Node takes", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "const PART = 2 ** 30;", to: "const PART = 2 ** 31;" }] },
+  { name: "each part is read from the start of the file", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, all.length - off), off);", to: "Math.min(PART, all.length - off), 0);" }] },
+  { name: "a file is read by its first part alone", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "for (let n = 1; n > 0 && off < all.length; off += n)", to: "for (let n = 1; n > 0 && off === 0 && all.length > 0; off += n)" }] },
+  { name: "a file is written by one call", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, data.length - off)", to: "data.length - off" }] },
   { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "try { await served.close(o); }", to: 'try { if (how.why === "closed") await served.close(o); }' }] },
   ...(process.platform === "win32" ? [{ name: "a pid is its process for ever (Windows)", gate: "owner", edits: [{ from: "return o.pipe ? answers(o.nonce) : true;", to: "return true;" }] }] : []),
   ...(process.platform === "linux" ? [{ name: "a pid is its process for ever (Linux)", gate: "owner", edits: [{ from: "now.id === o.proc && !now.gone", to: "!now.gone" }] }] : []),

@@ -84,8 +84,14 @@ what is alive, and 32 MiB. A compaction writes all that is alive, and nothing is
    a hash of the program into the module, and the validator of PO17 checks it, which changes the module's form and rules R63 and R66 of po17-proof.md. Not done
    here: that proof comes first.
 2. **An empty folder in the place of a lost one** (a disk that is not mounted) begins a new store, and takes again what the old one had
-   answered. It is told (a notice at the start), not refused. The solutions: an option that says that the store must be there; or D-STO-10 of
-   roadmap-1.0.md, a mark kept outside the folder. An old copy put back is the same case.
+   answered. It is told (a notice at the start), not refused. A folder that has stop records and no log is refused as damaged; one that has only the name of its
+   program is as a first start that was killed before its first segment, so it is told too. An option `mustExist: true` (not built: the owner's answer first) would refuse all of these:
+   - *When.* There is no log and no `BASE`, asked before the folder is made and again under the lock. The name of the program is not enough: a killed first start leaves it. So a first start that was killed
+     is refused as well, and is started again without the option; it had answered nothing.
+   - *The code.* One of its own, `runtime.store_missing` (`folder`, `why`: there is no folder, or no store in it). Nothing is made, not the folder either. Files of others, damage and another program keep their codes.
+   - *What it does not see.* An old copy put back, and another store of the same program. The solution for both is a value kept outside the folder: the store's id and the least generation (item 6 has the same need), D-STO-10.
+   - *Its use.* The first start is made without it, once, as a step of the installation. A host that computes it from the folder (`existsSync`) has nothing. The other form is to refuse by default and to have
+     `create: true` for the first start: safer, since who does not know of it is safe, and it costs each first start one refusal. To change the default later is a break, so it is decided before 0.2 is out.
 3. **The stop record of a killed run is the operator's to write.** Where the lock proves that the owner ended (Linux, Windows), the start could write
    it itself. That puts a judgment of this machine in the place of the assumption OL, so durable-op6.md 6.4 has to be proved with it first.
 4. **A folder on macOS** has the pid alone (section 3). The solution there: a socket in the folder, as the pipe of Windows.
@@ -97,6 +103,6 @@ what is alive, and 32 MiB. A compaction writes all that is alive, and nothing is
 
 ## 6. Gates
 
-`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `locks`, `fenced`, `disk`, `owner` and `operator` on the
+`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
 sources, with a mutation for each rule; and the package itself, packed, installed offline in a folder of its own, with a module of `viz gen` and a host in TypeScript under `tsc --strict`:
 it is killed six times under requests, and every message answered is taken once, with its answer.

@@ -1079,7 +1079,7 @@ const MUTATIONS: Mutation[] = [
   { name: "mixed-steperror-earlier-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one carrying the earlier record's id, not its own commit's (no report of this attempt has it)", file: DUR,
     edits: [["holds(thrown, \"id\", done && ids.includes(done.id) ? done.id : ids[0]);", "holds(thrown, \"id\", ids.find((i) => i !== done?.id) ?? ids[0]);"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
-    edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
+    edits: [["    return this.storeId;\n", "    return `${this.storeId}.${this.g}`;\n"]] },
   // review of M4b-2, round 10: G1' takes a replay of ρ' only when it reached the end of ρ'
   { name: "g1x-copy-received-twice", what: "G1''s run ρ' has the peer take each copy twice: a run that the model does not have", file: HARNESS,
     edits: [["        out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });", "        for (let twice = 0; twice < 2; twice++) out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });"]] },
