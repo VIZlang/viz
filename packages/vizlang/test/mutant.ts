@@ -13,9 +13,9 @@ type SourceFile = "check/e4.ts" | "check/bdd.ts" | "check/calendar-table.ts" | "
 export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][]; /** the copy is searched with `--workers` */ workers?: true }
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
- *  the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts); without `checker`, `check` is not loaded, and is null.
+ *  and the directory of the copy; the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts); without `checker`, `check` is not loaded, and is null.
  *  With `part` (a directory of src that imports nothing outside itself), a copy holds that directory only. */
-export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check, load: (file: string) => Promise<unknown>) => void | Promise<void>, tz = false, checker = true, part = ""): Promise<void> {
+export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check, load: (file: string) => Promise<unknown>, dir: string) => void | Promise<void>, tz = false, checker = true, part = ""): Promise<void> {
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-mutant-"));
   try {
@@ -37,7 +37,7 @@ export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated
       }
       for (const [file, was] of were) checkNames(m.name, file, was, fs.readFileSync(path.join(dir, file), "utf8"));
       const load = (file: string): Promise<unknown> => import(pathToFileURL(path.join(dir, file)).href);
-      await f(m, checker ? ((await load("check/oracle.ts")) as { check: typeof check }).check : null as never, load);
+      await f(m, checker ? ((await load("check/oracle.ts")) as { check: typeof check }).check : null as never, load, dir);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

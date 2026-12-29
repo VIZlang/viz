@@ -57,8 +57,10 @@ export const asWas = <K, V>(m: Map<K, V>): Map<K, V> => (m as Held<K, V>).was ??
 /** The instance is put back, with the maps that `asWas` gave */
 export function endLog(log: Log): void { for (const x of log) if ("m" in x) x.m.was = undefined; }
 
-/** Throws the error of a full stack unless 16 KB of it are left, by a call with as many arguments: the engine looks for their room before it makes the call. So what
- *  is done after this, from the same function, has that room: the hand-over of a step, or putting it back */
+/** Throws the error of a full stack unless 64 KB of it are left, by a call with as many arguments: the engine looks for their room before it makes the call. An entry asks for it once, before
+ *  it writes anything. The step may then use all of the stack that there is: what puts it back, or hands it over, runs once the step returned or threw, from the entry's own depth, a few calls deep.
+ *  That code may never have run, or the engine may have dropped it since, and V8 compiles no function with less than 40 KB left: 42 KB is the least with which nothing was lost
+ *  (test/broker-torn.ts, `stackTorn`; Node.js 20 and 24), and the rest is a margin */
 export function roomOnStack(): void { nothing.apply(null, ROOM); }
-const ROOM = new Array<number>(2048).fill(0) as unknown as [];
+const ROOM = new Array<number>(8192).fill(0) as unknown as [];
 const nothing = (): void => {};

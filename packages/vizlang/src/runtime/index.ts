@@ -566,26 +566,29 @@ const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify
 const wireId = (inFlight: string) => inFlight.replace(/~r[0-9a-f-]{12}\.\d+$/, "");
 
 /** What puts an instance back as it was before a step (./undo.ts): what it held, but for what the monitors keep, since what was observed stays; and what was written to the maps and
- *  objects that it holds. Its state is another object after each step, and a step that ends without one writes to a copy (`Runtime.afresh`) */
+ *  objects that it holds. Its state is written on a copy: a step replaces it, and an entry that ends without one writes to its lists */
 interface Undo { inst: Instance; was: Omit<Instance, Observed>; ledger?: Omit<Ledger, "told">; log: Log }
 type Observed = "made" | "past" | "origin" | "outside" | "tz" | "obs" | "rules";
 function undoOf(inst: Instance): Undo {
   const { state, steps, unit, unasked, inflight, seen, exch, gen, due, late, lagged, peer, replies, dropped, rr, broker: L } = inst;
-  for (const m of [inflight, gen, due, peer, replies, ...seen, ...(rr ? [rr.x, rr.pend] : []), ...(L ? [L.kept, L.work, L.ans, L.done, L.dead, L.holes, L.rest, L.past] : [])]) heldMap(m);
+  for (const m of [inflight, gen, due, peer, replies, ...seen, ...(rr ? [rr.x, rr.pend] : []), ...(L ? [L.kept, L.work, L.ans, L.done, L.dead, L.rest, L.past] : [])]) heldMap(m);
+  inst.state = { ...state, ...(state.cv ? { cv: [...state.cv] } : {}), ...(state.dd ? { dd: [...state.dd] } : {}) };
   return {
-    inst, log: [], was: { state, steps, unit, unasked, inflight, seen: [...seen], exch: [...exch], gen, due, late, lagged, peer, replies, dropped, rr: rr && { ...rr }, broker: L } satisfies { [F in Exclude<keyof Instance, Observed>]-?: unknown },
+    inst, log: [], was: { state, steps, unit, unasked, inflight, seen, exch: [...exch], gen, due, late, lagged, peer, replies, dropped, rr, broker: L } satisfies { [F in Exclude<keyof Instance, Observed>]-?: unknown },
     ...(L ? { ledger: { kept: L.kept, work: L.work, ans: L.ans, done: L.done, dead: L.dead, holes: L.holes, rest: L.rest, past: L.past, at: L.at, seq: L.seq, from: L.from } satisfies { [F in Exclude<keyof Ledger, "told">]-?: unknown } } : {}),
   };
 }
 /** The instance as `u` has it. It runs from where the entry began, which found the room for it on the stack */
 function undo({ inst, was, ledger, log }: Undo): void {
   putBack(log);
-  // (the requests that a date refused are observed)
+  const back = (to: object, from: object) => { for (const [k, v] of Object.entries(from)) (to as Record<string, unknown>)[k] = v instanceof Map ? asWas(v) : v; };
+  // (the requests that a date refused, `end`, are observed)
   const end = inst.rr?.end;
-  Object.assign(inst, was, { inflight: asWas(was.inflight), gen: asWas(was.gen), due: asWas(was.due), peer: asWas(was.peer), replies: asWas(was.replies), seen: was.seen.map(asWas) });
-  if (inst.rr) Object.assign(inst.rr, { x: asWas(inst.rr.x), pend: asWas(inst.rr.pend), end, taken: undefined });
+  back(inst, was);
+  inst.seen = was.seen.map(asWas);
+  if (inst.rr) back(inst.rr, { ...inst.rr, taken: undefined });
   else if (end?.length) inst.rr = { ...noExchanges(), end };
-  if (ledger) Object.assign(inst.broker!, ledger, { kept: asWas(ledger.kept), work: asWas(ledger.work), ans: asWas(ledger.ans), done: asWas(ledger.done), dead: asWas(ledger.dead), holes: asWas(ledger.holes), rest: asWas(ledger.rest), past: asWas(ledger.past) });
+  if (ledger) back(inst.broker!, ledger);
   for (const seen of inst.seen) tops.delete(seen);
   endLog(log);
 }
@@ -734,7 +737,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** an error of the runtime itself once the step was done */ own?: Met; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
@@ -1283,6 +1286,7 @@ export class Runtime {
       }
     }
     const hold: Hold = was ? { p: "step", outer: was } : { p: "step" }, waits = this.waiting(entity);
+    // (for all that follows a step, whatever the step itself takes: putting it back, or handing it over)
     roomOnStack();
     this.holds.set(entity, hold);
     // (what an entry on another entity writes, taken while a step of this one runs, is no part of that step)
@@ -1311,10 +1315,9 @@ export class Runtime {
   /** From here on what the entry writes to `inst` is kept as it was, until `handsOver` */
   private begins(hold: Hold, inst: Instance): void { hold.undo = undoOf(inst); logsTo(hold.undo.log); }
   /** The step is done: called right before the host is given anything that it made. An error before this undoes the step (`undone`), and one after it leaves it done, with what is left of the hand-over made: so all that the
-   *  hand-over needs is made before, and it has room on the stack */
+   *  hand-over needs is made before. It asks for no room on the stack, since a check that fails here would undo a step with the little that is left: the entry had enough for both before its first write (`exclusive`), and is back at that depth */
   private handsOver(hold: Hold): void {
     if (!hold.undo) return;
-    roomOnStack();
     logsTo(null);
     hold.undo = hold.seq = undefined;
   }
@@ -1328,8 +1331,6 @@ export class Runtime {
     if (hold.seq !== undefined) this.seq = hold.seq;
     hold.undo = hold.seq = hold.done = undefined;
   }
-  /** Before a step that ends as it began writes to its state, which is the one that `undone` puts back */
-  private afresh(inst: Instance): void { const s = inst.state; inst.state = { ...s, ...(s.cv ? { cv: [...s.cv] } : {}), ...(s.dd ? { dd: [...s.dd] } : {}) }; }
 
   /** Item 9, check 8 (3.2): a request whose id is on record is answered from the record, with nothing run and nothing
    *  read but the record: the reply, the refusal it got, or that it waits. The id with another content, or in another
@@ -1360,7 +1361,6 @@ export class Runtime {
   }
   /** Item 9: the same before any step: the id is seen, as the step has it seen on the gate's refusals. */
   private refuseEarly(entity: string, inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
-    this.afresh(inst);
     number(inst.seen[i], id);
     this.refuse(inst, i, id, k, h, ref, fresh);
     this.prune(inst, entity);
@@ -1498,8 +1498,8 @@ export class Runtime {
     }
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
-    // the id this attempt records, if any: a step refused (a violation) or that throws before it commits leaves
-    // nothing, so its id is forgotten again (`forget`), and a retry of the message is delivered as the message, not
+    // the id this attempt records, if any: a step refused (a violation), which is no step undone (`undone`: what the
+    // message showed of the ones before it stays), has its id forgotten again (`forget`), and a retry of the message is delivered as the message, not
     // discarded as a copy. An id new to the port gets the next number (`number`). No other entry on this
     // instance runs between the record and `forget` (`exclusive`), so `forget` puts back the ids as they were, and the
     // number, which no committed state holds (only a delivery with the id puts it in a message, and a requires port puts
@@ -1511,12 +1511,12 @@ export class Runtime {
       const { ended } = hold;
       if (ended) this.note(fresh, "dead_letter_inferred", i, key, ended.of, `the broker gave up on the message (${ended.inferred.event.values.map((x) => shownValue(x)).join(", ")}), which the next message of its key showed: its event ${port}~DeadLetter is made, and the step of that next message was ${how}`);
     };
+    // (wherever the error comes, until the step is done: `attempt` calls it)
+    hold.alone = () => { alone("cut by an error, so no answer has it"); };
     if (broker) {
-      try {
-        const got = this.arrives(entity, inst, i, key, m, vals, opts, now, fresh, hold);
-        if ("outcome" in got) return got;
-        arrival = got.arrival;
-      } catch (e) { alone("cut by an error, so no answer has it"); throw e; }
+      const got = this.arrives(entity, inst, i, key, m, vals, opts, now, fresh, hold);
+      if ("outcome" in got) return got;
+      arrival = got.arrival;
       // (that dead letter is a step of its own, and done)
       if (!hold.undo) this.begins(hold, inst);
     }
@@ -1551,17 +1551,11 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    try {
-      const d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
-      // (its answer says so, and is not on record: one that is lost is given by no retry)
-      if (!att.committed) alone("refused, so a retry of it has an answer without this event");
-      else if (this.opts.hidesInferred) alone("taken, by an answer that does not have this event: this service tells a caller nothing but the outcome of its own message");
-      return inferred ? { ...d, inferred } : d;
-    } catch (e) {
-      // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
-      if (!att.committed) { forget(); alone("cut by an error, so no answer has it"); }
-      throw e;
-    }
+    const d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
+    // (its answer says so, and is not on record: one that is lost is given by no retry)
+    if (!att.committed) alone("refused, so a retry of it has an answer without this event");
+    else if (this.opts.hidesInferred) alone("taken, by an answer that does not have this event: this service tells a caller nothing but the outcome of its own message");
+    return inferred ? { ...d, inferred } : d;
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -1577,7 +1571,7 @@ export class Runtime {
    *  instance (`hold`), so it may deliver to it. */
   private attempt<T extends { breach?: string[] }>(entity: string, hold: Hold, run: (fresh: string[]) => T): T {
     const fresh: string[] = [];
-    let r: T, own: Met | undefined;
+    let r: T;
     try {
       r = run(fresh);
       if (hold.undo) this.handsOver(hold);
@@ -1589,6 +1583,7 @@ export class Runtime {
       hold.p = null;
       if (!hold.done) {
         this.unmade(fresh);
+        hold.alone?.();
         this.sayNoted(entity, fresh);
         // (of a dead letter that a delivery inferred, before its own step threw)
         for (const m of hold.met ?? []) line(`viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
@@ -1604,9 +1599,9 @@ export class Runtime {
       }
       // (an error of the runtime once the step was done: it is thrown as one of the host's own functions is, and the step stands)
       r = hold.done as T;
-      own = { hook: "the runtime", args: [], e };
+      hold.own ??= { hook: "the runtime", args: [], e };
     }
-    const met = hold.met ?? [], d = "outcome" in r ? (r as unknown as Delivery) : undefined;
+    const met = hold.met ?? [], { own } = hold, d = "outcome" in r ? (r as unknown as Delivery) : undefined;
     if (own) met.push(own);
     // the first error is of the step's own work after its commit (a timer to schedule, a message to hand out)
     const work = met.length > 0;
@@ -2255,7 +2250,7 @@ export class Runtime {
     if (att) att.committed = true;
     hold.done = d;
     if (gone.length) try { this.left?.off(entity, gone, false); } catch (e) { met.push({ hook: "the adapter", args: [], e }); }
-    this.arms(entity, inst, armed, met);
+    try { this.arms(entity, inst, armed, met); } catch (e) { hold.own = { hook: "the runtime", args: [], e }; }
     // from here on, only `settle` and `tick` are taken on this instance until the messages are handed to the transport, in
     // order (`exclusive`)
     hold.p = "out";
@@ -2344,8 +2339,7 @@ export class Runtime {
     if (this.sem.timed) this.waits.delete(entity);
     for (const { name, t, waited } of asks) {
       // (`hand` keeps it as asked by nobody where the host's `schedule` throws)
-      inst.unasked!.delete(name);
-      try { this.hand(t, waited, () => { this.opts.schedule?.(t); }); } catch (e) { met.push({ hook: "schedule", args: [t], e }); }
+      try { this.hand(t, waited, () => { inst.unasked!.delete(name); this.opts.schedule?.(t); }); } catch (e) { met.push({ hook: "schedule", args: [t], e }); }
     }
     for (const t of drops) try { this.opts.unschedule?.(t); } catch (e) { met.push({ hook: "unschedule", args: [t], e }); }
   }
@@ -2422,7 +2416,8 @@ export class Runtime {
     if (!ack) { if (!this.inOrder(j) && last && kept.on === a.d) { saved(kept); delete kept.own; delete kept.on; } return; }
     if (!now || this.hasFault(j, "loss") || this.hasFault(j, "dup") || (kept.was && kept.enq === undefined)) return;
     if (kept.own || (last && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;
-    saved(kept).own = kept.was ? 2 : 1;
+    // (the step that took the delivery made this record)
+    kept.own = kept.was ? 2 : 1;
     kept.on = a.d;
   }
   /** The broker gave up on the message `x`, or sent it again (`d`: with that count): a breach of `answer_in_time` where its `Ack` was sent in the step that took a delivery of it. `named`: the enqueue is known */
@@ -2603,7 +2598,7 @@ export class Runtime {
         this.tellLate(entity, inst, fresh, i, key, kept?.id, kept, true);
         this.givesUp(entity, inst, i, key, s, hold, {
           of: { id: kept?.id, e: kept?.e },
-          then: () => { const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq, kept.c); if (gone) saved(gone).inferred = 1; },
+          then: () => { const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq, kept.c); if (gone) gone.inferred = 1; },
         });
         ended = hold.ended;
       }
@@ -2940,7 +2935,8 @@ export class Runtime {
     if ((how === "lost" || (how === "taken" && !a.ack)) && this.inOrder(i)) for (const [x, y] of L.ans) { if (x === id) break; if (this.isHeld(kept, y)) saved(y).had = 1; }
     const is = this.verdict(L, i, kept!, id, a, how, N);
     if (is === null) return null;
-    delete saved(a).h;
+    // (`verdict` wrote it)
+    delete a.h;
     if (is === "dead") {
       const { rd } = c;
       goneOf(c);
@@ -3014,7 +3010,6 @@ export class Runtime {
   private settledOff(entity: string, inst: Instance, i: number, qk: string, id: string, a: Answered, how: "taken" | "lost" | "unknown", fresh: string[]): void {
     const L = inst.broker!, k = this.keyIn(inst, i, qk);
     this.wake(inst, i, qk);
-    this.afresh(inst);
     const s: State = JSON.parse(JSON.stringify(inst.state)), c = this.convOn(s, i, k);
     const got = c && this.settles(entity, inst, i, qk, c, id, a, how, k as Value | undefined, fresh);
     if (!a.h || got) L.ans.delete(id);
@@ -3753,7 +3748,7 @@ export class Runtime {
       inst.peer.set(this.qkey(i, key), side);
       moved = true;
     }
-    if (moved) { this.afresh(inst); this.peerRestarts(inst); }
+    if (moved) this.peerRestarts(inst);
     return moved;
   }
 

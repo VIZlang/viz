@@ -19,6 +19,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
@@ -29,7 +30,7 @@ import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
-import { brokerTorn, httpTorn, stepTorn } from "./broker-torn.js";
+import { brokerTorn, httpTorn, stackTorn, stepTorn, walkTorn } from "./broker-torn.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -200,7 +201,8 @@ const ON_ENGINE = CASES[1];
 const room = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerRoom(mod, tmp); checks += runs; return bad; };
 /** a step that an error of the runtime cuts, at each call: stored, in process, and with `serveHttp` */
 const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, 1); checks += runs; return bad; };
-const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, httpTorn]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, httpTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
   for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
@@ -733,7 +735,7 @@ const TORN: Mutation[] = [
   m("torn: what a step had written when it threw is committed", "const whole = (unit && !still) || half;", "const whole = unit && !still;"),
   m("torn: an error between the window of an entry and its end leaves the instance locked", "const waited = this.inner.waiting(x), release = this.enter(x);", "const release = this.enter(x), waited = this.inner.waiting(x);"),
   m("torn: an error before the release leaves the instance locked", "      this.cap.delete(x);\n      try { release(); } finally {", "      this.inner.waiting(x);\n      this.cap.delete(x);\n      try { release(); } finally {"),
-  m("torn: the same, in process and stored, for the hold of an instance", "{ p: \"step\" }, waits = this.waiting(entity);\n    roomOnStack();\n    this.holds.set(entity, hold);", "{ p: \"step\" };\n    this.holds.set(entity, hold);\n    const waits = this.waiting(entity);", IX),
+  m("torn: the same, in process and stored, for the hold of an instance", "    this.holds.set(entity, hold);\n    // (what an entry", "    this.holds.set(entity, hold);\n    this.waiting(entity);\n    // (what an entry", IX),
   m("torn: a step that threw after it was written, and before its answer, counts as whole", "hold.half = !!own;", "hold.half = false;", IX),
 ];
 /** judged by its part for a runtime without a store, `stepTorn`, on the entries whose name has `on` */
@@ -744,11 +746,23 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = hold.seq;\n", "", "a second request"],
   ["the number of the newest id seen outlives the step that gave it", "  for (const seen of inst.seen) tops.delete(seen);\n", "", "a message on a dedup"],
-  ["the ledger of a broker is not put back", "  if (ledger) Object.assign", "  if (false) Object.assign", "per key: a second"],
-  ["the copies of the maps are not put in their place", "seen: was.seen.map(asWas)", "seen: was.seen", "ids kept are full"],
+  ["the ledger of a broker is not put back", "  if (ledger) back(", "  if (false) back(", "per key: a second"],
+  ["the copies of the maps are not put in their place", "inst.seen = was.seen.map(asWas)", "inst.seen = was.seen", "ids kept are full"],
   ["what a step takes off its queue is taken off the list itself", "const ids = [...inst.inflight.get(peer.qk) ?? []];", "const ids = inst.inflight.get(peer.qk) ?? [];", "shows the receipt"],
   ["the same, for a settlement", "      const ids = [...had];\n", "      const ids = had;\n", "of message 2"],
-  ["what an entry writes to the state that it does not replace stays", "{ const s = inst.state; inst.state = { ...s, ...(s.cv", "{ const s = inst.state; if (!s) inst.state = { ...s, ...(s.cv", ""],
+  ["what an entry writes to the state that it does not replace stays", "  inst.state = { ...state, ", "  if (!state) inst.state = { ...(state as State), ", "walk"],
+  ["the same, for its conversations", "...(state.cv ? { cv: [...state.cv] } : {}), ", "", "walk"],
+  ["the same, for its records", "...(state.dd ? { dd: [...state.dd] } : {})", "", "walk"],
+  ["the exchange that a step opened stays", "exch: [...exch]", "exch", "walk"],
+  ["the records that a step drops stay named", "    if (keep && inst.dropped) inst.dropped = new Set(inst.dropped);\n", "", "walk"],
+  ["a key that an undone step took counts as used", ", taken: undefined }", " }", "walk"],
+  ["a request that a date refused is told again after the step is undone", "  else if (end?.length) inst.rr = { ...noExchanges(), end };\n", "", "walk"],
+  ["the breach of a refusal that is undone is told twice", "        this.unmade(fresh);\n", "", "walk"],
+  ["the dead letter that a delivery showed is told by nothing where its step is cut", "        hold.alone?.();\n", "", "shows a dead letter"],
+  ["the messages of a step are not handed over where all that asks for its timers is cut", "    try { this.arms(entity, inst, armed, met); } catch (e) { hold.own = { hook: \"the runtime\", args: [], e }; }\n", "    this.arms(entity, inst, armed, met);\n", "per key: a first"],
+  ["the timers of a step are asked for by nobody where all that asks for them is cut", "[...(inst.unasked ?? []), ...asks.map((x) => x.name)]", "[...(inst.unasked ?? [])]", "per key: a first"],
+  ["a timer is asked for by nobody where the call that gives it to the host is cut", "      try { this.hand(t, waited, () => { inst.unasked!.delete(name); this", "      inst.unasked!.delete(name);\n      try { this.hand(t, waited, () => { this", "per key: a first"],
+  ["an entry has too little of the stack for the undo, which the engine compiles then", "new Array<number>(8192)", "new Array<number>(2048)", "stack", UN],
   ["an entry on another instance ends the log of the step that it came in", "      logsTo(log);\n", "", "beside"],
   ["a settlement of serveHttp that was cut is not made again", "if (!runtime.cutByClock(o.entity, causeOf(e))) throw e;", "throw e;", "http", HT],
   ["a timer of serveHttp whose step was cut never fires again", "    if (hold.half) hold.cut = { e };\n", "", "http"],
@@ -760,15 +774,26 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a key that goes from the middle comes back at the end", "else { open.push({ m, k, v, how: \"gone\", keys: [...this.keys()] });", "else { open.push({ m, k, v, how: \"set\" });", "at rest between", UN],
   ["the value of a key that went from the middle is not kept", "k === x.k ? x.v : at.get(k)", "at.get(k)", "at rest between", UN],
 ] as [string, string, string, string, Mutation["file"]?][]).map(([name, from, to, on, file = IX]) => ({ ...m(`torn alone: ${name}`, from, to, file), on }));
+// each place where a step writes to a record of the instance, and each map that the instance holds, without what keeps the value from before
+{
+  const text = fs.readFileSync(path.join(SRC, IX), "utf8").replace(/\r\n/g, "\n"), parts = text.split("saved("), held = /for \(const m of (\[.*\])\) heldMap/.exec(text)![1];
+  for (let k = 1; k < parts.length; k++) {
+    const before = parts[k - 1].slice(-60);
+    let n = 60;
+    while (text.split(`${before}saved(${parts[k].slice(0, n)}`).length !== 2) n += 20;
+    ALONE.push({ ...m(`torn alone: what a step writes to a record stays, place ${k}`, `${before}saved(${parts[k].slice(0, n)}`, `${before}(${parts[k].slice(0, n)}`, IX), on: "walk" });
+  }
+  for (const f of held.match(/(?:\.\.\.seen|\b(?:L|rr)\.\w+|\b(?:inflight|gen|due|peer|replies)\b)(?=[,\]])/g)!) ALONE.push({ ...m(`torn alone: what a step writes to a map stays, ${f}`, `of ${held}) heldMap`, `of ${held.replace(f, f.startsWith("...") ? "...[]" : "new Map()")}) heldMap`, IX), on: "walk" });
+}
 let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http.js") };
   if (!MUTATE) {
     const w = await all(ours, LONG);
     if (w) { failures++; console.log(`  FAIL ${w}`); }
-  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
+  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from, dir) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
-    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
+    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

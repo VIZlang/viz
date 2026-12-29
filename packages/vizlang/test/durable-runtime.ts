@@ -770,7 +770,7 @@ const MUTATIONS: Mutation[] = [
   { name: "of-a-unit-the-first-moves", what: "L0-F11 on a unit receipt: only the first message of a unit deferred moves the client's side", file: "runtime/index.ts",
     edits: [["for (const { msg, copy } of ms) {", "for (const { msg, copy } of ms.slice(0, 1)) {"]] },
   { name: "a-unit-turned-away-moves-another-side", what: "L0-F8 on a unit receipt: a unit turned away writes the side of another port", file: "runtime/index.ts",
-    edits: [["    if (moved) { this.afresh(inst); this.peerRestarts(inst); }\n    return moved;", "    if (moved) { this.afresh(inst); this.peerRestarts(inst); }\n    if (moved) this.sem.ports.forEach((_p, j) => { if (j !== i) inst.peer.set(this.qkey(j, undefined), { log: [], n: 7, cfg: [] }); });\n    return moved;"]] },
+    edits: [["    if (moved) this.peerRestarts(inst);\n    return moved;", "    if (moved) this.peerRestarts(inst);\n    if (moved) this.sem.ports.forEach((_p, j) => { if (j !== i) inst.peer.set(this.qkey(j, undefined), { log: [], n: 7, cfg: [] }); });\n    return moved;"]] },
   { name: "starts-at-initial", what: "L0-F8: a conversation opened by a message that crossed the end of the last one takes its client to be at the initial state (its next message settles one it never took)", file: "runtime/index.ts",
     edits: [["cfg: this.peerStarts(i),", "cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",

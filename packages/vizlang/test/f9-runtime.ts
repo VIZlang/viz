@@ -90,8 +90,8 @@ interface Host {
   close(): Promise<void>;
 }
 /** what the component's next steps do. (The hosts play a script one after the other: they share it) */
-let next: "ack" | "nack" | "later" | "throw" = "ack";
-const externals = { ack: () => { if (next === "throw") throw new Error("the database is down"); return next === "ack"; }, nack: () => next === "nack" };
+let next: "ack" | "nack" | "later" | "throw" | /** its external gives no boolean: the step is refused */ "refuse" = "ack";
+const externals = { ack: () => { if (next === "throw") throw new Error("the database is down"); return next === "refuse" ? 7 as never : next === "ack"; }, nack: () => next === "nack" };
 const eventText = (e: { port: string; dir: string; msg: string }) => `${e.port}${e.dir}${e.msg}`;
 const heads = (p?: { places: number; at: number }) => p && `${p.places}; at=${p.at}`;
 
@@ -551,9 +551,11 @@ const scripts: Script[] = [
     is(say(await h.report("j", named ? { enq: "e1" } : {})), "dead_letter", "it is given up");
     next = "ack";
     for (const k of others) { is(say(await h.send(k, { n: 1, enq: k, rec: k })), "received", k); await h.settle(); }
-    // (a step that fails leaves the ids and the record as they were)
+    // (a step that fails, and one that is refused, leaves the ids and the record as they were)
     next = "throw";
     await h.send("j", of(2));
+    next = "refuse";
+    is(say(await h.send("j", of(2))), "violation", "a step that is refused");
     next = "ack";
     is(say(await h.send("j", of(3))), "received", "the next enqueue runs");
     is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "r3", "false"]], "its answer");
@@ -646,6 +648,8 @@ const scripts: Script[] = [
     h.put({ ...d, seen: d.seen.map((ids) => ids.map(([id, n]) => [id, id === "j" ? 2 : n])) });
     next = "throw";
     await h.send("l", { n: 1 });
+    next = "refuse";
+    is(say(await h.send("l", { n: 1 })), "violation", "a step that is refused");
     next = "ack";
     is(say(await h.send("l", { n: 1 })), "received", "it is not answered from the record of another");
     is(h.data!().seen[0], [["j", 2], ["k", 2], ["l", 3]], "the numbers");
@@ -2072,8 +2076,8 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.6: a message sent again after its end keeps its number, and the record under it", "if (arrival?.is === \"new\" && !arrival.same && opts.id !== undefined && inst.seen[i].has(opts.id)) had =", "if (false) had =", undefined, "9.6: on a port with dedup a dead"),
   m("9.6: the number of an id is the count of the ids", "const n = highestOf(seen) + 1;\n  seen.delete(id);", "seen.delete(id);\n  const n = seen.size + 1;", undefined, "9.6: on a port with dedup a dead"),
   m("9.6: the record of a message that is sent again after its end stays, under a number that no id has", "    if (had && s.dd) {", "    if (false) {", undefined, "9.6: on a port with dedup a dead"),
-  m("9.6: a step that fails leaves a message sent again under its new number", "      if (had) inst.seen[i] = had.ids;\n      else if", "      if", undefined, "9.6: on a port with dedup a dead"),
-  m("a step that fails leaves its number used", "tops.set(inst.seen[i], topWas); }", "}", undefined, "9.6: a message has a number of its own"),
+  m("9.6: a step that is refused leaves a message sent again under its new number", "      if (had) inst.seen[i] = had.ids;\n      else if", "      if", undefined, "9.6: on a port with dedup a dead"),
+  m("a step that is refused leaves its number used", "tops.set(inst.seen[i], topWas); }", "}", undefined, "9.6: a message has a number of its own"),
   m("9.6: a value of a timeline is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"timeline\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
   m("9.6: a message without an id that has another instant is the one that is held", "JSON.stringify(rd.a) === JSON.stringify(m.a) && (kept?.c === undefined || kept.c === what);", "JSON.stringify(rd.a) === JSON.stringify(m.a);"),
   m("9.6: a report with another instant is one of the message that is held", "JSON.stringify(rd.a) === JSON.stringify(a) && (kept?.c === undefined || kept.c === what);", "JSON.stringify(rd.a) === JSON.stringify(a);"),
@@ -2152,7 +2156,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.5: a report out of order is told of no one", "if (!was && rd) this.note(", "if (!was && rd === null) this.note(", I, "9.5: the report of a message that never came, while"),
   m("9.5: each report of a message that never came is out of order", "if (!was && rd) this.note(", "if (!was) this.note(", I, "9.5: the report of a message that never came, while"),
   m("9.5: what a dead letter broke is not told where the host has no onViolation", "        else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));\n        else line(`viz runtime: ${brokenBy(entity, v)}`);\n", "", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
-  m("9.5: a dead letter that a delivery showed is lost with its step", "{ forget(); alone(", "{ forget(); void (", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
+  m("9.5: a dead letter that a delivery showed is lost with its step", "        hold.alone?.();\n", "", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
   m("9.4: answer_in_time is named for an Ack of a later step", "if (!now || this.hasFault(j, \"loss\")", "if (this.hasFault(j, \"loss\")", I, "9.4: answer_in_time is not named"),
   m("9.4: answer_in_time is named with `loss`", "if (!now || this.hasFault(j, \"loss\") ||", "if (!now ||", I, "9.4: answer_in_time is not named"),
   m("9.4: answer_in_time is named with `dup`", " || this.hasFault(j, \"dup\") || (kept.was", " || (kept.was", I, "9.4: answer_in_time is not named"),
@@ -2168,7 +2172,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("a second report of a dead message is not told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (enq === null) this.note("),
   m("a second report is not told where the sends of a new enqueue cannot have been lost, though their steps can have failed", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (!sameEnqueue(L.dead, i, id, enq, what) && !this.holes(L, i, N!, false)) this.note(", I, "9.6: a second report of a dead message is told where no send"),
   m("a report that names its enqueue is told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else this.note("),
-  m("the first report after an inferred dead letter is told", " if (gone) saved(gone).inferred = 1;", ""),
+  m("the first report after an inferred dead letter is told", " if (gone) gone.inferred = 1;", ""),
   m("no smaller count is new work after an Ack", "    if (d < x.d && !this.hasFault(i, \"dup\")) return \"new\";\n", "", I, "9.6: a smaller count than that of the last Ack"),
   m("what crossed the Ack is new work", "    if (d < x.d && !this.hasFault(i, \"dup\")) return", "    if (!this.hasFault(i, \"dup\")) return"),
   m("9.8: the answer that has a dead letter is not given again, once the Ack of its message settled as unknown", "n !== undefined && n === dead.d) return false;", "n !== undefined && n === dead.d && n < 0) return false;", I, "9.8: the answer that has the dead letter of the message before"),
@@ -2185,7 +2189,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.4: acknowledged_again is told of a held message at the send that crossed", "this.holes(L, i, d - kept!.d - 1, false)) this.tell", "this.holes(L, i, d - kept!.d, false)) this.tell", I, "L5: a held message that the broker"),
   m("9.5: over serveHttp an answer without the dead letter that it showed is not followed by a notice", "    get hidesInferred() { return front !== null; },\n    get onBroken", "    get onBroken", "runtime/http.ts", "9.8: the answer that has the dead letter of the message before"),
   m("9.5: over serveDurable an answer without the dead letter that it showed is not followed by a notice", "    onNotice: notice,\n    get hidesInferred() { return front !== null; },", "    onNotice: notice,", "runtime/http.ts", "9.8: the answer that has the dead letter of the message before"),
-  m("9.5: the notice comes also where the answer has the dead letter", "      else if (this.opts.hidesInferred) alone(", "      else alone(", I, "9.8: the answer that has the dead letter of the message before"),
+  m("9.5: the notice comes also where the answer has the dead letter", "    else if (this.opts.hidesInferred) alone(", "      else alone(", I, "9.8: the answer that has the dead letter of the message before"),
   m("9.8: the durable runtime tells no notice that changes nothing", " || (!whole && cap.told.length)) {", ") {", DU, "9.6: each notice is told: the report comes twice"),
   m("L5: it is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note", I, "9.6: a message that was given up after its step failed"),
   m("9.6: what may be a new enqueue is told only where the sends that made no step fit the loss", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\"", I, "9.6: a message that was given up after its step failed"),

@@ -1,7 +1,13 @@
 // A step that an error of the runtime itself cuts while it writes the instance (docs/design/f9-redelivery-proof.md 9.4, "A step that is cut"): a part of test/broker-units.ts.
 // The error is thrown at each internal call in turn, once, in the step of a broker's second delivery, in the one of a timer, in a settlement and in the operator's own; then the host goes on: the same delivery again, and another message.
 // Whatever the call was, everything that the second delivery makes is handed over, and nothing stays stuck.
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type { CrossMod } from "./broker-cross.js";
 
@@ -79,7 +85,7 @@ const CLAUSES = ["type Id = opaque contract Desk { key id: Id message Ask messag
 const PLAIN = ["contract D { message Inc(n: int[0..9]) message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract P { key k: Id message Q message R queue 1 protocol { initial I I ? Q -> A A ! R -> E } } type Id = opaque service S { provides a: D dedup provides p: P max 2 time { timer lag 1ms } }",
   "component C for S { var x: int[0..9] = 0 timer T timer U on a?Inc(n) { x = n send a!Done start T after 5ms cancel U } on p[k]?Q { send p[k]!R cancel T start U after 7ms } on T { x = 0 } on U { x = 1 } }"] as const;
 const FRESH = [CLAUSES[0].replace("key id: Id", "key fresh id: Id"), CLAUSES[1]] as const;
-type Host = { rt: Any; sent: Any[]; asked: Map<string, Any>; at: (now: number) => void; ok: (is: boolean) => void; /** the retention, which the host may lower */ keep?: { ids: number; records: number }; /** a message comes to another instance in the entry, and takes ids of its own where it is taken */ beside: boolean; /** the other instance, once its message is taken */ other?: string };
+type Host = { rt: Any; sent: Any[]; asked: Map<string, Any>; at: (now: number) => void; ok: (is: boolean) => void; /** the retention, which the host may lower */ keep?: { ids: number; records: number }; /** a message comes to another instance in the entry, and takes ids of its own where it is taken */ beside: boolean; /** the other instance, once its message is taken */ other?: string; notes: string[] };
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Local { name: string; src: readonly [string, string]; before: (h: Host) => void; cut: (h: Host) => unknown; /** the entry does not say whether its step was made: it is asked for again in any case */ mute?: true; /** while its component asks an external, a message comes to another instance */ beside?: true; /** the step makes a dead letter first, which is one of its own */ letter?: true; keep?: { ids: number; records: number } }
 const get = (h: Host, port: string, msg: string, id: string, o: Any = {}, vals: unknown[] = []) => h.rt.receive("e", port, msg, vals, { id, ...o });
@@ -171,8 +177,7 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
   };
   const cutting = () => {
     const on = mod.R.Runtime.prototype;
-    // (these two run right after the runtime has found the room for them)
-    for (const k of Object.getOwnPropertyNames(on)) if (k !== "arms" && k !== "hand") wrap(on, "Runtime", k, true);
+    for (const k of Object.getOwnPropertyNames(on)) wrap(on, "Runtime", k, true);
     for (const k of ["set", "get", "has", "delete"]) wrap(Map.prototype, "Map", k, false);
     for (const k of ["add", "has"]) wrap(Set.prototype, "Set", k, false);
     for (const k of ["push", "map", "filter", "some", "find", "splice"]) wrap(Array.prototype, "Array", k, false);
@@ -193,12 +198,12 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
       h.other = text(h, h.rt.exportInstance("f"));
       armed = on;
     };
-    const keep = c.keep && { ...c.keep }, h: Host = { keep, beside: !!c.beside, sent, asked, at: (x) => { now = x; }, ok: (x) => { ok = x; }, rt: new mod.R.Runtime(gens.get(c.src)!, { externals: { ok: () => { if (c.beside && ok) { ok = false; try { other(); } finally { ok = true; } } return ok; } }, clock: () => now, ...(keep ? { retention: keep } : {}), output: (m: Any) => { if (m.entity !== "e") return; sent.push(m); if (m.port === "bank") KEYS.set(h, m.key); }, onBreach: () => {}, onNotice: () => {}, onViolation: () => {},
+    const keep = c.keep && { ...c.keep }, h: Host = { keep, notes: [], beside: !!c.beside, sent, asked, at: (x) => { now = x; }, ok: (x) => { ok = x; }, rt: new mod.R.Runtime(gens.get(c.src)!, { externals: { ok: () => { if (c.beside && ok) { ok = false; try { other(); } finally { ok = true; } } return ok; } }, clock: () => now, ...(keep ? { retention: keep } : {}), output: (m: Any) => { if (m.entity !== "e") return; sent.push(m); if (m.port === "bank") KEYS.set(h, m.key); }, onBreach: () => {}, onNotice: (x: string) => { h.notes.push(x); }, onViolation: () => {},
       schedule: (t: Any) => { if (t.entity === "e") asked.set(name(t), t); }, unschedule: (t: Any) => { asked.delete(name(t)); } } as never) };
     const again = () => {
       Object.assign(keep ?? {}, c.keep);
       for (const x of ["e", "f"]) h.rt.importInstance(x, null); h.other = undefined; h.rt.seq = 0; h.rt.waits.clear();
-      now = 1_000; ok = false; sent.length = 0; asked.clear();
+      now = 1_000; ok = false; sent.length = h.notes.length = 0; asked.clear();
       c.before(h);
       return h;
     };
@@ -210,16 +215,16 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
   const full = (h: Host) => text(h, [dump(h.rt.instances.get("e")), h.rt.exportInstance("e"), [...h.rt.waits]]), held = (h: Host) => text(h, [h.sent, [...h.asked]]);
   let runs = 0;
   /** what the entry gives that nothing cuts */
-  const wholes = new Map<Local, { answer: string; done: string; made: string }>();
+  const wholes = new Map<Local, { answer: string; done: string; made: string; sent: string }>();
   const whole = (c: Local) => {
     let x = wholes.get(c);
-    if (!x) { const h = open(c), answer = text(h, c.cut(h)); wholes.set(c, x = { answer, done: full(h), made: held(h) }); }
+    if (!x) { const h = open(c), answer = text(h, c.cut(h)); wholes.set(c, x = { answer, done: full(h), made: held(h), sent: text(h, h.sent) }); }
     return x;
   };
   /** `run` calls the entry, which may be cut */
   const judge = (c: Local, how: string, run: (f: () => unknown) => unknown): string | null => {
     runs++;
-    const { answer, done, made } = whole(c), h = open(c), had = full(h), hands = held(h);
+    const { answer, done, made, sent } = whole(c), h = open(c), had = full(h), hands = held(h);
     let e: unknown, threw = false, got: unknown;
     try { got = run(() => c.cut(h)); } catch (x) { threw = true; e = x; }
     const at = `${c.name}, ${how}: `;
@@ -232,14 +237,20 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
     else if (threw && !its) {
       const is = full(h);
       if (c.mute ? unseen(is) !== unseen(had) && is !== done : !c.letter && had !== "[null,null,[]]" && unseen(is) !== unseen(had)) return `${at}the instance is not as it was: ${apart(unseen(is), unseen(had))}`;
+      if (c.letter && (JSON.parse(is) as Any)[0].broker?.dead.length > (JSON.parse(had) as Any)[0].broker.dead.length && !h.notes.some((x) => x.includes("dead_letter_inferred"))) return `${at}no notice has the dead letter that was made: ${h.notes.join()}`;
       if (!c.mute && held(h) !== hands) return `${at}the host has ${held(h)} of a step that was undone`;
       try { got = c.cut(h); } catch (x) { return `${at}the same entry again throws ${String(x)}`; }
       if (c.letter) { const { inferred: _i, breach: _b, ...rest } = got as Any, { inferred: _j, breach: _c, ...want } = JSON.parse(answer); const same = (x: Any) => text(h, { ...x, events: undefined }); if (same(rest) !== same(want)) return `${at}the same entry again answers ${text(h, got)}, not ${answer}`; }
     }
     if (!c.letter && !c.mute && told(text(h, its ?? got)) !== told(answer)) return `${at}the answer is not the same: ${apart(text(h, its ?? got), answer)}`;
+    if (text(h, h.sent) !== sent) return `${at}the host has the messages ${text(h, h.sent)}, not ${sent}`;
     // (a timer that the host was not asked for is asked for by the next step)
     if (h.rt.instances.get("e").unasked?.size) h.rt.instances.get("e").unasked.clear();
-    else if (held(h) !== made) return `${at}the host has ${held(h)}, not ${made}`;
+    else {
+      // (where all that asks for the timers is cut, the host may keep one that was dropped: it is discarded when it fires)
+      if (where === "Runtime.arms") for (const [n, t] of h.asked) if (![...h.rt.instances.get("e").due.values()].some((x: Any) => x.generation === t.generation && x.at === t.at)) h.asked.delete(n);
+      if (held(h) !== made) return `${at}the host has ${held(h)}, not ${made}`;
+    }
     const is = full(h);
     return is === done ? null : `${at}the instance is not as after the step: ${apart(is, done)}`;
   };
@@ -274,6 +285,138 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
     if (bad) return { bad, runs };
   }
   return { bad: null, runs };
+}
+
+// A walk of many entries, each cut once at the last moment before its step is done, when all that it writes is written. What it wrote is put back, each breach is told once, and the runtime goes on as another one, `whole`, that nothing cuts.
+const later = (faults: string, o: { loose?: true; more?: true; undo?: true; dedup?: true; /** after its Ack the component waits for a last message, 1 s at most */ last?: true } = {}) => [`type K = opaque type B = opaque contract D { key m: K message Job(b: B) message Ack message Nack message More${o.last ? " message Fin message Late" : ""} queue 6${o.loose ? " order none" : ""} protocol { initial R R ? Job -> W W ! More -> W W ! Ack -> ${o.undo ? "U U ! Nack -> R" : o.last ? "F F ? Fin -> E F after 1s ? Late -> E" : "E"} W ! Nack -> R } } contract Ctl { message Go(m: K) message Ok protocol { initial I I ? Go -> A A ! Ok -> I } } service S { provides jobs: D${o.dedup ? " dedup" : ""} max 3 provides ctl: Ctl external ack(m: K): bool external nack(m: K): bool ${o.last ? "time { timer lag 1ms } " : ""}faults { ${faults} } }`,
+  `component C for S { on jobs[m]?Job(b) { ${o.more ? "send jobs[m]!More " : ""}if ack(m) { send jobs[m]!Ack${o.undo ? " if nack(m) { send jobs[m]!Nack }" : ""} } else { if nack(m) { send jobs[m]!Nack } } } on ctl?Go(m) { if ack(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } send ctl!Ok }${o.last ? " on jobs[m]?Fin { } on jobs[m]?Late { }" : ""} }`] as const;
+/** a request port with a fresh key beside a dedup port: a refusal, which makes no step, drops the records past the retention that the host has lowered */
+const BESIDE = [`contract Note { message Inc message Done protocol { initial I I ? Inc -> W W ! Done -> I } } ${FRESH[0].replace("provides cli", "provides a: Note dedup provides cli")}`, FRESH[1].replace("var who", "var n2: bool = false var who").replace("on cli[k]?Stop", "on a?Inc { n2 = true send a!Done } on cli[k]?Stop")] as const;
+const DATED = ["type Day = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00 contract Desk { message Ask message Yes message Late protocol { initial I I ? Ask -> W W ! Yes -> I W ! Late -> I } request Ask -> Yes within 1d else Late } contract Tick { message Go protocol { initial I I ? Go -> I } } service S { provides cli: Desk provides tick: Tick time { timer lag 1ms } }",
+  "component C for S { var d: Day on cli?Ask { d = now(Day) send cli!Yes } on tick?Go { d = now(Day) } }"] as const;
+interface Walk { name: string; src: readonly [string, string]; keep?: { ids: number; records: number }; /** the host sets another retention at times */ keeps?: true; from?: number; /** its first moves, before the random ones */ first?: ((h: Walker) => () => unknown)[]; moves: (h: Walker, pick: (n: number) => number) => () => unknown }
+interface Walker { /** the last delivery of a job */ last?: { id: string; enq: { enqueued?: string }; at: { delivery?: number } }; keep?: { ids: number; records: number }; rt: Any; sent: Any[]; asked: Map<string, Any>; says: { ack: unknown; nack: unknown }; now: number; told: string[] }
+/** the settlement of a message that is in flight, and a timer: what any host has */
+const common = (h: Walker, pick: (n: number) => number): (() => unknown) => {
+  const t = [...h.asked.values()], n = pick(h.sent.length + t.length);
+  if (n < h.sent.length) { const m = h.sent[n], how = ["taken", "taken", "lost", "unknown"][pick(4)]; h.sent.splice(n, 1); return () => h.rt.settle("e", m.port, m.ref ?? m.id, how); }
+  const x = t[n - h.sent.length];
+  if (!x) return () => null;
+  h.now = Math.max(h.now, x.at);
+  return () => ("timer" in x ? h.rt.fire("e", x.timer, x.generation, x.key) : h.rt.timeout("e", x.port, x.msg, x.generation, x.key));
+};
+const broker = (name: string, faults: string, o: Parameters<typeof later>[1] = {}, keep?: Walk["keep"]): Walk => ({ name: `a broker with ${name}`, src: later(faults, o), ...(keep ? { keep } : {}), moves: (h, pick) => {
+  const does = pick(10);
+  let id = `j${pick(3)}`, enq = pick(3) ? { enqueued: `e${id}${pick(2)}` } : {}, at: { delivery?: number } = pick(5) || faults.includes("dead_letter") ? { delivery: 1 + pick(3) } : {};
+  const key = pick(5) ? "#k" : "#l", body = [pick(6) ? "#b" : "#c"];
+  // (a broker sends again, with the next count, more often than it does anything else)
+  if (h.last && pick(3)) { ({ id, enq } = h.last); at = { delivery: (h.last.at.delivery ?? 0) + 1 }; }
+  if (does < 4) h.last = { id, enq, at };
+  Object.assign(h.says, { ack: pick(12) ? pick(3) === 0 : 7, nack: pick(2) === 0 });
+  return does < 4 ? () => h.rt.receive("e", "jobs", "Job", body, { id, key, ...at, ...enq }) : does < 5 && faults.includes("dead_letter") ? () => h.rt.deadLetter("e", "jobs", "Job", body, { id, key, delivery: 2, ...enq }) : o.last && does < 6 ? () => h.rt.receive("e", "jobs", "Fin", [], { id: `f${id}`, key }) : does < 7 ? () => h.rt.receive("e", "ctl", "Go", [key], {}) : common(h, pick);
+} });
+/** the Ack of a job is settled with no word of what became of it, and then the wait after it ends the conversation */
+const UNTOLD: Walk["first"] = [
+  (h) => { h.says.ack = true; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 1 }); },
+  (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "unknown"); },
+  (h) => { const [t] = h.asked.values(); h.now = t.at; return () => h.rt.timeout("e", t.port, t.msg, t.generation, t.key); },
+];
+const WALKS: Walk[] = [
+  broker("a limit", "redeliver on jobs, dead_letter 2 on jobs"), broker("no limit", "redeliver on jobs"), broker("loss", "redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs"), broker("dup", "redeliver on jobs, dead_letter 2 on jobs, dup 1 on jobs"),
+  broker("no order", "redeliver on jobs, dead_letter 2 on jobs", { loose: true }), broker("a More before each answer", "redeliver on jobs, dead_letter 2 on jobs", { more: true }), broker("a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true }), broker("no order and a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true, loose: true }), { ...broker("a wait after the Ack", "redeliver on jobs, dead_letter 2 on jobs", { last: true }), first: UNTOLD },
+  broker("dedup", "redeliver on jobs, dead_letter 2 on jobs", { dedup: true }, { ids: 3, records: 1 }),
+  { name: "ports without a broker", src: PLAIN, keep: { ids: 4, records: 1 }, moves: (h, pick) => { const n = pick(8), does = pick(5); return does < 2 ? () => h.rt.receive("e", "a", "Inc", [n], { id: `i${n}` }) : does < 3 ? () => h.rt.receive("e", "p", "Q", [], { id: `q${n}`, key: `#${n}` }) : common(h, pick); } },
+  ...[["requests", CLAUSES], ["requests with a fresh key", FRESH]].map(([name, src]): Walk => ({ name: name as string, src: src as typeof CLAUSES, keep: { ids: 6, records: 6 }, moves: (h, pick) => {
+    const n = pick(9), does = pick(8), key = `#${pick(6) ? n : 1}`, bank = [...h.sent].reverse().find((m) => m.port === "bank");
+    return does < 4 ? () => h.rt.receive("e", "cli", does < 2 ? "Ask" : "Stop", [], { id: `r${n}`, key }) : does < 5 && bank ? () => h.rt.receive("e", "bank", "Ok", [], { id: `b${bank.key}`, key: bank.key }) : common(h, pick);
+  } })),
+  { name: "requests beside a dedup port", src: BESIDE, keep: { ids: 6, records: 6 }, keeps: true, moves: (h, pick) => { const n = pick(9), does = pick(8); return does < 3 ? () => h.rt.receive("e", "a", "Inc", [], { id: `i${n}` }) : does < 6 ? () => h.rt.receive("e", "cli", "Stop", [], { id: `r${n}`, key: `#${n % 3}` }) : common(h, pick); } },
+  ...["2026-01-01T23:59:58Z", "2026-01-02"].map((from): Walk => ({ name: `requests at the end of the dates, from ${from}`, src: DATED, from: Date.parse(from), moves: (h, pick) => { h.now += pick(8) ? 0 : 1_000; const id = `d${pick(9)}`; return pick(4) ? () => h.rt.receive("e", "cli", "Ask", [], { id }) : pick(2) ? () => h.rt.receive("e", "tick", "Go", [], {}) : common(h, pick); } })),
+];
+/** what an entry observed, which stays where its step is undone: fields of the instance, and of what it holds */
+const OBSERVED = Object.fromEntries(["late", "lagged", "made", "past", "origin", "outside", "tz", "obs", "rules"].map((f) => [f, undefined])), SEEN = new Set(["told", "reused", "end"]);
+export async function walkTorn(mod: Pick<CrossMod, "R">, tmp: string, seeds = 10, moves = 120): Promise<{ bad: string | null; runs: number; did: Map<string, number> }> {
+  const on = mod.R.Runtime.prototype as Any, was = on.handsOver, did = new Map<string, number>();
+  let armed = false, runs = 0;
+  on.handsOver = function (this: unknown, hold: Any) { if (armed && hold.undo) { armed = false; throw new Cut(FULL); } return was.call(this, hold); };
+  try {
+    for (const [k, w] of WALKS.entries()) {
+      const gen = await loadGenerated(load(w.src[0], w.src[1]), tmp, `walk${k}`) as never;
+      for (let seed = 1; seed <= seeds; seed++) {
+        const host = (): Walker => {
+          const h: Walker = { ...(w.keep ? { keep: { ...w.keep } } : {}), rt: null, sent: [], asked: new Map(), says: { ack: false, nack: false }, now: w.from ?? 1_000, told: [] }, name = (t: Any) => `${t.timer ?? `after ${t.port}`} ${t.key ?? ""}`;
+          h.rt = new mod.R.Runtime(gen, { externals: { ack: () => h.says.ack, nack: () => h.says.nack }, clock: () => h.now, ...(h.keep ? { retention: h.keep } : {}), output: (m: Any) => { h.sent.push(m); }, schedule: (t: Any) => { h.asked.set(name(t), t); }, unschedule: (t: Any) => { h.asked.delete(name(t)); }, onBreach: (_e: string, b: string[]) => { h.told.push(...b); }, onNotice: () => {}, onViolation: () => {} } as never);
+          return h;
+        };
+        const cut = host(), whole = host(), text = (h: Walker, x: unknown) => JSON.stringify(x, (f, v: Any) => (SEEN.has(f) || (f === "rr" && !v?.x.length && !v?.pend.length) ? undefined : v))?.split(h.rt.run as string).join("RUN") ?? "nothing";
+        const full = (h: Walker) => text(h, [{ ...(dump(h.rt.instances.get("e")) as object | undefined), ...OBSERVED }, [...h.rt.waits], h.rt.seq]);
+        let state = seed * 7919 + k;
+        const from = (at: { x: number }) => (n: number) => { at.x = (Math.imul(at.x, 1103515245) + 12345) & 0x7fffffff; return n ? (at.x >>> 8) % n : 0; };
+        const made = (f: () => unknown) => { try { return { got: f(), e: undefined }; } catch (e) { return { got: undefined, e }; } };
+        for (let n = 1; n <= moves; n++) {
+          const one = { x: state }, two = { x: state }, fixed = w.first?.[n - 1], move = fixed ? fixed(cut) : w.moves(cut, from(one)), same = fixed ? fixed(whole) : w.moves(whole, from(two)), at = `a walk, ${w.name}, ${seed}, move ${n}: `;
+          state = one.x + n;
+          if (w.keeps) for (const h of [cut, whole]) h.keep!.records = 1 + (n % 5);
+          const had = cut.rt.instances.has("e") ? full(cut) : null, sent = cut.sent.length;
+          cut.told.length = whole.told.length = 0;
+          armed = true;
+          const first = made(move), was = !armed;
+          armed = false;
+          let got = first;
+          if (was) {
+            runs++;
+            if (!first.e) return { bad: `${at}the cut gives ${text(cut, first.got)}`, runs, did };
+            if (had !== null && full(cut) !== had) return { bad: `${at}the instance is not as it was: ${apart(full(cut), had)}`, runs, did };
+            if (cut.sent.length !== sent) return { bad: `${at}the host has something of a step that was undone`, runs, did };
+            got = made(move);
+          }
+          const want = made(same), of = (h: Walker, x: typeof got) => (x.e ? String(x.e) : text(h, { ...(x.got as object), breach: undefined }));
+          if (of(cut, got) !== of(whole, want)) return { bad: `${at}the answer is not the same: ${apart(of(cut, got), of(whole, want))}`, runs, did };
+          if (full(cut) !== full(whole)) return { bad: `${at}the instance is not as after the step: ${apart(full(cut), full(whole))}`, runs, did };
+          const told = (h: Walker) => text(h, [...h.told].sort());
+          if (told(cut) !== told(whole)) return { bad: `${at}the breaches are ${told(cut)}, and not ${told(whole)}`, runs, did };
+          const what = `${w.name}: ${want.e ? String(want.e).slice(0, 60) : String((want.got as Any)?.outcome ?? "none")}`;
+          did.set(what, (did.get(what) ?? 0) + 1);
+        }
+      }
+    }
+  } finally { on.handsOver = was; }
+  return { bad: null, runs, did };
+}
+
+const ENDS = ["type K = opaque contract D { key m: K message Job message Ack message Nack queue 2 protocol { initial R R ? Job -> W W ! Ack -> E W ! Nack -> R } } service S { provides jobs: D max 1 time { timer lag 1ms } external ok(): bool faults { redeliver on jobs } }",
+  "component C for S per m: K { var n: bool = false var last: bool = false timer T on jobs?Job { n = true start T after 5ms } on T { if n { n = false last = ok() send jobs!Ack } } }"] as const;
+const AT_ONCE = [ENDS[0], "component C for S per m: K { var n: bool = false timer T on jobs?Job { n = ok() start T after 5ms send jobs!Ack } on T { n = false } }"] as const;
+const js = (text: string) => ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+/** The JavaScript of `src`, a copy of the sources, in `out`: a process that runs it starts in a moment */
+function compiled(src: string, out: string): void {
+  for (const f of fs.readdirSync(src, { recursive: true, encoding: "utf8" })) if (f.endsWith(".ts") && !f.endsWith(".d.ts")) {
+    const to = path.join(out, `${f.slice(0, -3)}.js`);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, js(fs.readFileSync(path.join(src, f), "utf8")));
+  }
+}
+/** the KB of stack that are left: fewer than an entry asks for, as many, and more */
+const DEPTHS = [8, 16, 18, 24, 32, 41, 48, 56, 63.5, 64.5, 65, 65.5, 66, 66.5, 67, 70, 80];
+/** A stack that is full for real, with `kb` KB left where the host calls the runtime: an entry that throws has made nothing, or says what it made (`takenDespite`), and the `Ack` goes out once. Each depth has a process of its own */
+export async function stackTorn(src: string, tmp: string, depths = DEPTHS): Promise<{ bad: string | null; runs: number }> {
+  const dir = fs.mkdtempSync(path.join(tmp, "stack-")), out = path.join(dir, "js"), url = (f: string) => pathToFileURL(f).href;
+  fs.writeFileSync(path.join(dir, "package.json"), '{ "type": "module" }');
+  compiled(src, out);
+  const gens = new Map<string, string>();
+  for (const [name, x] of [["fire", ENDS], ["deliver", AT_ONCE]] as const) { const f = path.join(dir, `${name}.js`), { service, component, serviceSrc, componentSrc } = load(x[0], x[1]); fs.writeFileSync(f, js(generateTs(service, component, { runtime: url(path.join(out, "runtime", "index.js")), sources: { service: serviceSrc, component: componentSrc } }))); gens.set(name, url(f)); }
+  const all = depths.flatMap((kb) => ["fire", "deliver"].flatMap((entry) => [["process"], ["process", "cut"], ["stored"]].map((how) => [String(kb), entry, ...how]))), bads: string[] = [];
+  let runs = 0;
+  const one = async ([kb, entry, ...how]: string[]) => {
+    const said = await new Promise<string>((go) => { execFile(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "full-stack.mjs"), url(out + path.sep), gens.get(entry)!, kb, entry, ...how], (e, stdout, stderr) => { go(stdout || `${String(e)} ${stderr}`); }); });
+    runs++;
+    const x = said.startsWith("{") ? JSON.parse(said) as { first: string; taken?: string; again?: string; torn: boolean; sent: string[] } : null;
+    const acks = x?.sent.filter((m) => m === "Ack").length;
+    if (!x || x.torn || acks !== 1 || (x.again ?? x.taken ?? x.first) !== "received") bads.push(`${entry}, ${how.join()}, with ${kb} KB of stack left: ${said.trim().slice(0, 400)}`);
+  };
+  const queue = [...all];
+  await Promise.all([1, 2, 3, 4].map(async () => { for (let x = queue.shift(); x; x = queue.shift()) await one(x); }));
+  return { bad: bads.length ? `${bads.length} of ${runs}: ${bads.sort()[0]}` : null, runs };
 }
 
 /** `serveHttp`, whose timers and settlements nobody else asks for again: one that an error of the runtime cuts is made after it */

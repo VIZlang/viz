@@ -14,6 +14,8 @@ breaking changes.
   part of the step: a message sent to nobody, a timer not armed, or an instance that each later entry threw on. Now the step is undone, but for what was
   observed, and the same message runs again; or, where the host was given something of it already, it is done whole, and `takenDespite` has its delivery. `serveHttp` makes
   a settlement that such an error cuts once more, and tries a timer again after `retryDelay` where the error cut its step while it was written.
+  Each entry asks for 64 KB of stack before it writes anything, and throws with nothing done where they are not there. A dead letter that a delivery showed is told by its
+  notice also when that delivery's own step is cut.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
