@@ -865,7 +865,7 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   { name: "a unit deferred is answered for the message rejected in it (L0-F16)", net: true, edits: [{ from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }", file: "http.ts" }] },
   { name: "serveHttp sends the exchanges of a port on queues of their own", net: true, edits: [{ from: "oneQueue.has(o.port) ? null : o.key ?? null", to: "o.key ?? null", file: "http.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
-  { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`);", to: "if (tell) tell.call(rt, text);", file: "http.ts" }] },
+  { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "if (tell) tell.call(rt, text); else line(() => `viz runtime: ${text}`);", to: "if (tell) tell.call(rt, text);", file: "http.ts" }] },
 ];
 let copies = 0;
 async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {

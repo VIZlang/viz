@@ -2,9 +2,19 @@ import { describeThrown, type Room } from "./index.js";
 
 /** whether `e` is of the class `of`: `instanceof`, for a value the host threw, which may be a proxy that cannot be asked */
 export function isA<T>(e: unknown, of: abstract new (...a: never[]) => T): e is T { try { return e instanceof of; } catch { return false; } }
-/** the breaches of `e`, a StepError; one of the host's own may hold no list of them, or one that cannot be read */
+/** the breaches of `e`, a StepError, the very list that it holds, to be known by (`textsOf` reads it); one of the host's own may hold no list of them, or one that cannot be read */
 export function breachOf(e: unknown): string[] | undefined {
-  try { const b = heldBy(e, "breach"); return Array.isArray(b) && b.every((s) => typeof s === "string") ? b as string[] : undefined; } catch { return undefined; }
+  const b = heldBy(e, "breach");
+  return textsOf(b) && b as string[];
+}
+/** the texts of the list `b`, which a host may have made, in a new list: its own may have a `map` or a `join` that throws, or be a proxy. None where it is no list of texts, or one that cannot be read */
+export function textsOf(b: unknown): string[] | undefined {
+  try {
+    if (!Array.isArray(b)) return undefined;
+    const all: string[] = [];
+    for (let k = 0, n = b.length; k < n; k++) { const s: unknown = b[k]; if (typeof s !== "string") return undefined; all.push(s); }
+    return all;
+  } catch { return undefined; }
 }
 /** what `e` holds as `key`; an error of the host may be any value, also one whose getter throws */
 export function heldBy(e: unknown, key: string): unknown {
@@ -19,7 +29,7 @@ export function heldBy(e: unknown, key: string): unknown {
  *  copied, so neither is this object to be (a spread of it has the options of `over` alone). */
 export function optionsOver<T extends object, O extends object>(host: T, over: O): Omit<T, keyof O> & O {
   const mine = (k: PropertyKey) => Object.prototype.hasOwnProperty.call(over, k);
-  return new Proxy(over, {
+  const layer = new Proxy(over, {
     get: (_o, k) => {
       if (mine(k)) return Reflect.get(over, k);
       const v = Reflect.get(host, k) as unknown;
@@ -29,6 +39,8 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
     },
     has: (_o, k) => mine(k) || k in host,
   }) as Omit<T, keyof O> & O;
+  layers.add(layer);
+  return layer;
 }
 
 /**
@@ -44,7 +56,14 @@ export const plain = (line: string): string => {
   const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
   return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
 };
-export const line = (text: string): void => { console.error(plain(text)); };
+/** what is written in the place of a text that cannot be made */
+const UNWRITTEN = "an error that could not be written: its text threw as it was made";
+/** The text that `make` makes, for a report: an error of the host may throw as it is read, whatever it is read by. So a text with an error in it is made by such a function alone, which `line`, `toStderr` and
+ *  `giveNotice` take, and never before the call (`shapeOf` of test/host-hooks.ts finds one that is) */
+export const made = (make: () => string, or = UNWRITTEN): string => { try { return make(); } catch { return or; } };
+export const line = (make: () => string): void => { toStderr(() => plain(make())); };
+/** One that cannot be written (a `console.error` of the host that throws, say, or the end of the stack) is lost, and changes nothing of what it is about */
+export const toStderr = (make: () => string): void => { try { console.error(made(make, `viz runtime: ${UNWRITTEN}`)); } catch { /* there is nowhere to tell it */ } };
 
 /** a thrown value as text, for a report, which never throws */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
@@ -80,7 +99,7 @@ function aboutOf(name: string, args: readonly unknown[]): string {
 /** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about */
 export class HookError extends Error {
   constructor(readonly hook: string, args: readonly unknown[], readonly cause: unknown, then = "") {
-    super(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
+    super(made(() => `${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`));
     this.name = "HookError";
   }
 }
@@ -95,7 +114,7 @@ export function hear(r: unknown, failed: (e: unknown) => void): void {
   } catch (e) { failed(e); }
 }
 /** a rejection of the host's `name`, called with `args`, on standard error */
-export const rejected = (name: string, args: readonly unknown[]) => (e: unknown): void => { line(`viz runtime: ${name} rejected with ${say(e)} ${aboutOf(name, args)}`); };
+export const rejected = (name: string, args: readonly unknown[]) => (e: unknown): void => { line(() => `viz runtime: ${name} rejected with ${say(e)} ${aboutOf(name, args)}`); };
 /** the functions of a host whose promise its caller hears itself: what it answers is waited for, or its error is told with what it was to be given */
 const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "onLost"]);
 /** the functions that `calledSafely` and `heldCalls` made (but one of `OWN`, which its caller hears), and those bound to them (`optionsOver`): what
@@ -104,6 +123,13 @@ const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "
 const heard = new WeakSet<object>();
 /** `to`, which calls `from` and gives back what it returns: heard already when `from` is */
 export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
+/** what the functions of a host, and the getters of its options, threw: an error that came by one of them is the host's, not the runtime's own */
+const threw = new WeakSet<object>();
+/** the options that an adapter or a runtime made over a host's (`optionsOver`): a function of its own there is not the host's */
+const layers = new WeakSet<object>();
+/** an error of the engine, a full stack say, that no function of the host threw: the runtime's own */
+export const ownError = (e: unknown): boolean => isA(e, RangeError) && !threw.has(e);
+const applied = (host: object, f: (...a: never[]) => unknown, on: unknown, args: unknown[]): unknown => { try { return Reflect.apply(f, on, args) as unknown; } catch (e) { if (!layers.has(host) && typeof e === "object" && e !== null) threw.add(e); throw e; } };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
 /** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
@@ -120,10 +146,10 @@ export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
 export function calledSafely<T extends object>(host: T): T {
   const safe: T = new Proxy({} as T, {
     get: (_o, k) => {
-      const its: unknown = Reflect.get(host, k);
+      const its: unknown = applied(host, Reflect.get, undefined, [host, k]);
       if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
       if (typeof its !== "function" || HOLDERS.has(k)) return its;
-      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!told) hear(r, rejected(String(k), args)); return r; };
+      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = applied(host, its as () => unknown, this === safe ? host : this, args); if (!told) hear(r, rejected(String(k), args)); return r; };
       if (!OWN.has(k) || heard.has(its)) heard.add(call);
       return call;
     },
@@ -138,10 +164,10 @@ function heldCalls(given: object, option: string): object {
   if (heard.has(given)) return given;
   const held: object = new Proxy(Object.create(null) as object, {
     get: (_o, k) => {
-      const f = Reflect.get(given, k) as unknown;
+      const f = applied(given, Reflect.get, undefined, [given, k]);
       if (typeof f !== "function") return f;
       // (one read here, and put back, is heard already)
-      const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
+      const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = applied(given, f as () => unknown, this === held ? given : this, args); if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
       heard.add(call);
       return call;
     },
@@ -157,6 +183,7 @@ export const brokenBy = (entity: string, v: { property?: string; message?: strin
 
 /** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
  *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */
-export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
-  try { host.onNotice?.(text); } catch (e) { line(`viz runtime: ${new HookError("onNotice", [text], e).message}`); }
+export function giveNotice(host: { onNotice?: (notice: string) => void }, its: string | (() => string)): void {
+  const text = typeof its === "string" ? its : made(its);
+  try { host.onNotice?.(text); } catch (e) { line(() => `viz runtime: ${new HookError("onNotice", [text], e).message}`); }
 }

@@ -101,7 +101,7 @@ const post = (url: string, target: string, id?: string): Promise<{ status: numbe
 const fell: string[] = [];
 const lines: string[] = [];
 const textOf = (e: Any): string => { try { return [String(e?.message ?? e), ...(e?.hookError !== undefined ? [textOf(e.hookError)] : []), ...(e?.hostError !== undefined ? [textOf(e.hostError)] : [])].join(", with "); } catch { return "what cannot be written"; } };
-type Mod = { R: typeof import("../src/runtime/index.js"); D: typeof import("../src/runtime/durable/index.js"); H: typeof import("../src/runtime/http.js"); M: typeof import("../src/runtime/store/memory.js") };
+type Mod = { R: typeof import("../src/runtime/index.js"); D: typeof import("../src/runtime/durable/index.js"); H: typeof import("../src/runtime/http.js"); M: typeof import("../src/runtime/store/memory.js"); src: string };
 /** a peer that answers as `how` says, request by request, and then 200 */
 async function peerOf(how: (n: number) => number): Promise<{ url: string; n: () => number; close: () => void }> {
   let n = 0;
@@ -417,6 +417,9 @@ contract K { key k: Id  message Open  message Done  protocol { initial I  I ? Op
 contract X { key exchange  message Q  message A  protocol { initial I  I ? Q -> W  W ! A -> F } }
 service S { provides u: U  provides p: K max 1  requires x: X  external ok(): bool  property few: at_most 1 u?Bad }`,
 "component X for S { var h: H  var n: int[0..1000] = 0  on u?Go { n = n + 1  h = now(H)  send x!Q }  on u?At(t) { n = n + 1 }  on u?Bad { n = n + 1 }  on u?Ask { if ok() { n = n + 1 } }  on u?No { n = n + 1 }  on p[k]?Open { send p[k]!Done }  on x?A { n = n + 1 } }"];
+const WORK: [string, string] = [`contract U { message Arm  message Off  protocol { initial I  I ? Arm -> I  I ? Off -> I } }
+contract X { message Q  queue 9  protocol { initial I  I ? Q -> I } }
+service S { provides u: U  requires x: X  time { timer lag 10ms } }`, "component C for S { timer A  timer B  on u?Arm { start A after 5ms  start B after 6ms  send x!Q }  on u?Off { cancel A  cancel B  send x!Q }  on A { }  on B { } }"];
 const DAYS: [string, string] = [`type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
 contract U { message Go  protocol { initial I  I ? Go -> I } }
 service S { provides u: U  time { timer lag 10ms } }`, "component X for S { var d: Day  on u?Go { d = now(Day) } }"];
@@ -466,6 +469,15 @@ async function ends(mod: Mod, tmp: string, must: (ok: boolean, what: string) => 
   ask("1", "#1")();
   plays(ct, "rejected, an id used again", "rejected", false, ask("1", "#2"));
   plays(ct, "rejected, a key used again", "rejected", false, ask("2", "#1"));
+  // what is left of the work of a step whose `schedule` or `unschedule` throws: each timer is asked for, or dropped, and the message is handed out
+  const work = await loadGenerated(load(...WORK), tmp, "work"), did: string[] = [], down = (hook: string) => () => { did.push(hook); throw new Error(DOWN); };
+  const wt: Any = new mod.R.Runtime(work, { clock: () => 0, output: () => { did.push("output"); }, schedule: down("schedule"), unschedule: down("unschedule") });
+  for (const [m, hook] of [["Arm", "schedule"], ["Off", "unschedule"]]) {
+    did.length = 0;
+    let e: unknown;
+    try { wt.receive("e", "u", m, []); } catch (x) { e = x; }
+    must(textOf(e) === DOWN && wt.takenDespite("e", e)?.outcome === "received" && did.join() === `${hook},${hook},output`, `the work left of a step whose ${hook} throws: ${textOf(e)}, called ${did.join()}`);
+  }
 }
 
 /** what is written to the options of a runtime, or to a record they hold, goes to the host's own object, where it is read from */
@@ -497,6 +509,154 @@ async function written(mod: Mod, small: Any, must: (ok: boolean, what: string) =
     must(delete rt.opts.externals.ok && !("ok" in externals), `${mode}: an external deleted on the runtime's options is still the host's`);
     must(delete rt.opts.onBreach && rt.opts.onBreach === undefined, `${mode}: a hook deleted on the runtime's options is still there`);
   }
+}
+
+/** errors of a host that throw as they are read: each field, a list of breaches with functions of its own, a proxy that is revoked or answers nothing */
+function unreadable(R: Mod["R"]): Record<string, Any> {
+  const no = () => { throw new Error("no"); }, own = (o: Any, k: PropertyKey) => Object.defineProperty(o, k, { get: no }), step = (breach: Any, cause?: unknown) => Object.assign(cause === undefined ? new R.StepError([]) : new R.StepError([], cause), { breach });
+  const revoked = (o: object) => { const p = Proxy.revocable(o, {}); p.revoke(); return p.proxy; }, deaf = (o: object) => new Proxy(o, Object.fromEntries(Object.getOwnPropertyNames(Reflect).map((k) => [k, no])));
+  return {
+    ...Object.fromEntries(["message", "stack", "cause", "name"].map((k) => [`an error whose ${k} throws`, own(new Error("plain"), k)])),
+    ...Object.fromEntries(["message", "stack", "cause", "name", "breach", "hookError"].map((k) => [`a StepError whose ${k} throws`, own(new R.StepError(["b"], new Error("c")), k)])),
+    ...Object.fromEntries(["map", "join", "every", "length", "toJSON", 0, Symbol.iterator].flatMap((k) => [undefined, new Error("c")].map((c) => [`a StepError ${c ? "with" : "without"} a cause, whose breaches throw at ${String(k)}`, step(k === "length" ? new Proxy(["b"], { get: (o, x) => (x === k ? no() : Reflect.get(o, x)) }) : own(["b"], k), c)]))),
+    "a StepError whose breaches are revoked": step(revoked([]), new Error("c")), "a StepError whose cause is revoked": step(["b"], revoked(new Error("c"))), "a StepError that is frozen": Object.freeze(new R.StepError(["b"], new Error("c"))),
+    "a revoked proxy": revoked(new Error("c")), "a revoked function": revoked(() => {}), "an error that answers nothing": deaf(new Error("c")), "a StepError that answers nothing": deaf(new R.StepError(["b"])),
+    "an object whose toString throws": { toString: no, toJSON: no, [Symbol.toPrimitive]: no }, "an error whose message is such an object": Object.assign(new Error(""), { message: { toString: no, toJSON: no } }), "no error": null,
+  };
+}
+/** each of those, thrown or rejected by a function of the host where an adapter or a runtime tells of it: nothing ends the process, what it is about goes on, and it is on standard error where no hook is given it (a StepError of a timer over `serveHttp` in two
+ *  lines, its breaches and its cause) */
+async function unread(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
+  for (const [name, e] of Object.entries(unreadable(mod.R))) {
+    const boom = () => { throw e; }, rejects = () => Promise.reject(e);
+    for (const mode of HTTP) {
+      const durable = DURABLE.includes(mode), apart = AUTH.includes(mode);
+      for (const [how, hook] of [["no hook", undefined], ["hooks that throw it", boom], ["hooks that reject with it", rejects]] as const) {
+        const it = `${mode}, ${name}, ${how}`, was = fell.length, at = lines.length;
+        let down = 0, within = false, settling = 0;
+        const host: Any = { externals: { ok: () => { if (hook) throw new Error("the timer's own"); throw e; } }, get retention() { if (within && down-- > 0) throw e; return undefined; }, onNotice: hook ?? (() => {}), onBreach: () => {} };
+        const o: Any = { peers: {}, retryDelay: 1, ...(hook ? { onError: hook, onLost: hook, onRequestError: hook } : {}), ...(apart ? { authenticate: () => "me" } : {}) };
+        const s: Any = durable ? await mod.H.serveDurable(small, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", externals: host.externals, onNotice: host.onNotice, onBreach: host.onBreach, ...o }) : await mod.H.serveHttp(small, host, o);
+        if (!durable) { const settle = s.runtime.settle; s.runtime.settle = function (...a: Any[]) { settling++; within = true; try { return settle.apply(this, a); } finally { within = false; } }; }
+        const a = await post(s.url, "/v0/e/u/Arm", "1");
+        await until(() => lines.slice(at).some((l) => l.includes("timer 't'")), 1000);
+        down = 4;
+        const b = await post(s.url, "/v0/f/u/Two", "2");
+        if (!durable) await until(() => settling >= 6, 1000);
+        await wait(3);
+        const its = lines.slice(at);
+        must(fell.length === was, `${it}: ends the process (${fell.slice(was)[0]})`);
+        must(a.status === 200 && b.status === 200, `${it}: the steps are answered ${a.status}, ${b.status}`);
+        must(its.filter((l) => l.includes("timer 't'")).length - 1 <= (hook || durable ? 0 : 1) && its.some((l) => l.includes("timer 't'")), `${it}: the timer's error is told by ${JSON.stringify(its)}`);
+        if (!durable) {
+          must(settling >= 6 && [...s.runtime.instances.get("f").inflight.values()].flat().length === 0, `${it}: a settlement that it cuts is made ${settling} times, and ${[...s.runtime.instances.get("f").inflight.values()].flat().length} messages stay in flight`);
+          must(its.some((l) => l.includes("the settlement of message")), `${it}: the settlement is told by ${JSON.stringify(its)}`);
+        }
+        await Promise.race([s.close(), wait(1000)]);
+      }
+      // (a request whose step throws it, or whose sender cannot be told, is answered)
+      const was = fell.length, at = lines.length, host: Any = { onNotice: () => {}, clock: () => { if (on) throw e; return 1000; }, onBreach: () => {} }, o: Any = { peers: {}, authenticate: () => "me" };
+      let on = false;
+      const s: Any = durable ? await mod.H.serveDurable(small, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...(apart ? o : { peers: {} }) }) : await mod.H.serveHttp(small, host, apart ? o : { peers: {} });
+      on = true; const r = await post(s.url, "/v0/e/u/Go", "1"); on = false;
+      const again = await post(s.url, "/v0/e/u/Go", "1");
+      must(r.status >= 500 && again.status === 200 && fell.length === was, `${mode}, ${name}, thrown in a request's step: answered ${r.status}, and then ${again.status}${fell.length > was ? ", and ends the process" : ""}`);
+      if (apart) must(lines.length > at, `${mode}, ${name}, thrown in a request's step: told to nobody`);
+      await Promise.race([s.close(), wait(1000)]);
+    }
+    // (a `fetch` of the host's own, that fails with it: the message is lost once its tries are over)
+    { const was = fell.length, real = globalThis.fetch, lost: string[] = [];
+      globalThis.fetch = rejects as never;
+      try {
+        const s: Any = await mod.H.serveHttp(small, { onNotice: () => {}, externals: { ok: () => true } } as Any, { peers: { b: "http://127.0.0.1:9" }, attempts: 1, retryDelay: 1, onLost: (m: Any) => { lost.push(m.id); }, onError: () => {} });
+        s.runtime.receive("e", "u", "Two", [], { id: "1" });
+        await wait(10);
+        const waits = [...s.runtime.instances.get("e").inflight.values()].flat().length, over = await Promise.race([s.close().then(() => true), wait(1000).then(() => false)]);
+        must(over && fell.length === was && waits + lost.length >= 2, `serveHttp, a fetch that fails with ${name}: ${waits} in flight, ${lost.length} lost, ${over ? "" : "and close does not end"}${fell.length > was ? ` and it ends the process (${fell.slice(was)[0]})` : ""}`);
+      } finally { globalThis.fetch = real; } }
+    // (in process: what a function of the host throws once the step is taken changes nothing of it, and a second one is told)
+    for (const mode of ["Runtime", "DurableRuntime"] as Mode[]) for (const [how, f] of [["throws", boom], ["rejects with", rejects]] as const) {
+      const was = fell.length, at = lines.length, hooks: Any = { clock: () => 1000, schedule: f, unschedule: f, onNotice: f, onBreach: f };
+      let caught = 0;
+      const rt: Any = mode === "Runtime" ? new mod.R.Runtime(small, { ...hooks, output: f }) : new mod.D.DurableRuntime(small, { ...hooks, store: new mod.M.MemoryStore(), generation: 1, transport: f, onOwed: f, onUnknown: f });
+      let d: Any;
+      const take = (m: string, id: string) => { try { rt.receive("e", "u", m, [], { id, ...(mode === "Runtime" ? {} : { ack: (x: Any) => { d = x; } }) }); } catch { caught++; /* its caller has it */ } };
+      try { rt.start?.(); } catch { /* the same */ }
+      take("Arm", "1"); take("Two", "2"); take("Go", "3");
+      await turn();
+      must(fell.length === was && rt.snapshot("e").variables.n === 2 && (mode === "Runtime" || d?.outcome === "received"), `${mode}, each function of the host ${how} ${name}: n is ${rt.snapshot("e").variables.n}${fell.length > was ? ", and it ends the process" : ""}`);
+      must(lines.length > at || (how === "throws" && caught > 0), `${mode}, each function of the host ${how} ${name}: it is told to nobody`);
+    }
+  }
+}
+/** the places of the runtime where the text of an error is made, or a field of one is read, outside what guards it: a function given to `line`, `toStderr`, `made` or `giveNotice`, or a `try`. `say` and
+ *  `describeThrown` guard themselves; `written`, `saysOf`, `unkeyed` and a list of breaches do not. By the syntax, so that a new place is found, whatever it is called from */
+function shapeOf(src: string, sample?: string): string[] {
+  const GUARDS = ["line", "toStderr", "made", "giveNotice"], BARE = ["written", "saysOf"], FIELDS = ["message", "stack", "cause", "breach", "name", "errors", "hookError", "hostError", "toString"], out: string[] = [];
+  for (const f of ["index.ts", "hooks.ts", "errors.ts", "http.ts", "http-frontend.ts", "durable/index.ts"].slice(0, sample === undefined ? undefined : 1)) {
+    const text = sample ?? fs.readFileSync(path.join(src, "runtime", f), "utf8"), file = ts.createSourceFile(f, text, ts.ScriptTarget.ES2022, true);
+    const bare = (x: ts.Expression): ts.Expression => (ts.isAsExpression(x) || ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) ? bare(x.expression) : x);
+    const called = (x: ts.CallExpression) => (ts.isIdentifier(x.expression) ? x.expression.text : "");
+    // (a `try` is no guard of a text: its `catch` may be there for the call that the text is about. Nor is one round a function of what the function does, which may be called once the `try` is over, but for one called there and then)
+    const guarded = (n: ts.Node, text: boolean): boolean => {
+      for (let x = n; x.parent; x = x.parent) {
+        const p = x.parent;
+        if (!text && ts.isTryStatement(p) && p.tryBlock === x) return true;
+        if (ts.isFunctionDeclaration(x)) return BARE.includes(x.name?.text ?? "");
+        if (!ts.isFunctionLike(x)) continue;
+        if (ts.isCallExpression(p) && GUARDS.includes(called(p)) && ts.isArrowFunction(x)) return true;
+        if (ts.isVariableDeclaration(p) && BARE.includes(p.name.getText())) return true;
+        const now = ts.isCallExpression(p) && p.expression.getText() === "JSON.stringify" || ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ["map", "filter", "find", "some", "every", "forEach", "flatMap"].includes(p.expression.name.text) && p.arguments[0] === x;
+        if (!now && !(ts.isParenthesizedExpression(p) && ts.isCallExpression(p.parent) && p.parent.expression === p)) return false;
+      }
+      return false;
+    };
+    // (a value that is asked for a class that the runtime alone throws, whose fields are plain ones, is known where the answer is yes)
+    const KNOWN = ["AnswerStop", "StoreBreach", "OtherRules", "Malformed", "BadMessage"];
+    /** whether `name` is of such a class where `c` is `yes` */
+    const says = (c: ts.Expression, yes: boolean, name: string): boolean => {
+      const x = bare(c);
+      if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) return says(x.operand, !yes, name);
+      if (ts.isBinaryExpression(x)) {
+        const and = x.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken, l = says(x.left, yes, name), r = says(x.right, yes, name);
+        return and || x.operatorToken.kind === ts.SyntaxKind.BarBarToken ? (and === yes ? l || r : l && r) : false;
+      }
+      return yes && ts.isCallExpression(x) && called(x) === "isA" && x.arguments[0]?.getText() === name && KNOWN.includes(x.arguments[1]?.getText() ?? "");
+    };
+    const leaves = (x: ts.Statement | undefined): boolean => !!x && (ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isContinueStatement(x) || ts.isBreakStatement(x) || (ts.isBlock(x) && leaves(x.statements[x.statements.length - 1])));
+    /** whether the place `n`, inside `top`, is reached only where `name` is of such a class */
+    const known = (n: ts.Node, top: ts.Node, name: string): boolean => {
+      for (let x = n; x !== top; x = x.parent) {
+        const p = x.parent;
+        if (ts.isIfStatement(p) && (x === p.thenStatement || x === p.elseStatement) && says(p.expression, x === p.thenStatement, name)) return true;
+        if (ts.isConditionalExpression(p) && x !== p.condition && says(p.condition, x === p.whenTrue, name)) return true;
+        if (ts.isBinaryExpression(p) && x === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && says(p.left, p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken, name)) return true;
+        if (ts.isBlock(p) && p.statements.slice(0, p.statements.indexOf(x as ts.Statement)).some((s) => ts.isIfStatement(s) && !s.elseStatement && leaves(s.thenStatement) && says(s.expression, false, name))) return true;
+      }
+      return false;
+    };
+    /** whether `x` is a value that was thrown, whose class nothing says: a catch clause has it, or a parameter that may be anything */
+    const thrown = (x: ts.Expression): boolean => {
+      const id = bare(x);
+      if (!ts.isIdentifier(id)) return false;
+      for (let n: ts.Node = id; n.parent; n = n.parent) {
+        const p = n.parent;
+        if (ts.isCatchClause(p) && p.variableDeclaration?.name.getText() === id.text) return !known(id, p, id.text);
+        if (ts.isFunctionLike(p)) { const a = p.parameters.find((y) => y.name.getText() === id.text); if (a) return a.type?.kind === ts.SyntaxKind.UnknownKeyword && !known(id, p, id.text); }
+      }
+      return false;
+    };
+    const at = (n: ts.Node, text = false) => { if (!guarded(n, text)) out.push(`${f}:${file.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${n.getText().slice(0, 120)}`); };
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && BARE.includes(called(n))) at(n, true);
+      if (ts.isPropertyAccessExpression(n) && FIELDS.includes(n.name.text) && thrown(n.expression)) at(n);
+      if (ts.isTemplateSpan(n) && thrown(n.expression)) at(n.expression);
+      if (ts.isCallExpression(n) && called(n) === "String" && n.arguments[0] && /^(?:e|x|h|err|error|thrown|cause)$/.test(n.arguments[0].getText()) && thrown(n.arguments[0])) at(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(file);
+  }
+  return out;
 }
 
 /** `serveDurable`: a schedule that throws is told with the timer that is armed by nobody until the next restart, which asks for it again; and a
@@ -607,6 +767,20 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     is("a delivery that says the message before it was given up, whose own step throws", [x.job("2"), x.taken(), lines.slice(at)], ["threw ack is down", "none", ["viz runtime: schedule threw schedule is down on timeout 'Late' of 'jobs' of 'e'"]]);
     x.bad.clear();
     is("the same delivery again", x.job("2"), "received");
+  }
+  // (the broker's word on a message is a step too, that writes no more once its timers are handed out: an error there comes with its step done)
+  {
+    const x = open(g);
+    x.bad.add("schedule"); x.job("1"); x.settle();
+    x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    is("a report of a dead letter whose timer an error of the engine cuts", [x.dead("1"), x.rt.halfMade("e")], ["threw Maximum call stack size exceeded", true]);
+  }
+  // (the same, where the dead letter's own work is cut by an error of the engine: the durable runtime, which has not got all of it then, is told to keep none of it)
+  for (const engine of [false, true]) {
+    const x = open(g);
+    x.bad.add("schedule"); x.job("1"); x.settle(); x.bad.add("ack");
+    if (engine) x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    is(`a dead letter whose timer ${engine ? "an error of the engine" : "the host's schedule"} cuts, and then the delivery's own step throws`, [x.job("2"), x.rt.halfMade("e")], ["threw ack is down", engine]);
   }
   for (const held of [false, true]) {
     const x = open(g);
@@ -733,7 +907,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "shape"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -775,6 +949,19 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("turns")) await turns(mod, g, must);
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   if (parts.includes("brokers")) await brokers(mod, tmp, must);
+  if (parts.includes("unread")) await unread(mod, small, must);
+  if (parts.includes("shape")) {
+    for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
+    // (what it must find, and what it must not)
+    for (const [n, code] of [
+      [1, "function f(e: unknown) { try { setTimeout(() => { use((e as Error).message); }, 0); } catch { return; } }"], [0, "function f(e: unknown) { try { use((e as Error).message); } catch { return; } }"],
+      [0, "function f(e: unknown) { try { [1].map(() => use((e as Error).message)); } catch { return; } }"], [1, "function f(e: unknown) { try { return () => (e as Error).message; } catch { return; } }"],
+      [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) return; use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, StoreBreach)) return; use((e as Error).message); }"],
+      [0, "try { go(); } catch (e) { if (isA(e, StoreBreach)) use(e.message); }"], [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) go(); else use((e as Error).message); }"],
+      [1, "try { go(); } catch (e) { if (isA(e, StoreBreach) || other) use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, Malformed) && !isA(e, BadMessage)) throw e; use(e.message); }"],
+      [1, "try { go(); } catch (e) { use(isA(e, StoreBreach) ? 1 : (e as Error).message); }"], [1, "function f(e: unknown) { const text = written(e); line(() => text); }"], [0, "function f(e: unknown) { line(() => written(e)); }"],
+    ] as [number, string][]) must(shapeOf(mod.src, code).length === n, `the gate of the guards finds ${shapeOf(mod.src, code).length} places, not ${n}, in: ${code}`);
+  }
   return wrong;
 }
 
@@ -783,6 +970,12 @@ interface Mutation { name: string; fails: string; file: string; from: string; to
 const HOOKS_TS = "runtime/hooks.ts", HTTP_TS = "runtime/http.ts", INDEX = "runtime/index.ts", DUR = "runtime/durable/index.ts";
 const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
+  { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
+  { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
+  { name: "a diagnostic is a text made before its call", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "if (!tell) { line(() => `${where}: ${written(err, room)}`); return; }", to: "if (!tell) { const text = `${where}: ${written(err, room)}`; line(() => text); return; }", modes: [], parts: ["shape"] },
+  { name: "the message of a host's error is read with no guard", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "over = true; why = say(e); }", to: "over = true; why = (e as Error).message; }", modes: [], parts: ["shape"] },
+  { name: "the adapter makes an error of the host's own list of breaches", fails: "ends the process", file: HTTP_TS, from: "report(new StepError(textsOf(breach) ?? []));", to: "report(new StepError(breach));", modes: [], parts: ["unread"] },
+  { name: "so is why a fetch failed", fails: "a fetch that fails with", file: HTTP_TS, from: "unmade.has(heldBy(e, \"cause\") as object);", to: "unmade.has((e as { cause?: unknown }).cause as object);", modes: [], parts: ["unread"] },
   { name: "the promise of a hook is not heard", fails: "onBreach rejects: ends the process", file: HOOKS_TS, from: HEAR, to: "return r;", modes: ["serveHttp"], hooks: ["onBreach"] },
   { name: "the promise of a function that an option holds is not heard", fails: "externals rejects: ends the process", file: HOOKS_TS, from: "if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r;", to: "return r;", modes: ["Runtime"], hooks: ["externals"] },
   { name: "a rejection is heard, and told to nobody", fails: "onBreach rejects: told by []", file: HOOKS_TS, from: HEAR, to: "hear(r, () => {}); return r;", modes: ["Runtime"], hooks: ["onBreach"] },
@@ -808,18 +1001,18 @@ const MUTATIONS: Mutation[] = [
   { name: "what a hook throws in a request is told to nobody", fails: "onBreach throws: told to nobody", file: HTTP_TS, from: "      tellErrors();\n      const status = statusOf(d);", to: "      const status = statusOf(d);", modes: ["serveHttp"], hooks: ["onBreach"] },
   { name: "the same, for a host that tells its callers apart", fails: "onBreach throws: told to nobody", file: "runtime/http-frontend.ts", from: "finally { errors.forEach(report); }", to: "finally { errors.length = 0; }", modes: ["serveHttp, authenticated"], hooks: ["onBreach"] },
   { name: "a notice that throws is told to nobody", fails: "onNotice throws: told to nobody", file: HOOKS_TS, from: "host.onNotice?.(text); } catch (e) { line(", to: "host.onNotice?.(text); } catch (e) { void (", modes: ["serveDurable"], hooks: ["onNotice"] },
-  { name: "an onOwed that throws is told to nobody", fails: "onOwed throws: told to nobody", file: DUR, from: "      line(`viz runtime: ${new HookError(\"onOwed\", [entity], e).message}`);\n", to: "      void e;\n", modes: ["DurableRuntime"], hooks: ["onOwed"] },
-  { name: "a schedule that throws cuts the step's work", fails: "a schedule that throws: ", file: INDEX, from: "catch (e) { met.push({ hook: \"schedule\", args: [t], e }); }", to: "catch (e) { throw e; }", modes: [], parts: ["taken"] },
+  { name: "an onOwed that throws is told to nobody", fails: "onOwed throws: told to nobody", file: DUR, from: "      line(() => `viz runtime: ${new HookError(\"onOwed\", [entity], e).message}`);\n", to: "      void e;\n", modes: ["DurableRuntime"], hooks: ["onOwed"] },
+  { name: "a schedule that throws cuts the step's work", fails: "the work left of a step whose schedule throws", file: INDEX, from: "met.push({ hook: \"schedule\", args: [t], e }); }\n    }\n    for (const t of drops)", to: "throw e; }\n    }\n    for (const t of drops)", modes: [], parts: ["ends"] },
   { name: "a timer that schedule threw at is not asked for again", fails: "the timer is asked for again: ", file: INDEX, from: "try { call(); } catch (e) { this.unarmed(t); throw e; }", to: "try { call(); } catch (e) { throw e; }", modes: [], parts: ["taken"] },
   { name: "serveHttp does not say that a timer is armed by nobody", fails: "the timer is asked for again: ", file: HTTP_TS, from: "runtime.unarmed(t); throw e;", to: "throw e;", modes: [], parts: ["taken"] },
-  { name: "a timer that schedule threw at is asked for at every step", fails: "the timer is asked for again: ", file: INDEX, from: "      inst.unasked?.delete(name);\n      try {", to: "      try {", modes: [], parts: ["taken"] },
+  { name: "a timer that schedule threw at is asked for at every step", fails: "the timer is asked for again: ", file: INDEX, from: "inst.unasked!.delete(name); ", to: "", modes: [], parts: ["taken"] },
   { name: "an output that throws keeps the messages after it", fails: "an output that throws: ", file: INDEX, from: "met.push({ hook: \"output\", args: [o], e }); }", to: "met.push({ hook: \"output\", args: [o], e }); break; }", modes: [], parts: ["taken"] },
-  { name: "an unschedule that throws cuts the step's work", fails: "unschedule throws: the steps are changed", file: INDEX, from: "met.push({ hook: \"unschedule\", args: [t], e }); }", to: "throw e; }", modes: ["Runtime"], hooks: ["unschedule"], parts: [] },
+  { name: "an unschedule that throws cuts the step's work", fails: "the work left of a step whose unschedule throws", file: INDEX, from: "met.push({ hook: \"unschedule\", args: [t], e }); }", to: "throw e; }", modes: [], parts: ["ends"] },
   { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d && hold.met) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
   { name: "any error has the delivery of the last step", fails: "another error, or another instance, has the delivery", file: INDEX, from: "return t && Object.is(t.e, e) ? t.d : undefined;", to: "return t ? t.d : undefined;", modes: [], parts: ["taken"] },
   { name: "the second error of a step is told to nobody", fails: "the second error of a step is told by []", file: INDEX, from: "for (const m of met.slice(1)) if (!work || m !== hook) line(", to: "for (const m of met.slice(1)) if (!work || m !== hook) void (", modes: [], parts: ["taken"] },
   { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within, during } = hookGuard(opts, apart, (e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within, during } = hookGuard(opts, apart, () => true);", modes: [], parts: ["rest"] },
-  { name: "a notice of the runtime over serveHttp is heard by two layers", fails: "a notice of the runtime whose onNotice rejects: ", file: HTTP_TS, from: "{ if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; }", to: "(tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); }", modes: [], parts: ["alone"] },
+  { name: "a notice of the runtime over serveHttp is heard by two layers", fails: "a notice of the runtime whose onNotice rejects: ", file: HTTP_TS, from: "{ if (tell) tell.call(rt, text); else line(() => `viz runtime: ${text}`); }; }", to: "(tell ? tell.call(rt, text) : line(() => `viz runtime: ${text}`)); }", modes: [], parts: ["alone"] },
   { name: "what schedule throws at the host's own step is not given to onError", fails: "the host's own step whose schedule throws, with onError: told by []", file: HTTP_TS, from: "else if ((hook === \"schedule\" || hook === \"unschedule\") && heldBy(opts, \"onError\"))", to: "else if (!hook)", modes: [], parts: ["alone"] },
   { name: "the same is given to onError within the step", fails: "the host's own step whose schedule throws, with onError: told by", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "reportOf(opts, args[0] as Scheduled, err);", modes: [], parts: ["alone"] },
   { name: "what schedule throws is given to onError with no turn between", fails: "steps the instance again while its schedule is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });", modes: [], parts: ["turns"] },
@@ -837,7 +1030,7 @@ const MUTATIONS: Mutation[] = [
   { name: "ended is called with no turn between", fails: "whose next attempt ends too, is called 0, 50, 50, 50 times", file: DUR, from: "if (h?.ended) setImmediate(() => {", to: "if (h?.ended) queueMicrotask(() => {", modes: [], parts: ["turns"] },
   { name: "a function of a record that is put back is heard once more", fails: "put back, twice: a call that rejects is told 3 times", file: HOOKS_TS, from: "if (!told) hear(r, rejected(`${option}.", to: "hear(r, rejected(`${option}.", modes: [], parts: ["written"] },
   { name: "a function that its caller hears counts as heard elsewhere", fails: "put as an external: a call that rejects is told 0 times", file: HOOKS_TS, from: "if (!OWN.has(k) || heard.has(its)) heard.add(call);", to: "heard.add(call);", modes: [], parts: ["written"] },
-  { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(`viz runtime: ${at}${err.message}`);", to: "line(`viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },
+  { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(() => `viz runtime: ${at}${err.message}`);", to: "line(() => `viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },
   { name: "an entry with no step has a delivery", fails: "takenDespite of an entry that ends discarded, a reply of a closed exchange: the delivery", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d) hold.taken", modes: [], parts: ["ends"] },
   { name: "a step that rejects its message has no delivery", fails: "takenDespite of an entry that ends rejected", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d?.outcome === \"received\") hold.taken", modes: [], parts: ["ends"] },
   { name: "what is set on a record of the options is lost", fails: "an external set on the runtime's options is not the host's", file: HOOKS_TS, from: "    has: (_o, k) => k in given,\n    ...writtenTo(given),\n", to: "    has: (_o, k) => k in given,\n", modes: [], parts: ["written"] },
@@ -846,16 +1039,16 @@ const MUTATIONS: Mutation[] = [
   { name: "the operator's log that rejects ends the process", fails: "log that rejects: ends the process", file: DUR, from: "    hear(o.log(`OL:", to: "    ((_r: unknown, _f: unknown) => {})(o.log(`OL:", modes: [], parts: ["rest"] },
   { name: "onLost that rejects ends the process", fails: "onError and onLost, rejects: one ends the process", file: HTTP_TS, from: "hear(opts.onLost?.(o, why), (h) =>", to: "((_r: unknown, _f: (h: unknown) => void) => {})(opts.onLost?.(o, why), (h) =>", modes: [], parts: ["own"] },
   { name: "onRequestError that rejects ends the process", fails: "onRequestError and authenticate, rejects: one ends the process", file: "runtime/http-frontend.ts", from: "hear(tell.call(opts, e, where), (x) =>", to: "((_r: unknown, _f: (x: unknown) => void) => {})(tell.call(opts, e, where), (x) =>", modes: [], parts: ["own"] },
-  { name: "a timer that a report's step asks for, and schedule throws at, is told to nobody", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "port: this.sem.ports[i].name } as Action, (hold.met ??= []));", to: "port: this.sem.ports[i].name } as Action, []); hold.met ??= [];", modes: [], parts: ["brokers"] },
+  { name: "a timer that a report's step asks for, and schedule throws at, is told to nobody", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "    if (of) hold.ended = { inferred: out, of };\n    this.arms(entity, inst, armed, (hold.met ??= []));", to: "    if (of) hold.ended = { inferred: out, of };\n    this.arms(entity, inst, armed, []);\n    hold.met ??= [];", modes: [], parts: ["brokers"] },
   { name: "what onViolation throws cuts the report of what it is told of", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "catch (e) { hold.met!.push({ hook: this.opts.onBroken ? \"onBroken\" : \"onViolation\", args: [entity, v, d], e }); }", to: "finally { void d; }", modes: [], parts: ["brokers"] },
-  { name: "a step forgets the errors of the dead letter before it", fails: "a delivery that says the message before it was given up, whose onViolation throws", file: INDEX, from: "const met: Met[] = (hold.met ??= []);\n    this.reschedule(entity, inst, act, met);", to: "const met: Met[] = (hold.met = []);\n    this.reschedule(entity, inst, act, met);", modes: [], parts: ["brokers"] },
-  { name: "the errors of a dead letter whose delivery's own step throws are told to nobody", fails: "a delivery that says the message before it was given up, whose own step throws", file: INDEX, from: "for (const m of hold.met ?? []) line(", to: "for (const m of hold.met ?? []) void (", modes: [], parts: ["brokers"] },
-  { name: "a report changes the ledger before the clock is read", fails: "the same report again, of a message that never came", file: INDEX, from: "    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", to: "    isOver(L, i, id, enq, { how: \"dead\", d: N!, c: what });\n    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", modes: [], parts: ["brokers"] },
-  { name: "an onNoted that throws cuts the entry", fails: "Runtime: onBroken and onNoted, throws", file: INDEX, from: "catch (e) { line(`viz runtime: ${new HookError(\"onNoted\"", to: "catch (e) { if (text) throw e; line(`viz runtime: ${new HookError(\"onNoted\"", modes: [], parts: ["brokers"] },
+  { name: "a step forgets the errors of the dead letter before it", fails: "a delivery that says the message before it was given up, whose onViolation throws", file: INDEX, from: "const met: Met[] = (hold.met ??= []);\n    if (att)", to: "const met: Met[] = (hold.met = []);\n    if (att)", modes: [], parts: ["brokers"] },
+  { name: "the errors of a dead letter whose delivery's own step throws are told to nobody", fails: "a delivery that says the message before it was given up, whose own step throws", file: INDEX, from: "hold.half = true;\n          line(", to: "hold.half = true;\n          void (", modes: [], parts: ["brokers"] },
+  { name: "a report changes the ledger before the clock is read, and nothing puts it back", fails: "the same report again, of a message that never came", file: INDEX, from: "    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", to: "    hold.undo = undefined; isOver(L, i, id, enq, { how: \"dead\", d: N!, c: what });\n    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", modes: [], parts: ["brokers"] },
+  { name: "an onNoted that throws cuts the entry", fails: "Runtime: onBroken and onNoted, throws", file: INDEX, from: "catch (e) { line(() => `viz runtime: ${new HookError(\"onNoted\"", to: "catch (e) { if (text) throw e; line(() => `viz runtime: ${new HookError(\"onNoted\"", modes: [], parts: ["brokers"] },
   { name: "what onBroken throws is the answer of serveHttp", fails: "serveHttp: onBroken and onNoted, throws", file: HTTP_TS, from: "guarded(\"onBroken\", [entity, v, d], () => { tell.call(rt, entity, v, d); });", to: "tell.call(rt, entity, v, d);", modes: [], parts: ["brokers"] },
-  { name: "a notice of the runtime is written as it is", fails: "Runtime: a notice on standard error", file: INDEX, from: "else line(`viz runtime: '${entity}': ${text}`);", to: "else console.error(`viz runtime: '${entity}': ${text}`);", modes: [], parts: ["brokers"] },
-  { name: "a notice of the durable runtime is written as it is", fails: "DurableRuntime: a notice on standard error", file: DUR, from: "giveNotice(this.opts, text); else line(`viz runtime: ${text}`);", to: "giveNotice(this.opts, text); else console.error(`viz runtime: ${text}`);", modes: [], parts: ["brokers"] },
-  { name: "a stored notice that onNotice throws at cuts the entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "const say = (text: string) => { if (this.opts.onNotice) giveNotice(this.opts, text);", to: "const say = (text: string) => { if (this.opts.onNotice) this.opts.onNotice(text);", modes: [], parts: ["brokers"] },
+  { name: "a notice of the runtime is written as it is", fails: "Runtime: a notice on standard error", file: INDEX, from: "else line(() => `viz runtime: '${entity}': ${text}`);", to: "else console.error(`viz runtime: '${entity}': ${text}`);", modes: [], parts: ["brokers"] },
+  { name: "a notice of the durable runtime is written as it is", fails: "DurableRuntime: a notice on standard error", file: DUR, from: "giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`);", to: "giveNotice(this.opts, text); else console.error(`viz runtime: ${text}`);", modes: [], parts: ["brokers"] },
+  { name: "a stored notice that onNotice throws at cuts the entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text);", to: "private says(text: string): void { if (this.opts.onNotice) this.opts.onNotice(text);", modes: [], parts: ["brokers"] },
   { name: "a stored notice is told again by each entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "{ m.reported.add(b.id); this.tellKept(x, b); }", to: "{ this.tellKept(x, b); }", modes: [], parts: ["brokers"] },
   { name: "serveHttp tells the errors of a report's hooks without their request", fails: "serveHttp: a report whose onViolation throws", file: HTTP_TS, from: "d = within(errors, () => (report ? runtime.deadLetter(", to: "d = report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : within(errors, () => (report ? runtime.deadLetter(", modes: [], parts: ["brokers"] },
   { name: "serveDurable tells the errors of a report's hooks without their request", fails: "serveDurable: a report whose onViolation throws", file: HTTP_TS, from: "enter(() => { runtime.deadLetter(", to: "((f: () => void) => { f(); })(() => { runtime.deadLetter(", modes: [], parts: ["brokers"] },
@@ -866,7 +1059,7 @@ const MUTATIONS: Mutation[] = [
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-host-hooks-")), t0 = Date.now(), i = process.argv.indexOf("--mutations"), real = console.error;
 process.on("unhandledRejection", (e) => { fell.push(textOf(e)); }); process.on("uncaughtException", (e) => { fell.push(textOf(e)); });
 console.error = (...x: unknown[]) => { lines.push(x.join(" ")); };
-const from = async (src: string): Promise<Mod> => { const of = (f: string) => import(pathToFileURL(path.join(src, "runtime", f)).href); return { R: await of("index.ts"), D: await of("durable/index.ts"), H: await of("http.ts"), M: await of("store/memory.ts") }; };
+const from = async (src: string): Promise<Mod> => { const of = (f: string) => import(pathToFileURL(path.join(src, "runtime", f)).href); return { R: await of("index.ts"), D: await of("durable/index.ts"), H: await of("http.ts"), M: await of("store/memory.ts"), src }; };
 /** what is wrong; a scene that throws is wrong too (the handlers above would take its error, and the program would end as if all had passed) */
 const whole = async (...x: Parameters<typeof all>): Promise<string[]> => { try { return await all(...x); } catch (e) { return [`a scene threw ${e instanceof Error ? e.stack : String(e)}`]; } };
 let failed = 0, ended = false;

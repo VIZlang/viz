@@ -427,7 +427,7 @@ for (const [ok, what] of firings(Runtime)) line(ok, what);
   const MUTANTS: Mutation[] = [
     { name: "none", file, from: clock, to: clock },
     { name: "a timer's firing reads no counter", file, from: `only for a current one\n${read}`, to: "only for a current one\n" },
-    { name: "a timeout's firing reads no counter", file, from: `{ outcome: "discarded", events: [], sent: [] };\n${read}`, to: '{ outcome: "discarded", events: [], sent: [] };\n' },
+    { name: "a timeout's firing reads no counter", file, from: `{ outcome: "discarded", events: [], sent: [] };\n    this.begins(hold, inst);\n${read}`, to: '{ outcome: "discarded", events: [], sent: [] };\n    this.begins(hold, inst);\n' },
     ...(["timer", "timeout"] as const).flatMap((t): Mutation[] => [
       { name: `a ${t}'s step outside the ranges reports nothing`, file, from: clock, to: `if (this.sem.timed && act.type !== "${t}") this.observeClock(inst, now, v, fresh);` },
       { name: `a ${t}'s step with an impure external reports nothing`, file, from: pureFound, to: `if (again !== got && act.type !== "${t}") this.found(` },

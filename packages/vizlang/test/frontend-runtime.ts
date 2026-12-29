@@ -1169,12 +1169,12 @@ const USED = `    // item 9, RR-K: an opening with a used key, which no peer of 
 `;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "the last field of a reply named 'from' is taken for the sender", file: RT, from: 'const fields = p.from && p.contract.msgDir.get(msg) === "?" ?', to: 'const fields = p.from && m.fields.at(-1)?.name === SENDER ?' },
-  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, this.entityOf(inst), v,", to: "this.holds.delete(this.entityOf(inst)); tell.call(this.opts, this.entityOf(inst), v," },
+  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, entity, v,", to: "this.holds.delete(entity); tell.call(this.opts, entity, v," },
   { gate: null, name: "none", file: RT, from: "const keep = this.opts.retention;", to: "const keep = this.opts.retention;" },
   { gate: "exchange", name: "no record is looked up", file: RT, from: "const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);", to: "const again = null as Delivery | null;" },
   { gate: "exchange", name: "a request that waits is not said to", file: RT, from: "{ outcome: \"pending\", ...none };", to: "{ outcome: \"replayed\", ...none };" },
   { gate: "exchange", name: "a reply is sent as a message too", file: RT, from: "answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);", to: "answered.push(this.answer(entity, inst, j, e)); emit(j, e.key);" },
-  { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "    x.reply = { message:", to: "    ({ ...x }).reply = { message:" },
+  { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "saved(x).reply = { message:", to: "({ ...x } as Exchange).reply = { message:" },
   { gate: "exchange", name: "the request stays pending after its reply", file: RT, from: "    inst.rr!.pend.delete(qk);\n", to: "" },
   { gate: "exchange", name: "the records are not exported", file: RT, from: "...(i.rr ? { rr: exchangesData(i.rr) } : {}), ", to: "" },
   { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
