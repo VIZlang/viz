@@ -116,8 +116,9 @@ Now the answer is a proof, over every amount, every order of messages, one loss 
 | `result` | Exit code | Meaning |
 |---|---|---|
 | `proved` | 0 | every reachable state was explored, and each rule holds |
-| `violation` | 1 | a rule is broken; `steps` has the run, and `viz run --trace` replays it |
-| `error` | 2 | the files or the command are not right |
+| `violation` | 1 | a rule is broken; `steps` has the run, and `viz run --trace` replays it. For a `goal` that no run reaches there is no run to show |
+| `error` | 2 | the text of a file is not right: its syntax or its types |
+| `usage_error`, `file_error` | 2 | the command is not right, or a file cannot be read or written |
 | `inconclusive` | 3 | a limit was met first; this says nothing about the component |
 | `internal_error` | 4 | a bug in the checker; please report it |
 
@@ -125,9 +126,11 @@ The output is one JSON object, the same on every run and every machine, so an ag
 
 ## Run what you checked
 
-`viz gen` writes the component as a TypeScript module, and `serveHttp` serves it:
+`viz gen` writes the component as a TypeScript module, and `serveHttp` serves it. The module imports the runtime, so the
+project needs the package too:
 
 ```sh
+npm install vizlang
 viz gen service.viz component.viz --out payment.ts
 ```
 
@@ -142,6 +145,9 @@ const { url } = await serveHttp(generated, {}, {
 });
 console.log(`listening on ${url}`);
 ```
+
+Run it as any TypeScript in a project of ES modules (`"type": "module"` in its `package.json`), for example with
+[tsx](https://www.npmjs.com/package/tsx): `npx tsx server.ts`.
 
 A message is `POST /v0/{entity}/{port}/{Message}`, with one JSON key for each field:
 

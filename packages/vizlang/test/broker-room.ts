@@ -298,7 +298,7 @@ async function oneRefused(mod: Mod, by: "settlement" | "step", tmp: string): Pro
   return threw === "no timer is free" && first === "t,u" && asked.join() === "t" ? null : `${at}it asks for ${first} (${threw || "nothing thrown"}), and the next settlement for ${asked.join() || "none"}, and not for t`;
 }
 /** An error of the runtime itself (a full stack, say) at the end of an entry's window, in the durable runtime, while a timer waits for a settlement: it waits still, and the next settlement asks for it */
-async function cutEnd(mod: Mod, by: "settlement" | "operator" | "step", tmp: string): Promise<string | null> {
+async function cutEnd(mod: Mod, by: "settlement" | "operator" | "step" | "kept step", tmp: string): Promise<string | null> {
   const at = `a timer that waits, the end of the window throws at a ${by}: `, arms: (RunT.Scheduled & { timer: string })[] = [], hands: DurT.HandOff[] = [];
   let now = 1_000, cut = false, cuts = 0;
   const rt = new mod.D.DurableRuntime(await program("timer", WAYS[0], tmp), { clock: () => now, unschedule: () => {}, onBreach: () => {}, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {}, onError: () => {}, schedule: (t: never) => { arms.push(t); }, store: new mod.S.MemoryStore(), generation: 1, outside: () => true, copies: () => false, transport: (h: DurT.HandOff) => { hands.push(h); } } as never);
@@ -312,6 +312,8 @@ async function cutEnd(mod: Mod, by: "settlement" | "operator" | "step", tmp: str
   cut = true;
   if (by === "settlement") { const h = hands.shift()!; quiet(() => { h.done("taken"); }); }
   else if (by === "operator") { const h = hands.shift()!; quiet(() => { rt.settleUnit(E, { unit: h.unit, as: "taken", reason: "seen there", log: () => {} }); }); }
+  // (the step is committed, and the end of its window throws before the host is asked for the timer)
+  else if (by === "kept step") quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); });
   // (the step is cut once it has asked for the timer, so nothing of it is kept)
   else { const on = rt.inner as unknown as { sayNoted: unknown }; on.sayNoted = () => { delete on.sayNoted; throw new RangeError("Maximum call stack size exceeded"); }; quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); }); }
   if (cuts !== 1) return `${at}${cuts} errors`;
@@ -450,7 +452,7 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
   for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
   for (const host of HOSTS) for (const by of ["settlement", "step"] as const) { runs++; const bad = await refusedTimer(mod, host, by, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step"] as const) { runs++; const bad = await oneRefused(mod, by, tmp); if (bad) return { bad, runs }; }
-  for (const by of ["settlement", "operator", "step"] as const) { runs++; const bad = await cutEnd(mod, by, tmp); if (bad) return { bad, runs }; }
+  for (const by of ["settlement", "operator", "step", "kept step"] as const) { runs++; const bad = await cutEnd(mod, by, tmp); if (bad) return { bad, runs }; }
   for (const durable of [false, true]) { runs++; const bad = await gaveUp(mod, durable, tmp); if (bad) return { bad, runs }; }
   for (const kind of ["say", "front", "timer"] as const) for (const durable of [false, true]) {
     runs += 2;

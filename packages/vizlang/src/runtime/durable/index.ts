@@ -1963,8 +1963,9 @@ export class DurableRuntime {
       refusal = { e };
     } finally {
       this.cap.delete(x);
-      // (no step is kept: a timer that waited for a settlement waits still)
-      try { failed = release(); } finally { if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }
+      // (no step is kept, or an error here keeps the host from being asked: a timer that waited for a settlement waits still)
+      let ended = false;
+      try { failed = release(); ended = true; } finally { if (!ended || !committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }
     }
     if (refusal) {
       // no step, nothing committed: what x owes, or the settlements that waited for the window (one a notice answered,
