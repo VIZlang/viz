@@ -552,7 +552,7 @@ export class StepError extends Error {
   ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? plain(`assumption broken: ${breach.join("; ")}`)
-      : isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`);
+      : isA(cause, Error) ? describeThrown(cause) : plain(`the step threw ${describeThrown(cause)}`));
     this.name = "StepError";
     this.ids = breach.map(() => undefined);
   }
@@ -2076,11 +2076,11 @@ export class Runtime {
         const externals = this.opts.externals, f = externals?.[name];
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`, undefined, { code: "runtime.no_adapter", values: { external: name } });
         const got = f.apply(externals, args);
-        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`, undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
+        if (typeof got !== "boolean") throw new RuntimeErr(plain(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`), undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
         if (this.opts.checkPure && this.sem.pure.has(name)) {
           const again = f.apply(externals, args);
           if (again !== got) this.found(fresh, `purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, null);
-          if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
+          if (again !== got) throw new RuntimeErr(plain(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`), undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
         return got;
       } catch (e) {

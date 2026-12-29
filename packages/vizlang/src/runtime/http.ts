@@ -1428,23 +1428,18 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
     try { await its.close(o); } catch (e) { line(() => `viz runtime: the end of the service: ${say(e)}`); }
     // (the run may end by itself as its host closes it: its stop record cannot be written, say)
     const last = how ?? held.ending() ?? { why: "closed" };
-    if (!how) told(last);
     for (const e of held.close()) line(() => `viz runtime: the end of the store: ${say(e)}`);
+    // (last: a host may start again as it is told, and the port and the folder are free)
+    told(last);
     over(last);
   })());
   const told = (e: Ended): void => {
     if (e.why === "closed") return; // (by the host's own word)
     tell(() => `the service has ended by itself (${e.why}): ${say(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
   };
-  const finished = (e: Ended | undefined, o?: { stop?: boolean }): Promise<void> => {
-    if (closing) return closing;
-    const done = finish(e, o);
-    if (e) told(e);
-    return done;
-  };
-  void held.over.then((e) => finished(e));
+  void held.over.then((e) => finish(e));
   // (a run that has ended already is not closed by its host, who may not have heard of it yet)
-  return { ...its, ended, close: (o) => finished(held.ending(), o) };
+  return { ...its, ended, close: (o) => finish(held.ending(), o) };
 }
 
 async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise<StoreHttp> {
