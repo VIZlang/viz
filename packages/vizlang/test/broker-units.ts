@@ -810,7 +810,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    });", "    });", "owed", HT],
   ["an error as a request to a peer connects is heard by nobody", "try { on = !closed && h.live(); } catch { req.destroy(); end(\"unsent\"); return; }", "on = !closed && h.live();", "owed", HT],
   ["an error of a request to a peer that is not made whole is heard by nobody", "    req.on(\"error\", () => end(gone ? null : \"unsent\"));\n", "    setTimeout(() => { req.on(\"error\", () => end(gone ? null : \"unsent\")); }, 0);\n", "owed", HT],
-  ["another error at a timer that was cut is told nowhere", "text = say(e), key = ", "text = String(!e), key = ", "owed", HT],
+  ["another error at a timer that was cut is told nowhere", "text = plain(say(e)), key = ", "text = String(!e), key = ", "owed", HT],
   ["an entry whose end is cut keeps the instance", "      hold.over = true;\n", "", "owed"],
   ["a window whose release is cut keeps the instance", "      own.over = true;\n", "", "owed", "runtime/durable/index.ts"],
   ["each error of the runtime at a timer of serveDurable is told", "if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;", "", "owed", HT],

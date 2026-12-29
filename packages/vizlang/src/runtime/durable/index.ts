@@ -66,11 +66,12 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, ownError, plain, textsOf, rejected, writtenTo } from "../hooks.js";
+import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
   CLEAN_STOP,
+  REFUSED,
 } from "../store/index.js";
 
 /** The crash points of durable-proof.md 3.8 that the runtime reaches. χ2 (inside the commit) is χ1 or χ3 by SA1, which
@@ -576,7 +577,7 @@ interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: numb
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
-const saysOf = (es: unknown[]): string => { const room = roomFor(); return [...new Set(es.map((e) => describeThrown(e, room)))].join("; "); };
+const saysOf = (es: unknown[]): string => { const room = roomFor(); return [...new Set(es.map((e) => say(e, room)))].join("; "); };
 export { SeveralErrors };
 
 /** What the executor remembers of an instance, all lost at a crash. */
@@ -1387,12 +1388,11 @@ export class DurableRuntime {
   private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
-    const say = (text: string) => { this.says(text); };
-    if (b.notice !== undefined) { say(`'${x}': ${b.notice}`); return; }
+    if (b.notice !== undefined) { this.says(`'${x}': ${b.notice}`); return; }
     if (!b.violation) return;
     const { v, d } = b.violation;
     if (this.opts.onViolation) this.opts.onViolation(x, v, d, b.id);
-    else say(brokenBy(x, v));
+    else this.says(brokenBy(x, v));
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
   private operatorRecords(): { g: number; notice: Json }[] {
@@ -1403,7 +1403,7 @@ export class DurableRuntime {
         if (byOperator(n)) out.push({ g, notice: n! });
       }
     } catch (e) {
-      out.push({ g: 0, notice: `the stop records could not be listed: ${describeThrown(e)}` });
+      out.push({ g: 0, notice: plain(`the stop records could not be listed: ${say(e)}`) });
     }
     return out;
   }
@@ -3255,7 +3255,7 @@ export class DurableRuntime {
     if (h?.ended) setImmediate(() => {
       const { ended } = h;
       h.ended = undefined;
-      const threw = (e: unknown) => { giveNotice(this.opts, () => `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); };
+      const threw = (e: unknown) => { giveNotice(this.opts, () => `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${say(e)}`); };
       // (one that is `async` throws by the promise it returns)
       try { Promise.resolve(ended?.call(h)).catch(threw); } catch (e) { threw(e); }
     });
@@ -3475,7 +3475,7 @@ export class DurableRuntime {
       // durable-op6.md 2.4, PUBLISH line 6: the receiver holds a higher generation of this store, so this run is fenced
       // (the stop flag first, so that no entry the host makes from the notice acts; the notice also when the stop record
       // cannot be written: the operator is told the fence whatever the store does)
-      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`); } finally {
+      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} ${REFUSED}`); } finally {
         giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}' was refused as fenced by its receiver${from ? ` (store '${from.store}')` : ""}${p.h?.words ? `: ${p.h.words}` : ""}; this run stops (R3)`);
       }
       throw new RunStopped(`a hand-off of '${x}' answered fenced by its receiver (R3)`);

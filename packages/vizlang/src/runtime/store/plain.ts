@@ -1,3 +1,5 @@
+/** what `plain` says of a line that it has escaped */
+const NOTE = ` (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
 /**
  * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
  * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
@@ -11,5 +13,12 @@ export const plain = (line: string): string => {
   const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
   if (!odd.test(line)) return line;
   const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
+  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)}${NOTE}`;
+};
+/** The line that `plain` made `text` of, if it did; else `text` itself. An error of the runtime has its text escaped, and a report with it is escaped as a whole: so it is written there by this, and escaped once. What another wrote in just that form is
+ *  read as it says of itself; and in each case `plain(bare(text))` is `plain(text)` */
+export const bare = (text: string): string => {
+  if (!text.endsWith(NOTE)) return text;
+  const line = text.slice(0, -NOTE.length).replace(/\\(?:u([0-9a-f]{4})|(["\\]))/g, (_, code: string | undefined, c: string) => (code === undefined ? c : String.fromCharCode(parseInt(code, 16))));
+  return plain(line) === text ? line : text;
 };

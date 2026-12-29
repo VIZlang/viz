@@ -100,6 +100,8 @@ export interface Snapshot { F: number; state: StateRecord | null; records: Map<R
 
 /** the reason of the stop record that a run writes as its host stops it */
 export const CLEAN_STOP = "a clean stop";
+/** how the reason ends of a stop that a peer caused, which refused this run as an older one */
+export const REFUSED = "(R3)";
 
 export type CommitResult = "ok" | "conflict" | "fenced";
 export type FenceResult = "ok" | "fenced";

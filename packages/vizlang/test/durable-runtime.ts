@@ -368,7 +368,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-stale-answer-taken", what: "R3 at the sender: an answer of a lower generation of the receiving store settles the unit", file: DUR,
     edits: [["if (open.length && [...(from ? [from] : []), ...(how === \"lost\" ? seen : [])].some(stale)) {", "if (false) {"]] },
   { name: "r3-fenced-answer-continues", what: "2.4: a hand-off answered fenced by its receiver does not stop the run", file: DUR,
-    edits: [["      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`); } finally {\n", "      p.busy = false;\n      if (p) return;\n      {\n"]] },
+    edits: [["      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} ${REFUSED}`); } finally {\n", "      p.busy = false;\n      if (p) return;\n      {\n"]] },
   { name: "r3-lost-no-fence", what: "R3: a settlement that takes an answer `lost` does not set the answering store's generation", file: DUR,
     edits: [[" ...(from ? { took: from } : {}), ...(how", " ...(how"]] },
   { name: "r3-lost-names-peer", what: "a store that answered `lost` named the port's receiver (its echo sent on the port)", file: DUR,
@@ -1463,7 +1463,7 @@ const MUTATIONS: Mutation[] = [
   { name: "attempt-end-told-within", what: "the transport is told that its attempt is over within the entry that ended it (an entry it takes there hands the next unit, and so does the first)", file: DUR,
     edits: [["if (h?.ended) setImmediate(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
   { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
-    edits: [["giveNotice(this.opts, () => `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
+    edits: [["giveNotice(this.opts, () => `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${say(e)}`);", "void e;"]] },
   { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
     edits: [["Promise.resolve(ended?.call(h)).catch(threw);", "Promise.resolve(ended?.call(h)).catch(() => {});"]] },
   { name: "attempt-end-by-prefix", what: "the attempts of an instance named after another and a NUL end with the other's", file: DUR,
@@ -1770,7 +1770,7 @@ const MUTATIONS: Mutation[] = [
   { name: "restart-breach-hook-lost", what: "Q12: an onStoreBreach that throws on a breach found after the restart's checks lost", file: DUR,
     edits: [["{ if (e.hookFailed && this.frame!.found.has(e)) this.keep(errs, e.hookError); return; }", "{ return; }"]] },
   { name: "fenced-notice-lost", what: "R3: the notice of a 412 lost when the stop record cannot be written", file: DUR,
-    edits: [["      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`); } finally {\n", "      this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`); {\n"]] },
+    edits: [["      try { this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} ${REFUSED}`); } finally {\n", "      this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} ${REFUSED}`); {\n"]] },
   { name: "owes-units-dropped", what: "rule O: the mark dropped once the timers are armed and the breaches reported, the units not handed yet", file: DUR,
     edits: [["    m.owes = \"units\";\n", "    m.owes = \"nothing\";\n"]] },
   { name: "owes-units-for-ever", what: "rule O: the mark kept once every publisher has run", file: DUR,
@@ -2079,8 +2079,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["      if (seen.has(e)) continue;\n", "      if (seen.size > 1e6) throw new Error(\"without end\");\n      if (seen.has(e)) seen.add({});\n"]] },
   { name: "http-chain-recursion", what: "rule H: the list of the errors that came with one is a recursion, which a long chain overflows", file: ERRORS,
     edits: [["    const out: unknown[] = [], next = [...from].reverse(), seen = new Set<unknown>();\n", "    const met = new Set<unknown>(), walk = (e: unknown): void => { if (!met.has(e)) { met.add(e); for (const c of (this.held.get(e) ?? NONE).came) walk(c); } };\n    for (const e of from) walk(e);\n    const out: unknown[] = [], next = [...from].reverse(), seen = new Set<unknown>();\n"]] },
-  { name: "error-message-thrown", what: "rule H: an error of the host whose `message` getter throws hides a store breach", file: "runtime/index.ts",
+  { name: "error-message-thrown", what: "rule H: an error of the host whose `message` getter throws is told by the getter's error", file: "runtime/index.ts",
     edits: [["  if (isA(v, Error)) { try { of = v.message; } catch { return \"an error whose message cannot be read\"; } }\n", "  if (v instanceof Error) of = v.message;\n"]] },
+  { name: "breach-listing-message-thrown", what: "OL: a listing of the stop records that throws an error whose `message` getter throws hides the store breach being reported", file: DUR,
+    edits: [["could not be listed: ${say(e)}", "could not be listed: ${(e as Error).message}"]] },
   { name: "several-message-thrown", what: "rule H: an error of the host whose `message` getter throws replaces the errors of the entry, as the text of several is made", file: ERRORS,
     edits: [["errors.map((e) => say(e, room))", "errors.map((e) => (e instanceof Error ? e.message : say(e, room)))"]] },
   { name: "http-error-getter-thrown", what: "rule H: a `hostError` getter that throws ends the reading, the entry in its error's place", file: ERRORS,
@@ -2274,7 +2276,7 @@ const MUTATIONS: Mutation[] = [
   { name: "quarantine-arms-the-rest", what: "Q12: a payment goes on arming after a `schedule` from which its instance was quarantined", file: DUR,
     edits: [["      if (this.stopped || m.quarantined) return;\n      if (m.expect !== at) {","      if (this.stopped) return;\n      if (m.expect !== at) {"]] },
   { name: "breach-listing-no-error", what: "OL: a listing of the stop records that throws what is no error hides the store breach being reported", file: DUR,
-    edits: [["could not be listed: ${describeThrown(e)}","could not be listed: ${(e as Error).message}"]] },
+    edits: [["could not be listed: ${say(e)}","could not be listed: ${(e as Error).message}"]] },
   { name: "refused-held-until-step", what: "11.5: a refused unit is handed by a step taken within its wait", file: HTTP,
     edits: [["{ const release = h.hold(); wait","{ const release = h.hold(true); wait"]] },
   { name: "entry-errors-swallowed-given", what: "rule H: an entry gives every error an entry within it met, also one the callback dealt with", file: DUR,
@@ -2311,9 +2313,9 @@ const MUTATIONS: Mutation[] = [
   { name: "text-message-errors-opened", what: "rule H: the own text of a message that is an error opens each place of the errors it holds", file: "runtime/index.ts",
     edits: [["![Object, Array, Error].some(", "![Object, Array].some("]] },
   { name: "text-several-each-its-own", what: "rule H: the message of several errors writes each with a bound of its own, and none together", file: ERRORS,
-    edits: [["errors.map((e) => say(e, room))", "errors.map((e) => say(e))"], ["    const room = roomFor(), its", "    const its"]] },
+    edits: [["errors.map((e) => say(e, room))", "errors.map((e) => say(e))"], ["    const room = roomFor();\n    super(errors", "    super(errors"]] },
   { name: "timer-text-each-its-own", what: "rule H: the reports of one timer's step in serveDurable are not bounded together", file: HTTP,
-    edits: [["a callback of the host threw ${say(x, room)}`), t, room, comes);", "a callback of the host threw ${say(x)}`), t);"]] },
+    edits: [["a callback of the host threw ${say(x, room)}`)), t, room, comes);", "a callback of the host threw ${say(x)}`)), t);"]] },
   { name: "record-shared", what: "rule H: the record of a value that holds nothing is one for all, and what is read of a function that is a list is written on it", file: ERRORS,
     edits: [["|| e === null) return none();", "|| e === null) return NONE as Held;"], ["Object.freeze({ ...none(), own: Object.freeze([]) as unknown as unknown[], came: Object.freeze([]) as unknown as unknown[] })", "none()"]] },
   { name: "entry-zero-twice", what: "rule H: a thrown -0 is given again as another error of its entry", file: ERRORS,
@@ -9674,11 +9676,14 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // And one low reading at some wait before the deadline: it fires at the deadline, which the readings before gave
   for (const how of ["serveHttp", "serveDurable"] as const) for (const what of ["right", "high", "midway"] as const) cases.push((async () => {
     const t0 = performance.now();
-    let on = false, due = Infinity, ahead = 0, low = 0, late = -1, up = what === "high", lowAt = Infinity, lag = 0, done = false;
+    let on = false, due = Infinity, ahead = 0, low = 0, late = -1, up = what === "high", lowAt = Infinity, lag = 0, done = false, deadline = 0;
     const clock = () => {
       // (the time taken once: taken again for the answer, it could be past the deadline with the low reading still to come, which then
       // fell on the firing's own reading, and was reported)
       const at = performance.now();
+      // (the deadline is so long after the first reading, and not after the step that armed the timer: a loop that stood still between the two,
+      // for the cases that start together, made the high reading late, and a timer that remembers it was no more held long enough to be seen)
+      if (on && due === Infinity) { due = at + (what === "midway" ? 800 : 1300); lowAt = what === "midway" ? due - 300 : due; ahead = deadline - 1e9 - Math.floor(due - t0); }
       if (on && up) { up = false; return 1e9 + ahead + Math.floor(due - t0) - 10; }
       if (on && !low && Math.floor(at - t0) >= Math.floor(lowAt - t0)) { low = at; return 1e9 + ahead + Math.floor(due - t0) - 5000; }
       return 1e9 + ahead + Math.floor(at - t0);
@@ -9687,8 +9692,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const fired = () => (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers?.T === undefined;
     try {
       s.rt.receive("e", "cli", "Go", [], { id: "g1" });
-      const at = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!;
-      due = performance.now() + (what === "midway" ? 800 : 1300); lowAt = what === "midway" ? due - 300 : due; ahead = at - 1e9 - Math.floor(due - t0); on = true;
+      deadline = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!; on = true;
       // (`lag`: from the last look before the low reading may come, for a callback that came late to it has the timer held as long again)
       done = await until(() => { if (performance.now() < lowAt) lag = stood(); return low > 0 && fired(); }, 20_000); late = performance.now() - Math.max(low, due); lag = stood() - lag;
     } finally { await s.close(); }
@@ -18177,7 +18181,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a wake over HTTP that throws several errors that hold themselves: the member is written, once": ["several-in-a-ring"],
     "a wake over HTTP that throws an error with 20,000 others behind it: each is written, once": ["http-chain-recursion"],
     "an error whose message getter throws, between two others: all three are given": ["several-message-thrown"],
-    "a store breach whose listing of the stop records throws an error whose message getter throws is reported and thrown": ["error-message-thrown"],
+    "a store breach whose listing of the stop records throws an error whose message getter throws is reported and thrown": ["breach-listing-message-thrown"],
     "ack throws a revoked proxy: the error thrown is the first, and none is lost": [
       "http-error-getter-thrown",
       "error-class-thrown",
@@ -18196,7 +18200,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "an error with 2,000 errors, each held by 40 lists, let through a callback: each of the two entries reads it once": ["error-read-again"],
     "a wake over HTTP that throws several errors and what came with them: all are written": ["several-with-dropped"],
     "serveHttp: a step that throws a StepError whose getters throw: answered 500 at a request, reported at a timer": ["step-cause-unreadable"],
-    "an external that throws a RuntimeError whose message getter throws: a violation, told": ["runtime-error-message-thrown"],
+    "an external that throws a RuntimeError whose message getter throws: a violation, told": ["runtime-error-message-thrown", "error-message-thrown"],
     "serveHttp: a step that throws a revoked proxy: answered 500 at a request, reported at a timer": [
       "report-class-asked",
       "answer-class-asked",

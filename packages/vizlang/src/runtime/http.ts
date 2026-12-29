@@ -226,7 +226,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
  */
 function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor(), comes = false): void {
   if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;
-  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
+  const err = isA(e, Error) ? e : new Error(plain(`the step threw ${say(e, room)}`));
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
     const tell = opts.onError;
@@ -237,7 +237,7 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
 
 /** counts the error `e` in `its`, by its text (by a hash of a long one, which is not kept), and says whether it is told: the first of each, and then every 32nd. (Errors whose text is another each time are told each time, and no more of them are kept than this) */
 function tellsNth(its: Map<string, number>, e: unknown): boolean {
-  const text = say(e), key = text.length > 64 ? createHash("sha256").update(text).digest("base64") : text, n = (its.get(key) ?? 0) + 1;
+  const text = plain(say(e)), key = text.length > 64 ? createHash("sha256").update(text).digest("base64") : text, n = (its.get(key) ?? 0) + 1;
   if (n === 1 && its.size >= TELL_EVERY) its.clear();
   its.set(key, n);
   return n % TELL_EVERY === 1;
@@ -1137,7 +1137,7 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
 }
 
 /** how a run on a folder ended: by the host (`closed`: `close`, or `runtime.stop()`), or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
- *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written). The `code` of the error of `fenced` says who has the folder: `runtime.store_taken` (a later run), `runtime.store_taken_ended` (it has
+ *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written, by `close` too). The `code` of the error of `fenced` says who has the folder: `runtime.store_taken` (a later run), `runtime.store_taken_ended` (it has
  *  ended: a start is right) or `runtime.store_taken_unknown` (look first). In each case nothing is served any more, and the port and the folder are free */
 export type Ended = { why: "closed"; error?: undefined } | Ending;
 
@@ -1424,19 +1424,27 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
   let over: (e: Ended) => void, closing: Promise<void> | undefined;
   const ended = new Promise<Ended>((ok) => { over = ok; });
   /** once, whoever asks: the adapter first, which ends every answer and every timer, and with them all that uses the store */
-  const finish = (how: Ended, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
+  const finish = (how: Ended | undefined, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
     try { await its.close(o); } catch (e) { line(() => `viz runtime: the end of the service: ${say(e)}`); }
+    // (the run may end by itself as its host closes it: its stop record cannot be written, say)
+    const last = how ?? held.ending() ?? { why: "closed" };
+    if (!how) told(last);
     for (const e of held.close()) line(() => `viz runtime: the end of the store: ${say(e)}`);
-    over(how);
+    over(last);
   })());
-  void held.over.then((e) => {
-    if (closing) return;
-    const done = finish(e);
-    if (e.why === "closed") return done; // (by the host's own word)
-    tell(() => `the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
+  const told = (e: Ended): void => {
+    if (e.why === "closed") return; // (by the host's own word)
+    tell(() => `the service has ended by itself (${e.why}): ${say(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
+  };
+  const finished = (e: Ended | undefined, o?: { stop?: boolean }): Promise<void> => {
+    if (closing) return closing;
+    const done = finish(e, o);
+    if (e) told(e);
     return done;
-  });
-  return { ...its, ended, close: (o) => finish({ why: "closed" }, o) };
+  };
+  void held.over.then((e) => finished(e));
+  // (a run that has ended already is not closed by its host, who may not have heard of it yet)
+  return { ...its, ended, close: (o) => finished(held.ending(), o) };
 }
 
 async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise<StoreHttp> {
@@ -1832,7 +1840,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         const room = roomFor(), all = errorsOf(e), comes = all.some(ownError);
         hooks(comes);
         cutBefore(t.entity, e);
-        all.forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room, comes); });
+        all.forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(plain(`a callback of the host threw ${say(x, room)}`)), t, room, comes); });
         refusal(unreturned.get(runtime) as Delivery | undefined);
       }
     }, partOf(a, left, Math.max(1, retryDelay))));

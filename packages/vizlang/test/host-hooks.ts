@@ -482,7 +482,7 @@ async function ends(mod: Mod, tmp: string, must: (ok: boolean, what: string) => 
 
 /** what is written to the options of a runtime, or to a record they hold, goes to the host's own object, where it is read from */
 /** the error of a function of the host: its own text, which a host prints, has no control character, of what it was called about or of what it threw; and a line of standard error with it is escaped once, with one word of how */
-async function names(mod: Mod, must: (ok: boolean, what: string) => void): Promise<void> {
+async function names(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
   const K = await import(pathToFileURL(path.join(mod.src, HOOKS_TS)).href) as typeof import("../src/runtime/hooks.js"), odd = "a\u001b[2J\\u0041\"\u202e", NOTE = " (written as in a JSON string:";
   const told = (make: () => string): string => { const at = lines.length; K.line(make); return lines.slice(at).join("\n"); }, count = (l: string) => l.split(NOTE).length - 1, back = (l: string): string => { try { return JSON.parse(`"${l.slice(0, l.indexOf(NOTE))}"`) as string; } catch { return ""; } };
   const inner = new K.HookError("onOwed", [odd], new Error("down"));
@@ -499,6 +499,23 @@ async function names(mod: Mod, must: (ok: boolean, what: string) => void): Promi
   must(!/[\p{Cc}\p{Bidi_Control}]/u.test(all.message) && count(all.message) === 1 && back(all.message) === raw, `several errors, a HookError among them: the text is ${JSON.stringify(all.message)}`);
   const l = told(() => `viz runtime: ${odd}: ${K.say(all)}`);
   must(count(l) === 1 && back(l) === `viz runtime: ${odd}: ${raw}`, `several errors, a HookError among them: a line with them is ${JSON.stringify(l)}`);
+  // (a text of the host that is written as the runtime writes an escaped one is read as it says of itself, so what is made with it is escaped again: in the error that `onError` is given, and in the line without one)
+  const { plain } = await import(pathToFileURL(path.join(mod.src, "runtime/store/plain.ts")).href) as typeof import("../src/runtime/store/plain.js"), text = plain(odd);
+  for (const [mode, second] of [["serveHttp", false], ["serveDurable", false], ["serveDurable", true]] as const) for (const hook of [true, false]) {
+    const at = lines.length, got: string[] = [], more: Any = { peers: {}, retryDelay: 1, ...(hook ? { onError: (e: Error) => { got.push(e.message); } } : {}) }, host: Any = { externals: { ok: () => { throw text; } }, onNotice: () => {}, onBreach: () => {} };
+    const s: Any = mode === "serveHttp" ? await mod.H.serveHttp(small, host, more) : await mod.H.serveDurable(small, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...more });
+    if (second) s.runtime.fire = () => { throw Object.assign(new Error("b"), { hostError: text }); };
+    await post(s.url, "/v0/e/u/Arm", "1");
+    const said = () => (hook ? got : lines.slice(at)).filter((x) => x.includes("[2J"));
+    await until(() => said().length > 0, 1000);
+    await Promise.race([s.close(), wait(1000)]);
+    const it = `${mode}, a text that is written as an escaped one, thrown ${second ? "beside the error of" : "in"} a timer's step`;
+    must(said().length > 0 && said().every((x) => !/[\p{Cc}\p{Bidi_Control}]/u.test(x) && count(x) === 1 && back(x).endsWith(`threw ${odd}`)), `${it}: ${hook ? "onError is given" : "the line is"} ${JSON.stringify(said()[0])}`);
+  }
+  // (and at a browser's entrance)
+  const { reportTo } = await import(pathToFileURL(path.join(mod.src, "runtime/http-frontend.ts")).href) as typeof import("../src/runtime/http-frontend.js"), from = lines.length;
+  reportTo({} as never, new Error(text), "/", { method: "GET", entity: "e", port: "p", event: "x" });
+  must(count(lines.slice(from).join("\n")) === 1 && back(lines[from]!).endsWith(`: ${odd}`), `an escaped text at an entrance for a frontend: the line is ${JSON.stringify(lines[from])}`);
 }
 async function written(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
   for (const mode of ["Runtime", "DurableRuntime"] as Mode[]) {
@@ -611,7 +628,7 @@ async function unread(mod: Mod, small: Any, must: (ok: boolean, what: string) =>
 /** the places of the runtime where the text of an error is made, or a field of one is read, outside what guards it: a function given to `line`, `toStderr`, `made` or `giveNotice`, or a `try`. `say` and
  *  `describeThrown` guard themselves; `written`, `saysOf`, `unkeyed` and a list of breaches do not. By the syntax, so that a new place is found, whatever it is called from */
 function shapeOf(src: string, sample?: string): string[] {
-  const GUARDS = ["line", "toStderr", "made", "giveNotice"], BARE = ["written", "saysOf"], FIELDS = ["message", "stack", "cause", "breach", "name", "errors", "hookError", "hostError", "toString"], out: string[] = [];
+  const GUARDS = ["line", "toStderr", "made", "giveNotice"], BARE = ["written", "saysOf"], SAYS = ["say", "written", "saysOf", "failureOf"], ESCAPES = ["plain", "line", "giveNotice", "notice", "tell", "unusable"], FIELDS = ["message", "stack", "cause", "breach", "name", "errors", "hookError", "hostError", "toString"], out: string[] = [];
   for (const f of ["index.ts", "hooks.ts", "errors.ts", "http.ts", "http-frontend.ts", "durable/index.ts", "http-store.ts", "store/folder.ts"].slice(0, sample === undefined ? undefined : 1)) {
     const text = sample ?? fs.readFileSync(path.join(src, "runtime", f), "utf8"), file = ts.createSourceFile(f, text, ts.ScriptTarget.ES2022, true);
     const bare = (x: ts.Expression): ts.Expression => (ts.isAsExpression(x) || ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) ? bare(x.expression) : x);
@@ -665,9 +682,22 @@ function shapeOf(src: string, sample?: string): string[] {
       }
       return false;
     };
+    // (a text that `say` made has lost the escapes of a message of the runtime, and of a host's text in the same form: it goes on only within a call that escapes the whole of it, or in one of these, each use of which is asked the same, or as
+    // the `why` of a message, which a hook gets as it is, and `line` escapes)
+    const escaped = (n: ts.Node): boolean => {
+      for (let x = n; x.parent; x = x.parent) {
+        const p = x.parent;
+        if (ts.isCallExpression(p) && p.expression !== x && ESCAPES.includes(called(p))) return true;
+        if (ts.isFunctionDeclaration(p) && SAYS.includes(p.name?.text ?? "")) return true;
+        if (ts.isVariableDeclaration(p) && SAYS.includes(p.name.getText())) return true;
+        if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === x && p.left.getText() === "why") return true;
+      }
+      return false;
+    };
     const at = (n: ts.Node, text = false) => { if (!guarded(n, text)) out.push(`${f}:${file.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${n.getText().slice(0, 120)}`); };
     const visit = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && BARE.includes(called(n))) at(n, true);
+      if (ts.isCallExpression(n) && (SAYS.includes(called(n)) || (called(n) === "describeThrown" && n.arguments.length > 2)) && !escaped(n)) out.push(`${f}:${file.getLineAndCharacterOfPosition(n.getStart()).line + 1}: is not escaped: ${n.getText().slice(0, 120)}`);
       if (ts.isPropertyAccessExpression(n) && FIELDS.includes(n.name.text) && thrown(n.expression)) at(n);
       if (ts.isTemplateSpan(n) && thrown(n.expression)) at(n.expression);
       if (ts.isCallExpression(n) && called(n) === "String" && n.arguments[0] && /^(?:e|x|h|err|error|thrown|cause)$/.test(n.arguments[0].getText()) && thrown(n.arguments[0])) at(n);
@@ -969,7 +999,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   if (parts.includes("brokers")) await brokers(mod, tmp, must);
   if (parts.includes("unread")) await unread(mod, small, must);
-  if (parts.includes("names")) await names(mod, must);
+  if (parts.includes("names")) await names(mod, small, must);
   if (parts.includes("shape")) {
     for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
     // (what it must find, and what it must not)
@@ -979,7 +1009,10 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
       [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) return; use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, StoreBreach)) return; use((e as Error).message); }"],
       [0, "try { go(); } catch (e) { if (isA(e, StoreBreach)) use(e.message); }"], [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) go(); else use((e as Error).message); }"],
       [1, "try { go(); } catch (e) { if (isA(e, StoreBreach) || other) use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, Malformed) && !isA(e, BadMessage)) throw e; use(e.message); }"],
-      [1, "try { go(); } catch (e) { use(isA(e, StoreBreach) ? 1 : (e as Error).message); }"], [1, "function f(e: unknown) { const text = written(e); line(() => text); }"], [0, "function f(e: unknown) { line(() => written(e)); }"],
+      [1, "try { go(); } catch (e) { use(isA(e, StoreBreach) ? 1 : (e as Error).message); }"], [2, "function f(e: unknown) { const text = written(e); line(() => text); }"], [0, "function f(e: unknown) { line(() => written(e)); }"],
+      [1, "function f(e: unknown) { const err = new Error(`threw ${say(e)}`); }"], [0, "function f(e: unknown) { const err = new Error(plain(`threw ${say(e)}`)); }"], [1, "function f(e: unknown) { toStderr(() => say(e)); }"], [0, "function f(e: unknown) { line(() => `threw ${say(e)}`); }"],
+      [0, "function f(es: unknown[]) { giveNotice(host, () => es.map((e) => say(e)).join()); }"], [1, "function f(e: unknown) { const text = say(e); line(() => text); }"], [1, "function failureOf(e: unknown) { return say(e); } function f(e: unknown) { throw new Error(failureOf(e)); }"], [0, "function f(e: unknown) { why = `it failed: ${say(e)}`; }"],
+      [1, "function f(e: unknown) { const message = describeThrown(e, undefined, true); }"], [0, "const say = (e: unknown) => describeThrown(e, undefined, true);"],
     ] as [number, string][]) must(shapeOf(mod.src, code).length === n, `the gate of the guards finds ${shapeOf(mod.src, code).length} places, not ${n}, in: ${code}`);
   }
   return wrong;
@@ -992,10 +1025,14 @@ const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
   { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
   { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
-  { name: "the error of a hook escapes a part of its text", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "${aboutOf(hook, args)}${then}`);\n    super(plain(its));", to: "${plain(aboutOf(hook, args))}${then}`);\n    super(its);", modes: [], parts: ["names"] },
-  { name: "several errors escape a part of their text", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "super(errors, plain(its));", to: "super(errors, its);", modes: [], parts: ["names"] },
-  { name: "several errors are escaped again in the line that tells them", fails: "several errors, a HookError among them: a line with them", file: "runtime/errors.ts", from: "    escapes(this, its);\n", to: "", modes: [], parts: ["names"] },
-  { name: "the error of a hook is escaped again in the line that tells it", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "    escapes(this, its);\n", to: "", modes: [], parts: ["names"] },
+  { name: "the error of a hook escapes a part of its text", fails: "an odd name in what it threw: its text is", file: HOOKS_TS, from: "plain(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`)", to: "`${hook} threw ${say(cause)} ${plain(aboutOf(hook, args))}${then}`", modes: [], parts: ["names"] },
+  { name: "several errors escape a part of their text", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "plain(errors.map((e) => say(e, room)).join(\"; \"))", to: "errors.map((e) => say(e, room)).join(\"; \")", modes: [], parts: ["names"] },
+  { name: "what a timer's step threw is given to onError as it is", fails: "serveHttp, a text that is written as an escaped one, thrown in a timer's step", file: HTTP_TS, from: "new Error(plain(`the step threw ${say(e, room)}`))", to: "new Error(`the step threw ${say(e, room)}`)", modes: [], parts: ["names"] },
+  { name: "what a callback threw beside a timer's step is given to onError as it is", fails: "thrown beside the error of a timer's step", file: HTTP_TS, from: "new Error(plain(`a callback of the host threw ${say(x, room)}`))", to: "new Error(`a callback of the host threw ${say(x, room)}`)", modes: [], parts: ["names"] },
+  { name: "an escaped text is escaped again at an entrance for a frontend", fails: "an escaped text at an entrance for a frontend", file: "runtime/http-frontend.ts", from: "describeThrown(x, undefined, true)", to: "describeThrown(x)", modes: [], parts: ["names"] },
+  { name: "a text of a thrown value is made outside what escapes it", fails: "is not escaped: say(e)", file: HTTP_TS, from: "const text = plain(say(e)), key", to: "const text = say(e), key", modes: [], parts: ["shape"] },
+  { name: "several errors are escaped again in the line that tells them", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "say(e, room)", to: "String((e as Error).message)", modes: [], parts: ["names"] },
+  { name: "the error of a hook is escaped again in the line that tells it", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "describeThrown(x, room, true)", to: "describeThrown(x, room)", modes: [], parts: ["names"] },
   { name: "a diagnostic is a text made before its call", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "if (!tell) { line(() => `${where}: ${written(err, room)}`); return; }", to: "if (!tell) { const text = `${where}: ${written(err, room)}`; line(() => text); return; }", modes: [], parts: ["shape"] },
   { name: "the message of a host's error is read with no guard", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "over = true; why = say(e); }", to: "over = true; why = (e as Error).message; }", modes: [], parts: ["shape"] },
   { name: "the adapter makes an error of the host's own list of breaches", fails: "ends the process", file: HTTP_TS, from: "report(new StepError(textsOf(breach) ?? []));", to: "report(new StepError(breach));", modes: [], parts: ["unread"] },

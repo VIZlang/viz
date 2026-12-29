@@ -26,6 +26,7 @@ const pad = (n: number): string => String(n).padStart(6, "0");
 export const segName = (n: number): string => `log-${pad(n)}.viz`;
 export const baseName = (m: number): string => `BASE-${pad(m)}`;
 const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, RUN_RE = /^RUN-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
+const LOCK_RE = /^LOCK-(\d+)$/;
 const nums = (names: string[], re: RegExp): number[] => names.map((n) => re.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).sort((a, b) => a - b);
 const top = (names: string[], re: RegExp): number => { const ns = nums(names, re); return ns.length ? ns[ns.length - 1] : 0; };
 
@@ -146,19 +147,24 @@ export class Engine implements Store {
     if (n > M) return this.segHead(n)?.g ?? 0;
     return M > 0 ? Math.max(0, ...(this.readBase(M)?.gens ?? [])) : 0;
   }
-  /** The later run that has the store, if one does, by a whole reading of the log: the highest generation above this run's, and whether that run has ended (its stop record is there). null: there is none. A segment above this
-   *  run's, or a base at it or above, is a later run's, or of a compaction of this one that was cut. The log may be compacted between two calls, so it is listed again after a file that went meanwhile, and before "none" is said.
-   *  Throws when no reading is whole. It asks no guard: the engine may have stopped already, and this changes nothing of it */
-  heir(): { g: number; ended: boolean } | null {
+  /** The later run that has the store, if one does, by a whole reading of the log: `g`, the highest generation above this run's (0: none), and whether that run has ended (its stop record is there). `lock`: a lock above it that
+   *  is not released, when none serves (0: none): its owner may be about to fence. null: there is neither. A segment above this run's, or a base at it or above, is a later run's, or of a compaction of this one that was cut. The log
+   *  may be compacted, or taken by one more run, between two calls: so it is listed again after a file that went meanwhile, and before "ended" or "none" is said, which are then true of the time of that list (a run locks before
+   *  it fences). Throws when no reading is whole. It asks no guard: the engine may have stopped already, and this changes nothing of it */
+  heir(): { g: number; ended: boolean; lock: number } | null {
     for (let attempt = 0; attempt < 64; attempt++) {
       const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE);
+      let g = 0;
       if (n > this.n || M >= this.n) {
         const gens = n > M ? [this.segHead(n)?.g] : this.readBase(M)?.gens;
         if (!gens || gens[0] === undefined) continue;
-        const g = Math.max(...gens as number[]);
-        if (g > this.g) return { g, ended: names.includes(`STOP-${g}`) };
+        g = Math.max(...gens as number[]);
+        if (g <= this.g) g = 0;
       }
-      if (this.fs.list().join() === names.join()) return null;
+      if (g && !names.includes(`STOP-${g}`)) return { g, ended: false, lock: 0 };
+      if (this.fs.list().join() !== names.join()) continue;
+      const its = top(names, LOCK_RE), lock = its > (g || this.g) && !names.includes(`LOCK-${its}.released`) ? its : 0;
+      return g || lock ? { g, ended: g > 0, lock } : null;
     }
     throw new Error("the log kept changing");
   }

@@ -218,7 +218,7 @@ export function lastOf(req: http.IncomingMessage, res: http.ServerResponse, text
 }
 /** gives the host what the caller is not told of a request to `path`; a report never throws, and leaves no rejection behind */
 export function reportTo(opts: FrontendOptions, e: unknown, path: string, where: { method: string; entity: string; port: string; event: string }): void {
-  const say = (x: unknown): string => { try { return clip(String(describeThrown(x))); } catch { return "a value whose description throws"; } };
+  const say = (x: unknown): string => { try { return clip(String(describeThrown(x, undefined, true))); } catch { return "a value whose description throws"; } };
   const name = `viz runtime: ${where.method} ${clip(JSON.stringify(path))}`;
   try {
     const tell = opts.onRequestError;

@@ -62,6 +62,7 @@ import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
 import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ownError, plain, toStderr } from "./hooks.js";
+import { bare } from "./store/plain.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
 
@@ -471,10 +472,10 @@ export const roomFor = (): Room => ({ left: ROOM });
  * object whose toString throws). A value that is no error is written as JSON, or by its first fields when that takes more
  * than `LARGE` characters, values and fields. With `room`, the texts written with it are bounded together: a message takes a
  * tenth of what is left at most, an object `LARGE` while nine tenths are left, and each `SMALL` at least, so that every one is
- * named; once nothing is left an object is not opened.
+ * named; once nothing is left an object is not opened. `whole`: for a text that is escaped as a whole later, so one that was escaped is given as it was before (`bare`).
  */
-export function describeThrown(v: unknown, room?: Room): string {
-  const text = textOf(v, room);
+export function describeThrown(v: unknown, room?: Room, whole = false): string {
+  const text = whole ? bare(textOf(v, room)) : textOf(v, room);
   if (!room) return text;
   const most = Math.max(SMALL, Math.floor(room.left / 10));
   room.left = Math.max(0, room.left - Math.min(most, text.length));
