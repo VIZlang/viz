@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import http from "node:http";
 import ts from "typescript";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { generateTs } from "../src/gen/ts.js";
@@ -568,7 +569,7 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
           for (let k = 0; how.includes("long") && tries < 36 && k < 200; k++) await wait(20);
           // (at once, in the next turn, and then once in each pause; told at the second, and at each 32nd after it)
           const at2 = 1 + Math.floor((tries - 2) / 32), few = how.includes("long") ? tries < 36 : tries < 3 || tries > 8;
-          if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== (how.includes("cannot be made") ? 0 : at2) || (how.includes("StepError") && !said[0].includes("a breach"))) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+          if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== (how.includes("cannot be made") ? 0 : at2) || (how.includes("cannot be made") && !said[0]?.includes("an error that could not be written")) || (how.includes("StepError") && !said[0].includes("a breach"))) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
           const why = await s.settleMessage(id, "taken", "it was looked up").then(() => "nothing", String);
           if (!why.includes("its tries are over, and its settlement threw")) return { bad: `${at}settleMessage says ${why}`, runs };
           if (how.startsWith("the host")) { const had = JSON.parse(JSON.stringify(rt.exportInstance("f"))); down = false; inner.call(rt, "f", "a", id, "taken"); if (how.includes("puts back")) rt.importInstance("f", had); }
@@ -584,9 +585,10 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
   return { bad: null, runs };
 }
 
-/** `Runtime` alone: a breach is told once, wherever the attempt that found it was cut: a deadline past its lag, at a timer, and a message that its broker sent too often */
+const ASKED = ["type Id = opaque contract Desk { key fresh id: Id message Ask message Yes message Late protocol { initial I I ? Ask -> W W ! Yes -> I W ! Late -> I } request Ask -> Yes within 10ms else Late } service S { provides cli: Desk max 3 time { timer lag 1ms } }", "component C for S { on cli[k]?Ask { } }"] as const;
+/** `Runtime` alone: a breach is told once, wherever the attempt that found it was cut: a deadline past its lag, at a timer, a message that its broker sent too often, and a request that is refused */
 export async function toldTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{ bad: string | null; runs: number }> {
-  const own = [await loadGenerated(load(PLAIN[0], PLAIN[1]), tmp, "told0"), await loadGenerated(load(...KEYED_BROKER), tmp, "told1")];
+  const own = [await loadGenerated(load(PLAIN[0], PLAIN[1]), tmp, "told0"), await loadGenerated(load(...KEYED_BROKER), tmp, "told1"), await loadGenerated(load(...ASKED), tmp, "told2")];
   let armed = false, inside = false, count = 0, at = 0, where = "", runs = 0;
   const back: (() => void)[] = [];
   const wrap = (x: Any, name: string, k: string) => {
@@ -601,8 +603,9 @@ export async function toldTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{
   const run = (what: number, n: number): string[] => {
     let now = 1_000;
     const told: string[] = [], timers: Any[] = [], rt: Any = new mod.R.Runtime(own[what] as never, { clock: () => now, externals: { ok: () => false }, schedule: (t: Any) => { timers.push(t); }, unschedule: () => {}, output: () => {}, onNoted: () => {}, onViolation: () => {}, onBreach: (_e: string, l: string[]) => { for (const x of l) told[told.length] = x; } } as never);
-    const entry = what ? () => rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 9 }) : () => rt.fire("e", timers[0].timer, timers[0].generation);
-    if (what) rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 1 }); else rt.receive("e", "a", "Inc", [3], { id: "1" });
+    // (a request outside the protocol: it is refused, and its breach is known by its own identity)
+    const entry = what === 2 ? () => rt.receive("e", "cli", "Ask", [], { id: "2", key: "#1" }) : what ? () => rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 9 }) : () => rt.fire("e", timers[0].timer, timers[0].generation);
+    if (what === 2) rt.receive("e", "cli", "Ask", [], { id: "1", key: "#1" }); else if (what) rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 1 }); else rt.receive("e", "a", "Inc", [3], { id: "1" });
     now += 1_000; count = 0; at = n; armed = true;
     // (a cut of the call to `onBreach` itself: the error has the breaches, rule H)
     try { entry(); } catch (e) { if (!told.length) told.push(...(e as { breach?: string[] }).breach ?? []); } finally { armed = false; }
@@ -612,12 +615,12 @@ export async function toldTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{
     return told;
   };
   try {
-    run(0, Infinity); run(1, Infinity);
+    for (const what of [0, 1, 2]) run(what, Infinity);
     for (const k of Object.getOwnPropertyNames(mod.R.Runtime.prototype)) wrap(mod.R.Runtime.prototype, "Runtime", k);
     for (const k of ["get", "set", "has"]) wrap(Map.prototype, "Map", k);
     for (const k of ["add", "has"]) wrap(Set.prototype, "Set", k);
     for (const k of ["push", "map", "filter"]) wrap(Array.prototype, "Array", k);
-    for (const what of [0, 1]) {
+    for (const what of [0, 1, 2]) {
       const whole = run(what, Infinity), calls = count;
       if (!whole.length || calls < 50) return { bad: `the entry ${what} finds ${whole.length} breaches in ${calls} calls`, runs };
       for (let n = 1; n <= calls; n++) { runs++; const told = run(what, n); if (told.join() !== whole.join()) return { bad: `cut at call ${n} of ${calls}, ${where}, and made again: told ${JSON.stringify(told)}, and not ${JSON.stringify(whole)}`, runs }; }
@@ -687,7 +690,7 @@ export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string
   return { bad: null, runs };
 }
 
-const OWED = [DUE[0], "component C for S { var n: int[0..5] = 0 var l: int[0..5] = 0 var y: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { n = min(n + 1, 5) y = ok() } on o?Late { l = min(l + 1, 5) } }"] as const;
+const OWED = [DUE[0].replace("service S { provides a: D requires o: O", "contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires o: O requires n: N"), "component C for S { var n: int[0..5] = 0 var l: int[0..5] = 0 var y: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { n = min(n + 1, 5) y = ok() send n!Did } on o?Late { l = min(l + 1, 5) send n!Did } }"] as const;
 /** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
  *  had done, and `onError` and `onOwed` hear of the cut once; a message that was cut is sent again by its sender, and the timers of its step fire. Then what goes on for long, what the host threw, a wake of the host's, a close and a restart */
 export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp: string, on: string, open: () => Any, every = 1): Promise<{ bad: string | null; runs: number }> {
@@ -698,22 +701,30 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     if (k === "constructor" || typeof f !== "function") return;
     back.push(() => { Object.defineProperty(x, k, d); });
     Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
-      if (armed && !inside && !(k === "delete" && locks().includes(this))) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      if (armed && !inside) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
       return Reflect.apply(f, this, a) as unknown;
     } });
   };
   const its = open(), store = new Proxy(its, { get: (_o, k) => { const f = its[k]; return typeof f !== "function" ? f : (...a: unknown[]) => { const was = inside; inside = true; try { return f.apply(its, a); } finally { inside = was; } }; } });
-  const serve = (generation: number, more: object = {}) => mod.H.serveDurable(gen, { store, generation, peerAuth: "none", peers: {}, retryDelay: 5, externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {},
+  const serve = (generation: number, more: object = {}) => mod.H.serveDurable(gen, { store, generation, peerAuth: "none", peers: { a: url, o: url, n: url }, retryDelay: 5, externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {},
     onError: (e: Any, t: Any) => { errors.set(t.entity, [...errors.get(t.entity) ?? [], String(e?.message)]); }, onOwed: (x: string) => { owed.set(x, (owed.get(x) ?? 0) + 1); }, ...more });
-  // (the calls that give an instance back at the end of an entry, at its own depth: nothing could make one again)
-  const locks = (): unknown[] => [s.runtime.inner.holds, s.runtime.held, s.runtime.cap];
   const wait = (ms: number) => new Promise((go) => { setTimeout(go, ms); });
+  // the peer of each port, which takes each message: that of each step reaches it on `n`, whatever cut the step
+  // (while `held` is a list, its answers wait in it: an answer is an entry on the instance, which gives what that is owed)
+  let held: (() => void)[] | undefined;
+  const answers = () => { const all = held ?? []; held = undefined; for (const go of all) go(); };
+  const got = new Map<string, Set<string>>(), peer = http.createServer((q, r) => { q.resume(); q.on("end", () => { const [, , e, port] = q.url!.split("/"); if (port === "n" && !got.has(e)) got.set(e, new Set()); if (port === "n") got.get(e)!.add(String(q.headers["message-id"])); const go = () => { r.writeHead(200, { "content-type": "application/json" }).end("{\"outcome\":\"received\"}"); }; if (held) held.push(go); else go(); }); });
+  await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", go); });
+  const url = `http://127.0.0.1:${(peer.address() as { port: number }).port}`, loose: unknown[] = [], falls = (e: unknown) => { loose.push(e); };
+  process.on("uncaughtException", falls); process.on("unhandledRejection", falls);
   let s = await serve(1);
-  console.error = () => {};
+  const said: string[] = [];
+  console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
   try {
+    const ENTRIES = ["fire", "timeout", "receive", "answered", "goesOn"];
     const names = new Map<string, { n: number; where?: string; calls?: number; refused?: boolean }>();
     const cutting = (rt: Any) => {
-      for (const k of ["fire", "timeout", "receive"]) {
+      for (const k of ENTRIES) {
         const f = rt[k];
         rt[k] = function (...a: unknown[]) {
           const mine = names.get(`${k} ${String(a[0])}`);
@@ -724,26 +735,32 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
       }
     };
     cutting(s.runtime);
-    const vars = (e: string) => its.read(e).state && s.runtime.payload(e).inst.state.v, done = (e: string) => { const v = vars(e); return v?.n >= 1 && v.l >= 1; };
+    const vars = (e: string) => its.read(e).state && s.runtime.payload(e).inst.state.v, done = (e: string) => { const v = vars(e); return v?.n >= 1 && v.l >= 1 && (got.get(e)?.size ?? 0) >= 2 && !s.runtime.payload(e).inst.inflight.some((x: Any) => x[1].length); };
     const send = (e: string) => { for (let k = 0; k < 2; k++) try { s.runtime.receive(e, "a", "Inc", [], { id: e, retry: k > 0 }); return; } catch { /* its sender sends it again */ } };
     const until = async (is: () => boolean) => { for (let k = 0; k < 200 && !is(); k++) await wait(10); return is(); };
-    const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every(done)); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1); }); };
+    const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every(done)); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1 && done(e) && got.get(e)!.size === 2); }); };
     await play(["warm"]);
     for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
     for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
+    for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
     wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
-    for (const k of ["fire", "timeout", "receive"]) {
+    for (const k of ENTRIES) {
       names.set(`${k} ${k}0`, { n: Infinity });
       if ((await play([`${k}0`])).length) return { bad: `serveDurable, ${on}, ${k}: with no cut, a timer has no step`, runs };
-      const calls = names.get(`${k} ${k}0`)!.calls!, all = Array.from({ length: Math.ceil(calls / every) }, (_x, n) => `${k}${n * every + 1}`);
-      if (calls < 100) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
+      const calls = names.get(`${k} ${k}0`)!.calls!, by = k === "answered" ? 3 * every : every, all = Array.from({ length: Math.ceil(calls / by) }, (_x, n) => `${k}${n * by + 1}`);
+      if (calls < (k === "goesOn" ? 1 : 100)) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
       for (const e of all) names.set(`${k} ${e}`, { n: Number(e.slice(k.length)) });
-      const of = (e: string) => names.get(`${k} ${e}`)!, says = (e: string) => { const v = vars(e); return `${of(e).where} (${e}: ${v?.n}, ${v?.l}, told ${errors.get(e)?.length ?? 0}, owed ${owed.get(e) ?? 0})`; };
+      const of = (e: string) => names.get(`${k} ${e}`)!, says = (e: string) => { const v = vars(e); return `${of(e).where} (${e}: ${v?.n}, ${v?.l}, sent ${got.get(e)?.size ?? 0}, told ${errors.get(e)?.length ?? 0}, owed ${owed.get(e) ?? 0})`; };
       for (let n = 0; n < all.length; n += 100) {
         const es = all.slice(n, n + 100), left = (await play(es)).filter((e) => !of(e).refused);
         runs += es.length;
         if (left.length) return { bad: `serveDurable, ${on}, ${k}, cut at each of ${calls} internal calls: ${left.length} are not made once, cut at ${left.map(says).join(", ")}`, runs };
-        const loud = k === "receive" ? [] : es.filter((e) => !of(e).refused && of(e).where && ((errors.get(e)?.length ?? 0) !== 1 || (owed.get(e) ?? 0) !== 1));
+        // (a cut as an entry gives its instance back changes nothing, and nobody is told: the entry is over. One within a try of a hand-off is on standard error, with it, and the unit is handed again)
+        const loud = es.filter((e) => {
+          const n = errors.get(e)?.length ?? 0, m = owed.get(e) ?? 0, { where, refused } = of(e);
+          if (!where || refused || (n === 1 && m === 1)) return false;
+          return m > 1 || ((k === "fire" || k === "timeout") && !(m === 0 && (where === "Map.delete" ? n < 2 : n === 0 && said.some((l) => l.includes(`a hand-off of '${e}'`)))));
+        });
         if (loud.length) return { bad: `serveDurable, ${on}, ${k}: ${loud.length} cuts are not told once, cut at ${loud.map(says).join(", ")}`, runs };
       }
     }
@@ -754,6 +771,31 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     P.timeoutIn = function (e: string, ...a: unknown[]) { if (both && e.startsWith("long") && tries < stop) { tries++; throw new Cut(FULL); } return timeoutIn.call(this, e, ...a); };
     back.push(() => { Object.assign(P, { fireIn, timeoutIn }); });
     if ((await play(["long"])).length || errors.get("long")?.length !== 2 || owed.get("long") !== 40) return { bad: `serveDurable, ${on}, a timer cut 40 times: told ${errors.get("long")?.length}, owed ${owed.get("long")}, ${JSON.stringify(vars("long"))}`, runs };
+    // (another error at the same timer is told, and the first is not told again as it comes back)
+    const texts = [FULL, "Invalid string length", FULL, "Invalid string length"]; let nth = 0;
+    P.fireIn = function (e: string, ...a: unknown[]) { if (e === "mixed" && nth < texts.length) throw new Cut(texts[nth++]); return fireIn.call(this, e, ...a); };
+    if ((await play(["mixed"])).length || errors.get("mixed")?.join() !== [FULL, "Invalid string length"].join()) return { bad: `serveDurable, ${on}, a timer cut by two errors, twice each: told ${errors.get("mixed")?.join()}, ${JSON.stringify(vars("mixed"))}`, runs };
+    P.fireIn = function (e: string, ...a: unknown[]) { if (e.startsWith("long") && tries < stop) { tries++; throw new Cut(FULL); } return fireIn.call(this, e, ...a); };
+    // no step is committed with a message in flight that has no entry in the outbox, on a queue with none before it too
+    const { inner } = s.runtime; let refusal = "";
+    inner.receive = (...a: unknown[]) => ({ ...(mod.R.Runtime.prototype as Any).receive.apply(inner, a), sent: [] });
+    try { s.runtime.receive("dropped", "a", "Inc", [], { id: "d" }); } catch (e) { refusal = String((e as Error).message); }
+    delete inner.receive;
+    if (!refusal.includes("has no entry in the outbox") || its.read("dropped").state) return { bad: `serveDurable, ${on}: a step whose messages are not in the outbox is ${its.read("dropped").state ? "committed" : "not committed"}: ${refusal || "nothing is thrown"}`, runs };
+    // an error as a request to a peer is made, before its bytes left: it is made again, and no error of the request itself is left with nobody to hear it
+    const G = http.ClientRequest.prototype as Any, { getHeaders } = G; let cuts = 0;
+    G.getHeaders = function () { if (this.path.includes("/torn/") && cuts < 2) { cuts++; this.destroy(new Error("the connection failed")); throw new Cut(FULL); } return getHeaders.call(this); };
+    back.push(() => { G.getHeaders = getHeaders; });
+    const madeAgain = !(await play(["torn"])).length;
+    if (!madeAgain || cuts !== 2 || loose.length) return { bad: `serveDurable, ${on}, an error as a request to a peer is made: ${cuts} times, ${got.get("torn")?.size ?? 0} messages sent, ${loose.length} errors that nobody heard (${String(loose[0])})`, runs };
+    // (the same as its connection is made, in an event of Node's own)
+    const goes = s.runtime.goesOn, asks = new Map<unknown, number>(); let looks = 0, hit = false;
+    s.runtime.goesOn = function (e: string, p: unknown, token: unknown) {
+      // (each attempt is asked for as its try begins, and again as its connection is there)
+      if (e === "event") { looks++; asks.set(token, (asks.get(token) ?? 0) + 1); if (!hit && asks.get(token) === 2) { hit = true; throw new Cut(FULL); } }
+      return goes.call(this, e, p, token);
+    };
+    if ((await play(["event"])).length || !hit || loose.length) return { bad: `serveDurable, ${on}, an error as a request to a peer connects: ${looks} looks, ${got.get("event")?.size ?? 0} messages sent, ${loose.length} errors that nobody heard`, runs };
     throws = true; asked = 0;
     send("host");
     await wait(150);
@@ -762,17 +804,19 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     // a wake of the host's comes before the adapter's own; and after a close nothing comes, until the next run
     await s.close(); s = await serve(2, { retryDelay: 60_000 });
     // (its contract timeout is cut too: any other entry on the instance gives what it is owed)
-    tries = 0; stop = 2; both = true;
+    tries = 0; stop = 2; both = true; held = [];
     send("longWake"); await until(() => tries === 2); await wait(20);
     if (done("longWake")) return { bad: `serveDurable, ${on}: a timer that was cut fires before retryDelay`, runs };
     s.runtime.wake("longWake");
+    answers();
     if (!await until(() => done("longWake"))) return { bad: `serveDurable, ${on}: a wake of the host's does not arm a timer that was cut`, runs };
-    tries = 0; send("longStop"); await until(() => tries === 2); send("dueAtClose");
+    tries = 0; held = []; send("longStop"); await until(() => tries === 2); send("dueAtClose");
     await s.close(); await wait(50);
     if (vars("longStop").n !== 0 || vars("dueAtClose").n !== 0) return { bad: `serveDurable, ${on}: a timer fires after the close`, runs };
+    answers();
     s = await serve(3);
     const left = await until(() => done("longStop") && done("dueAtClose")) && vars("longStop").n === 1 && vars("dueAtClose").n === 1;
     if (!left) return { bad: `serveDurable, ${on}: a timer that was cut before a close, or due at it, does not fire once after the restart: ${JSON.stringify([vars("longStop"), vars("dueAtClose")])}`, runs };
-  } finally { armed = false; console.error = tell; for (const f of back.reverse()) f(); await s.close(); }
+  } finally { armed = false; console.error = tell; for (const f of back.reverse()) f(); await s.close(); peer.close(); peer.closeAllConnections(); process.off("uncaughtException", falls); process.off("unhandledRejection", falls); }
   return { bad: null, runs };
 }

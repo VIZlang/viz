@@ -986,7 +986,7 @@ const MUTANTS = [
   M("answers", "no redirect says that the request was not taken", "status < 400 && status !== 307 && status !== 308;", "status < 400;"),
   M("pace", "a deferral is not told", "|| tries === TELL_AFTER ||", "|| failed === TELL_AFTER ||"),
   M("operator", "the operator's word in the notice waits out the pause", "wait !== undefined && !turn.word", "wait !== undefined"),
-  M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = (e as Error).message; }", "catch (e) { why = (e as Error).message; }"),
+  M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = say(e); }", "catch (e) { why = (e as Error).message; }"),
   M("down", "the peer's URL is read once", "try { base = peerUrl(opts.peers, o.port); }", "try { base = (turn as { url?: string }).url ??= peerUrl(opts.peers, o.port); }"),
   M("down", "a URL that cannot be used is not told by its cause", "base === undefined ? undefined : unfitUrl(base)", "undefined as string | undefined"),
   M("down", "a port that fetch refuses may have taken the message", "if (badPort(e)) {", "if (false) {"),

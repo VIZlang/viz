@@ -25,8 +25,13 @@ breaking changes.
   Under `serveHttp`, a timer or a contract timeout whose step an error of the runtime itself cuts before it is done is fired again after `retryDelay`, also where nothing was
   written yet: it was lost before. The line on standard error for a `StepError` with a cause shows its breaches too, and `settleMessage` says when a settlement that was cut is made again.
   Under `serveDurable` such a timer was lost until the next restart: it is fired again after `retryDelay`, once, and `onOwed` is told of it. With `DurableRuntime`, what a committed
-  step owes the host is given by the next `wake` where such an error cut the entry after its commit. Under both adapters the error of one timer goes to `onError` the first time and
-  then at every 32nd. A breach that a cut attempt found is told once, not twice, and is not lost where the call of `onBreach` itself was cut.
+  step owes the host is given by the next `wake` where such an error cut the entry after its commit. Under both adapters `onError` is told of each different error of the runtime at a
+  timer: the first, and every 32nd of the same text. A breach that a cut attempt found is told once, not twice, and is not lost where the call of `onBreach` itself was cut.
+  A step that such an error cut while its timers or messages were handed to the durable runtime is no longer committed without its messages, and the commit refuses a state with a
+  message that is not in the outbox. One that cuts the answer of a message, or its request, no longer leaves the message in flight; one just after a commit no longer quarantines the
+  instance; one at the end of an entry no longer keeps the instance locked.
+- An error of the host that throws as it is read (a getter, a proxy, a `toString`), and a request to a peer that fails before it is sent, no longer end the process or stop a retry: one
+  line on standard error says that the error could not be written.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the

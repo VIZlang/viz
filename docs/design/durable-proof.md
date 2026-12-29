@@ -841,7 +841,10 @@ after it, or with its outcome unknown, PAY reads what is committed: if the step 
 a firing at the old one is stale; what PAY gives is the rest of that step's due, its timers, reports and units. An attempt that
 fires late finds its deadline past the lag, and the breach has the arming's identity (po11-proof.md), so `sift` tells it once over all
 attempts. A restart reads the same `due(x)`, so a close between the cut and the wake loses nothing. The bound of *How often* holds as it stands: the mark is the same cause, with the one wake.
-The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it; the mark is told each time. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout and a message, cut at each internal call of the two runtimes.)
+A step is done for the durable runtime once it has all that the step made: an error as the 0.1 runtime hands a timer or a message to the capture is one that cut the step, whatever error it is, and nothing of it is kept (shown: the
+step was committed without its messages; `halfMade`). And no commit is made of a state with a message in flight on any queue that is neither an unsettled entry nor one of the step's own (`settledBy`). An answer of the
+transport that such an error cuts before its settlement has begun marks `x` too, and its unit is handed again as one whose outcome is unknown. The end of an entry frees its instance by a plain write, so an error there keeps it from nobody.
+The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer of the transport, cut at each internal call of the two runtimes.)
 
 Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark, also when an entry
 taken meanwhile has paid, since the queue the error cut may have had its turn: the wake the host was asked for hands it.

@@ -1822,7 +1822,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `onOccurrences`, `onBreach`) changes nothing of it either: the rest of the step's work is done, every other message handed and timer
   armed. How the host learns of that error depends on the call:
   - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
-    written to standard error. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
+    written to standard error. An error that throws as it is read (a getter, a proxy, a list of breaches with functions of its own) is told with a text that says so, and changes nothing else. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
     gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
     `undefined` when none was (the message was refused, deferred, or rejected or discarded before a step), in which case the message may be given again. To give
     again a message that was taken, without an id, runs its step twice.
@@ -1939,8 +1939,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   closed it.) A timer whose step is cut before it is done is fired again after the same pause, and nothing of that step is kept, where the error is
   one of the engine that no function of the host threw (a `RangeError`, a full stack say), wherever it comes; or any error
   while the step is written, one of the host's `retention` getter included (`serveHttp` reads it then). `serveDurable` does so by the wake that `onOwed` tells of
-  (below), and a step that was committed is not made again. `onError` is told of the engine's error at the first time, and at every 32nd after
-  it until the timer has its step. Any other error is reported once and the timer is not fired again: one that another function of the host throws, also a
+  (below), and a step that was committed is not made again. `onError` is told of the engine's error at the first time, and at every 32nd time after
+  it until the timer has its step; each error is counted by its text, so another one that comes in between is told at its own first time. Any other error is reported once and the timer is not fired again: one that another function of the host throws, also a
   `RangeError`, and a `TypeError` before anything is written. An error of the engine inside the component's own code is an answer, a refusal with `runtime_error`. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.

@@ -737,7 +737,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
@@ -1280,7 +1280,7 @@ export class Runtime {
   private exclusive<T>(entity: string, entry: Entry, run: (hold: Hold) => T): T {
     let was: Hold | undefined, waits: string[], hold: Hold;
     try {
-      was = this.holds.get(entity);
+      was = this.holding(entity);
       // every entry this one would be nested in restricts it, not only the innermost: a `tick` taken from `output` and
       // done with the instance (its `onBreach`) leaves the enclosing hand-off going on
       for (let h = was; h; h = h.outer) {
@@ -1289,12 +1289,12 @@ export class Runtime {
             undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
         }
       }
-      hold = was ? { p: "step", outer: was } : { p: "step" };
+      hold = was ? { p: "step", of: entity, outer: was } : { p: "step", of: entity };
       waits = this.waiting(entity);
       // (for all that follows a step, whatever the step itself takes: putting it back, or handing it over)
       roomOnStack();
       this.holds.set(entity, hold);
-    } catch (e) { if (ownError(e)) this.cuts.set(entity, { e }); throw e; }
+    } catch (e) { this.last = undefined; if (ownError(e)) this.cuts.set(entity, { e }); throw e; }
     // (what an entry on another entity writes, taken while a step of this one runs, is no part of that step)
     const log = logsTo(null);
     let ended = false;
@@ -1307,16 +1307,24 @@ export class Runtime {
       this.undone(hold, e);
       throw e;
     } finally {
-      if (was) this.holds.set(entity, was); else this.holds.delete(entity);
-      logsTo(log);
+      hold.over = true;
       // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
-      if (hold.half) this.halves.add(entity); else this.halves.delete(entity);
-      if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
-      if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
+      this.last = hold;
+      try {
+        if (was) this.holds.set(entity, was); else this.holds.delete(entity);
+        if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
+        if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
+      } catch { /* the entry is over, and `last` has the rest: an error here would hide a step that is done, or what cut one */ }
+      logsTo(log);
       // (an entry that threw may have taken the timers that wait from their list, and asked the host for none of them, or for some)
       if (!ended) this.toWaiting(entity, waits.filter((name) => !hold.handed?.has(name)));
     }
   }
+
+  /** the last entry that ended, on whatever entity: what it was cut by, and whether its step was done, are read off it */
+  private last: Hold | undefined;
+  /** the entry going on for `entity`, if any (one whose end was cut may be in `holds` still) */
+  private holding(entity: string): Hold | undefined { let h = this.holds.get(entity); while (h?.over) h = h.outer; return h; }
 
   /** From here on what the entry writes to `inst` is kept as it was, until `handsOver` */
   private begins(hold: Hold, inst: Instance): void { hold.begun = true; hold.undo = undoOf(inst); logsTo(hold.undo.log); }
@@ -1596,7 +1604,11 @@ export class Runtime {
         hold.alone?.();
         this.sayNoted(entity, fresh);
         // (of a dead letter that a delivery inferred, before its own step threw)
-        for (const m of hold.met ?? []) line(`viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
+        for (const m of hold.met ?? []) {
+          // (the durable runtime has not got all that the dead letter made: it keeps none of it)
+          if (ownError(m.e)) hold.half = true;
+          line(() => `viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
+        }
         if (!fresh.length) throw e;
         const list = [...fresh];
         const err = new StepError(list, e);
@@ -1622,8 +1634,7 @@ export class Runtime {
       try { this.identify(entity, fresh); } catch (e) { met.push(hook = { hook: "onOccurrences", args: [entity], e }); }
       try { this.opts.onBreach?.(entity, list, d); } catch (e) { const m = { hook: "onBreach", args: [entity, list, d], e }; met.push(m); hook ??= m; }
     }
-    // (the durable runtime, which hands nothing before its commit, keeps no step whose end the runtime itself cut)
-    hold.half = !!own;
+    // (the durable runtime, which hands nothing before its commit, keeps no step that ends with an error here: `halfMade`)
     if (!met.length) return r;
     // the step is taken, and all its work made: the first error is thrown (with the breaches, when it is of the work: a
     // host without `onBreach` has them there alone), and every other one is told
@@ -1634,7 +1645,7 @@ export class Runtime {
       if (hook) { err.hookFailed = true; err.hookError = hook.e; }
       e = err;
     }
-    for (const m of met.slice(1)) if (!work || m !== hook) line(`viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
+    for (const m of met.slice(1)) if (!work || m !== hook) line(() => `viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
     // (`met` is of a step that was committed: an entry that ended without one, refused, rejected, deferred or discarded, took nothing)
     if (d && hold.met) hold.taken = { e, d };
     throw e;
@@ -1652,7 +1663,7 @@ export class Runtime {
    *  message, which the protocol may have rejected in that step. Else undefined: no step was committed (the message was refused, deferred,
    *  or rejected or discarded before one), and the same message may be given again. Of a report (`deadLetter`), the delivery when it made
    *  the event or ended the message that is held; the same report again is `ignored`. A settlement has none: it is a fact, and is taken whatever is thrown. All that was left of a taken step was made, but for the call that threw */
-  takenDespite(entity: string, e: unknown): Delivery | undefined { const t = this.despite.get(entity); return t && Object.is(t.e, e) ? t.d : undefined; }
+  takenDespite(entity: string, e: unknown): Delivery | undefined { const t = this.last?.of === entity ? this.last.taken : this.despite.get(entity); return t && Object.is(t.e, e) ? t.d : undefined; }
 
   /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded
    *  in `fresh` (and its identity beside it, for `onOccurrences`) */
@@ -1872,13 +1883,12 @@ export class Runtime {
   /** the error of the clock that the last entry on an entity met, if it met one */
   private readonly cuts = new Map<string, { e: unknown }>();
   private cut(entity: string, e: unknown): unknown { const h = this.holds.get(entity); if (h) h.cut = { e }; return e; }
-  /** The durable runtime: whether the last entry on `entity` threw while it wrote what its step had made, or before it gave the answer, so the instance is in part the one before the step, or nobody has what the step sent. No host
+  /** The durable runtime: whether the last entry on `entity`, which threw, did so while it wrote what its step had made, or at any time after (as it handed that over, to the durable runtime's own capture), so the instance is in part the one before the step, or nobody has what the step sent. No host
    *  function throws there (its error waits for the end of the step), so it is an error of the runtime, or of the memory or the stack that it was given */
-  halfMade(entity: string): boolean { return this.halves.has(entity); }
-  private readonly halves = new Set<string>();
+  halfMade(entity: string): boolean { const h = this.last; return h?.of === entity && (!!h.half || h.done !== undefined); }
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
    *  ms, or went back; or the runtime's own: what the step wrote is undone since, or it wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
-  cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
+  cutByClock(entity: string, e: unknown): boolean { const c = this.last?.of === entity ? this.last.cut : this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
   private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
@@ -1943,7 +1953,7 @@ export class Runtime {
   fire(entity: string, timer: string, generation: number, key?: Value): Delivery {
     // a stale firing changes nothing, so it is discarded even while a step of the instance goes on (a scheduler that
     // runs a due callback from `unschedule`, say): its generation is checked before the entry is refused
-    if (this.holds.has(entity) && this.timerGen(this.instance(entity), timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
+    if (this.holding(entity) && this.timerGen(this.instance(entity), timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     return this.exclusive(entity, "fire", (hold) => this.attempt(entity, hold, (fresh) => this.fireIn(entity, timer, generation, key, fresh, hold)));
   }
   private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
@@ -1970,7 +1980,7 @@ export class Runtime {
   /** A contract timeout of `entity` fires: on `port` (conversation `key`, on a keyed port), it delivers `msg`. */
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery {
     // stale: discarded at any time, as in `fire`
-    if (this.holds.has(entity) && this.timeoutGen(this.instance(entity), port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
+    if (this.holding(entity) && this.timeoutGen(this.instance(entity), port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     return this.exclusive(entity, "timeout", (hold) => this.attempt(entity, hold, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh, hold)));
   }
   private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
@@ -2396,9 +2406,9 @@ export class Runtime {
   private readonly notes = new WeakMap<string[], string[]>();
   private sayNoted(entity: string, fresh: string[]): void {
     for (const text of this.notes.get(fresh) ?? []) {
-      if (this.opts.onNoted) { try { this.opts.onNoted(entity, text); } catch (e) { line(`viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); } }
+      if (this.opts.onNoted) { try { this.opts.onNoted(entity, text); } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); } }
       else if (this.opts.onNotice) giveNotice(this.opts, `'${entity}': ${text}`);
-      else line(`viz runtime: '${entity}': ${text}`);
+      else line(() => `viz runtime: '${entity}': ${text}`);
     }
     this.notes.delete(fresh);
   }
@@ -2798,7 +2808,7 @@ export class Runtime {
         if (this.opts.onBroken) this.opts.onBroken(entity, v, d);
         else if (this.opts.onViolation) this.opts.onViolation(entity, v, d);
         else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));
-        else line(`viz runtime: ${brokenBy(entity, v)}`);
+        else line(() => `viz runtime: ${brokenBy(entity, v)}`);
       } catch (e) { hold.met!.push({ hook: this.opts.onBroken ? "onBroken" : "onViolation", args: [entity, v, d], e }); }
     }
   }
@@ -4114,7 +4124,7 @@ export class Runtime {
    *  is refused (`otherRules`), so no step is taken on it; `settling`: it is taken all the same, with the rules it has,
    *  for what reads no rule (a settlement, a view of the state) */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
-    if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
+    if (this.holding(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     const had = this.instances.get(entity)?.state.ik;
     if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
