@@ -1367,12 +1367,11 @@ async function serveFolder(generated: Generated, opts: FolderOptions): Promise<F
   checkModuleVersion(generated);
   const tell = (text: string) => { if (heldBy(opts, "onNotice")) giveNotice(calledSafely(opts), text); else line(`viz runtime: ${text}`); };
   const held = await openFolder(folder, generated, replaces, undefined, tell);
-  let served: DurableHttp | undefined;
+  let served: DurableHttp;
   try {
     for (const n of held.notices) tell(n);
     served = await serveStore(generated, optionsOver(opts, { store: held.store, generation: held.generation, folder: undefined, replaces: undefined }));
-    held.serving();
-  } catch (e) { const its = held.refusal(e); await served?.close({ stop: false }); held.abandon("the start failed"); throw its; }
+  } catch (e) { const its = held.refusal(e); held.abandon("the start failed"); throw its; }
   const its = served;
   let over: (e: Ended) => void, closing: Promise<void> | undefined;
   const ended = new Promise<Ended>((ok) => { over = ok; });

@@ -625,10 +625,11 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     };
     const s = await serveDurable(g, { folder, peers: {}, onNotice: () => {} });
+    s.runtime.receive("e", "cli", "Ping", [1], { id: "a" });
     try { await refused("runtime.store_in_use", "a second start on a folder", folder); } finally { await s.close(); }
     await refused("runtime.store_other_program", "a start of another program on it", folder, { ...g, component: { ...g.component, name: "Other" } });
-    fs.rmSync(path.join(folder, "PROGRAM-1"));
-    await refused("runtime.store_damaged", "a start on a store without its program", folder);
+    for (const n of fs.readdirSync(folder)) if (n.startsWith("log-")) fs.rmSync(path.join(folder, n));
+    await refused("runtime.store_damaged", "a start on a store without its log", folder);
     fs.writeFileSync(path.join(dir, "file"), "");
     // (a folder whose identity changes as the start goes on: another one, put in its place)
     const real = fs.statSync, its = fs as unknown as { statSync: unknown };

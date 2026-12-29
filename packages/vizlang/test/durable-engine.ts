@@ -1361,7 +1361,16 @@ function gateTexts(E: Eng, f: Fails): void {
     }
     return { emu, e };
   };
-  const files = (emu: Emu) => emu.list().map((name) => `${name} ${crypto.createHash("sha256").update(emu.bytes(name)).digest("hex")}`).join("\n");
+  const files = (emu: Emu) => emu.list().map((name) => `${name} ${crypto.createHash("sha256").update(before(emu, name)).digest("hex")}`).join("\n");
+  /** a file as the version of FILES wrote it: a stop record had no `end`, which is to be the end of the last commit of its run */
+  const before = (emu: Emu, name: string): Uint8Array => {
+    const b = emu.bytes(name), its = /^STOP-(\d+)$/.exec(name);
+    if (!its) return b;
+    const { end, ...rest } = JSON.parse(Buffer.from(b).toString("utf8")) as { end?: { n: number; size: number } } & Record<string, Json>;
+    const last = end && emu.list().includes(E.segName(end.n)) ? E.scan(emu.bytes(E.segName(end.n))).frames.filter((q) => q.type === E.FT.COMMIT).at(-1)!.end : end?.size;
+    if (!end || last !== end.size) bad.push(`${name} says that its log ended at ${end?.size}, and its last commit ends at ${last}`);
+    return Buffer.from(canonical(rest), "utf8");
+  };
   const bad: string[] = [], all: string[] = [];
   const last = chain(40, (emu, T, e) => {
     const k = Math.max(...emu.list().map((n) => Number(/^log-(\d+)\.viz$/.exec(n)?.[1] ?? 0)));

@@ -368,16 +368,18 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
 
 - **One writer per segment.** A segment `log-n` is created by exactly one run, with an exclusive link of a whole file
   holding its `SEG` frame (generation, the run's nonce, the store id, and, for a segment a run rolls to, the length of
-  the previous one); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
+  the previous one; and the program of the run, when its host names one: durable-folder.md, section 3); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
   create.
 - **Base pointers by exclusive link.** `CURRENT`, which a rename replaces, becomes `BASE-M`, created by an exclusive
   link and never renamed; recovery starts from the snapshot of the highest `M` for which `BASE-M` exists. A late
   `BASE-M` of a paused run, lower than one already there, is ignored.
 - **Lock files** as in section 7 (generation allocation only).
 - **Stop records** (R6): `STOP-g`, a whole file created by an exclusive link by run `g` (or by the operator's command,
-  marked so), never changed and never deleted in 0.2 (one small file per run that stopped). The generations that
+  marked so), never changed and never deleted in 0.2 (one small file per run that stopped). That of a run that was not
+  fenced, and whose disk did not fail, says where its log ended (`end`: the segment, its size, a hash), which recovery
+  holds against the segment: one that ends before was cut (damage). The generations that
   fenced the store are those of the `SEG` frames (4.2); compaction (4.5) keeps, in the snapshot it writes, the
-  generations of the segments it deletes.
+  generations of the segments it deletes, and the program of the last commit.
 
 ### 4.2 The fence, and the seal
 

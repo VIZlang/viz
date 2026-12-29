@@ -51,8 +51,8 @@ host with another transport, on the same `openFolder`; A does not change then. N
   name asks first whether that path still names the same folder (its device and file number), and each one that reads asks it after (`HeldFolder`). If not, the run ends
   (`failed`, `runtime.store_moved`) and changes nothing there. What is left between a question and its operation:
   - *Linux:* nothing. The folder is held open, and each name is looked up in it (`/proc/self/fd/N/name`), wherever it was moved. So such a run also writes its stop record and releases its lock, in the folder that it served.
-  - *Windows:* nothing once the run has a segment open: the system refuses to move a folder with an open file in it. Between the lock and the fence no file is open; the deletions there are of lock files and temporary files, whose
-    loss is a delay (Lemma D).
+  - *Windows:* nothing once the run has a segment open: the system refuses to move a folder with an open file in it. Before that (from the lock to the first file of the fence, which is open before it has its name) the time between a question and its operation is left. What is deleted then is lock files and temporary files: of another store, a
+    temporary file whose link then fails, or a lock file that is no longer the highest, which is a delay (Lemma D).
   - *Elsewhere (macOS, or Linux without `/proc`):* the time between two system calls. A name that is made there does no harm to a log: a link fails, since its source is not there; a temporary file is left; a mark `RUN-g` or
     `LOCK-g.released` can make a start refused, or a run fenced. A deletion there could be of a segment of the other store. It takes an exchange of the two folders in that very moment; to close it takes `openat`, which Node does not have.
 - **The newest file of the log is there** (`Engine.lost`). A log says by itself that a file in its middle is gone, and not its last. Three things in the folder say it, each made only once that file is durable:
@@ -62,6 +62,10 @@ host with another transport, on the same `openFolder`; A does not change then. N
   side file or a base is ahead of the log, and one that is found so has lost a file (`runtime.store_damaged`). The other way: a segment with a commit in it is the newest of a run that fenced, so its mark is there, or that of a later one, or a base just below the segment.
   Without its newest segment a folder is therefore taken only if that segment had no commit: it was made by a fence, or by a compaction, that was killed before the next operation. The gate `kills` asks both of every folder that a sequence of runs leaves. A lock file says
   nothing: a start may be killed between its lock and its fence.
+- **The newest file of the log is whole.** A run that stops writes in its `STOP-g` where its log ended: the segment and its size, with a hash over them and the store's id. Every commit in that size was made durable before it was answered, and the run commits nothing after its stop, so a
+  segment whose whole frames end before that size has lost commits (`runtime.store_damaged`). A stop record of a run that was fenced, or whose disk failed, says nothing of it, nor does one of the operator; nor does one whose hash fails, so a damaged record refuses no store. A kill between the stop record and the `CLOSE`
+  frame loses nothing, and is not refused. A run that was killed has no such record: a log cut within a frame is told by the next run that fences (a torn append, which a kill in the middle of a write leaves too), and one cut exactly between two frames reads as a log to which nothing more was written. That takes a disk that loses what `fsync` said it had, which is assumed not to
+  be (next point); to see it takes a value kept outside the folder (D-STO-10, section 5, item 2).
 - **The generation is above every one that fenced the store**, by the lock files, or by the log when those were deleted by hand (`above`).
 - **What was answered is on the disk.** `fdatasync` before each answer (6.4), given FS1 to FS3 of durable-op6.md 4.6. The folder is tried at
   each start for what can be tried: an exclusive hard link, and a link count of 0 once an open file has lost its name. A file
@@ -71,21 +75,26 @@ host with another transport, on the same `openFolder`; A does not change then. N
   start that is tried again and again writes nothing to such a folder but its lock.
 - **An instance whose last commit may be lost takes no step** (Q12). The engine names it at the fence (`Store.quarantined`), and the
   runtime quarantines it as it does one whose check fails: `onStoreBreach` has it, its requests are answered 500, and the others go on.
-- **The program** (D-EVO-1). `PROGRAM-n` holds an id of the program, made of two hashes: its *shape* (the contracts, the properties, the
-  variables, the timers) and its *code* (the text of the handlers as it is written, but for the end of its lines). It is written under the lock and before the first
-  segment, by an exclusive link as every other file. Another id is refused (`runtime.store_other_program`). `replaces: ID` is the host's word
+- **The program** (D-EVO-1). An id of the program is made of two hashes: its *shape* (the contracts, the properties, the
+  variables, the timers) and its *code* (the text of the handlers as it is written, but for the end of its lines). Each segment names, in its `SEG` frame, the program of the run that made it, and
+  a snapshot names the one whose state it is. The state is of the program of **the last commit**: that of the last segment with a commit in its valid part, or with a side file (a commit that may have been answered), else that of the snapshot; a store with no
+  commit has no state, and is of no program. Another id is refused (`runtime.store_other_program`). `replaces: ID` is the host's word
   that every state of the program named is one that this one may start from. It holds for that program alone, so it can stay in a
   configuration and says nothing of the change after it. With another shape under the same version of vizlang it is not taken.
-  A program that goes on from another's state is put on record before its first commit, and at the latest when it serves: until then the state is the other's, so a start that fails (a port in use) leaves the folder to that one. A start may commit before it serves, when
-  it goes on with what the other owed; then the record is right, and the way back is `replaces` with the id of the new one, which the notice gives.
+  - *No file of its own.* The name is durable with the segment, so before any commit in it: there is no moment, and no kill, between a commit and the record of whose it is. A run that takes no step (a port in use, a kill, a service that nobody asked) leaves the
+    folder to the program that was there. Its first commit makes the state its own; the host is told then, with the id for the way back.
+  - *It is asked for twice.* The look before the fence refuses another program with nothing written but the lock. Between that look and the fence, a run that this one does not see (another container, or an owner that was wrongly judged dead) may have stepped: the old program,
+    started again, could then go on from a state of the new one. So it is asked again after the fence, of the log that the fence read. No commit of an earlier run can be valid after that reading (Lemma E2), so the answer holds until this run's own first commit. A
+    start that is refused there has fenced the other run, which ends: a delay, as with any two runs that do not see each other. It has taken no step, so the state stays the other's.
 - **The end.** `close` ends the adapter (every answer, timer and hand-off), writes the stop record, closes the engine, and releases the lock. A
   start that fails does the same, so it leaves no generation that a tombstone waits for.
 - **A run that ends by itself** (a later run took the folder; a peer refused its generation; the disk failed) frees its port and its folder,
   tells the operator, and resolves `ended`. It is not started again in the process: after a failed `fsync` only a new recovery knows
   what is on the disk.
-- **What only cleans does not end a run.** On Windows a program that has a file open (a backup, a scanner) may keep it from being deleted (`EBUSY`). Such a file is left, told once, and tried again by the next compaction and the next start. Nothing reads it as a part of the log:
+- **What only cleans does not end a run.** On Windows a program that has a file open (a backup, a scanner) may keep it from being deleted (`EBUSY`). Such a file is left, told, and tried again by the next compaction and the next start. Nothing reads it as a part of the log:
   a recovery reads the highest `BASE-M` and the segments above `M`; the segments up to `M` are deleted in increasing order, and the deletion stops at the first that is held, so that a writer that was fenced still finds its next segment, or its own gone (Lemma E2). A temporary name that is
-  left is a second name of the open segment: the writer's check then asks for two names, not one. Lock files, marks and records of programs count by the highest number.
+  left is a second name of the open segment: the writer's check then asks for two names, not one. Lock files and marks count by the highest number.
+  The price of that order is room: one old segment that is held keeps every later one that is covered, one more at each compaction. The host is told how many, each time that they have doubled, so a few times in all.
 
 ## 4. A stopped process, and the size of the folder
 
@@ -111,9 +120,9 @@ Recovery and a snapshot read and write files over
    a hash of the program into the module, and the validator of PO17 checks it, which changes the module's form and rules R63 and R66 of po17-proof.md. Not done
    here: that proof comes first.
 2. **An empty folder in the place of a lost one** (a disk that is not mounted) begins a new store, and takes again what the old one had
-   answered. It is told (a notice at the start), not refused. A folder with a mark of a run, or a stop record, and no log is refused as damaged; one that has only the name of its
-   program is as a first start that was killed before its first segment, so it is told too. An option `mustExist: true` (not built: the owner's answer first) would refuse all of these:
-   - *When.* There is no log and no `BASE`, asked before the folder is made and again under the lock. The name of the program is not enough: a killed first start leaves it. So a first start that was killed
+   answered. It is told (a notice at the start), not refused. A folder with a mark of a run, or a stop record, and no log is refused as damaged; one that has at most
+   a lock file is as a first start that was killed before its first segment, so it is told too. An option `mustExist: true` (not built: the owner's answer first) would refuse all of these:
+   - *When.* There is no log and no `BASE`, asked before the folder is made and again under the lock. A lock file is not enough: a killed first start leaves it. So a first start that was killed
      is refused as well, and is started again without the option; it had answered nothing.
    - *The code.* One of its own, `runtime.store_missing` (`folder`, `why`: there is no folder, or no store in it). Nothing is made, not the folder either. Files of others, damage and another program keep their codes.
    - *What it does not see.* An old copy put back, and another store of the same program. The solution for both is a value kept outside the folder: the store's id and the least generation (item 6 has the same need), D-STO-10.

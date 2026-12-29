@@ -10,12 +10,12 @@
 //                       recovery starts from the highest
 //   tail-K-L.viz        a side file: the bytes of log-K from offset L, a last frame that may have been acknowledged and
 //                       fails its hash (6.5 step 3); its instance stays quarantined while the side file exists
-//   STOP-g              the stop record of run g (durable-op6.md R6)
+//   STOP-g              the stop record of run g (durable-op6.md R6); its own one says where its log ended
 //   RUN-g               the mark that run g has fenced the store (`mark`): with the stop records, what tells that a file of the log is gone
 //   LOCK-g              the lock files (lock.ts)
 //   tmp-G-NONCE-NAME    a temporary file of run G, made whole before it is linked to NAME
 import crypto from "node:crypto";
-import { canonical, type Json } from "../canonical.js";
+import { canonical, sha256, type Json } from "../canonical.js";
 import { MemoryStore, takeTxn, type Taken } from "../memory.js";
 import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
 import { FT, classify, encodeFrame, frameOf, placed, scan, validAfter, type Frame } from "./frame.js";
@@ -39,12 +39,15 @@ export interface EngineOptions {
   nonce: string;
   /** the id of a store created by this run (drawn when absent); an existing store keeps its own */
   store?: string;
+  /** what runs on the store, as each segment of this run names it (`program()`) */
+  program?: Json;
 }
 /** what the last recovery found: notices (void frames beyond a seal, torn tails, clean stops), and the instances
- *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts) */
-export interface Report { notices: string[]; quarantined: { x: string; file: string }[] }
+ *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts); `torn`: the segments that this
+ *  recovery found to end within a frame */
+export interface Report { notices: string[]; quarantined: { x: string; file: string }[]; torn: { file: string; bytes: number }[] }
 
-interface SegBody { g: number; nonce: string; store: string; seal?: number }
+interface SegBody { g: number; nonce: string; store: string; seal?: number; program?: Json }
 interface Seg { n: number; buf: Uint8Array; frames: Frame[]; bad: number }
 
 /** the body of a COMMIT frame: the canonical text of `{ x, expect, g, nonce, T }` for the T that was taken, in pieces, none of which is
@@ -82,12 +85,15 @@ export class Engine implements Store {
   /** why the last compaction is to be made later; and how many were put off */
   hindered: unknown;
   private tries = 0;
+  /** how many segments that the base covers are there still: one that is held up keeps those after it */
+  kept = 0;
   private storeId = "";
+  private by: Json | undefined;
   /** the generations that fenced the store (durable-op6.md 3.1, `stops()`) */
   private gens = new Set<number>();
   private closed = false;
   private broken: unknown = null;
-  report: Report = { notices: [], quarantined: [] };
+  report: Report = { notices: [], quarantined: [], torn: [] };
   /** the bytes of the snapshot the log starts from, and of the segments after it (6.6: what a compaction would drop) */
   private based = 0;
   private logged = 0;
@@ -103,6 +109,14 @@ export class Engine implements Store {
   id(): string {
     if (!this.storeId) throw new Error("the engine is not open: its store id is read by its fence");
     return this.storeId;
+  }
+  /** the program whose state the store has, as the last look, or this run's fence, read it: the one that the segment of the last commit names
+   *  (null: it names none). None: no commit was made. A run that only fenced the store has changed no state, so it is not that one's */
+  program(): Json | undefined { return this.by; }
+  /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing */
+  newest(): Json | null | undefined {
+    const names = this.fs.list(), n = top(names, SEG_RE), s = n > top(names, BASE_RE) ? this.segHead(n) : null;
+    return s ? s.program ?? null : undefined;
   }
   /** the error of the file system, or of recovery, that this engine stopped at (6.4: a panic); none while it works */
   get failure(): unknown { return this.broken; }
@@ -163,6 +177,11 @@ export class Engine implements Store {
     this.left.delete(name);
     return true;
   }
+  /** counts the segments that a base of `m` covers and that are there still, of those listed before the deletions */
+  private keeps(names: string[], m: number): void {
+    const covered = nums(names, SEG_RE).filter((k) => k <= m), at = covered.findIndex((k) => this.left.has(segName(k)));
+    this.kept = at < 0 ? 0 : covered.length - at;
+  }
   /** the temporary files that were left (the segments and snapshots are listed again by each compaction) */
   private tidy(): void {
     for (const name of [...this.left.keys()]) if (TMP_RE.test(name) && this.drop(name) && name === this.twin) { this.twin = null; this.links = 1; }
@@ -195,6 +214,7 @@ export class Engine implements Store {
     // (a snapshot gives the store's generation, and the copy's own fence is none of the store's)
     const F = Math.max(0, ...[...copy.gens].filter((g) => g < Number.MAX_SAFE_INTEGER));
     if (F) copy.idx.fence(F);
+    this.by = copy.by;
     return copy.idx;
   }
 
@@ -208,7 +228,7 @@ export class Engine implements Store {
     if (log.M >= created || log.segs.some((s) => s.n > created)) return beaten(this.highestGen(log.segs));
     // the new segment holds what this run wrote, its SEG frame; no other run appends to it
     if (!log.segs.length || log.segs[log.segs.length - 1].n !== created) log.segs.push({ n: created, buf: next.bytes, ...scan(next.bytes) });
-    const notices: string[] = [];
+    const notices: string[] = [], torn: Report["torn"] = [];
     // the valid parts, from the last segment down: each up to the first seal naming it in the valid part of a later
     // one; a segment with no seal is sealed now, at the end of its whole frames, after its tail is classified
     const seals = new Map<number, { L: number; from: number }>();
@@ -241,9 +261,14 @@ export class Engine implements Store {
       if (validAfter(s.buf, s.bad)) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails and a valid frame follows it`);
       const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad);
       if (t.kind === "unreadable") throw new EngineError("unreadable", `${segName(s.n)} at ${s.bad}: the last frame's header is unreadable and its bytes are not all zero`);
-      if (t.kind === "torn") notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`);
+      if (t.kind === "torn") { torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
       else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);
+    }
+    // a run that stopped said where its log ended, once every commit in it was durable: a segment that ends before was cut
+    for (const s of log.segs) {
+      const sg = s.n !== created && s.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0, end = sg ? this.endOf(sg, store) : null;
+      if (end && end.n === s.n && valid.get(s.n)! < end.size) throw damage(`${segName(s.n)} ends at ${valid.get(s.n)}, and STOP-${sg} says that it had ${end.size} bytes when its run stopped: commits are lost`);
     }
     // the seals: every segment it read and found unsealed is made durable first, then the seals, in the new segment
     let size = valid.get(created)!;
@@ -259,7 +284,7 @@ export class Engine implements Store {
     this.syncNewSegment();
     // the index: the snapshot, then the valid part of each segment
     const idx = new MemoryStore(), gens = new Set<number>(log.base?.gens ?? []);
-    let G = Math.max(0, ...gens);
+    let G = Math.max(0, ...gens), stepped = 0; // (the last segment with a commit)
     if (log.base && log.base.store !== store) throw damage(`${baseName(log.M)} belongs to the store ${log.base.store}, not ${store}`);
     if (log.base) for (const b of log.base.insts) { if (b.state) idx.write(b.x, b.state); for (const r of b.records) idx.insert(b.x, r); }
     for (const s of log.segs) {
@@ -282,6 +307,7 @@ export class Engine implements Store {
           if (b.x !== f.x) throw damage(`${segName(s.n)}: a COMMIT names ${f.x} in its header and ${b.x} in its body`);
           if (idx.version(b.x) !== b.expect) throw new EngineError("second-writer", `${segName(s.n)} at ${f.start}: a COMMIT of ${b.x} expects version ${b.expect}, the log has ${idx.version(b.x)}`);
           try { apply(idx, b.x, b.T); } catch (e) { throw damage(`${segName(s.n)} at ${f.start}: ${(e as Error).message}`); }
+          stepped = s.n;
         } else if (f.type === FT.CLOSE) notices.push(`${segName(s.n)}: a clean stop of generation ${sg}`);
         else if (f.type !== FT.SEAL) throw damage(`${segName(s.n)} at ${f.start}: a frame of type ${f.type} in a segment`);
       }
@@ -290,21 +316,23 @@ export class Engine implements Store {
     const quarantined: Report["quarantined"] = [];
     for (const name of this.fs.list().filter((n) => TAIL_RE.test(n)).sort()) {
       const t = classify(this.fs.read(name), Number(TAIL_RE.exec(name)![2]));
-      if (t.kind === "acked?" && t.type === FT.COMMIT) quarantined.push({ x: t.x, file: name });
+      if (t.kind === "acked?" && t.type === FT.COMMIT) { quarantined.push({ x: t.x, file: name }); stepped = Math.max(stepped, Number(TAIL_RE.exec(name)![1])); } // (a commit that may have been)
       else if (t.kind === "unreadable") throw new EngineError("unreadable", `${name}: its header is unreadable`);
       else notices.push(`${name}: names no instance`);
     }
+    const its = log.segs.find((s) => s.n === stepped), by = its ? (its.frames[0].body as unknown as SegBody).program ?? null : log.base?.program;
     // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
     // generations (a lower run that was writing one is fenced: its link fails)
     const names = this.fs.list();
     for (const k of nums(names, SEG_RE)) if (k <= log.M && !this.drop(segName(k))) break; // in increasing order (E2)
+    this.keeps(names, log.M);
     for (const m of nums(names, BASE_RE)) if (m < log.M) this.drop(baseName(m));
     for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.drop(name); }
     if (this.fd >= 0) this.fs.close(this.fd);
     this.links = this.twin ? 2 : 1;
     gens.add(h);
     const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
-    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined } });
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, by, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn } });
     return "ok";
   }
 
@@ -322,7 +350,7 @@ export class Engine implements Store {
       else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store = b.store; }
       if (G >= h) { this.F = Math.max(this.F, G); return null; }
       if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
-      const body: SegBody = { g: h, nonce: this.o.nonce, store };
+      const body: SegBody = { g: h, nonce: this.o.nonce, store, ...this.named() };
       const fd = this.newSegment(n + 1, body, h);
       this.made = fd;
       if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
@@ -382,6 +410,8 @@ export class Engine implements Store {
     return frames[0].body as unknown as SegBody;
   }
 
+  private named(): { program?: Json } { return this.o.program === undefined ? {} : { program: this.o.program }; }
+
   private highestGen(segs: Seg[]): number {
     const s = segs[segs.length - 1];
     return s?.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0;
@@ -389,14 +419,14 @@ export class Engine implements Store {
 
   /** a snapshot: SNAP (its segment, the store, the generations that fenced the store), then one BASE frame per
    *  instance; null if it has no name any more */
-  private readBase(m: number): { bytes: number; store: string; gens: number[]; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
+  private readBase(m: number): { bytes: number; store: string; gens: number[]; program?: Json; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
     let buf: Uint8Array;
     try { buf = this.fs.read(baseName(m)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
     const { frames, bad } = scan(buf);
-    const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number } | undefined;
+    const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number; program?: Json } | undefined;
     if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))
       throw damage(`${baseName(m)} is not a whole snapshot`);
-    return { bytes: buf.length, store: head!.store, gens: head!.gens, insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
+    return { bytes: buf.length, store: head!.store, gens: head!.gens, program: head!.program ?? (head!.count ? null : undefined), insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
   }
 
   /** the log: the highest base and every segment above it, read whole; again if a file loses its name meanwhile (a
@@ -446,6 +476,7 @@ export class Engine implements Store {
     });
     if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
     this.idx.apply(x, t); // step 6
+    this.by = this.o.program ?? null;
     return "ok";
   }
 
@@ -510,7 +541,7 @@ export class Engine implements Store {
       if (!this.writerCheck()) return "fenced"; // the roll's check, before it
       this.tidy();
       const n = this.n, twin = this.twin;
-      const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size };
+      const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size, ...this.named() };
       const tmp = this.tmp(`${baseName(n)}${this.tries ? `.${this.tries}` : ""}`, this.g);
       let snap: Buffer, fd: number;
       this.linked = false;
@@ -541,6 +572,7 @@ export class Engine implements Store {
       this.drop(tmp);
       const names = this.fs.list();
       for (const k of nums(names, SEG_RE)) if (k <= n && !this.drop(segName(k))) break; // in increasing order (E2): one that is held up keeps those after it
+      this.keeps(names, n);
       for (const m of nums(names, BASE_RE)) if (m < n) this.drop(baseName(m));
       this.based = snap.length; this.logged = this.size;
       this.hindered = undefined;
@@ -550,7 +582,7 @@ export class Engine implements Store {
 
   private snapshot(m: number): Buffer {
     const xs = this.idx.list();
-    const parts = [encodeFrame(FT.SNAP, "", { M: m, store: this.storeId, gens: [...this.gens].sort((a, b) => a - b), count: xs.length })];
+    const parts = [encodeFrame(FT.SNAP, "", { M: m, store: this.storeId, gens: [...this.gens].sort((a, b) => a - b), count: xs.length, ...(this.by ? { program: this.by } : {}) })];
     for (const x of xs) {
       const D = this.idx.read(x);
       const records = [...D.records.keys()].sort().map((k) => D.records.get(k)!);
@@ -562,10 +594,22 @@ export class Engine implements Store {
   // ---------------------------------------------------------------------------------------------------------------
   // stop records (durable-op6.md R6, 3.1) and a clean stop
 
+  /** where the log of a run ended (R6): its segment and its size, every commit in it durable, with a hash, since what this says can refuse a store */
+  private end(store: string, g: number, n: number, size: number): { n: number; size: number; hash: string } { return { n, size, hash: sha256([store, g, n, size]).slice(0, 16) }; }
+  /** the same as the stop record of `g` says it; null: no such record, one of the operator, or one that is damaged itself */
+  private endOf(g: number, store: string): { n: number; size: number } | null {
+    let bytes: Uint8Array;
+    try { bytes = this.fs.read(`STOP-${g}`); } catch (e) { if (codeOf(e) === "ENOENT") return null; throw e; }
+    let was: { n?: unknown; size?: unknown; hash?: unknown } | null | undefined;
+    try { was = (JSON.parse(Buffer.from(bytes).toString("utf8")) as { end?: typeof was } | null)?.end; } catch { return null; }
+    const n = was?.n, size = was?.size;
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(size)) return null;
+    return was?.hash === this.end(store, g, n as number, size as number).hash ? { n: n as number, size: size as number } : null;
+  }
   /** writes the stop record of generation `g`, once */
   stop(g: number, notice: Json): void {
-    const name = `STOP-${g}`, tmp = this.tmp(name, this.g);
-    this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice }), "utf8"));
+    const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g && !this.broken && !this.closed;
+    this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.size) } : {}) }), "utf8"));
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }
     this.drop(tmp);
     this.fs.syncDir();

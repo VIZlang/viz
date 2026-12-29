@@ -135,17 +135,57 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await first.close();
     let threw: unknown;
     try { await w.serve(one, { replaces: s.stored, port: (peer.address() as { port: number }).port }, code); } catch (e) { threw = e; }
-    same([(threw as { code?: unknown }).code, fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM"))], ["EADDRINUSE", ["PROGRAM-1"]], "a start that goes on from a program, and fails");
+    same((threw as { code?: unknown }).code, "EADDRINUSE", "a start that goes on from a program, and fails");
     await (await w.serve(one, {}, old)).close();
-    // and it is on record before its first commit, though it does not serve yet
-    const held = await w.code.folder.openFolder(one, code, s.stored as string), its = await w.code.http.serveDurable(code, { store: held.store, generation: held.generation, peers: { cli: urlOf(peer) } });
-    same(fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM")), ["PROGRAM-1"], "before a commit");
-    await add(its.url, "e", "2");
-    same(fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM")), ["PROGRAM-2"], "after one");
-    await its.close(); held.close();
+    // and so does one that serves and takes no step (killed there too: nothing else is written); its first step makes the state its own, and tells it
+    await (await w.serve(one, { replaces: s.stored }, code)).close({ stop: false });
+    await (await w.serve(one, {}, old)).close();
+    w.notices.length = 0;
+    const its = await w.serve(one, { replaces: s.stored }, code);
+    same(w.notices.filter((n) => n.includes("goes on from")), [], "what is told before a step");
+    await add(its.url, "e", "2"); await add(its.url, "e", "3");
+    same(w.notices.filter((n) => n.includes("goes on from")).length, 1, "the notices that the state is of another program now");
+    await its.close();
     const id = w.code.folder.programOf(code).id;
     same((await w.refused(one, "runtime.store_other_program", {}, old)).stored, id, "the program on record then");
     same(await add((await w.serve(one, { replaces: id }, old)).url, "e", "1"), got(1, true), "and the way back");
+    // two starts that do not see each other: the old program looks, the new one steps, and then the old one fences
+    const at = fresh(), blind = async () => false, zero = await w.serve(at, {}, old), stored = (e: unknown) => [(e as { code?: unknown } | undefined)?.code, (e as { coded?: { values?: { stored?: unknown } } } | undefined)?.coded?.values?.stored];
+    await add(zero.url, "e", "1"); await zero.idle(); await wait(50); await zero.close();
+    const run = (h: Awaited<ReturnType<Code["folder"]["openFolder"]>>, g: Generated) => w.code.http.serveDurable(g, { store: h.store, generation: h.generation, peers: { cli: urlOf(peer) }, onNotice: () => {} });
+    const B = await w.code.folder.openFolder(at, code, s.stored as string, blind), A = await w.code.folder.openFolder(at, old, undefined, blind);
+    A.store.look!();
+    const b2 = await run(B, code);
+    same(await add(b2.url, "e", "2"), got(2), "the new program");
+    let e2: unknown;
+    A.store.look = undefined;
+    try { await (await run(A, old)).close(); } catch (x) { e2 = A.refusal(x); }
+    A.abandon("refused"); await b2.close(); B.close();
+    same(stored(e2), ["runtime.store_other_program", id], "an old program that looked before the new one's step, and fenced after it");
+    await w.refused(at, "runtime.store_other_program", {}, old);
+    same(await add((await w.serve(at, {}, code)).url, "e", "2"), got(2, true), "the new program again");
+    // the program goes with the state: into a snapshot that no commit follows, and with a last commit that is damaged and may have been answered
+    const snap = fresh(), c = await w.serve(snap, {}, old);
+    await add(c.url, "e", "1"); await c.close();
+    const e = new w.code.engine.Engine(new w.code.engine.RealFS(snap), { nonce: "n", program: w.code.folder.programOf(code) as never });
+    same([e.fence(2), e.compact(), fs.existsSync(path.join(snap, "BASE-000002"))], ["ok", "ok", true], "a compaction by a run of another program that takes no step");
+    e.mark(); e.close();
+    const { scan, FT } = w.code.engine, commits = (d: string) => scan(fs.readFileSync(path.join(d, last(d)))).frames.filter((f) => f.type === FT.COMMIT);
+    same(commits(snap).length, 0, "the commits after the snapshot");
+    same((await w.refused(snap, "runtime.store_other_program", {}, code)).stored, s.stored, "a store whose log is a snapshot");
+    const live = fresh(), torn = fresh();
+    const c1 = await w.serve(live, {}, old); await add(c1.url, "e", "1"); await c1.idle(); await wait(50); await c1.close();
+    const c2 = await w.serve(live, { replaces: s.stored }, code); await add(c2.url, "e", "2");
+    fs.mkdirSync(torn);
+    for (const x of fs.readdirSync(live)) if (!/^(tmp|LOCK)-/.test(x)) fs.copyFileSync(path.join(live, x), path.join(torn, x));
+    const f = commits(torn)[0]!, bytes = fs.readFileSync(path.join(torn, last(torn))).subarray(0, f.end);
+    bytes[f.end - 40] ^= 1;
+    fs.writeFileSync(path.join(torn, last(torn)), bytes);
+    same((await w.refused(torn, "runtime.store_other_program", {}, old)).stored, id, "a store whose last commit may have been the new program's");
+    await (await w.serve(torn, {}, code)).close();
+    same((await w.refused(torn, "runtime.store_other_program", {}, old)).stored, id, "the same, once the commit is in a side file");
+    for (const x of fs.readdirSync(torn)) if (x.startsWith("tail-")) fs.rmSync(path.join(torn, x));
+    await (await w.serve(torn, {}, old)).close();
     // a space in a text is of the program; the end of a line is not
     const of = (text: string) => w.code.folder.programOf({ ...old, component: { ...old.component, handlers: { h: { toString: () => text } } } } as unknown as Generated).id;
     must(of('x.send("a b")') !== of('x.send("ab")') && of("a;\r\nb") === of("a;\nb"), "two handlers that send other texts have one id, or one of two checkouts has two");
@@ -161,6 +201,17 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const was = files(dir);
     for (let i = 0; i < 3; i++) must(String((await w.refused(dir, "runtime.store_damaged")).why).includes(path.basename(file)), "the damage is not placed");
     same(files(dir), was, "the folder after three starts");
+    // a run that was killed says not where its log ended: one that ends within a frame is told, as a kill while it wrote leaves it too
+    const cutOff = fresh(), k = await w.serve(cutOff);
+    await add(k.url, "e", "1"); await k.idle(); await wait(50);
+    await k.close({ stop: false });
+    w.notices.length = 0;
+    await (await w.serve(cutOff)).close({ stop: false });
+    same(w.notices.filter((n) => n.includes("within a record")), [], "what is told of a log that is whole");
+    const cutAt = path.join(cutOff, last(cutOff));
+    fs.writeFileSync(cutAt, fs.readFileSync(cutAt).subarray(0, -1));
+    await (await w.serve(cutOff)).close();
+    same(w.notices.filter((n) => n.includes("within a record") && n.includes(path.basename(cutAt))).length, 1, "the notices of a log that ends within a frame");
     // (the log is gone, and records of its runs are there; with none, it is as a first start that was killed: told, not refused)
     const gone = fresh(), away = (re: RegExp) => { for (const n of fs.readdirSync(gone)) if (re.test(n)) fs.rmSync(path.join(gone, n)); };
     await (await w.serve(gone)).close();
@@ -172,12 +223,27 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     w.notices.length = 0;
     await (await w.serve(gone)).close();
     must(w.notices.some((n) => n.includes("a new store is made")), "a store begun again is not told");
-    const none = fresh();
-    await (await w.serve(none)).close();
-    fs.rmSync(path.join(none, "PROGRAM-1"));
-    await w.refused(none, "runtime.store_damaged");
-    fs.writeFileSync(path.join(none, "PROGRAM-1"), "{");
-    await w.refused(none, "runtime.store_damaged");
+    // the newest file of the log cut after a clean stop, at the end of a frame too: its stop record says where it ended
+    const { scan, FT } = w.code.engine, whole = fresh(), c = await w.serve(whole);
+    await add(c.url, "e", "1"); await add(c.url, "e", "2"); await c.idle(); await wait(50);
+    await c.close();
+    const log = fs.readFileSync(path.join(whole, "log-000001.viz")), { frames } = scan(log), ends = frames.at(-1)!, stopped = frames.at(-2)!.end;
+    same(ends.type, FT.CLOSE, "the last frame of a clean stop");
+    for (const to of [log.length - 1, ends.start, stopped, stopped - 1, frames.at(-2)!.start, log.length >> 1, frames[0]!.end]) {
+      const cut = fresh();
+      fs.cpSync(whole, cut, { recursive: true });
+      fs.writeFileSync(path.join(cut, "log-000001.viz"), log.subarray(0, to));
+      if (to >= stopped) same(await add((await w.serve(cut)).url, "e", "2"), got(2, true), `a log cut at ${to}, where no commit is lost`);
+      else {
+        const left = files(cut);
+        must(String((await w.refused(cut, "runtime.store_damaged")).why).includes("STOP-1"), `a log cut at ${to}`);
+        same(files(cut), left, "the folder after it");
+        // (a stop record that is damaged, or of another store, says nothing: it refuses no store)
+        const stop = path.join(cut, "STOP-1"), its = JSON.parse(fs.readFileSync(stop, "utf8"));
+        fs.writeFileSync(stop, JSON.stringify({ ...its, end: { ...its.end, size: its.end.size + 1 } }));
+        await (await w.serve(cut)).close();
+      }
+    }
   },
   /** Q12: an instance whose last commit is damaged takes no step until the operator has the side file away; the others go on */
   torn: async (w) => {
@@ -216,7 +282,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same(fs.readdirSync(other).sort(), [".keep", "notes.txt"], "a folder of other files");
     fs.rmSync(path.join(other, "notes.txt"));
     await (await w.serve(other)).close();
-    fs.mkdirSync(later); fs.writeFileSync(path.join(later, "PROGRAM-7"), '{"format":2}');
+    fs.mkdirSync(later); fs.writeFileSync(path.join(later, "log-000001.viz"), w.code.engine.encodeFrame(w.code.engine.FT.SEG, "", { g: 1, nonce: "n", store: "s", program: { format: 2 } }));
+    await w.refused(later, "runtime.store_unusable");
+    fs.writeFileSync(path.join(later, "log-000001.viz"), w.code.engine.encodeFrame(w.code.engine.FT.SEG, "", { g: 1, nonce: "n", store: "s" }));
     await w.refused(later, "runtime.store_unusable");
     for (const o of [{ folder: "" }, { folder: 3 }, { store: {} }, { generation: 1 }, { replaces: 1 }]) {
       let e: unknown;
@@ -349,7 +417,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         await go(a, 120);
         const n = names();
         must(n[0] === 2 && n.length >= 3 && n.every((k, j) => k === 2 + j), `while log-000002 is held the folder has ${n.join()}`);
-        same(w.notices.filter((x) => x.includes("log-000002")).length, 1, "the notices of a file that is held");
+        const told = w.notices.filter((x) => x.includes("log-000002")).map((x) => Number(/(\d+) in all/.exec(x)?.[1]));
+        same(told, Array.from({ length: Math.floor(Math.log2(n.length - 1)) + 1 }, (_, k) => 2 ** k), `what is told of a file that is held, with ${n.length - 1} files kept`);
+        must(told.length > 1, "nothing is told as they grow");
         await a.close();
         const b = await w.serve(dir, { horizon: 2 });
         same(await add(b.url, "e", "m120"), got(120, true), "a start while it is held");
@@ -357,7 +427,10 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         await go(b, 200);
         must(names()[0]! > 4, `once it is let go the folder has ${names().join()}`);
         hold = /./;
+        w.notices.length = 0;
         await go(b, 260);
+        const base = /BASE-\d+/.exec(w.notices.find((x) => x.includes("the file BASE-")) ?? "")?.[0];
+        same(w.notices.filter((x) => x.includes(`the file ${base} `)).length, 1, "the notices of a snapshot that is held");
         await b.close();
         same(await add((await w.serve(dir, { horizon: 2 })).url, "e", "m260"), got(260, true), "a start while every file is held");
         hold = null;
@@ -548,15 +621,22 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the handlers are no part of a program", gate: "program", edits: [{ from: "id: sha256([shape, code])", to: "id: sha256([shape])" }] },
   { name: "'replaces' takes any program", gate: "program", edits: [{ from: "if (!other && replaces", to: "if (replaces" }] },
   { name: "'replaces' names no program", gate: "program", edits: [{ from: "replaces === was.id) return;", to: "replaces !== undefined) return;" }] },
-  { name: "the program that goes on is not on record", gate: "program", edits: [{ from: "if (!pending || !at || !engine.current()) return;", to: "if (pending || !pending || !at) return;" }] },
+  { name: "a program is not asked for again after the fence", gate: "program", edits: [{ from: "    if (r === \"ok\") this.known();\n", to: "" }] },
+  { name: "a store is of the program that fenced it last", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "log.segs.find((s) => s.n === stepped)", to: "log.segs.filter((s) => s.n !== created).at(-1)" }] },
+  { name: "a snapshot does not say whose state it is", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "...(this.by ? { program: this.by } : {})", to: "" }] },
+  { name: "a commit that may be lost is of no program", gate: "program", edits: [{ file: "store/engine/engine.ts", from: " stepped = Math.max(stepped, Number(TAIL_RE.exec(name)![1])); }", to: " }" }] },
+  { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "this.goesOn = null; this.tell(text);", to: "this.goesOn = null; void text;" }] },
   { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "    if (this.met) throw this.met;\n", to: "" }] },
-  { name: "a store with no name of a program is a new one", gate: "damaged", edits: [{ from: "if (names.some((x) => MADE.test(x)))", to: "if (!names)" }, { from: "!OURS.test(x) &&", to: "!OURS.test(x) && !MADE.test(x) &&" }] },
+  { name: "a store that names no program is taken", gate: "unusable", edits: [{ from: "if (newest !== undefined) readable", to: "if (newest) readable" }] },
+  { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && end.n === s.n &&", to: "if (!end && end &&" }] },
+  { name: "a log that ends within a frame is not told", gate: "damaged", edits: [{ from: "for (const { file, bytes } of this.engine.report.torn)", to: "for (const { file, bytes } of this.engine.report.torn.slice(0, 0))" }] },
+  { name: "a damaged stop record refuses a store", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "return was?.hash === this.end(store, g, n as number, size as number).hash ?", to: "return was?.hash ?" }] },
   { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
-  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!files.list().some(", to: "if (!at && !files.list().some(" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!files.list().some(", to: "if (files.list().length < 0 && !files.list().some(" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "  quarantined() { return this.engine.quarantined(); }\n", to: "" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
-  { name: "a store of a later version is read", gate: "unusable", edits: [{ from: "if (is?.format !== 1)", to: "if (!is)" }] },
+  { name: "a store of a later version is read", gate: "unusable", edits: [{ from: "if (is.format !== 1)", to: "if (!is.format)" }] },
   { name: "a link that is not exclusive", gate: "unusable", edits: [{ from: "if (twice) return", to: "if (!twice && twice) return" }] },
   { name: "a link count that says nothing", gate: "unusable", edits: [{ from: "nlink === 0 ? null", to: "nlink >= 0 ? null" }] },
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (r === "ok" && this.due', to: 'if (r !== "ok" && this.due' }] },
@@ -574,13 +654,14 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a file that is held ends the run", gate: "held", edits: [{ file: "store/engine/fs.ts", from: '["EBUSY", "EACCES"].includes', to: '["held"].includes' }] },
   { name: "the segments after one that is held are deleted", gate: "held", edits: [{ file: "store/engine/engine.ts", from: "if (k <= n && !this.drop(segName(k))) break;", to: "if (k <= n) this.drop(segName(k));" }] },
   { name: "a temporary name that is left counts as the segment's", gate: "held", edits: [{ file: "store/engine/engine.ts", from: "st.nlink < this.links", to: "st.nlink < 1" }] },
-  { name: "a file that is held is not told", gate: "held", edits: [{ from: "      this.named.add(name);\n", to: "      this.named.add(name);\n      if (name) continue;\n" }] },
+  { name: "a file that is held is not told", gate: "held", edits: [{ from: "const first = !this.named.has(name),", to: "const first = false," }] },
   { name: "a run leaves no mark that it fenced", gate: "kills", edits: [{ from: 'if (r === "ok") this.on(() => { this.engine.mark(); });', to: "" }] },
   { name: "the mark is made before the fence", gate: "kills", edits: [{ from: "    const r = this.on(() => this.engine.fence(h));\n", to: "    fs.writeFileSync(path.join((this.engine as unknown as { fs: RealFS }).fs.dir, `RUN-${h}`), \"\");\n    const r = this.on(() => this.engine.fence(h));\n    fs.rmSync(path.join((this.engine as unknown as { fs: RealFS }).fs.dir, `RUN-${h}`));\n" }] },
   { name: "a snapshot whose next segment is gone is the whole store", gate: "kills", edits: [{ file: "store/engine/engine.ts", from: "if (M > 0 && n <= M) return", to: "if (M < 0) return" }] },
   { name: "a side file says nothing of the log", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "if (K > 0 && K >= n) return", to: "if (K < 0) return" }] },
-  { name: "a program that goes on is on record before it serves", gate: "program", edits: [{ from: "    const goesOn = () => {", to: "    if (pending) { record(at!.n + 1); unlinkQuiet(files, `PROGRAM-${at!.n}`); pending = false; }\n    const goesOn = () => {" }] },
-  { name: "its first commit does not wait for the record", gate: "program", edits: [{ from: "    this.on(this.first);\n", to: "" }] },
+  { name: "a file that is held is told each time", gate: "held", edits: [{ from: "const first = !this.named.has(name),", to: "const first = true," }] },
+  { name: "the files that one keeps are told once", gate: "held", edits: [{ from: "        this.grown = 2 * kept;\n", to: "        this.grown = Infinity;\n" }] },
+  { name: "the files that one keeps are told at each compaction", gate: "held", edits: [{ from: "        this.grown = 2 * kept;\n", to: "" }] },
   { name: "the spaces of a handler are no part of it", gate: "program", edits: [{ from: 'String(f).replaceAll("\\r\\n", "\\n")', to: 'String(f).replace(/\\s+/g, "")' }] },
   { name: "an error of the disk late in a start has no code", gate: "faults", edits: [{ from: "if (of) return of instanceof RuntimeError ? of : unusable(folder, (of as Error).message);", to: "" }] },
   { name: "a file is read by one call of Node", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: '    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all', to: '    if (name) return fs.readFileSync(this.p(name));\n    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all' }] },

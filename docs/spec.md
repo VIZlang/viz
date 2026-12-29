@@ -2352,14 +2352,15 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
 - **How long the end takes.** `close()` waits for no peer and no client: a message being sent is cut off, and sent again after the next start; an open request is cut off with no answer, and its retry gets the one that was recorded.
   What is left is the last writes to the disk, a few milliseconds on most disks, and first the rewriting of the files, if it is under way. The service then keeps nothing open. What the host itself opened (standard input that it reads, a database), and the look-up of a peer's
   name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
-- **Another program.** The folder records which program it is of: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
+- **Another program.** The folder is of the program that took the last step in it, which its files name: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
   one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
-  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) A start that fails before the new program has done a step leaves the folder to the old one; after that, going back takes `replaces` with the id of the new one, which a notice gives. With other contracts, properties or variables, the component needs a folder of its own.
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) Until the new program has taken a step, the folder is the old one's, which starts on it as before, however the new one ended. A start may take a step before it serves (it sends what was owed). From then on, going back takes `replaces` with the id of the new one, which a notice gives and the refusal has as `stored`. With other contracts, properties or variables, the component needs a folder of its own.
 - **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
   kill: it writes that run's stop record, which `settleUnit` may ask for. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
+- **A log that ends within a record** is told at the start. A kill in the middle of a write leaves that, and nothing of that step was answered; if nothing was killed, the file was cut, and answered steps may be lost.
 - **The size.** The files are written anew as they grow, so the folder has about three times what is alive, and 32 MiB, at most. All of it is in memory too. To write them anew takes room for all that is alive, beside what is there: without it the host is told (`onNotice`), the files grow, and it is
   tried again as they do; the service goes on until there is no room for a step, which ends it (`failed`). Nothing is answered while they are written, which takes longer the more is alive: up to 30 ms for each MB on the machines measured, so 1 s for 33 MB, each time that the files have grown by as much (at least 16 MiB).
-  A file that is of no more use, and that another program has open (on Windows), is deleted later; the host is told.
+  A file that is of no more use, and that another program has open (on Windows), is deleted later. An old file of the log that is held so keeps all those after it, one more each time that the files are written anew, and the folder grows past the size above until that program lets go of it; the host is told, and again each time that they have doubled.
 
 The errors of the folder at the start are `RuntimeError`s with a `code`, before anything is served; each has the `folder` in its `values`:
 
@@ -2367,7 +2368,7 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 |---|---|
 | `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
-| `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone (`why`) |
+| `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after a clean end (`why`) |
 | `runtime.store_moved` | the folder was moved, replaced or deleted meanwhile (also the error of a service that ends for it) |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; a later version of vizlang wrote it; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 
