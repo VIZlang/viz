@@ -4,4 +4,4 @@
 export { Engine, EngineError, segName, baseName, type EngineOptions, type Report } from "./engine.js";
 export { acquire, ownerOf, release, unlinkQuiet, type Acquired, type LockOptions, type Owner } from "./lock.js";
 export { RealFS, fsError, codeOf, heldUp, type EngineFS } from "./fs.js";
-export { FILL, FT, MAGIC, SECTOR, at, classify, encodeFrame, frameOf, laterAppend, placed, scan, unplaced, validAfter, type At, type Frame, type FrameType, type Tail } from "./frame.js";
+export { FILL, FORMAT, FT, MAGIC, SECTOR, at, classify, encodeFrame, formatOf, frameOf, laterAppend, placed, scan, unplaced, validAfter, type At, type Frame, type FrameType, type Tail } from "./frame.js";

@@ -79,6 +79,7 @@ host with another transport, on the same `openFolder`; A does not change then. N
   each start for what can be tried: an exclusive hard link, and a link count of 0 once an open file has lost its name. A file
   system of a network is refused where the system names it (Linux: the number of `statfs`; Windows: a path that resolves to a share). What cannot
   be tried stays assumed: that the disk keeps what `fsync` says it has. On Windows the entry of a new segment rests on NTFS's journal (6.8).
+- **A store that a later version wrote is no damaged one** (`runtime.store_format`). Each file of the log, and each snapshot, begins with the number of its format, which no later format changes the place of (durable-proof.md 6.3). It is asked for before anything is written, the lock included. A run of this version that a later one takes the folder from ends as at any fence, and writes nothing to a file of the other.
 - **A store that cannot be read whole is not run** (`runtime.store_damaged`). The looks before the fence find the damage, so a
   start that is tried again and again writes nothing to such a folder but its lock.
 - **An instance whose last commit may be lost takes no step** (Q12). It is the last only if nothing is behind it: with bytes of a later append there, the store is refused as damaged (6.5 step 3), since answered steps of other instances may be among them. No kill leaves that; the gate `behind` tries each append of a log, cut and with its sectors lost. The engine names it at the fence (`Store.quarantined`), and the
@@ -154,6 +155,6 @@ Recovery and a snapshot read and write files over
 
 ## 6. Gates
 
-`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
+`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `said`, `format`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
 sources, with a mutation for each rule; and the package itself, packed, installed offline in a folder of its own, with a module of `viz gen` and a host in TypeScript under `tsc --strict`:
 it is killed six times under requests, and every message answered is taken once, with its answer.

@@ -383,6 +383,17 @@
       ]
     },
     {
+      "code": "runtime.store_format",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and nothing is written there: the version that wrote it runs it.",
+      "values": [
+        "folder",
+        "stored",
+        "known"
+      ]
+    },
+    {
       "code": "runtime.store_in_use",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
@@ -418,7 +429,7 @@
       "code": "runtime.store_unusable",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "serveDurable was given a folder that cannot hold a store ('why'): it cannot be made, read or written, it holds other files, a later version of vizlang wrote it, or its file system is one of a network or lacks what the store needs.",
+      "summary": "serveDurable was given a folder that cannot hold a store ('why'): it cannot be made, read or written, it holds other files, or its file system is one of a network or lacks what the store needs.",
       "values": [
         "folder",
         "why"

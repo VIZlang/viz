@@ -1,4 +1,7 @@
 import { describeThrown, type Room } from "./index.js";
+import { plain } from "./store/plain.js";
+
+export { plain };
 
 /** whether `e` is of the class `of`: `instanceof`, for a value the host threw, which may be a proxy that cannot be asked */
 export function isA<T>(e: unknown, of: abstract new (...a: never[]) => T): e is T { try { return e instanceof of; } catch { return false; } }
@@ -31,19 +34,6 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
   }) as Omit<T, keyof O> & O;
 }
 
-/**
- * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
- * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
- * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
- * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
- * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are.
- */
-export const plain = (line: string): string => {
-  const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
-  if (!odd.test(line)) return line;
-  const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
-};
 export const line = (text: string): void => { console.error(plain(text)); };
 
 /** a thrown value as text, for a report, which never throws */
@@ -80,7 +70,7 @@ function aboutOf(name: string, args: readonly unknown[]): string {
 /** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about */
 export class HookError extends Error {
   constructor(readonly hook: string, args: readonly unknown[], readonly cause: unknown, then = "") {
-    super(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
+    super(`${hook} threw ${say(cause)} ${plain(aboutOf(hook, args))}${then}`);
     this.name = "HookError";
   }
 }

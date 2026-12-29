@@ -630,6 +630,8 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     await refused("runtime.store_other_program", "a start of another program on it", folder, { ...g, component: { ...g.component, name: "Other" } });
     for (const n of fs.readdirSync(folder)) if (n.startsWith("log-")) fs.rmSync(path.join(folder, n));
     await refused("runtime.store_damaged", "a start on a store without its log", folder);
+    fs.writeFileSync(path.join(folder, "log-000009.viz"), "VIZ2, and what a later version writes");
+    await refused("runtime.store_format", "a start on a store that a later version wrote", folder);
     fs.writeFileSync(path.join(dir, "file"), "");
     // (a folder whose identity changes as the start goes on: another one, put in its place)
     const real = fs.statSync, its = fs as unknown as { statSync: unknown };

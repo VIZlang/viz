@@ -61,7 +61,7 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, plain } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -455,7 +455,7 @@ export const pairText = (key: string, names: string[]): string => `the instances
 /** The refusal of a name with no instance whose key is another instance's (item9-proof.md 3.12): nothing is run or made. It does not
  *  name the other; `runtime`: whose instances they are; `entity`: the name refused */
 export class InstanceKeyTaken extends RuntimeErr {
-  constructor(readonly runtime: object, readonly entity: string, key: string) { super(`the instance key of '${entity}', ${JSON.stringify(key)}, is another instance's: two instances never have one key`, undefined, { code: "runtime.instance_key_taken", values: { entity, key } }); }
+  constructor(readonly runtime: object, readonly entity: string, key: string) { super(plain(`the instance key of '${entity}', ${JSON.stringify(key)}, is another instance's: two instances never have one key`), undefined, { code: "runtime.instance_key_taken", values: { entity, key } }); }
 }
 
 /** What the texts of the errors of one entry may still take together (rule H, docs/design/durable-proof.md 3.9): their
@@ -549,7 +549,7 @@ export class StepError extends Error {
    *  defined there; undefined is the 0.1 runtime's, which records nothing */
   ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
-    super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
+    super(cause === undefined ? plain(`assumption broken: ${breach.join("; ")}`)
       : isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
     this.ids = breach.map(() => undefined);
@@ -1044,7 +1044,7 @@ export class Runtime {
   private initial(entity: string): State {
     const s = this.initialOf(entity);
     if (s.k === "ok" && s.state.ik !== undefined) this.freeFor(entity, s.state.ik as string);
-    if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
+    if (s.k !== "ok") throw new RuntimeErr(plain(`error creating the initial state of '${entity}'`));
     return s.state;
   }
   private instance(entity: string): Instance {
@@ -1091,7 +1091,7 @@ export class Runtime {
   message(port: string, msg: string, values: unknown[]): Value[] {
     const p = this.sem.ports[this.port(port)];
     const m = p.contract.messages.get(msg);
-    if (!m) throw new BadMessage(`port '${port}' has no message '${msg}'`);
+    if (!m) throw new BadMessage(plain(`port '${port}' has no message '${msg}'`));
     // item 9: the sender of a message received is not one of its fields (`receive` takes it apart, and adds it as the last).
     // A message sent has none: a field of it may be named `from`
     const fields = p.from && p.contract.msgDir.get(msg) === "?" ? m.fields.slice(0, -1) : m.fields;
@@ -1247,7 +1247,7 @@ export class Runtime {
     // done with the instance (its `onBreach`) leaves the enclosing hand-off going on
     for (let h = was; h; h = h.outer) {
       if (h.p === "step" || (h.p === "out" && entry !== "tick" && entry !== "settle")) {
-        throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${h.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
+        throw new RuntimeErr(plain(`'${entry}' on entity '${entity}' while a step of that instance is ${h.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`),
           undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
       }
     }
@@ -2002,8 +2002,8 @@ export class Runtime {
     if (r.k === "disabled") {
       const what = act.type === "deliver" ? "the message" : act.type === "timer" ? `timer '${act.timer}'` : "a timeout";
       // (a firing at its deadline or past it is refused for what the step makes, as a delivery is: no later one would be taken)
-      if (act.type === "deliver" || !(now < (inst.due.get(this.firedName(act)!)?.at ?? now))) throw new Error(`${what} is not one the model can take here (${r.why})`);
-      throw this.cut(entity, new ClockWentBack(`the host fired ${what} before it was due (${r.why})`));
+      if (act.type === "deliver" || !(now < (inst.due.get(this.firedName(act)!)?.at ?? now))) throw new Error(plain(`${what} is not one the model can take here (${r.why})`));
+      throw this.cut(entity, new ClockWentBack(plain(`the host fired ${what} before it was due (${r.why})`)));
     }
     // (9.4, "The room": no room on a broker's queue, while messages from before this step have not settled. The runtime counts the fewest that the broker can have passed, so it may have passed them. Whatever the
     // step is: a delivery there, a message of another port, a timer)
@@ -2738,7 +2738,7 @@ export class Runtime {
     const dropped = () => this.tell(inst, fresh, "message_dropped", i, key, { id }, `the broker ended the message without an Ack and without its last delivery: ${reason}`);
     // (with other fields than the message that is held it is one of another message that had the id, where the ledger knows that one)
     if (rd && (kept?.id !== undefined ? this.isHeld(kept, { id, enq, d: 0 }) && (alike || !(overOf(L.done, i, id, enq, what) ?? overOf(L.dead, i, id, enq, what))) : alike)) {
-      if (!alike) throw new BadMessage(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`);
+      if (!alike) throw new BadMessage(plain(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`));
       if (reason !== "limit") {
         const s: State = JSON.parse(JSON.stringify(inst.state));
         this.nowPast(L, qk, this.shownPast(entity, inst, i, qk, c!, kept, "over"));
@@ -3975,7 +3975,7 @@ export class Runtime {
    *  is refused (`otherRules`), so no step is taken on it; `settling`: it is taken all the same, with the rules it has,
    *  for what reads no rule (a settlement, a view of the state) */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
-    if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
+    if (this.holds.has(entity)) throw new Error(plain(`internal error: an instance replaced while an entry on '${entity}' is going on`));
     const had = this.instances.get(entity)?.state.ik;
     if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
@@ -4001,7 +4001,7 @@ export class Runtime {
     while (k < n && had[k]?.sha256 === this.rules[k]?.sha256) k++;
     if (k === n) return null;
     const was = had[k], is = this.rules[k], says = (r: StoredRule | undefined) => (r ? `the rules of ${r.zone} in tz ${r.release} (sha256 ${r.sha256})` : "no rules of a named zone");
-    return new OtherRules(`the instance '${entity}' was stored under other rules than this module's: for ${(is ?? was)!.type}, it records ${says(was)}, and the module has ${says(is)}. No step is taken on it, since its dates and timers were made under the rules it was stored under: go on with it in the version that stored it (docs/spec.md, "Named zones")`,
+    return new OtherRules(plain(`the instance '${entity}' was stored under other rules than this module's: for ${(is ?? was)!.type}, it records ${says(was)}, and the module has ${says(is)}. No step is taken on it, since its dates and timers were made under the rules it was stored under: go on with it in the version that stored it (docs/spec.md, "Named zones")`),
       this, { entity, zone: (is ?? was)!.zone, stored: was?.sha256 ?? "none", module: is?.sha256 ?? "none" });
   }
   /**

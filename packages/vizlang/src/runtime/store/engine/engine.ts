@@ -16,9 +16,10 @@
 //   tmp-G-NONCE-NAME    a temporary file of run G, made whole before it is linked to NAME
 import crypto from "node:crypto";
 import { canonical, sha256, type Json } from "../canonical.js";
+import { plain } from "../plain.js";
 import { MemoryStore, takeTxn, type Taken } from "../memory.js";
 import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
-import { FT, classify, encodeFrame, frameOf, laterAppend, placed, scan, validAfter, type Frame } from "./frame.js";
+import { FORMAT, FT, classify, encodeFrame, formatOf, frameOf, laterAppend, placed, scan, validAfter, type Frame } from "./frame.js";
 import { CopyFS, codeOf, heldUp, noRoom, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
@@ -30,10 +31,14 @@ const top = (names: string[], re: RegExp): number => { const ns = nums(names, re
 
 /** recovery stops and reports (6.5): damage inside the log, a second writer, or a last frame with an unreadable header */
 export class EngineError extends Error {
-  /** (a client names the instances: a control character of a name, or an invisible one that orders the text, is written escaped, since a host writes this to its terminal) */
-  constructor(readonly kind: "damage" | "second-writer" | "unreadable", message: string) {
-    super(`${kind}: ${message.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}`);
-  }
+  /** `format`: with the kind `format`, the number that the file has (6.3) */
+  constructor(readonly kind: "damage" | "second-writer" | "unreadable" | "format", message: string, readonly format?: string) { super(plain(`${kind}: ${message}`)); }
+}
+/** a file of the log, or a snapshot, as it was read: refused when another version of the format wrote it (6.3), before anything else is asked of it */
+function ours(name: string, buf: Uint8Array): Uint8Array {
+  const f = formatOf(buf);
+  if (f !== null) throw new EngineError("format", `${name} is of the format ${f}, and this version knows ${FORMAT}`, f);
+  return buf;
 }
 const damage = (m: string) => new EngineError("damage", m);
 
@@ -118,9 +123,11 @@ export class Engine implements Store {
   /** the program whose state the store has, as the last look, or this run's fence, read it: the one that the segment of the last commit names
    *  (null: it names none). None: no commit was made. A run that only fenced the store has changed no state, so it is not that one's */
   program(): Json | undefined { return this.by; }
-  /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing */
+  /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing. Throws when another version of the format wrote the
+   *  newest file, the log's or a snapshot whose log is gone: that is asked before anything is written */
   newest(): Json | null | undefined {
-    const names = this.fs.list(), n = top(names, SEG_RE), s = n > top(names, BASE_RE) ? this.segHead(n) : null;
+    const names = this.fs.list(), n = top(names, SEG_RE), M = top(names, BASE_RE), s = n > M ? this.segHead(n) : null;
+    if (M > 0 && n <= M) this.readBase(M);
     return s ? s.program ?? null : undefined;
   }
   /** the error of the file system, or of recovery, that this engine stopped at (6.4: a panic); none while it works */
@@ -418,7 +425,7 @@ export class Engine implements Store {
   /** the SEG frame of a segment, or null if it has no name any more */
   private segHead(k: number): SegBody | null {
     let buf: Uint8Array;
-    try { buf = this.fs.read(segName(k)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
+    try { buf = ours(segName(k), this.fs.read(segName(k))); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
     const { frames } = scan(buf);
     if (!frames.length || frames[0].type !== FT.SEG) throw damage(`${segName(k)} does not begin with a whole SEG frame`);
     return frames[0].body as unknown as SegBody;
@@ -435,7 +442,7 @@ export class Engine implements Store {
    *  instance; null if it has no name any more */
   private readBase(m: number): { bytes: number; store: string; gens: number[]; program?: Json; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
     let buf: Uint8Array;
-    try { buf = this.fs.read(baseName(m)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
+    try { buf = ours(baseName(m), this.fs.read(baseName(m))); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
     const { frames, bad } = scan(buf);
     const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number; program?: Json } | undefined;
     if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))
@@ -456,7 +463,7 @@ export class Engine implements Store {
       let lost = false;
       for (const k of ns) {
         let buf: Uint8Array;
-        try { buf = this.fs.read(segName(k)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") { lost = true; break; } throw e; }
+        try { buf = ours(segName(k), this.fs.read(segName(k))); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") { lost = true; break; } throw e; }
         segs.push({ n: k, buf, ...scan(buf) });
       }
       if (lost) continue;

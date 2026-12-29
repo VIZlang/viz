@@ -2038,7 +2038,7 @@ directory holds:
 
 Each log record is a **frame**: a header (a magic number, the frame type, the length of the body, and the id of the
 instance for a `COMMIT` or `BASE`) followed by the SHA-256 of the header alone, then the body, then the SHA-256 of
-header and body (decision Q3 weighs CRC-32C). All of it is text but the type: the length is eight hexadecimal digits, the id is its
+header and body (decision Q3 weighs CRC-32C). All of it is text but the type: the magic number is `VIZ1`, the length is eight hexadecimal digits, the id is its
 UTF-8 in base64url with a point after it, and each hash is 43 characters of base64url. So the type, 1 to 6, is the one
 byte of a frame below `0x20`, whatever a client chose, and a frame begins where the magic number has a type after it, and
 nowhere else (6.5, Lemma MK). The header's own hash lets recovery read the length and the instance
@@ -2051,6 +2051,13 @@ a fixed order, no spaces, integers only: a state has no float; decision Q4). Fra
 - `SEAL` (fencing): the length of the previous segment that a fencing run read (durable-op6.md 4.2);
 - `BASE`: in a snapshot segment, the records of one instance as they stand (no version check);
 - `CLOSE`: a clean stop.
+
+**The number of the format.** The fourth character of the magic number is the number of the format, 1 now. This much stays in every later
+format, whatever else changes: the files of the log are named `log-N.viz` and the snapshots `BASE-N`, the newest file of the store is one of
+the version that wrote last, and each of these files begins with `VIZ` and the number of its format (the digits, then the small letters). So a
+version tells the store of a later one from a damaged one by four bytes (`formatOf`), and stops before it writes anything, its lock included
+(`runtime.store_format`). A file of format 1 whose number alone is damaged is not taken for another's: its first header holds with the 1 put back.
+The program that a `SEG` names has a number of its own form too (`format` of `Program`), told the same way.
 
 **A commit is one frame.** That is what makes it atomic: recovery takes a frame whole, with a valid hash, or not at
 all.
@@ -2108,7 +2115,7 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
      checksum failure, monitored); never truncate there, since every frame followed by another was durable before
      the next was written, and may have been acknowledged;
    - the same if **bytes that a later append wrote** follow it, whole or not: any byte behind a frame whose header holds and which is whole
-     and fails its hash, or a second header that holds, behind a first frame that has none. The later append began only
+     and fails its hash, or a mark (Lemma MK, below) behind a first frame that has no header. The later append began only
      after the first one's `fsync` returned, and a crash changes no durable byte (FS1), so the first frame was damaged on
      the disk, after it may have been acknowledged. The bytes behind may be a torn append, never acknowledged, or
      acknowledged commits, damaged too, of instances that nothing names (zeros, say): these cannot be told apart, so
@@ -2117,8 +2124,9 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
      acknowledged, and the frame is the last one, as below.
      What lies within the length that the first frame's header declares, when that header holds, is that frame's own, and
      is not searched: a later frame is looked for behind it, and from the first byte on only where the first header is
-     lost. There the search rests on Lemma MK (below), and where a header follows zeros that it had room in, those are no
-     filler of its own (6.3): an append was lost before it;
+     lost. There a mark (Lemma MK, below) is of a later append, whatever is left of the header behind it. One is not: a mark where
+     the filler of the first append ends, which is that append's own, its header cut short; but where that header had room in the
+     zeros before it (its length is known once the id's end is there), those are no filler of its own (6.3): an append was lost before it;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
      `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
@@ -2157,7 +2165,7 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
    the one byte of the frame below `0x20`. A sector that is lost gives zeros, and a cut gives nothing: neither is a byte
    from 1 to 6. A mark ends with such a byte, so it ends at the frame's type, and begins where the frame does. ∎
 
-   So a header found anywhere else is of another append, whatever names and messages the clients chose. Before, the id stood in
+   So a mark found anywhere else is of another append, whatever names and messages the clients chose. Before, the id stood in
    the header as it is, with the lengths and the hashes in binary: a client that searched for a minute or two had an id that held
    a header, or a whole frame, whose hash holds, and a kill or a full disk in the middle of its commit had the store
    refused at every start (gate `names` has two such ids).

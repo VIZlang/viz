@@ -2372,7 +2372,8 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
 | `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
 | `runtime.store_moved` | the folder was moved, replaced or deleted meanwhile (also the error of a service that ends for it) |
-| `runtime.store_unusable` | it cannot be made, read or written; it has other files; a later version of vizlang wrote it; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
+| `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, nothing is written there, and that version runs it |
+| `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

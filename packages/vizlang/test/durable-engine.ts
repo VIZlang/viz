@@ -150,7 +150,7 @@ const MUTATIONS: Mutation[] = [
   { name: "body-length-unchecked", gate: "g4", what: "6.3: a length of the body that is no eight hexadecimal digits is taken in a header that is cut", file: "frame.ts",
     from: "if (!/^[0-9a-f]{8}$/.test(digits)) return { kind: \"bad-header\" };", to: "" },
   { name: "name-to-the-terminal", gate: "edges", what: "6.5: the text of a store that is refused has the control characters of an instance's name", file: "engine.ts",
-    from: "[\\p{Cc}\\p{Zl}\\p{Zp}\\p{Bidi_Control}]/gu", to: "[\\p{Zl}\\p{Zp}\\p{Bidi_Control}]/gu" },
+    from: "super(plain(`${kind}: ${message}`))", to: "super(`${kind}: ${message}`)" },
   { name: "no-link-barrier", gate: "g8fence", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
     from: "this.fs.syncDir(); // the barrier:", to: "// (the mutation) the barrier:" },
   { name: "store-id-kept", gate: "g8fence", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
@@ -1357,7 +1357,7 @@ const FILES = "4fcb9255af79710bb76ba12e3336e1e2984e77dccbac1720cfcf732cc7c9e196"
 function rawFrame(type: number, x: string, text: string): Buffer {
   const sha = (...parts: Buffer[]) => crypto.createHash("sha256").update(Buffer.concat(parts)).digest("base64").slice(0, 43).replaceAll("+", "-").replaceAll("/", "_");
   const body = Buffer.from(text, "utf8"), name = Buffer.from(x, "utf8").toString("base64").replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
-  const h = Buffer.from(`VIZF${String.fromCharCode(type)}${(0x1_0000_0000 + body.length).toString(16).slice(1)}${name}.`, "latin1");
+  const h = Buffer.from(`VIZ1${String.fromCharCode(type)}${(0x1_0000_0000 + body.length).toString(16).slice(1)}${name}.`, "latin1");
   return Buffer.concat([h, Buffer.from(sha(h)), body, Buffer.from(sha(h, body))]);
 }
 /** the frame of the format that wrote FILES: two lengths in binary (four bytes and two), the instance as it is, each hash its 32 bytes */

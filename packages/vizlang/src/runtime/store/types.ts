@@ -2,6 +2,7 @@
 // docs/design/durable-op6.md section 3): the records of an instance and their keys, the manifest, the transaction of a
 // commit, and the operations. Every statement is per instance `x`; the store's generation `F` is store-wide.
 import crypto from "node:crypto";
+import { plain } from "./plain.js";
 import type { Json } from "./canonical.js";
 
 export type { Json };
@@ -22,7 +23,7 @@ export const instanceTooLong = (x: string): boolean => Buffer.byteLength(x, "utf
  *  before anything changes, in the reference model and in the engine alike. */
 export function checkInstance(x: string): void {
   if (typeof x !== "string") throw new TypeError(`an instance id must be a string, not ${typeof x}`);
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`);
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(plain(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`));
   if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8`);
 }
 

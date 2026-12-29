@@ -2,8 +2,12 @@
 // instance), the SHA-256 of the header alone, the body (canonical JSON in UTF-8), and the SHA-256 of header and body.
 // The header's own hash lets recovery read the length and the instance of a frame whose body is damaged (6.5).
 //
-//   header  magic "VIZF" | type (1 byte, 1 to 6) | body length (8 hexadecimal digits) | instance (its UTF-8 in base64url) | "."
+//   header  magic "VIZ1" | type (1 byte, 1 to 6) | body length (8 hexadecimal digits) | instance (its UTF-8 in base64url) | "."
 //   then    SHA-256(header) (43 characters of base64url) | body | SHA-256(header || body) (43)
+//
+// The magic number is "VIZ" and the number of the format, one character. Whatever a later format changes, this stays: its files keep the names
+// `log-N.viz` and `BASE-N`, and each begins with "VIZ" and another number (the digits, then the small letters). So each version tells the files of
+// another from damaged ones by their first four bytes (`formatOf`), and the engine reads no more of them, and writes nothing beside them.
 //
 // The type is the one byte of a frame below 0x20: every other byte is of a text that has no control character, whatever a
 // client chose (its instances' names, the messages in a body) and whatever a hash is. So the magic number with a type after
@@ -18,7 +22,9 @@ import crypto from "node:crypto";
 import { canonical, type Json } from "../canonical.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "../types.js";
 
-export const MAGIC = Buffer.from("VIZF", "latin1");
+/** the number of this format of the files */
+export const FORMAT = "1";
+export const MAGIC = Buffer.from(`VIZ${FORMAT}`, "latin1");
 /** The frame types: SEG begins each segment (durable-op6.md 4.1; the OPEN frame of 6.3 is a run's first SEG), COMMIT
  *  is one transaction, SEAL the length of a segment a fencing run read (4.2), BASE an instance in a snapshot, CLOSE a
  *  clean stop, and SNAP the first frame of a snapshot (its segment number, the store's id and the generations that
@@ -81,6 +87,15 @@ export type At =
   | { kind: "cut"; type: FrameType; x: string }
   | { kind: "bad-hash"; type: FrameType; x: string; end: number };
 
+/** The number of the format of a log or a snapshot, when it is another than this one; null: this one's, or damaged. A file of this format whose number alone is
+ *  damaged is told by its first header, which holds with the right one */
+export function formatOf(file: Uint8Array): string | null {
+  const b = Buffer.from(file.buffer, file.byteOffset, file.byteLength), its = b.subarray(0, 4).toString("latin1");
+  if (its.length < 4 || !its.startsWith("VIZ") || its[3] === FORMAT || !/[0-9A-Za-z]/.test(its[3]!)) return null;
+  const a = at(Buffer.concat([MAGIC, b.subarray(4, FIXED + NAME + 1 + HASH)]), 0);
+  return a.kind === "short" || a.kind === "bad-header" ? its[3]! : null;
+}
+
 /** a run of padding at `off` (of a file that starts at offset `base` of its segment): the bytes up to the next sector
  *  boundary, all FILL, or all zero (a sector lost to a crash); the boundary, or -1 if there is none */
 function padTo(b: Buffer, off: number, base: number): number {
@@ -139,8 +154,10 @@ function behind(b: Buffer, base: number): number {
   const p = b[0] === FILL || b[0] === 0 ? padTo(b, 0, base) : 0;
   if (p < 0 || p >= b.length) return -1;
   const a = at(b, p);
+  // (one that is cut says how long it is once its name has its end)
+  const rest = b.subarray(p), H = a.kind !== "bad-header" && rest.indexOf(END, FIXED) >= 0 ? headLen(rest) : Infinity;
+  if (p > 0 && H <= p) return p;
   if (a.kind === "short" || a.kind === "bad-header") return -1;
-  if (p > 0 && headLen(b.subarray(p)) <= p) return p;
   return a.kind === "frame" ? a.f.end : a.kind === "bad-hash" ? a.end : b.length;
 }
 /** where a header that holds is, from `from` on, and what is there (6.5: the magic number and a type are nowhere but where a frame begins) */
@@ -190,10 +207,12 @@ export function classify(tail: Uint8Array, base = 0): Tail {
 
 /** Where in `tail` (as `classify` takes it) an append after its first one shows; -1: nowhere. An append is made only once the one
  *  before is durable (6.4), and a crash damages none that is, so the first frame was damaged on the disk, and what was behind it may have been
- *  answered. It shows by any byte behind the length that a header declares, or by a header that holds where the first one is lost */
+ *  answered. It shows by any byte behind the length that a header declares, or, where the first one is lost, by a mark: the magic number and a type
+ *  (6.5, Lemma MK), whatever is left of what followed it. But where a filler ends, a mark is the first append's own, cut within its header */
 export function laterAppend(tail: Uint8Array, base = 0): number {
   const b = Buffer.from(tail.buffer, tail.byteOffset, tail.byteLength), own = behind(b, base);
   if (own >= 0) return own < b.length ? own : -1;
-  for (const { i } of headers(b, 1)) return i;
+  const its = b[0] === FILL || b[0] === 0 ? padTo(b, 0, base) : 0;
+  for (let i = b.indexOf(MAGIC, 1); i >= 0; i = b.indexOf(MAGIC, i + 1)) if (i !== its && TYPES.has(b[i + 4])) return i;
   return -1;
 }

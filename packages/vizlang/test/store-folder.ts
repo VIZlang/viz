@@ -5,6 +5,7 @@
 //   npx tsx test/store-folder.ts --mutations   each rule undone: its gate must fail
 //   npx tsx test/store-folder.ts --gate NAME   one gate
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -16,7 +17,7 @@ import type { Generated } from "../src/runtime/index.js";
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), ROOT = path.resolve(PKG, "../..");
 interface Code {
-  http: typeof import("../src/runtime/http.js"); folder: typeof import("../src/runtime/store/folder.js"); engine: typeof import("../src/runtime/store/engine/index.js");
+  http: typeof import("../src/runtime/http.js"); folder: typeof import("../src/runtime/store/folder.js"); engine: typeof import("../src/runtime/store/engine/index.js"); at: (file: string) => string;
 }
 const SERVICE = `contract Counter { message Add(k: int[1..3])  message Total(n: int[0..1000])  protocol { initial I  I ? Add -> W  W ! Total -> I } }
 service S { provides cli: Counter }`;
@@ -407,6 +408,18 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     headless.fill(0, starts[frames.indexOf(f)]!, f.end); headless[next.end - 50] ^= 1;
     for (const [what, b] of [["a part of the next append", hurt.subarray(0, (next.start + next.end) >> 1)], ["one byte", hurt.subarray(0, f.end + 1)], ["zeros to the end", zeros], ["another damaged commit", both.subarray(0, next.end)], ["another damaged commit, its own bytes all zero", headless.subarray(0, next.end)]] as const)
       same(await says(b), "runtime.store_damaged", `a damaged commit with ${what} behind it`);
+    // Lemma MK in full: where the first header is lost, a mark is of a later append, whatever is left of its header; and none is where a filler ends (its own, cut)
+    const { encodeFrame, placed, laterAppend } = w.code.engine, one = encodeFrame(FT.COMMIT, "b", 1), none = Buffer.alloc(710), marks: [number, number][] = [], own: string[] = [];
+    for (let n = 1; n < one.length; n++) marks.push([n, laterAppend(Buffer.concat([none, one.subarray(0, n)]), 512)]);
+    same(marks.filter(([n, r]) => r !== (n < 5 ? -1 : 710)), [], "a later append behind zeros, by how much of it is there");
+    for (const room of [5, 30, 58]) for (const zero of [false, true]) { const p = placed(512 - room, one); if (zero) p.fill(0, 0, room); for (let n = 1; n < p.length; n++) if (laterAppend(p.subarray(0, n), 512 - room) !== -1) own.push(`${n} bytes after ${room}${zero ? " zeros" : ""}`); }
+    same(own, [], "a first append, cut, that is taken for a later one");
+    const roomy = Buffer.concat([Buffer.alloc(100), one]);
+    same([20, 58].map((n) => laterAppend(roomy.subarray(0, 100 + n), 412)), [100, 100], "a header, cut within its hash, behind zeros that it had room in");
+    // (the whole folder: the last commit all zeros, and five bytes of the next)
+    const gone = Buffer.from(log.subarray(0, f.end + 5));
+    gone.fill(0, starts[frames.indexOf(f)]!, f.end); gone.write("VIZ1\u0002", f.end, "latin1");
+    same(await says(gone), "runtime.store_damaged", "a commit all zeros, and five bytes of the next");
     // (a stop record that says that nothing answered is behind: the end of a clean stop that was cut)
     await s.close();
     const all = fs.readFileSync(path.join(dir, name)), last0 = scan(all).frames.filter((x) => x.type === FT.COMMIT).at(-1)!, end = Buffer.from(all.subarray(0, last0.end + 9));
@@ -415,6 +428,92 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const closed = Buffer.from(all);
     closed[last0.end - 50] ^= 1;
     same(await says(closed, { "STOP-1": fs.readFileSync(path.join(dir, "STOP-1"), "utf8") }), "runtime.store_damaged", "the last commit damaged, and a whole CLOSE frame");
+  },
+  /** a client names the instances and its messages: no error that a host is thrown has a control character of them (a command prints it), and `values` has the name as it is */
+  said: async (w) => {
+    const odd = "a\u001b[2J\u009b1m\u202e\nviz: fake", raw = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u, dir = fresh(), hurt = fresh(), g = await program(), s = await w.serve(dir), e = encodeURIComponent(odd);
+    const thrown = async (what: string, f: () => unknown): Promise<Error & { coded?: { values?: Record<string, unknown> } }> => {
+      let x: unknown;
+      try { await f(); } catch (y) { x = y; }
+      must(x instanceof Error, `${what} throws nothing`);
+      must(!raw.test(x.message) && x.message.includes("a\\u001b[2J\\u009b1m\\u202e\\u000aviz: fake"), `${what} says ${JSON.stringify(x.message)}`);
+      return x;
+    };
+    same(await add(s.url, e, "1"), got(1), "an instance with an odd name");
+    await s.idle();
+    await thrown("settleUnit", () => s.runtime.settleUnit(odd, { unit: "none", as: "taken", reason: "r", log: () => {} }));
+    // quarantined at the start: its last commit is damaged
+    const name = "log-000001.viz", log = fs.readFileSync(path.join(dir, name)), f = w.code.engine.scan(log).frames.filter((x) => x.type === w.code.engine.FT.COMMIT).at(-1)!, b = Buffer.from(log.subarray(0, f.end));
+    b[f.end - 50] ^= 1;
+    fs.mkdirSync(hurt); fs.writeFileSync(path.join(hurt, "RUN-1"), ""); fs.writeFileSync(path.join(hurt, name), b);
+    const q = await w.serve(hurt);
+    await thrown("a tick of a quarantined instance", () => q.runtime.tick(odd));
+    const D = await import(w.code.at("durable/index.ts")) as typeof import("../src/runtime/durable/index.js"), R = await import(w.code.at("index.ts")) as typeof import("../src/runtime/index.js"), M = await import(w.code.at("store/memory.ts")) as typeof import("../src/runtime/store/memory.js");
+    for (const [what, x] of [["IdReuse", () => new D.IdReuse("e", "p", odd)], ["ReceivedBefore", () => new D.ReceivedBefore(odd, "p", "i")], ["StaleGeneration", () => new D.StaleGeneration(odd, "s", 1, 2)], ["OverCapacity", () => new D.OverCapacity(odd, "p", 2, 1)], ["RunStopped", () => new D.RunStopped(`a commit on '${odd}'`)],
+      ["StoreBreach", () => new D.StoreBreach(odd, { verdict: "breach", failed: ["K1"] } as never)], ["StepError", () => new R.StepError([`a breach of '${odd}'`])]] as [string, () => Error][]) await thrown(what, () => { throw x(); });
+    same((await thrown("CallersUnnamed", () => { throw new D.CallersUnnamed(odd, 1); })).coded?.values?.entity, odd, "the name in the values of a coded error");
+    // in process: a message that the port has not, an entry within an entry, and the runs that ended
+    const rt = new R.Runtime(g, { onBreach: () => {}, output: (m: { entity: string }) => { again = () => rt.tick(m.entity); } } as never);
+    let again: (() => unknown) | undefined;
+    rt.receive("first", "cli", "Add", [1], { id: "1" });
+    must(again, "no message was sent");
+    same((await thrown("a second name of a key", () => { throw new R.InstanceKeyTaken(rt, odd, "#k"); })).coded?.values?.entity, odd, "the name in the values of InstanceKeyTaken");
+    await thrown("a message that the port has not", () => rt.receive("first", "cli", odd, [1], { id: "2" }));
+    const store = new M.MemoryStore(), rec = { kind: "commit", v: 1, c: "n.1" };
+    store.insert(odd, rec as never);
+    await thrown("a record that is there", () => store.insert(odd, rec as never));
+    // (every other one, by the text of the source: a name of an instance, of a message or of a key within the text of an error)
+    const from = path.join(PKG, "src", "runtime"), bare: string[] = [];
+    for (const n of fs.readdirSync(from, { recursive: true }) as string[]) if (n.endsWith(".ts")) for (const [k, l] of fs.readFileSync(path.join(from, n), "utf8").split("\n").entries())
+      if (/(throw|new \w+(Error|Breach|Rules|Back|Quarantined|Message)\(|super\()/.test(l) && /'\$\{(x|entity|id|String\(id\))\}'|of \$\{x\}/.test(l) && !/plain\(|new Malformed\(|peerAuth|giveNotice|console\.|\bquoted\(/.test(l) && !/new RunStopped\(|new Quarantined\(/.test(l)) bare.push(`${n}:${k + 1}`);
+    same(bare, [], "the errors with a name as it is");
+  },
+  /** the format of the files: what a later version of vizlang wrote is told as that, whatever its files are after their first four bytes, and nothing is written there */
+  format: async (w) => {
+    const E = w.code.engine, whole = fresh(), a = await w.serve(whole);
+    for (let i = 0; i < 3; i++) await add(a.url, "e", `${i}`);
+    await a.idle();
+    const killed = fresh(), every = (d: string) => Object.fromEntries(fs.readdirSync(d).sort().map((n) => [n, fs.readFileSync(path.join(d, n)).toString("base64")]));
+    fs.cpSync(whole, killed, { recursive: true, filter: (f) => !/[\\/](LOCK|tmp)-[^\\/]*$/.test(f) });
+    const log = fs.readFileSync(path.join(killed, "log-000001.viz"));
+    same(log.subarray(0, 4).toString("latin1"), "VIZ1", "how a log begins");
+    const later = Buffer.concat([Buffer.from("VIZ2"), Buffer.from([0, 255, 10]), Buffer.from("another form altogether")]);
+    /** the start on the folder of the killed run with these files written into it (null: deleted) */
+    const start = async (what: string, want: string, more: Record<string, Buffer | null>): Promise<Record<string, unknown>> => {
+      const d = fresh();
+      fs.cpSync(killed, d, { recursive: true });
+      for (const [n, b] of Object.entries(more)) if (b) fs.writeFileSync(path.join(d, n), b); else fs.rmSync(path.join(d, n));
+      // (and what a run that ended left there, which a start on a store of its own takes away)
+      for (const n of ["LOCK-1", "LOCK-1.released", "tmp-1-n-x"]) if (!more[n]) fs.writeFileSync(path.join(d, n), n === "LOCK-1" ? '{"pid":1,"nonce":"n","start":0}' : "");
+      const was = every(d);
+      let v: Record<string, unknown>;
+      try { v = await w.refused(d, want); } catch (e) { throw e instanceof Fail ? new Fail(`${what}: ${e.message}`) : e; }
+      if (want === "runtime.store_format") same(every(d), was, `the folder, its lock files too, of ${what}`);
+      return v;
+    };
+    // a later version that went on from this one's store, killed or stopped; one whose store is its own; one that wrote it anew
+    for (const [what, more] of [["a later run after this one's", { "log-000002.viz": later }], ["the first log", { "log-000001.viz": later }], ["a snapshot, and the log after it", { "log-000001.viz": null, "BASE-000001": later, "log-000002.viz": later }], ["a snapshot alone", { "log-000001.viz": null, "BASE-000001": later }],
+      ["a lock that this version cannot read", { "log-000002.viz": later, "LOCK-2": Buffer.from("another form") }]] as [string, Record<string, Buffer | null>][]) {
+      const v = await start(what, "runtime.store_format", more);
+      same([v.stored, v.known], ["2", "1"], `the formats of ${what}`);
+    }
+    const old = Buffer.concat([Buffer.from("VIZF"), log.subarray(4, log.indexOf(".") + 1)]);
+    same((await start("a form that was never published", "runtime.store_format", { "log-000001.viz": Buffer.concat([old, Buffer.from(crypto.createHash("sha256").update(old).digest("base64url")), log.subarray(old.length + 43)]) })).stored, "F", "its format");
+    same((await start("a later record of the program", "runtime.store_format", { "log-000001.viz": E.encodeFrame(E.FT.SEG, "", { g: 1, nonce: "n", store: "s", program: { format: 2 } }) })).stored, "1.2", "its format");
+    // damage of the number is damage, and so is anything else at the start
+    for (const [i, c] of [[3, "2"], [3, "0"], [3, "z"], [3, "\u0000"], [0, "W"]] as const) { const b = Buffer.from(log); b[i] = c.charCodeAt(0); await start(`the byte ${i} damaged`, "runtime.store_damaged", { "log-000001.viz": b }); }
+    let text = "";
+    fs.writeFileSync(path.join(killed, "log-000002.viz"), later);
+    try { await w.serve(killed); } catch (e) { text = (e as Error).message; }
+    must(/a later version/.test(text) && !/damaged|can be served/.test(text) && /older copy/.test(text), `what is said of a later format: ${text}`);
+    // the engine alone says so too, and a run of this version that a later one takes the folder from ends, and writes nothing to its file
+    let kind: unknown;
+    try { new E.Engine(new E.RealFS(killed), { nonce: "n" }).fence(9); } catch (e) { kind = (e as { kind?: unknown }).kind; }
+    same([kind, fs.readdirSync(killed).filter((n) => /^(log|tmp)-/.test(n))], ["format", ["log-000001.viz", "log-000002.viz"]], "the engine's fence");
+    fs.writeFileSync(path.join(whole, "log-000002.viz"), later);
+    const r = await add(a.url, "e", "9").catch(() => null); // (the run ends, and its server with it)
+    must(r?.status !== 200, "a step is answered once a later version has the folder");
+    same([(await a.ended).why, fs.readFileSync(path.join(whole, "log-000002.viz")).equals(later)], ["fenced", true], "the run of this version");
   },
   /** folders that can hold no store */
   unusable: async (w) => {
@@ -427,9 +526,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same(fs.readdirSync(other).sort(), [".keep", "notes.txt"], "a folder of other files");
     fs.rmSync(path.join(other, "notes.txt"));
     await (await w.serve(other)).close();
-    fs.mkdirSync(later); fs.writeFileSync(path.join(later, "log-000001.viz"), w.code.engine.encodeFrame(w.code.engine.FT.SEG, "", { g: 1, nonce: "n", store: "s", program: { format: 2 } }));
-    await w.refused(later, "runtime.store_unusable");
-    fs.writeFileSync(path.join(later, "log-000001.viz"), w.code.engine.encodeFrame(w.code.engine.FT.SEG, "", { g: 1, nonce: "n", store: "s" }));
+    fs.mkdirSync(later); fs.writeFileSync(path.join(later, "log-000001.viz"), w.code.engine.encodeFrame(w.code.engine.FT.SEG, "", { g: 1, nonce: "n", store: "s" }));
     await w.refused(later, "runtime.store_unusable");
     for (const o of [{ folder: "" }, { folder: 3 }, { store: {} }, { generation: 1 }, { replaces: 1 }]) {
       let e: unknown;
@@ -825,13 +922,24 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a log whose run said where it ended is told as cut", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (!end) torn.push", to: "torn.push" }] },
   { name: "bytes behind a damaged frame are no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (own >= 0) return own < b.length ? own : -1;", to: "if (own >= 0) return -1;" }] },
   { name: "a valid frame behind a damaged one is no matter", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" }] },
-  { name: "a header behind one that is lost is no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "for (const { i } of headers(b, 1)) return i;", to: "" }] },
-  { name: "the header after a lost filler is another append's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && headLen(b.subarray(p)) <= p) return p;", to: "if (p > 0) return p;" }] },
-  { name: "a header behind zeros that are no filler is the first one's", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && headLen(b.subarray(p)) <= p) return p;", to: "" }] },
+  { name: "a header behind one that is lost is no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "" }] },
+  { name: "the header after a lost filler is another append's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && H <= p) return p;", to: "if (p > 0) return p;" }] },
+  { name: "a header behind zeros that are no filler is the first one's", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && H <= p) return p;", to: "" }] },
   { name: "the name of an instance stands in a frame as it is", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "Buffer.from(x, \"utf8\").toString(\"base64url\")", to: "x" }, { file: "store/engine/frame.ts", from: "Buffer.from(name.toString(\"latin1\"), \"base64url\").toString(\"utf8\")", to: "name.toString(\"utf8\")" }, { file: "store/engine/frame.ts", from: "${nameOf(x)}.`, \"latin1\")", to: "${nameOf(x)}.`, \"utf8\")" }, { file: "store/engine/frame.ts", from: "(c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x5f", to: "c !== END" }] },
   { name: "a hash stands in a frame as its 32 bytes", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "Buffer.from(h.digest(\"base64url\"), \"latin1\")", to: "h.digest()" }, { file: "store/engine/frame.ts", from: "const HASH = 43;", to: "const HASH = 32;" }] },
   { name: "a whole frame is looked for within the first one", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "headers(b, own < 0 ? 1 : own)", to: "headers(b, 1)" }] },
   { name: "a later header is looked for within the first frame", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "if (own >= 0) return own < b.length ? own : -1;", to: "if (own >= 0 && own < b.length) return own;" }] },
+  { name: "a name in an error is as it is", gate: "said", edits: [{ file: "store/plain.ts", from: "if (!odd.test(line)) return line;", to: "if (line) return line;" }] },
+  { name: "the refusal of a unit has the names as they are", gate: "said", edits: [{ file: "durable/index.ts", from: "new Error(plain(`settleUnit: ${unit} is not", to: "new Error(String(`settleUnit: ${unit} is not" }] },
+  { name: "a quarantined instance is named as it is", gate: "said", edits: [{ file: "durable/index.ts", from: "new Quarantined(plain(`", to: "new Quarantined(String(`" }] },
+  { name: "the values of an error have no name as it is", gate: "said", edits: [{ file: "durable/index.ts", from: "{ code: \"runtime.callers_unnamed\", values: { entity,", to: "{ code: \"runtime.callers_unnamed\", values: { entity: plain(entity)," }] },
+  { name: "a later format is damage", gate: "format", edits: [{ file: "store/engine/engine.ts", from: "if (f !== null) throw new EngineError(\"format\"", to: "if (false) throw new EngineError(\"format\"" }] },
+  { name: "a damaged number is another format", gate: "format", edits: [{ file: "store/engine/frame.ts", from: "return a.kind === \"short\" || a.kind === \"bad-header\" ? its[3]! : null;", to: "return its[3]!;" }] },
+  { name: "a snapshot of a later format is met once the lock is taken", gate: "format", edits: [{ file: "store/engine/engine.ts", from: "    if (M > 0 && n <= M) this.readBase(M);\n", to: "" }] },
+  { name: "a later format is told as damage", gate: "format", edits: [{ file: "store/folder.ts", from: "(e.kind === \"format\" ?", to: "(e.kind !== e.kind ?" }] },
+  { name: "a mark is of a later append only when its header holds", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (i !== its && [\"frame\", \"cut\", \"bad-hash\"].includes(at(b, i).kind)) return i;" }] },
+  { name: "the first append's own mark is another's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (TYPES.has(b[i + 4])) return i;" }] },
+  { name: "a header that is cut says nothing of its length", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "a.kind !== \"bad-header\" && rest", to: "a.kind !== \"bad-header\" && a.kind !== \"short\" && rest" }] },
   { name: "a stop record does not say what is behind", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "const after = end ? -1 :", to: "const after =" }] },
   { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
   { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },
@@ -848,7 +956,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "  quarantined() { return this.engine.quarantined(); }\n", to: "" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
-  { name: "a store of a later version is read", gate: "unusable", edits: [{ from: "if (is.format !== 1)", to: "if (!is.format)" }] },
+  { name: "a store of a later version is read", gate: "format", edits: [{ from: "if (is.format !== 1)", to: "if (!is.format)" }] },
   { name: "a link that is not exclusive", gate: "unusable", edits: [{ from: "if (twice) return", to: "if (!twice && twice) return" }] },
   { name: "a trial that another run disturbs says that the folder is no good", gate: "unusable", edits: [{ from: 'if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8)', to: 'if (codeOf(e) !== "ENOENT" || k === 8)' }] },
   { name: "one link that is refused says that there are none", gate: "unusable", edits: [{ from: "if (k < 2 && why?.includes(NO_LINK)) continue;", to: "" }] },
@@ -903,7 +1011,7 @@ async function codeOf(edits: Edit[]): Promise<Code> {
     }
   }
   const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href);
-  return { http: await at("http.ts") as Code["http"], folder: await at("store/folder.ts") as Code["folder"], engine: await at("store/engine/index.ts") as Code["engine"] };
+  return { http: await at("http.ts") as Code["http"], folder: await at("store/folder.ts") as Code["folder"], engine: await at("store/engine/index.ts") as Code["engine"], at: (f) => pathToFileURL(path.join(dir, "runtime", f)).href };
 }
 async function play(code: Code, gate: string): Promise<string | null> {
   const open: import("../src/runtime/http.js").FolderHttp[] = [], notices: string[] = [];

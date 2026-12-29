@@ -829,7 +829,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
       if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
       const turn = turns.get(id);
-      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${pending.has(id) && !turn ? ": it waits behind another of its queue" : ""}`);
+      if (!turn || turn.word) throw new Error(plain(`settleMessage: '${id}' is not a message being sent${pending.has(id) && !turn ? ": it waits behind another of its queue" : ""}`));
       turn.word = { as, why: `settled by the operator: ${reason}` };
       notice(`message '${id}' is settled as '${as}' by the operator: ${reason}`);
       turn.cut.abort();

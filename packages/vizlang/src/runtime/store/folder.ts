@@ -9,9 +9,10 @@ import { RuntimeErr as RuntimeError } from "../../check/impl.js";
 import type { RuntimeCode } from "../../codes/index.js";
 import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
+import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { newNonce, type CommitResult, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
+import { Engine, EngineError, FORMAT, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6): the folder then holds at most about three times
  *  what is alive, and twice this. A test sets it */
@@ -39,6 +40,11 @@ const refused = (code: RuntimeCode, folder: string, text: string, values: Record
 const unusable = (folder: string, why: string): RuntimeError => refused("runtime.store_unusable", folder, `cannot hold a store: ${why}`, { why });
 const damaged = (folder: string, why: string): RuntimeError =>
   refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: keep this folder, whatever is done next. A copy of the whole folder that was made before can be served in its place, and it lacks each step that was answered after it was made`, { why });
+/** another version of vizlang wrote it, in a form that this one does not know: no damage, and nothing for this version to write to */
+const ofFormat = (folder: string, stored: string, known: string): RuntimeError =>
+  refused("runtime.store_format", folder, `holds a store that a later version of vizlang wrote: its files are of the format ${stored}, and this version knows ${known}. Nothing is run, and nothing was written there: run it with that version. An older copy of the folder lacks each step that was answered after it was made`, { stored, known });
+/** what the engine refuses a store for */
+const broken = (folder: string, e: EngineError): RuntimeError => (e.kind === "format" ? ofFormat(folder, e.format!, FORMAT) : damaged(folder, e.message));
 /** a lock file is of no step: the store without it is whole, and its log has the generation */
 const unlocked = (folder: string, name: string): RuntimeError => {
   const why = `its lock file ${name} cannot be read, which says nothing of the state: if no process serves this folder, delete ${name}, and no other file, and start again`;
@@ -215,7 +221,7 @@ function stored(folder: string, names: string[]): boolean {
 function readable(folder: string, was: Json): Program {
   const is = was as unknown as Program | null;
   if (!is) throw unusable(folder, "its log does not name its program: it is none that serveDurable made");
-  if (is.format !== 1) throw unusable(folder, "a later version of vizlang wrote it: run it with that version");
+  if (is.format !== 1) throw ofFormat(folder, `${FORMAT}.${String(is.format)}`, `${FORMAT}.1`);
   return is;
 }
 
@@ -312,7 +318,7 @@ class Watched implements Store {
   id() { return this.engine.id(); }
   /** the runtime writes its own stop record as it stops, whatever stopped it */
   stop(g: number, notice: Json) {
-    try { this.engine.stop(g, notice); } finally { if (g === this.g) this.over("fenced", new Error(`the run stopped: ${String((notice as { reason?: unknown }).reason)}`)); }
+    try { this.engine.stop(g, notice); } finally { if (g === this.g) this.over("fenced", new Error(plain(`the run stopped: ${String((notice as { reason?: unknown }).reason)}`))); }
   }
   close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); this.engine.close(); }
 }
@@ -374,7 +380,7 @@ export async function openFolder(given: string, generated: Generated, replaces?:
       refusal: (e) => {
         if (store.met instanceof RuntimeError) return store.met;
         const its = engine.failure ?? e;
-        if (its instanceof EngineError) return damaged(folder, its.message);
+        if (its instanceof EngineError) return broken(folder, its);
         const of = files.mine(its) ?? files.mine(e);
         if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of);
         return e instanceof Error && e.name === "RunStopped" ? inUse(folder, "another run took it at the same time") : e;
@@ -383,7 +389,7 @@ export async function openFolder(given: string, generated: Generated, replaces?:
     const locks = e instanceof SyntaxError ? held!.list().map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)) : [];
     end();
     if (e instanceof SyntaxError) throw unlocked(folder, `LOCK-${Math.max(...locks)}`);
-    if (e instanceof EngineError) throw damaged(folder, e.message);
+    if (e instanceof EngineError) throw broken(folder, e);
     // (an error of the file system, of these files or of the folder's path)
     throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? ofDisk(folder, e) : e;
   }
