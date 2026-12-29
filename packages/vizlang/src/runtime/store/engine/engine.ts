@@ -44,7 +44,7 @@ export interface EngineOptions {
 }
 /** what the last recovery found: notices (void frames beyond a seal, torn tails, clean stops), and the instances
  *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts); `torn`: the segments that this
- *  recovery found to end within a frame */
+ *  recovery found to end within a frame, when their run left no word of where its log ended */
 export interface Report { notices: string[]; quarantined: { x: string; file: string }[]; torn: { file: string; bytes: number }[] }
 
 interface SegBody { g: number; nonce: string; store: string; seal?: number; program?: Json }
@@ -73,6 +73,8 @@ export class Engine implements Store {
   private n = 0;
   private fd = -1;
   private size = 0;
+  /** the size up to the last commit that was answered */
+  private acked = 0;
   /** the open file of the segment that a fence under way has made */
   private made = -1;
   /** whether the last new segment got its name; and its temporary name, when that is there still, its deletion held up */
@@ -124,7 +126,7 @@ export class Engine implements Store {
   sizes(): { base: number; log: number } { return { base: this.based, log: this.logged }; }
   /** the instances whose last commit in the log is damaged, and may have been acknowledged (6.5 step 3, Q12) */
   quarantined(): { x: string; why: string }[] {
-    return this.report.quarantined.map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there` }));
+    return this.report.quarantined.map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there. Without the file that commit counts as not made: before it is moved away, find out what the commit answered` }));
   }
   /** the generation that fenced the store last, as its files say, before this run's fence (0: a new store). It changes nothing */
   last(): number {
@@ -256,19 +258,24 @@ export class Engine implements Store {
     }
     // the tails of the segments sealed now (6.5 step 3): damage inside the log stops recovery; a torn append is a
     // notice; a whole frame that fails its hash is copied to a side file, which quarantines its instance
+    /** where the log of the run of `s` ended, when its stop record says that it ended in `s` */
+    const ended = (s: Seg) => {
+      const g = s.n !== created && s.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0, end = g ? this.endOf(g, store) : null;
+      return end?.n === s.n ? { g, size: end.size } : null;
+    };
     for (const s of toSeal.reverse()) {
       if (s.bad === s.buf.length) continue;
       if (validAfter(s.buf, s.bad)) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails and a valid frame follows it`);
       const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad);
       if (t.kind === "unreadable") throw new EngineError("unreadable", `${segName(s.n)} at ${s.bad}: the last frame's header is unreadable and its bytes are not all zero`);
-      if (t.kind === "torn") { torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
+      if (t.kind === "torn") { if (!ended(s)) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
       else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);
     }
     // a run that stopped said where its log ended, once every commit in it was durable: a segment that ends before was cut
     for (const s of log.segs) {
-      const sg = s.n !== created && s.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0, end = sg ? this.endOf(sg, store) : null;
-      if (end && end.n === s.n && valid.get(s.n)! < end.size) throw damage(`${segName(s.n)} ends at ${valid.get(s.n)}, and STOP-${sg} says that it had ${end.size} bytes when its run stopped: commits are lost`);
+      const end = ended(s);
+      if (end && valid.get(s.n)! < end.size) throw damage(`${segName(s.n)} ends at ${valid.get(s.n)}, and STOP-${end.g} says that it had ${end.size} bytes when its run stopped: commits are lost`);
     }
     // the seals: every segment it read and found unsealed is made durable first, then the seals, in the new segment
     let size = valid.get(created)!;
@@ -332,7 +339,7 @@ export class Engine implements Store {
     this.links = this.twin ? 2 : 1;
     gens.add(h);
     const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
-    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, by, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn } });
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, acked: size, storeId: store, by, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn } });
     return "ok";
   }
 
@@ -476,6 +483,7 @@ export class Engine implements Store {
     });
     if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
     this.idx.apply(x, t); // step 6
+    this.acked = this.size;
     this.by = this.o.program ?? null;
     return "ok";
   }
@@ -561,7 +569,7 @@ export class Engine implements Store {
       if (!this.stillNamed()) { this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
       this.fs.close(this.fd);
-      this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length; this.links = this.twin ? 2 : 1;
+      this.fd = fd; this.n = n + 1; this.size = this.acked = encodeFrame(FT.SEG, "", head).length; this.links = this.twin ? 2 : 1;
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
         this.drop(tmp);
@@ -594,7 +602,8 @@ export class Engine implements Store {
   // ---------------------------------------------------------------------------------------------------------------
   // stop records (durable-op6.md R6, 3.1) and a clean stop
 
-  /** where the log of a run ended (R6): its segment and its size, every commit in it durable, with a hash, since what this says can refuse a store */
+  /** where the log of a run ended (R6): its segment, and its size up to the last commit that was answered (so also of a run whose disk failed
+   *  in a later one), with a hash, since what this says can refuse a store */
   private end(store: string, g: number, n: number, size: number): { n: number; size: number; hash: string } { return { n, size, hash: sha256([store, g, n, size]).slice(0, 16) }; }
   /** the same as the stop record of `g` says it; null: no such record, one of the operator, or one that is damaged itself */
   private endOf(g: number, store: string): { n: number; size: number } | null {
@@ -608,8 +617,8 @@ export class Engine implements Store {
   }
   /** writes the stop record of generation `g`, once */
   stop(g: number, notice: Json): void {
-    const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g && !this.broken && !this.closed;
-    this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.size) } : {}) }), "utf8"));
+    const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g && !this.closed;
+    this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.acked) } : {}) }), "utf8"));
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }
     this.drop(tmp);
     this.fs.syncDir();

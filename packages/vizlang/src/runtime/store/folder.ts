@@ -38,11 +38,18 @@ const refused = (code: RuntimeCode, folder: string, text: string, values: Record
   new RuntimeError(`the folder ${JSON.stringify(folder)} ${text}`, undefined, { code, values: { folder, ...values } });
 const unusable = (folder: string, why: string): RuntimeError => refused("runtime.store_unusable", folder, `cannot hold a store: ${why}`, { why });
 const damaged = (folder: string, why: string): RuntimeError =>
-  refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: put back a copy of the whole folder, or keep it and ask for help`, { why });
+  refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: keep this folder, whatever is done next. A copy of the whole folder that was made before can be served in its place, and it lacks each step that was answered after it was made`, { why });
+/** a lock file is of no step: the store without it is whole, and its log has the generation */
+const unlocked = (folder: string, name: string): RuntimeError => {
+  const why = `its lock file ${name} cannot be read, which says nothing of the state: if no process serves this folder, delete ${name}, and no other file, and start again`;
+  return refused("runtime.store_damaged", folder, `is not served: ${why}`, { why });
+};
+/** an error of the disk is no reason to make room among these files */
+const ofDisk = (folder: string, e: unknown): RuntimeError => unusable(folder, `${(e as Error).message}. If it holds one, that is as it was: delete nothing in it`);
 const inUse = (folder: string, why: string, values: Record<string, unknown> = {}): RuntimeError =>
   refused("runtime.store_in_use", folder, `is in use: ${why}. One process serves a folder at a time`, values);
 const moved = (folder: string): RuntimeError =>
-  refused("runtime.store_moved", folder, "is not where it was when this run started: it was moved, replaced or deleted. Its state is in the files of the folder that was there; nothing was written to another");
+  refused("runtime.store_moved", folder, "is not where it was when this run started: it was moved, replaced or deleted. Its state is in the files of the folder that was there; nothing was written to another. Start again on that folder, where it is now: another one at this path has another state, or none");
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The folder by its identity: a path may come to name another folder while the service runs
@@ -196,14 +203,14 @@ function stored(folder: string, names: string[]): boolean {
   if (names.some((x) => MADE.test(x))) return true;
   // (what a new disk or an editor leaves there is no one's data)
   const other = names.find((x) => !OURS.test(x) && !x.startsWith(".") && x !== "lost+found");
-  if (other !== undefined) throw unusable(folder, `it holds files that are not of a store (${JSON.stringify(other)}): give one that is empty, or that does not exist`);
+  if (other !== undefined) throw unusable(folder, `it holds files that are not of a store (${JSON.stringify(other)}): give another folder, one that is empty or that does not exist`);
   return false;
 }
 /** a program as a segment names it, or refused */
 function readable(folder: string, was: Json): Program {
   const is = was as unknown as Program | null;
   if (!is) throw unusable(folder, "its log does not name its program: it is none that serveDurable made");
-  if (is.format !== 1) throw unusable(folder, "a later version of vizlang wrote it");
+  if (is.format !== 1) throw unusable(folder, "a later version of vizlang wrote it: run it with that version");
   return is;
 }
 
@@ -255,7 +262,7 @@ class Watched implements Store {
     const again = this.engine.hindered !== undefined, r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
     if (r === "later") {
       this.wait = log + Math.max(COMPACT.floor, base) / 4;
-      if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on`);
+      if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
     } else if (r === "ok") { this.wait = 0; if (again) this.tell("the files of the store were written anew: there is room again"); }
     this.leftovers();
   }
@@ -277,7 +284,7 @@ class Watched implements Store {
     if (r === "ok") this.on(() => { this.engine.mark(); });
     this.leftovers();
     if (r === "ok") for (const { file, bytes } of this.engine.report.torn)
-      this.tell(`the file ${file} of the store ends within a record: its last ${bytes} bytes are not read. A process or a machine that ended while it wrote leaves that, and then nothing of it was answered. If neither did, the file was cut, and steps that were answered may be lost: stop, and put back a copy of the whole folder`);
+      this.tell(`the file ${file} of the store ends within a record: its last ${bytes} bytes are not read, and the run that wrote it left no word of where its log ended. A process or a machine that ended while it wrote leaves that, or a disk that was full or failed: then no step in those bytes was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can steps that were answered be missing. Do not go back to an older copy of the folder for this: it lacks each step that was answered after it was made`);
     if (r === "ok") this.known();
     return r;
   }
@@ -343,7 +350,7 @@ export async function openFolder(given: string, generated: Generated, replaces?:
     g = got.g;
     const lost = engine.lost();
     if (lost) throw damaged(folder, `a file of its log is gone: ${lost}`);
-    if (!files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x))) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where it is`);
+    if (!files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x))) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered`);
     /** D-EVO-1: the state is of the program that made the last commit. A start that commits nothing leaves it to that one */
     const check = (of: Json | undefined): string | null => {
       if (of === undefined) return null;
@@ -364,14 +371,15 @@ export async function openFolder(given: string, generated: Generated, replaces?:
         const its = engine.failure ?? e;
         if (its instanceof EngineError) return damaged(folder, its.message);
         const of = files.mine(its) ?? files.mine(e);
-        if (of) return of instanceof RuntimeError ? of : unusable(folder, (of as Error).message);
+        if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of);
         return e instanceof Error && e.name === "RunStopped" ? inUse(folder, "another run took it at the same time") : e;
       } };
   } catch (e) {
+    const locks = e instanceof SyntaxError ? held!.list().map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)) : [];
     end();
-    if (e instanceof SyntaxError) throw damaged(folder, "a lock file cannot be read");
+    if (e instanceof SyntaxError) throw unlocked(folder, `LOCK-${Math.max(...locks)}`);
     if (e instanceof EngineError) throw damaged(folder, e.message);
     // (an error of the file system, of these files or of the folder's path)
-    throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? unusable(folder, (e as Error).message) : e;
+    throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? ofDisk(folder, e) : e;
   }
 }

@@ -212,6 +212,17 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     fs.writeFileSync(cutAt, fs.readFileSync(cutAt).subarray(0, -1));
     await (await w.serve(cutOff)).close();
     same(w.notices.filter((n) => n.includes("within a record") && n.includes(path.basename(cutAt))).length, 1, "the notices of a log that ends within a frame");
+    // a lock file that cannot be read: the store is sound, so nobody is sent to a copy. Without that one file it is served
+    const locked = fresh(), l = await w.serve(locked);
+    await add(l.url, "e", "1"); await l.close();
+    fs.writeFileSync(path.join(locked, "LOCK-1"), "{");
+    fs.rmSync(path.join(locked, "LOCK-1.released"));
+    let text = "";
+    try { await w.serve(locked); } catch (e) { text = String((e as Error).message); }
+    must(text.includes("delete LOCK-1") && !text.includes("copy"), `a lock file that cannot be read gives ${text}`);
+    await w.refused(locked, "runtime.store_damaged");
+    fs.rmSync(path.join(locked, "LOCK-1"));
+    same(await add((await w.serve(locked)).url, "e", "1"), got(1, true), "the store without its lock file");
     // (the log is gone, and records of its runs are there; with none, it is as a first start that was killed: told, not refused)
     const gone = fresh(), away = (re: RegExp) => { for (const n of fs.readdirSync(gone)) if (re.test(n)) fs.rmSync(path.join(gone, n)); };
     await (await w.serve(gone)).close();
@@ -233,7 +244,11 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const cut = fresh();
       fs.cpSync(whole, cut, { recursive: true });
       fs.writeFileSync(path.join(cut, "log-000001.viz"), log.subarray(0, to));
-      if (to >= stopped) same(await add((await w.serve(cut)).url, "e", "2"), got(2, true), `a log cut at ${to}, where no commit is lost`);
+      if (to >= stopped) {
+        w.notices.length = 0;
+        same(await add((await w.serve(cut)).url, "e", "2"), got(2, true), `a log cut at ${to}, where no commit is lost`);
+        same(w.notices.filter((n) => n.includes("within a record")), [], `what is told of a log cut at ${to}`);
+      }
       else {
         const left = files(cut);
         must(String((await w.refused(cut, "runtime.store_damaged")).why).includes("STOP-1"), `a log cut at ${to}`);
@@ -547,6 +562,28 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same(r, [false, "failed"], "a commit that the disk did not take, and the end of the run");
     must(!a.server.listening, "a run whose disk failed keeps its port");
     same(await add((await w.serve(dir)).url, "e", "1"), got(1, true), "the next run");
+    // a commit that is cut, the disk being full: the run says in its stop record where the last one that it answered ends, so the next start is
+    // not in doubt. With no room for that record either it is told, and nothing that is told leads to an older copy, which has fewer steps
+    for (const room of [true, false]) {
+      const at = fresh(), b = await w.serve(at);
+      await add(b.url, "e", "1"); await add(b.url, "e", "2"); await b.idle(); await wait(50);
+      let cut = 0;
+      await patched("writeSync", (real) => ((fd: number, d: Uint8Array, off = 0, n = d.length, ...rest: unknown[]) => {
+        const write = real as (...a: unknown[]) => number;
+        if (cut && room) return write(fd, d, off, n, ...rest);
+        if (!cut++) write(fd, d, off, Number(n) >> 1, ...rest);
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
+      }) as typeof fs.writeSync, async () => {
+        same((await add(b.url, "e", "3").catch(() => null))?.status === 200, false, "a commit that was cut is answered");
+        same((await Promise.race([b.ended, wait(3000)]) as { why?: string } | undefined)?.why, "failed", "the end of its run");
+      });
+      same([cut > 0, fs.existsSync(path.join(at, "STOP-1"))], [true, room], "what the failed run leaves");
+      w.notices.length = 0;
+      const c = await w.serve(at), told = w.notices.filter((n) => n.includes("within a record"));
+      same([await add(c.url, "e", "2"), await add(c.url, "e", "3")], [got(2, true), got(3)], "the run after it");
+      same(told.length, room ? 0 : 1, `the notices of a log whose last write was cut, with ${room ? "" : "no "}room for the stop record`);
+      must(told.every((n) => n.includes("a disk that was full") && n.includes("nothing is lost") && !n.includes("put back")), `the notice is ${told.join()}`);
+    }
   },
   /** a file of 2 GiB and more is read and written in parts that Node takes, whatever each call gives: no such file is made, the calls are asked */
   parts: async (w) => {
@@ -628,8 +665,13 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "this.goesOn = null; this.tell(text);", to: "this.goesOn = null; void text;" }] },
   { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "    if (this.met) throw this.met;\n", to: "" }] },
   { name: "a store that names no program is taken", gate: "unusable", edits: [{ from: "if (newest !== undefined) readable", to: "if (newest) readable" }] },
-  { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && end.n === s.n &&", to: "if (!end && end &&" }] },
+  { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && valid.get", to: "if (!end && end && valid.get" }] },
   { name: "a log that ends within a frame is not told", gate: "damaged", edits: [{ from: "for (const { file, bytes } of this.engine.report.torn)", to: "for (const { file, bytes } of this.engine.report.torn.slice(0, 0))" }] },
+  { name: "a log whose run said where it ended is told as cut", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (!ended(s)) torn.push", to: "torn.push" }] },
+  { name: "a run whose disk failed does not say where its log ended", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "ours = g === this.g && this.F === g && !this.closed", to: "ours = g === this.g && this.F === g && !this.closed && !this.broken" }] },
+  { name: "a run says that its log ended with what it did not answer", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "this.end(this.storeId, g, this.n, this.acked)", to: "this.end(this.storeId, g, this.n, this.acked + 1)" }] },
+  { name: "a full disk is no cause of a log that is cut", gate: "disk", edits: [{ from: ", or a disk that was full or failed: then", to: ": then" }] },
+  { name: "a lock file that cannot be read is a damaged store", gate: "damaged", edits: [{ from: "if (e instanceof SyntaxError) throw unlocked(folder,", to: "if (e instanceof SyntaxError) throw damaged(folder," }] },
   { name: "a damaged stop record refuses a store", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "return was?.hash === this.end(store, g, n as number, size as number).hash ?", to: "return was?.hash ?" }] },
   { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
   { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!files.list().some(", to: "if (files.list().length < 0 && !files.list().some(" }] },
@@ -663,7 +705,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the files that one keeps are told once", gate: "held", edits: [{ from: "        this.grown = 2 * kept;\n", to: "        this.grown = Infinity;\n" }] },
   { name: "the files that one keeps are told at each compaction", gate: "held", edits: [{ from: "        this.grown = 2 * kept;\n", to: "" }] },
   { name: "the spaces of a handler are no part of it", gate: "program", edits: [{ from: 'String(f).replaceAll("\\r\\n", "\\n")', to: 'String(f).replace(/\\s+/g, "")' }] },
-  { name: "an error of the disk late in a start has no code", gate: "faults", edits: [{ from: "if (of) return of instanceof RuntimeError ? of : unusable(folder, (of as Error).message);", to: "" }] },
+  { name: "an error of the disk late in a start has no code", gate: "faults", edits: [{ from: "if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of);", to: "" }] },
   { name: "a file is read by one call of Node", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: '    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all', to: '    if (name) return fs.readFileSync(this.p(name));\n    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all' }] },
   { name: "a part is of more than Node takes", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "const PART = 2 ** 30;", to: "const PART = 2 ** 31;" }] },
   { name: "each part is read from the start of the file", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, all.length - off), off);", to: "Math.min(PART, all.length - off), 0);" }] },

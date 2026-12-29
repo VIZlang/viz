@@ -376,7 +376,7 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
 - **Lock files** as in section 7 (generation allocation only).
 - **Stop records** (R6): `STOP-g`, a whole file created by an exclusive link by run `g` (or by the operator's command,
   marked so), never changed and never deleted in 0.2 (one small file per run that stopped). That of a run that was not
-  fenced, and whose disk did not fail, says where its log ended (`end`: the segment, its size, a hash), which recovery
+  fenced says where its log ended (`end`: the segment, its size up to the last commit answered, a hash), which recovery
   holds against the segment: one that ends before was cut (damage). The generations that
   fenced the store are those of the `SEG` frames (4.2); compaction (4.5) keeps, in the snapshot it writes, the
   generations of the segments it deletes, and the program of the last commit.
