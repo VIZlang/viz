@@ -695,6 +695,17 @@ export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp
       const again = arms.length === 1 && rt.fire("e", "T", arms[0].generation).outcome;
       if (said !== "the runtime's own" || owed.join() !== "e" || again !== "received") return { bad: `a timer whose step an error of the runtime cuts as it is written: ${said}, owed ${owed.join() || "nothing"}, armed ${arms.length} times, and then ${again}`, runs };
     }
+    // a breach that is found once (the instance notes that it left the range of its dates), an error of the runtime cutting its report before the durable runtime has it: the next attempt finds it again
+    {
+      runs++;
+      const dated = await loadGenerated(load("type D = date 1d in @2027-01-01 .. @2027-01-02 zone +00:00 contract In { message Go queue 2 protocol { initial I I ? Go -> I } } service S { provides i: In }", "component C for S { var d: D on i?Go { d = now(D) } }"), tmp, "stray2"), told: string[] = [];
+      const rt: Any = new mod.D.DurableRuntime(dated, { store: new mod.S.MemoryStore(), generation: 1, clock: () => Date.UTC(2030, 0, 1), schedule: () => {}, transport: () => {}, onNotice: () => {}, onOwed: () => {}, onBreach: (_x: string, b: string[]) => { told.push(...b); } } as never), { opts } = rt.inner, own = opts.onBreach;
+      rt.start();
+      opts.onBreach = () => { opts.onBreach = own; throw new Cut(FULL); };
+      let cut = false;
+      for (let k = 0; k < 3; k++) try { rt.receive("e", "i", "Go", [], { id: "1" }); } catch { cut = true; }
+      if (!cut || told.length !== 1 || !told[0].startsWith("outside_date_range")) return { bad: `a breach found once, whose report is cut: cut ${cut}, told ${JSON.stringify(told)}`, runs };
+    }
     // a step that sends one message on each of many queues asks for the queue of each a few times, however many there are
     {
       const rt: Any = new mod.D.DurableRuntime(gen, { store: new mod.S.MemoryStore(), generation: 1 } as never), sent = Array.from({ length: 200 }, (_x, k) => ({ id: `m${k}`, q: `0|${k}` }));

@@ -790,6 +790,8 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a message in no entry is told at each commit", "(m.strays ??= new Set()).add(id);", "m.strays ??= new Set();", "stray", "runtime/durable/index.ts"],
   ["a breach whose report an error of the runtime cut is kept as told", "hold.untold = own;", "hold.untold = false;", "stray"],
   ["a breach of a step that is taken is told twice where the report of its identity is cut", "args: [entity], e }); hold.untold ||= ownError(e); }", "args: [entity], e }); }", "stray"],
+  ["a breach that is found once is never told where the call of its report is cut, the step not having thrown", "met.push(m); hook ??= m; hold.untold ||= ownError(e); }", "met.push(m); hook ??= m; }", "stray"],
+  ["an error of the runtime that cuts an entry outside the writing of its step leaves nothing owed", "(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn", "stray", "runtime/durable/index.ts"],
   ["an error of the runtime that is not of the stack, as it writes a step, leaves nothing owed", "if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", "", "stray", "runtime/durable/index.ts"],
   ["a message in no entry that fills its queue is settled by nobody", "strays.get(id);\n    if (on === undefined) return undefined;", "strays.get(id);\n    if (on === undefined || on) return undefined;", "stray", "runtime/durable/index.ts"],
   ["a message in no entry is settled as taken", "if (stray && as === \"taken\") throw", "if (stray && !as) throw", "stray", "runtime/durable/index.ts"],
