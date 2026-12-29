@@ -12,8 +12,8 @@ import vm from "node:vm";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type * as HttpT from "../src/runtime/http.js";
-import * as httpOf from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as httpOf from "../src/runtime/http-store.js";
 import { check } from "../src/check/oracle.js";
 import type { Generated, InstanceData, Scheduled } from "../src/runtime/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
@@ -1000,8 +1000,8 @@ if (!only) {
   patience = 1500;
   // (a mutant is a copy of the adapter alone, on the runtime of the sources, or on a copy of that: it loads at once)
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/runtime"), read = (f: string) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n"), texts: Record<string, string> = { "http.ts": read("http.ts"), "index.ts": read("index.ts") };
-  // (each import of the sources by its path; of the runtime, one of a mutant)
-  const at = (text: string, runtime?: string) => text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(runtime && p === "./index" ? runtime : path.join(dir, `${p}.ts`)).href)};`);
+  // (each import of the sources by its path; of the runtime, and of the adapter, one of a mutant)
+  const at = (text: string, its: Record<string, string | undefined> = {}) => text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(its[p] ?? path.join(dir, `${p}.ts`)).href)};`);
   for (const [i, { gate, name, from, to, of }] of MUTANTS.entries()) {
     const was = texts[of], n = was.split(from).length - 1;
     if (n !== 1) { line(false, `mutation ${name}: the text to replace occurs ${n} times`); continue; }
@@ -1009,8 +1009,10 @@ if (!only) {
     checkNames(name, `runtime/${of}`, was, text);
     const inner = of === "http.ts" ? undefined : path.join(tmp, `runtime${i}.ts`);
     if (inner) fs.writeFileSync(inner, at(text));
-    fs.writeFileSync(file, at(inner ? texts["http.ts"] : text, inner));
-    const mod = (await import(pathToFileURL(file).href)) as H;
+    fs.writeFileSync(file, at(inner ? texts["http.ts"] : text, { "./index": inner }));
+    const store = path.join(tmp, `store${i}.ts`);
+    fs.writeFileSync(store, at(read("http-store.ts"), { "./http": file }));
+    const mod = (await import(pathToFileURL(store).href)) as H;
     let why: string | null = null;
     try { await inTime(() => `the gate ${gate}`, 300, GATES[gate](mod)); } catch (e) { why = (e as Error).message; }
     // (a gate that only does not end says nothing of the mutation)

@@ -38,16 +38,16 @@ const DAY = 86_400_000;
  *  range (item4-proof.md 5.7) */
 export function parseLocal(text: string, start = false): number | string {
   const m = (start ? /^(\d{4}|[1-9]\d{4,5})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/ : /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/).exec(text);
-  if (!m) return `'${text}' is not a date: write 2026-01-31, or 2026-01-31T09:30 with a time`;
+  if (!m) return `${shownValue(text)} is not a date: write 2026-01-31, or 2026-01-31T09:30 with a time`;
   const [y, mo, d, h = "0", mi = "0", s = "0", frac = "0"] = m.slice(1);
   const Y = +y, M = +mo, D = +d, H = +h, Mi = +mi, S = +s, F = +frac.padEnd(3, "0");
-  if (Y < 1) return `'${text}': the year starts at 0001`;
-  if (M < 1 || M > 12) return `'${text}': there is no month ${mo}`;
-  if (D < 1 || D > daysIn(Y, M)) return `'${text}': ${y}-${mo} has ${daysIn(Y, M)} days`;
-  if (H > 23 || Mi > 59 || S > 59) return `'${text}': the time of day is out of range`;
+  if (Y < 1) return `${shownValue(text)}: the year starts at 0001`;
+  if (M < 1 || M > 12) return `${shownValue(text)}: there is no month ${mo}`;
+  if (D < 1 || D > daysIn(Y, M)) return `${shownValue(text)}: ${y}-${mo} has ${daysIn(Y, M)} days`;
+  if (H > 23 || Mi > 59 || S > 59) return `${shownValue(text)}: the time of day is out of range`;
   const day = utc(Y, M, D);
   // (the days that a Date holds end in 275760)
-  if (Number.isNaN(day)) return `'${text}' is not a date: the year is past the last one there is`;
+  if (Number.isNaN(day)) return `${shownValue(text)} is not a date: the year is past the last one there is`;
   return day + ((H * 60 + Mi) * 60 + S) * 1000 + F;
 }
 
@@ -373,13 +373,13 @@ export class Clocks {
     const what = `'start' (the run's first instant, such as "${this.startText({ ms: 0, dec: "" })}")`;
     if (typeof v !== "string") return `${what} is a string`;
     const z = (this.zoned ? /^(.*?)(Z|[+-]\d\d:\d\d(?::\d\d)?)?$/ : /^(.*?)(Z|[+-]\d\d:\d\d)?$/).exec(v.startsWith("@") ? v.slice(1) : v);
-    if (!z) return `${what}: '${v}' is not an instant`;
+    if (!z) return `${what}: ${shownValue(v)} is not an instant`;
     // the offset written, in ms; none: the first clock's
     const first = this.cs[0];
     let off = z[2] === undefined ? (first.zone ? null : first.off! * 60_000)
       : z[2] === "Z" ? 0 : (z[2][0] === "-" ? -1 : 1) * ((Number(z[2].slice(1, 3)) * 60 + Number(z[2].slice(4, 6))) * 60 + Number(z[2].slice(7, 9))) * 1000;
     const m = /^(.*?)(?:\.(\d{1,3})(\d*))?$/.exec(z[1]);
-    if (!m) return `${what}: '${v}' is not an instant`;
+    if (!m) return `${what}: ${shownValue(v)} is not an instant`;
     const t = parseLocal(m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1], true);
     if (typeof t === "string") return `${what}: ${t}`;
     if (off === null) {

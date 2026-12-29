@@ -15,7 +15,7 @@ import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
 import { Engine } from "../src/runtime/store/engine/index.js";
 import { DurableRuntime } from "../src/runtime/durable/index.js";
-import { serveDurable, serveHttp } from "../src/runtime/http.js";
+import { serveDurable, serveHttp } from "../src/runtime/http-store.js";
 import { type InstanceData, type Outbound, Runtime } from "../src/runtime/index.js";
 import { partOf } from "./durable-args.js";
 import { type Mutation, eachMutant } from "./mutant.js";
@@ -2295,7 +2295,7 @@ try {
     for (const x of part(scripts)) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
     await eachMutant(mutations, async (mu, _c, loadFile) => {
       const m: Mutation & { by?: string } = mu;
-      const from = async (f: string) => (await loadFile(f)) as Under, U: Under = { ...(await from("runtime/http.ts")), ...(await from("runtime/store/memory.ts")), ...(await from("runtime/store/engine/index.ts")), ...(await from("runtime/durable/index.ts")), ...(await from(I)) };
+      const from = async (f: string) => (await loadFile(f)) as Under, U: Under = { ...(await from("runtime/http-store.ts")), ...(await from("runtime/store/memory.ts")), ...(await from("runtime/store/engine/index.ts")), ...(await from("runtime/durable/index.ts")), ...(await from(I)) };
       watched(U);
       let why = "";
       // (every script in process first: that finds most of them, and takes no network; and every script on every host last, which takes minutes)

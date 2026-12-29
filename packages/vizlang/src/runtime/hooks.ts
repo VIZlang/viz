@@ -1,4 +1,7 @@
 import { describeThrown, type Room } from "./index.js";
+import { plain } from "./store/plain.js";
+
+export { plain };
 
 /** whether `e` is of the class `of`: `instanceof`, for a value the host threw, which may be a proxy that cannot be asked */
 export function isA<T>(e: unknown, of: abstract new (...a: never[]) => T): e is T { try { return e instanceof of; } catch { return false; } }
@@ -43,19 +46,6 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
   return layer;
 }
 
-/**
- * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
- * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
- * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
- * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
- * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are.
- */
-export const plain = (line: string): string => {
-  const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
-  if (!odd.test(line)) return line;
-  const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
-};
 /** what is written in the place of a text that cannot be made */
 const UNWRITTEN = "an error that could not be written: its text threw as it was made";
 /** The text that `make` makes, for a report: an error of the host may throw as it is read, whatever it is read by. So a text with an error in it is made by such a function alone, which `line`, `toStderr` and
@@ -65,8 +55,12 @@ export const line = (make: () => string): void => { toStderr(() => plain(make())
 /** One that cannot be written (a `console.error` of the host that throws, say, or the end of the stack) is lost, and changes nothing of what it is about */
 export const toStderr = (make: () => string): void => { try { console.error(made(make, `viz runtime: ${UNWRITTEN}`)); } catch { /* there is nowhere to tell it */ } };
 
-/** a thrown value as text, for a report, which never throws */
-export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
+/** the text of each error that escapes what others said (a HookError, a SeveralErrors), before it was escaped */
+const unescaped = new WeakMap<object, string>();
+/** `e`, whose message is `plain(text)`, is written by its `text` in a report, which is escaped as a whole (`say`) */
+export const escapes = (e: object, text: string): void => { unescaped.set(e, text); };
+/** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so such an error is given here as its text was before its own message was */
+export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown((typeof x === "object" && x !== null ? unescaped.get(x) : undefined) ?? x, room)); } catch { return "a value whose description throws"; } };
 /**
  * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
  * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
@@ -96,11 +90,13 @@ function aboutOf(name: string, args: readonly unknown[]): string {
     }
   } catch { return "on a call that cannot be read"; }
 }
-/** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about */
+/** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about. Its message is one text, escaped once, since a host prints it: also what `cause` says */
 export class HookError extends Error {
   constructor(readonly hook: string, args: readonly unknown[], readonly cause: unknown, then = "") {
-    super(made(() => `${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`));
+    const its = made(() => `${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
+    super(plain(its));
     this.name = "HookError";
+    escapes(this, its);
   }
 }
 /** Hears the promise that a function of the host may have returned as `r`: with none to hear it, one that rejects ends the process. `failed`

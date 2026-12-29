@@ -8,8 +8,8 @@ import fs from "node:fs";
 import nodeHttp from "node:http";
 import os from "node:os";
 import path from "node:path";
-import * as http from "../src/runtime/http.js";
-import type * as HttpT from "../src/runtime/http.js";
+import * as http from "../src/runtime/http-store.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { internalOf } from "../src/runtime/durable/index.js";
 import type { Json, Snapshot, Store, Txn } from "../src/runtime/store/index.js";
@@ -1074,7 +1074,7 @@ let run = 0;
 if (process.argv[2] && !process.argv[2].startsWith("--") && !(process.argv[2] in GATES)) { console.error(`no gate '${process.argv[2]}': ${Object.keys(GATES).join(", ")}`); process.exit(2); }
 const only = process.argv[2] as Gate | undefined, quick = process.argv.includes("--no-mutants");
 await eachMutant(MUTANTS.filter((m) => m.gate === "before" || (!quick && (!only || only.startsWith("--") || m.gate === only))), async (raw, _c, loadFile) => {
-  const m = raw as Mutant, h = (await loadFile(HTTP)) as H;
+  const m = raw as Mutant, h = (await loadFile("runtime/http-store.ts")) as H;
   internals.set(h, ((await loadFile(DUR)) as { internalOf: typeof internalOf }).internalOf);
   run++;
   if (m.gate === "before") {

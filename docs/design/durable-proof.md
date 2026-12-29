@@ -2057,7 +2057,10 @@ directory holds:
 
 Each log record is a **frame**: a header (a magic number, the frame type, the length of the body, and the id of the
 instance for a `COMMIT` or `BASE`) followed by the SHA-256 of the header alone, then the body, then the SHA-256 of
-header and body (decision Q3 weighs CRC-32C). The header's own hash lets recovery read the length and the instance
+header and body (decision Q3 weighs CRC-32C). All of it is text but the type: the magic number is `VIZ1`, the length is eight hexadecimal digits, the id is its
+UTF-8 in base64url with a point after it, and each hash is 43 characters of base64url. So the type, 1 to 6, is the one
+byte of a frame below `0x20`, whatever a client chose, and a frame begins where the magic number has a type after it, and
+nowhere else (6.5, Lemma MK). The header's own hash lets recovery read the length and the instance
 of a frame whose body is damaged (6.5). The body is canonical JSON in UTF-8 (keys in
 a fixed order, no spaces, integers only: a state has no float; decision Q4). Frame types:
 - `OPEN`: a run starts: its nonce, its generation, the time, the format version (with fencing, the `SEG` frame that
@@ -2068,21 +2071,49 @@ a fixed order, no spaces, integers only: a state has no float; decision Q4). Fra
 - `BASE`: in a snapshot segment, the records of one instance as they stand (no version check);
 - `CLOSE`: a clean stop.
 
+**The number of the format.** The fourth character of the magic number is the number of the format, 1 now. This much stays in every later
+format, whatever else changes: the files of the log are named `log-N.viz` and the snapshots `BASE-N`, the newest file of the store is one of
+the version that wrote last, and each of these files begins with `VIZ` and the number of its format (the digits, then the small letters). So a
+version tells the store of a later one from a damaged one by four bytes (`formatOf`), and a start that finds the folder taken by a later version stops
+before it writes anything, its lock included (`runtime.store_format`). A file of format 1 whose number alone is damaged is not taken for another's: its first header holds with the 1 put back.
+The program that a `SEG` names has a number of its own form too (`format` of `Program`), told the same way.
+
+*What a run of an earlier version can still write there.* A later version may take the folder while a run of an earlier one lives, or is held still
+between two of its operations. That run changes no file of the later one: it creates every name exclusively, and appends only to its own segment. But when it
+goes on it can leave names of its own. Let `g` be its generation, and let the later run have fenced with `G`, so `G > g` (by the locks, and Lemma E1).
+- `STOP-g`, which it writes when it finds itself fenced, and `RUN-g`, when it was held between its fence and its mark. They say that run `g` stopped, or
+  that it had fenced the store; both are true. `Engine.lost` takes a mark for a sign of a lost file only when its generation is above that of the newest
+  file, which is `G` or later: these are below it.
+- `log-N.viz`, when it was held before the link of its fence, and the later version's compaction has freed that name since. A name is freed only by a base
+  that covers it, so `N ≤ M` for the highest `BASE-M`. Recovery reads that base and the segments above `M` alone. The run reads the log after the link,
+  finds itself fenced (or the other format), and answers nothing.
+- `BASE-N`, when it was held in its compaction after the link of `log-(N+1)`. The later run's segment is above `N+1`. If the later one compacted, its base is above
+  `N`, and only the highest base is read. If it did not, `BASE-N` is what it would be without the hold: the snapshot of the log up to its seal, which
+  `log-(N+1)` goes on from. The segments up to `N` that the run then deletes are covered by it.
+- `tmp-…`, which nothing reads, and `LOCK-n`, made late by a start that was held: `n` is at most the number of the later run's lock, so its link fails, or it is
+  not the highest, which alone is asked.
+
+So these names are harmless, because of five rules, and **every later format keeps them**: (1) the names `log-N.viz`, `BASE-N`, `RUN-g`, `STOP-g`, `tail-K-L.viz`,
+`tmp-…` and `LOCK-…` keep their meaning, and each of the first four is made by an exclusive link or creation; (2) a run takes the store by the link of the next segment, and the
+numbers of segments and generations only grow, over all formats; (3) a segment is deleted only when a base that covers it has its name; (4) recovery
+reads the highest base and the segments above it, and nothing of a segment or a base below, whatever its format; (5) a mark or a stop record of a generation
+below that of the newest file says nothing but that. A version that goes on from a store of format 1 reads its files as format 1. The gate `heldover` of
+`test/store-folder.ts` holds a run at three of these places, puts a later version's store there, and lets both go on.
+
 **A commit is one frame.** That is what makes it atomic: recovery takes a frame whole, with a valid hash, or not at
 all.
 
 **No header crosses a sector (the owner's decision (b), 2026-12-17).** A header with its hash is shorter than a
-512-byte sector: an instance id is at most 256 bytes of UTF-8 (11 + 256 + 32 = 299 bytes), checked before any byte is
+512-byte sector: an instance id is at most 256 bytes of UTF-8 (13 + 342 + 1 + 43 = 399 bytes), checked before any byte is
 written, by the reference model and the engine alike (an id with a lone surrogate, which UTF-8 cannot carry, is
 refused the same way). In a segment, an append whose header would cross a sector boundary first fills the rest of the
 sector with the byte `0xFF` (no frame begins with it and no UTF-8 holds it), in the same append. A crash keeps or
 loses whole sectors, so it keeps a header whole or loses it whole (a header of zeros), and never cuts it. Recovery
 takes a filler before a frame only up to the boundary and only where that frame's header would not have fit; a run of
 zeros there (the filler's sector lost) is read the same way. The filler is not zeros so that damage to the header of a
-frame after it stays damage: zeros would not tell a filler from a lost sector. The cost, measured in M5: about
-`H²/1024` bytes per frame for a header of `H` bytes; 1.6 bytes per frame with 1-byte ids, about 6 with 36-byte ids,
-about 70 to 77 with 256-byte ids and bodies of a few hundred bytes or more (with 256-byte ids and near-empty bodies,
-up to a fifth of the log). A snapshot is written whole, so it needs no filler.
+frame after it stays damage: zeros would not tell a filler from a lost sector. The cost, measured on frames of random sizes: about
+`H²/1024` bytes per frame for a header of `H` bytes; about 3 bytes per frame with 1-byte ids, 11 with 36-byte ids, and
+155 to 165 with 256-byte ids and bodies of a few hundred bytes or more (a seventh of the log at the most measured). A snapshot is written whole, so it needs no filler.
 
 ### 6.4 The commit path
 
@@ -2095,7 +2126,8 @@ up to a fifth of the log). A snapshot is written whole, so it needs no filler.
    not exist and the segment's link count must not be 0, in that order (durable-op6.md 4.3, Lemma E2 (a)), otherwise
    the result is `fenced`: the frame is then applied if and only if the fencing run's seal covers it (Lemma E2 (b)), so
    the outcome is unknown to the executor, which stops as at a crash at χ2 (3.8) and sends nothing of the step;
-6. the in-memory index updated; the result `ok`.
+6. the in-memory index updated, and the size up to the last answered commit, which the stop record names; the result
+   `ok`. What a store adds after a commit that stands (a notice, a compaction that is due) makes no error of it.
 
 **A new segment** (the first one of a store, `log-(M+1)` after compaction, one that recovery creates) is created
 with `wx`, `fdatasync`ed, and then the directory is `fsync`ed, all before the first commit appended to it is
@@ -2103,10 +2135,16 @@ acknowledged. `fdatasync` of a file makes its data and size durable, not its dir
 `fsync`, a power loss could take away the whole segment, with commits acknowledged from it, and recovery would see a
 log that simply ends earlier. On Windows the directory cannot be `fsync`ed (6.8).
 
-An error at 3 to 5 stops the process (the roadmap's "a panic on any `fsync` error": after a failed `fsync` the page
+An error at 3 to 6 stops the engine: a panic, after which only a new recovery reads the store. At 6 only an error of the
+runtime's own (a full stack) can come. The frame is on the disk then: were the index left without it and the engine in use,
+the next commit would be of the same version, the log would hold two of it, and no recovery would take that log. After the
+panic the next start reads the commit, and a retry gets its answer. A compaction is one panic too, and its new segment and
+that segment's size change together in memory, since the stop record names both (gate `cut` of `test/store-folder.ts`). (Of 3
+to 5: the roadmap's "a panic on any `fsync` error": after a failed `fsync` the page
 cache's state is unknown, and retrying can report data durable that is not). A reader of the index sees one commit
 or the other, never part of one, since the index changes in one synchronous call between two others (SA4 in one
-process). SA1 and SA2 hold in the process by this structure; across a crash they rest on recovery (6.5).
+process). (A compaction that finds no room for a file of its own, and a deletion that another program holds up, stop nothing: the log is
+as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structure; across a crash they rest on recovery (6.5).
 
 ### 6.5 Recovery
 
@@ -2123,6 +2161,19 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
    - if a valid frame follows it, in its segment or a later one, it is **damage inside the log**: stop and report (a
      checksum failure, monitored); never truncate there, since every frame followed by another was durable before
      the next was written, and may have been acknowledged;
+   - the same if **bytes that a later append wrote** follow it, whole or not: any byte behind a frame whose header holds and which is whole
+     and fails its hash, or a mark (Lemma MK, below) behind a first frame that has no header. The later append began only
+     after the first one's `fsync` returned, and a crash changes no durable byte (FS1), so the first frame was damaged on
+     the disk, after it may have been acknowledged. The bytes behind may be a torn append, never acknowledged, or
+     acknowledged commits, damaged too, of instances that nothing names (zeros, say): these cannot be told apart, so
+     recovery stops and reports. No crash meets this rule: it leaves at most the last append torn, with nothing behind it.
+     A stop record that says where the log ended (durable-op6.md 4.1) tells them apart: nothing behind that end was
+     acknowledged, and the frame is the last one, as below.
+     What lies within the length that the first frame's header declares, when that header holds, is that frame's own, and
+     is not searched: a later frame is looked for behind it, and from the first byte on only where the first header is
+     lost. There a mark (Lemma MK, below) is of a later append, whatever is left of the header behind it. One is not: a mark where
+     the filler of the first append ends, which is that append's own, its header cut short; but where that header had room in the
+     zeros before it (its length is known once the id's end is there), those are no filler of its own (6.3): an append was lost before it;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
      `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
@@ -2145,19 +2196,30 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
        breach is reported naming it and the side file: its commit may have been acknowledged, and its effects may
        have been sent. With an unreadable header (damage only, never a crash), no instance can be named: recovery
        stops and reports.
-   The length of the instance is itself in the header, so damage to it can make a whole header look longer than the
-   bytes there are. Recovery therefore tells the two apart before it calls a header cut: a length above 256, which no
-   writer writes, is damage, and so is a header whose own hash holds with another length of the instance (at most 257
-   are tried, in recovery only). A header that was cut lacks a part of its hash, so no length makes it hold, but for
-   one case: an id made to hold, within its own bytes, the hash of a header with a shorter id (a prefix of the id,
-   then that header's SHA-256, which must be valid UTF-8: about one prefix in 10^8, found by a search of seconds). A
-   frame of such an id cut inside its header, by a short write that an error follows (6.3's crashes never cut a
-   header), is taken for damage, and recovery stops where it could drop the tail: the safe side, at a cost in
-   availability (OP-9).
+   A header that is cut (by a short write that an error follows; 6.3's crashes never cut one) is told from a damaged one by
+   what is there of it: the magic number, a type, eight digits, characters of base64url (342 at most, for the id) and, once the
+   point is there, the first characters of the hash of what is before it. Bytes that a writer did not begin so are damage (fewer
+   than those thirteen hold no name, and are no whole frame: torn).
+   A whole frame with its point damaged is never taken for a cut one: a body follows, whose first character is not of
+   base64url, or the id is longer than any.
+
+   **Lemma MK (a frame begins where its mark is).** Call *mark* the magic number with a byte from 1 to 6 after it. In the bytes
+   that one append leaves, whole, cut short, or with any of its sectors zero, there is no mark but where its frame begins.
+   *Proof.* An append is a filler of `0xFF`, or none, and one frame. In the frame, by 6.3: the magic number, the digits, the
+   id in base64url, the point and both hashes have no byte below `0x20`. Neither has the body: canonical JSON puts no space or
+   line end between its tokens, writes each character below U+0020 within a string as an escape, and UTF-8 has no byte below
+   `0x20` for any other character. (The program's name and the store's id are in bodies; so are the messages.) So the type is
+   the one byte of the frame below `0x20`. A sector that is lost gives zeros, and a cut gives nothing: neither is a byte
+   from 1 to 6. A mark ends with such a byte, so it ends at the frame's type, and begins where the frame does. ∎
+
+   So a mark found anywhere else is of another append, whatever names and messages the clients chose. Before, the id stood in
+   the header as it is, with the lengths and the hashes in binary: a client that searched for a minute or two had an id that held
+   a header, or a whole frame, whose hash holds, and a kill or a full disk in the middle of its commit had the store
+   refused at every start (gate `names` has two such ids).
 
    An acknowledged commit is therefore never dropped in silence when its frame is whole and one field of its header
    is damaged, or its body; what remains is damage that
-   both destroys an acknowledged frame and makes it look cut short (OP-7).
+   both destroys an acknowledged frame and makes it look cut short, with no later header behind it (OP-7).
 4. Append an `OPEN` frame for the new run to the last segment (created as 6.4 says if there is none), `fsync`.
 
 Why a torn tail is only at the end: frames are written in order, each acknowledged only after its `fsync`; a frame
@@ -2167,7 +2229,7 @@ that commit. The classification of step 3 costs nothing on the commit path; tell
 acknowledged length made durable before each acknowledgement, a second `fsync` per commit (OP-7). With a group
 commit later (0.4, N3), several frames share an `fsync`, and a damaged frame of the group may be followed by valid
 ones of the same group; none of them was acknowledged, so recovery keeps the valid prefix only, and step 3's rule
-becomes "no valid frame after it beyond the last group" (decided then).
+becomes "no valid frame, and no other bytes, after it beyond the last group" (decided then).
 
 ### 6.6 Compaction
 
@@ -2182,6 +2244,8 @@ write `CURRENT` = M by a temporary file, `fsync`, rename, `fsync` the directory;
 the segment (6.5, step 4). A crash before `CURRENT` names M leaves the old log whole (the snapshot is deleted
 at recovery, step 1); after it, the old segments are not read and are deleted. The roadmap's "compaction by rewrite
 and rename". Compaction drops the commit frames of the past: a trace log that PO4 must keep is exported before (8.3).
+
+When a host has its state in a folder, the runtime compacts by itself (durable-folder.md, section 4, which also has the lock, the program on record and the end).
 
 ### 6.7 The engine's obligation, and what 0.2 proves
 
@@ -2229,8 +2293,7 @@ index, which is what the engine serves. Six facts, each a property of the code:
    nothing. It appends one frame, `fdatasync`s it, then does the writer's check (durable-op6.md 4.3: `stat` of the next
    segment's name, then `fstat`: a link count above 0 and the length this run wrote), and only then updates the index
    and answers `ok`. One commit at a time, so every frame before it was `fdatasync`ed before it was written. An error
-   of the file system at the append, the `fdatasync` or the check stops the engine (6.4: an error at 3 to 5 stops the
-   process), and the commit's outcome is then unknown: its frame may be in the log, whole or not, and recovery
+   at the append, the `fdatasync`, the check or the index's update stops the engine (6.4: an error at 3 to 6), and the commit's outcome is then unknown: its frame may be in the log, whole or not, and recovery
    decides, as for a commit not acknowledged at a crash (the crash points below).
 3. **An acknowledged frame is durable and valid** (given FS3): its bytes and the segment's length by its `fdatasync`;
    the segment's directory entry by the directory `fsync` that follows the creation of every new segment, by a fence
@@ -2301,7 +2364,7 @@ unacknowledged `COMMIT` frame with a sector of it zero: its hash fails and its i
 only false alarm EO admits: no acknowledged commit is lost and no wrong store is given. G4 fails on any stop of a
 recovery of a crash image, and accepts a quarantine only when the side file holds the last frame, a `COMMIT` of an
 instance with a commit not acknowledged, and the crash tore a frame; it counts them (in the full run, 0 stops and
-159 quarantines out of 2,869 recoveries). Telling the remaining case apart needs the second `fsync` per commit that
+162 quarantines out of 2,960 recoveries). Telling the remaining case apart needs the second `fsync` per commit that
 OP-7 declines. Before (b), the 212 stops of a G4 run were all a header of zeros (its sector lost) over later bytes kept,
 which (b) reads as a torn append; the mutation that lets a header cross a sector boundary makes G4 fail on a stop.
 
@@ -2369,6 +2432,9 @@ longer has to prove that an owner is dead.
    store is the creator of the lock file with the highest `g`. At start: list the directory; with no lock file,
    create `LOCK-1`; otherwise let `g` be the highest. If `LOCK-g` is released (a clean stop creates
    `LOCK-g.released` beside it) or its pid is not alive, create `LOCK-(g+1)`; if its pid is alive, refuse to start.
+   A start that an error ends after its link marks its own lock released, and does not delete it: it may have deleted
+   lower ones, and the highest is what tells a slow starter that it is late. A mark with no lock file (a loss of power
+   may leave one) counts as a generation that was given.
    If the creation fails with `EEXIST`, another starter took generation `g+1` first: refuse. After a creation that
    succeeds, list the directory again: if a higher generation exists, delete the new file and refuse (a slow starter
    can find generation `g+1` free only after a faster one deleted it, and the faster one's file is then higher). The
@@ -2612,14 +2678,10 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   memory bounded by the queue, and the other senders stay assumed; (c) nothing in the runtime, and the exact check
   offline: the checker of traces of item 2 already keeps the set of explanations of (a). Recommended: (b), with the
   brokers' work, and (c) until then.
-- **OP-9, a cut frame of an id made to hold a header's hash stops recovery** (6.5). Nothing is lost and nothing wrong
-  is recovered; a client that chooses its instance's id, and an error of the disk in the middle of that instance's
-  append, make every later start stop until the operator removes the tail. Solutions: (a) at the tried length, require
-  also that the frame it declares lies whole within the file: this takes a frame both damaged in its length and cut
-  short for a torn append, which is reported as damage today, so it narrows a check; (b) a frame format whose header's
-  hash comes before the id, so that no byte of an id is ever read as a hash: it closes the case and narrows nothing,
-  at a new segment version; (c) the hash keyed by the store's id, which a client does not know. Recommended: (b), with
-  the next change of the format.
+- **OP-9, a cut frame of an id made to hold a header's hash stopped recovery** (6.5). Closed by the format: no byte that a
+  client chose can be read as a frame's header, its length or its hash (6.3; Lemma MK of 6.5), and nothing is narrowed.
+  It was also worse than was written here: with a whole header in the id, a later append was seen in it; with a whole
+  frame, damage inside the log. Gate `names` of `test/store-folder.ts`.
 - **OP-10, a response owed past its bound was reported again by each retry of a refused unit.** Closed by solution (a);
   the statement and its proof are in po11-proof.md, section 9 ("The responses reported late"), and its gate is `f3`. A timed property
   (`respond … within`) whose response is late is a violation the runtime reports through `onViolation` when time passes

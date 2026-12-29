@@ -2,18 +2,19 @@
 // into a record of ours (`ErrorsRead`). Every later step, and the HTTP adapter, goes over that record, and asks the host's
 // errors nothing more, but its text: so one guard is enough, and two bounds, on the values read and on what is written of them
 // (`Room`).
-import { StepError, describeThrown, roomFor } from "./index.js";
-import { heldBy, isA } from "./hooks.js";
+import { StepError, roomFor } from "./index.js";
+import { escapes, heldBy, isA, plain, say } from "./hooks.js";
 
 /** the most values one reading takes from the errors of an entry: a getter of the host may make another each time */
 export const CHAIN = 100_000;
 
-/** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError` */
+/** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError`. Its message is one text, escaped once, as that of a HookError */
 export class SeveralErrors extends AggregateError {
   constructor(errors: unknown[]) {
-    const room = roomFor();
-    super(errors, errors.map((e) => describeThrown(e, room)).join("; "));
+    const room = roomFor(), its = errors.map((e) => say(e, room)).join("; ");
+    super(errors, plain(its));
     this.name = "SeveralErrors";
+    escapes(this, its);
   }
 }
 

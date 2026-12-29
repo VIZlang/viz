@@ -368,16 +368,19 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
 
 - **One writer per segment.** A segment `log-n` is created by exactly one run, with an exclusive link of a whole file
   holding its `SEG` frame (generation, the run's nonce, the store id, and, for a segment a run rolls to, the length of
-  the previous one); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
+  the previous one; and the program of the run, when its host names one: durable-folder.md, section 3); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
   create.
 - **Base pointers by exclusive link.** `CURRENT`, which a rename replaces, becomes `BASE-M`, created by an exclusive
   link and never renamed; recovery starts from the snapshot of the highest `M` for which `BASE-M` exists. A late
   `BASE-M` of a paused run, lower than one already there, is ignored.
 - **Lock files** as in section 7 (generation allocation only).
 - **Stop records** (R6): `STOP-g`, a whole file created by an exclusive link by run `g` (or by the operator's command,
-  marked so), never changed and never deleted in 0.2 (one small file per run that stopped). The generations that
+  marked so), never changed and never deleted in 0.2 (one small file per run that stopped). That of a run that was not
+  fenced says where its log ended (`end`: the segment, its size up to the last commit answered, a hash), which recovery
+  holds against the segment, once, when it has no seal yet: one that ends before was cut (damage). A whole last frame that fails its hash counts as
+  there (its instance is quarantined, Q12). A run whose fence was refused writes none for a generation that the last segment gives to another nonce. The generations that
   fenced the store are those of the `SEG` frames (4.2); compaction (4.5) keeps, in the snapshot it writes, the
-  generations of the segments it deletes.
+  generations of the segments it deletes, and the program of the last commit.
 
 ### 4.2 The fence, and the seal
 
@@ -454,10 +457,13 @@ fence of 4.2.
 
 ### 4.5 Compaction
 
-The writer of `log-n` compacts by: rolling first (creating `log-(n+1)` with its own generation and the length of
-`log-n`, exclusively: if `log-(n+1)` exists, the run is fenced and stops); writing the snapshot of the store as of the
-end of `log-n` under a name of its own; creating `BASE-n` by an exclusive link; then deleting the segments up to `n`,
-in increasing order. A paused compaction can do no harm: its snapshot holds only frames of valid parts (everything up
+The writer of `log-n` compacts, in one synchronous call, by: writing the snapshot of the store as of the end of `log-n`
+under a name of its own; rolling (creating `log-(n+1)` with its own generation and the length of `log-n`, exclusively: if
+`log-(n+1)` exists, the run is fenced and stops, and its snapshot, which has no other name, is nothing); creating `BASE-n` by an exclusive link; then deleting the segments up to `n`,
+in increasing order. (The snapshot comes first, so that a compaction that finds no room for its two files has changed
+nothing: it deletes them and is made later. No commit is between the snapshot and the roll, which are in one call, so the
+snapshot is the same as one made after the roll.) A deletion that another program holds up (Windows) ends the deletions of
+that compaction, in their order, and is tried again by the next one. A paused compaction can do no harm: its snapshot holds only frames of valid parts (everything up
 to `n` was sealed by its own roll, before any later fence), a late `BASE-n` below an existing one is ignored, and
 deleting segments that the highest base covers removes nothing a later run needs (a recovery reading them at that
 moment fails and starts again: a delay).

@@ -15,7 +15,7 @@ import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, p
 import { BrokerFreedoms, MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
 import { Asked, ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, type RunStart, format, unitStart } from "../lang/dates.js";
-import { compare, gaps, orderedIn } from "../lang/ordered.js";
+import { compare, gaps, orderedIn, shownValue } from "../lang/ordered.js";
 
 /** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
  *  of a `dedup` port: a copy keeps it. `g`, on a port with `dead_letter`, while an Ack of the broker's message is on its way:
@@ -1651,8 +1651,8 @@ export class Semantics {
     if (!this.entryTimers.some((t) => t.map === map && t.field === field)) throw new Error(`no timer ${timer}`);
     const e = (n.v[map] as MapValue).find((x) => x[0] === key);
     const h = e ? e[1][field] : null;
-    if (h === null || h === undefined) throw new Error(`timer ${map}[${JSON.stringify(key)}].${field} is not armed`);
-    if (!this.clock.require(NOW, ">=", { base: h as number, off: 0 })) return { k: "disabled", why: `timer ${map}[${JSON.stringify(key)}].${field} is not due` };
+    if (h === null || h === undefined) throw new Error(`timer ${map}[${shownValue(key)}].${field} is not armed`);
+    if (!this.clock.require(NOW, ">=", { base: h as number, off: 0 })) return { k: "disabled", why: `timer ${map}[${shownValue(key)}].${field} is not due` };
     // the variables may be shared with the step's input (share): the entry is written in a copy
     if (this.ownVars) {
       n.v = copyJson(n.v) as Vars;
@@ -1760,14 +1760,14 @@ export class Semantics {
       if (a.from < 0 && a.type === "redeliver") return { k: "ok", state: n, events: [] };
       return this.stepConv(n, s, i, { type: a.type, port: a.port, key: a.key }, externals, watch);
     }
-    if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
+    if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${shownValue(key)} closed, and 'key fresh' opens no other with it`);
     if (a.type === "env_send" && ci < 0) { // a new conversation
-      if (n.wk?.[i].includes(key!) && a.from === undefined) throw new Error(`internal error: env_send ${a.port}: the search forgot a message of the key ${JSON.stringify(key)}`);
+      if (n.wk?.[i].includes(key!) && a.from === undefined) throw new Error(`internal error: env_send ${a.port}: the search forgot a message of the key ${shownValue(key)}`);
       if (cs.filter((c) => !awaits(c)).length >= this.room(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
       ci = cs.length - 1;
     }
-    if (ci < 0) throw new Error(`${a.type} ${a.port}: no conversation ${JSON.stringify(key)}`);
+    if (ci < 0) throw new Error(`${a.type} ${a.port}: no conversation ${shownValue(key)}`);
     const c = cs[ci];
     const q = (queue: Queue) => (queue === "to_component" ? c.ci : c.co);
     switch (a.type) {

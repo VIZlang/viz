@@ -66,7 +66,7 @@ const ask = (port: number, method: string, target: string, headers: http.Outgoin
 /** bytes as they are, for what no client library sends */
 const raw = (port: number, text: string): Promise<void> => new Promise((ok) => { const s = net.connect(port, "127.0.0.1", () => { s.end(text, "latin1"); }); s.on("error", () => ok()); s.on("data", () => {}); s.on("close", () => ok()); setTimeout(() => s.destroy(), 500).unref(); });
 
-type Http = typeof import("../src/runtime/http.js");
+type Http = typeof import("../src/runtime/http-store.js");
 const CORS = { cors: { origins: ["http://localhost:5173"] } }, AUTH = { authenticate: async (q: { entity: string }) => { if (q.entity === "late") await new Promise((r) => setTimeout(r, 1500)); return "#who"; } }, ROLE = { authenticate: () => "A" };
 /** the ways to serve: the program, whether `serveDurable`, the options */
 const MODES: [string, string, boolean, Any][] = [["serveHttp", "plain", false, {}], ["serveHttp, keyed", "keyed", false, {}], ["serveHttp, a program that sends", "sending", false, {}], ["serveHttp with cors", "plain", false, CORS], ["serveHttp with authenticate", "plain", false, AUTH],
@@ -248,7 +248,7 @@ const MUTATIONS: Mutation[] = [
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-request-faults-")), t0 = Date.now(), i = process.argv.indexOf("--mutations");
 let failed = 0;
 if (i < 0) {
-  const H = await import("../src/runtime/http.js");
+  const H = await import("../src/runtime/http-store.js");
   // (`--all` goes on after a failure; a version before 0.2 has only some of the ways)
   const bad = await play(tmp, H, (m) => "serveDurable" in H || !/durable|cors|authenticate|senders$/i.test(m), process.argv.includes("--all"), process.argv.includes("--whole"));
   for (const b of bad) console.log(`  FAIL ${b}`);
@@ -257,7 +257,7 @@ if (i < 0) {
 } else {
  const those = MUTATIONS.filter((mu) => !process.argv[i + 1] || mu.name.includes(process.argv[i + 1]));
  // the code with no mutation first: what it fails itself shows nothing of a mutation
- const its = await play(tmp, await import("../src/runtime/http.js"), (m) => those.some((mu) => mu.ways(m)), true);
+ const its = await play(tmp, await import("../src/runtime/http-store.js"), (m) => those.some((mu) => mu.ways(m)), true);
  for (const b of its) console.log(`  FAIL the code with no mutation: ${b}`);
  failed = its.length;
  if (!failed) for (const [n, mu] of those.entries()) {
@@ -268,7 +268,7 @@ if (i < 0) {
   text = text.replace(mu.from, () => mu.to);
   if (mu.name === "the content is made out of the check") text = text.replace("      // (a port whose conversation is not the caller's to name reads", () => "      if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values: JSON.parse(JSON.stringify(values)) as Value[] });\n      // (a port whose conversation is not the caller's to name reads");
   fs.writeFileSync(file, text);
-  const bad = await play(tmp, await import(pathToFileURL(path.join(dir, HTTP)).href) as Http, mu.ways), meant = !!bad[0] && mu.fails.test(bad[0]);
+  const bad = await play(tmp, await import(pathToFileURL(path.join(dir, "runtime/http-store.ts")).href) as Http, mu.ways), meant = !!bad[0] && mu.fails.test(bad[0]);
   if (!meant) failed++;
   console.log(meant ? `  ok   mutation '${mu.name}': ${bad[0].slice(0, 260)}` : `  FAIL mutation '${mu.name}' ${bad.length ? `fails, but not as it must (${mu.fails}): ${bad[0].slice(0, 260)}` : "is not noticed"}`);
  }

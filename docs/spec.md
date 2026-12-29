@@ -2329,6 +2329,80 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
   that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
 
+### A service that keeps its state in a folder
+
+```ts
+import { serveDurable } from "vizlang/runtime/http";
+import { generated } from "./counter.js";
+
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone: node server.js --create
+  peers: { cli: "http://localhost:9001" },
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
+
+const { why } = await service.ended; // "closed", "fenced" or "failed"
+process.exit(why === "closed" ? 0 : 1);
+```
+
+`serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
+folder. What was answered is there after a crash or a kill of the process: the next start goes on from it, and a retry gets its answer. After a loss of
+power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It is the one form of `serveDurable`: the store and the generation are the folder's, and an option `store` or `generation` is refused (a TypeError).
+
+- **The folder** is one component's, on a disk of this machine. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped, and it is not moved, replaced or deleted while it is served: the service then ends (`failed`, with an error whose code is
+  `runtime.store_moved`) and leaves alone what is there now. A link to it that is pointed elsewhere counts from the next start.
+- **The first start.** A folder that is not there, or that holds no store, is refused (`runtime.store_missing`), and nothing is made, not the folder either. If the service has run before, its state is elsewhere: the path is wrong, or a volume is not mounted, and to begin a new
+  store there would take again every message that the old one answered. If the service is new, its first start is given `create: true`: it makes the store, and the folder too if it is not there (its parent must be), and the host is told (`onNotice`). Each later start is made without it. The start also puts the folder's own entry on the disk, for which the process must be able to read the parent, on a file system that syncs folders (not on Windows, nor where the folder is a volume of its own): where that cannot be done, a folder that the start would make is refused, and for one that is there the host is told to run `sync` if it has just made it.
+  - *Where there is a store*, `create` changes nothing: it is opened as without it, and each other refusal below is the same.
+  - *What is given up where `create: true` stays set for good:* exactly that refusal. A wrong path, an empty volume, or a store whose files were all deleted, or all but its lock files, then begins a new store, only a notice says so, and what the old one answered is taken again. So give it by hand or from the step that installs the service, not from a
+    configuration that stays, nor from a look at the folder (`existsSync`), which says the same as `create: true`.
+  - *A first start that was killed* before it had made its store leaves a folder with at most a lock file and temporary files. It had answered nothing. It is refused as any folder without a store, and is started again with `create`. Once the store is made, which is before anything is served, the next start is one without it, also when the first one failed later (its port
+    was in use, say).
+  - *Files of others*, with no store: `runtime.store_unusable`, with `create` too. `.keep` and the like, and what the system has at the root of a volume (the folders `lost+found`, `System Volume Information`, `$RECYCLE.BIN`, in capitals or not), count as none: the folder may be a volume of its own.
+- **One process at a time.** A start on a folder that a live process serves is refused, and that process goes on. A process that was killed does not keep the folder. If two processes
+  that cannot see each other (two containers) are given one folder, the later one has it and the earlier one ends (`fenced`): both never act.
+- **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
+  has ended: `closed`, by the host (`close()`, or `service.runtime.stop()`); `fenced`, when a later run has the folder or a peer refused this one as an older run; `failed`, when the disk did, an error of the runtime's own came while it wrote, the folder was moved, something else deleted or changed the newest file of its log, or a stop by the host could not be recorded, and no later run has the folder (`error` says what; it and its `cause` can hold a name as it is, control characters too: escape them before a terminal or a log gets them). Then the port and the folder are free, and the operator is told
+  (`onNotice`, or standard error). The service is not started again in the process: the host does that, or whatever runs the host.
+  After `failed` it may be started again on the folder where that is now, once what `error` says is mended. After `fenced` it is not to be started while the later run serves: the two would take the folder from each other. `error.code` says which it is, and a program goes by that, not by the text:
+
+  | `error.code` | what it says | what a program does |
+  |---|---|---|
+  | `runtime.store_taken` | a later run has the folder (`generation`, not given for a run of a later version of vizlang) | it does not start the service again: that run serves |
+  | `runtime.store_taken_ended` | a later run had the folder (`generation`), and has ended | it may start the service again |
+  | `runtime.store_taken_unknown` | whether a later run goes on is not known: the files could not be read whole, asked again for about a second and a half, in which nothing is served; or a peer refused this run as an older one, and no later run is in the folder, which may then be an older copy | it does not start the service by itself: somebody looks first whether another process serves it, and whether this is the right folder |
+
+  Each has the `folder` in its `values`. The `error` of a `failed` end has no code, but for `runtime.store_moved`: its text and its `cause` say what is to be mended.
+  Where the lock tells that a process lives, a start beside it is refused (`runtime.store_in_use`), and takes nothing.
+- **How long the end takes.** `close()` waits for no peer and no client: a message being sent is cut off, and sent again after the next start; an open request is cut off with no answer, and its retry gets the one that was recorded.
+  What is left is the last writes to the disk, a few milliseconds on most disks, and first the rewriting of the files, if it is under way. The service then keeps nothing open. What the host itself opened (standard input that it reads, a database), and the look-up of a peer's
+  name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
+- **Another program.** The folder is of the program that took the last step in it, which its files name: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
+  one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) Until the new program has taken a step, the folder is the old one's, which starts on it as before, however the new one ended. A start may take a step before it serves (it sends what was owed). From then on, going back takes `replaces` with the id of the new one, which a notice gives and the refusal has as `stored`. With other contracts, properties or variables, the component needs a folder of its own.
+- **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
+  kill: it writes that run's stop record, which `settleUnit` may ask for. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
+- **A log that ends within a record** may be told at the start. A kill or a loss of power in the middle of a write leaves that, and so does a disk that was full or failed: no step in it was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can
+  answered steps be missing.
+- **An older copy of the folder** lacks each step that was answered after it was made: those messages would be taken again. So it is put back only in the place of a store that is refused as damaged, and the damaged folder is kept.
+- **The size.** The files are written anew as they grow, and that comes due when the log since the last time is over 16 MiB and over the size of what was alive then. Written so, the folder has about three times what was alive, and 32 MiB. That is no bound: the writing waits for a turn of the event loop of its own, and each step
+  before that turn makes the log longer. Under a steady load of requests that is little (about a hundred messages, as measured); a host that calls `service.runtime.receive` again and again without a turn between has no limit, so a long loop needs an `await` that lets a turn come (`setImmediate`). All of it is in memory too. To write them anew takes room for all that is alive, beside what is there: without it the host is told (`onNotice`), the files grow, and it is
+  tried again as they do; the service goes on until there is no room for a step, which ends it (`failed`). Nothing is answered while they are written, which takes longer the more is alive: up to 30 ms for each MB on the machines measured, so 1 s for 33 MB, each time that the files have grown by as much (at least 16 MiB).
+  A file that is of no more use, and that another program has open (on Windows), is deleted later. An old file of the log that is held so keeps all those after it, one more each time that the files are written anew, and the folder grows past the size above until that program lets go of it; the host is told, and again each time that they have doubled.
+
+The errors of the folder at the start are `RuntimeError`s with a `code`, before anything is served; each has the `folder` in its `values`:
+
+| code | when |
+|---|---|
+| `runtime.store_missing` | the folder does not exist, or holds no store, and `create` is not true. One that a first start has, and has made no store in yet, is `runtime.store_in_use` |
+| `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
+| `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
+| `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
+| `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
+| `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
+| `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
+
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
 branch of the examples (see `test/conformance/`).

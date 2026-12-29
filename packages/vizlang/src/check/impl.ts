@@ -127,7 +127,7 @@ export function checkValue(t: RType | InModule<RType>, v: unknown, what: string,
 }
 
 /** The text of a key in a runtime error. */
-const showKey = (k: Value) => JSON.stringify(k);
+const showKey = (k: Value) => shownValue(k);
 
 /** A key of map `name` or an element of set `name`, checked against the key type (F3). `where`: the line. */
 export function checkKey(t: RType | InModule<RType>, v: unknown, name: string, where: string): Value {

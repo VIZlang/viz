@@ -79,6 +79,9 @@ export function check(D: Snapshot, o: CheckOptions): CheckResult {
   return { verdict: "breach", failed, named: name(D, byKey, missing, extra, o.memory ?? {}) };
 }
 
+/** what a breach that no check found names (5.5): one of an instance that the store itself says it may have lost a commit of */
+export const namedOf = (D: Snapshot): Named => name(D, new Map((D.state?.man.live ?? []).map((e) => [e.key, e])), [], [], {});
+
 function name(D: Snapshot, live: Map<RecordKey, LiveEntry>, missing: LiveEntry[], extra: RecordKey[], mem: Memory): Named {
   const present = [...D.records].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const named: Named = { outbox: [], inputs: [], missing, extra, tombs: [...(D.state?.man.tomb ?? [])], effects: [...(mem.effects ?? [])] };

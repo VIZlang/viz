@@ -12,8 +12,8 @@ import path from "node:path";
 
 import type * as DurableT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import type * as HttpT from "../src/runtime/http.js";
-import * as httpOf from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as httpOf from "../src/runtime/http-store.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
@@ -107,6 +107,13 @@ function inProcess({ R }: Mod) {
   try { rt.importInstance("a", kept); rt.importInstance("a", kept); rt.importInstance("b", rt.exportInstance("b")); } finally { console.error = err; }
   must(said.length === 1 && said[0].includes("'#a' and 'a'"), `a pair is told as ${json(said)}`);
   must(thrown(() => rt.tick("a")) === null && thrown(() => rt.tick("#a")) === null, "an instance of a pair does not go on");
+  // (a client chooses the names: none of them acts on the operator's terminal)
+  const esc = made1(R, one, { key: (e) => (e.startsWith("a") ? "#e" : e) }).rt, told: string[] = [];
+  go(esc, "a\u001b[2J");
+  const its = esc.exportInstance("a\u001b[2J");
+  console.error = (s: unknown) => { told.push(String(s)); };
+  try { esc.importInstance("a\u009b", its); } finally { console.error = err; }
+  must(told.length === 1 && !/[\u0000-\u001f\u007f-\u009f]/.test(told[0]!) && told[0]!.includes("a\\u001b[2J"), `a pair with control characters is told as ${json(told)}`);
   // data of another shape makes no instance, and takes no key
   const odd = made1(R, one).rt;
   for (const more of [{ inflight: 5 }, { seen: 5 }, { due: 5 }, { gen: 5 }]) must(thrown(() => odd.importInstance("a", { ...kept, ...more } as never)) !== null && odd.exportInstance("a") === null, `an instance with ${json(more)} is imported`);
@@ -622,7 +629,8 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "inProcess", name: "a removed instance keeps its key", file: RT, from: "this.instances.delete(entity); this.freeKey(entity, had); return;", to: "this.instances.delete(entity); return;" },
   { gate: "inProcess", name: "one of a pair removed frees the key of both", file: RT, from: "filter((x) => x !== entity);\n    if (left", to: "filter(() => false);\n    if (left" },
   { gate: "inProcess", name: "a pair is told at every import", file: RT, from: "    if (had.includes(entity)) return [];\n", to: "    if (had.includes(entity)) return had.filter((x) => x !== entity);\n" },
-  { gate: "inProcess", name: "a pair is told to no one", file: RT, from: "if (pair.length && !settling) toStderr(", to: "if (false) console.error(" },
+  { gate: "inProcess", name: "a pair is told to no one", file: RT, from: "if (pair.length && !settling) line(", to: "if (false) line(" },
+  { gate: "inProcess", name: "a pair is told with the names as they are", file: RT, from: "if (pair.length && !settling) line(", to: "if (pair.length && !settling) toStderr(" },
   { gate: "races", name: "the key is claimed after the clock", file: RT, from: "        if (key !== undefined) this.ownKey(entity, key);\n        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);", to: "        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);\n        if (key !== undefined) this.ownKey(entity, key);" },
   { gate: "races", name: "an entry that the clock cut keeps its claim", file: RT, from: "catch (e) { if (mine) this.freeKey(entity, key); throw e; }", to: "catch (e) { throw e; }" },
   { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || this.instances.get(entity)?.state.ik === key) return;", to: ") return;" },
@@ -688,7 +696,7 @@ console.log("[the mutations: each must fail its gate]");
 let copies = 0;
 await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
-  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile(HTTP)) as typeof HttpT };
+  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile("runtime/http-store.ts")) as typeof HttpT };
   const bad = async (g: string): Promise<string | null> => { try { await GATES[g](mod); return null; } catch (e) { return (e as Error).message; } };
   copies++;
   if (m.gate === null) {

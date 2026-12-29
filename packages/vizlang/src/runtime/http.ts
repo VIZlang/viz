@@ -89,13 +89,15 @@ import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, 
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, unreturned, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type ReportOptions, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, ownStore, unreturned, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type ReportOptions, type UnitAnswer } from "./durable/index.js";
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
 import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, ownError, plain, textsOf, say, toStderr, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
+import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
+import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -207,7 +209,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
         const err = new HookError(hook, args, e, then);
         if (met) met.push(err);
         else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });
-        else line(() => `viz runtime: ${at}${err.message}`);
+        else line(() => `viz runtime: ${at}${say(err)}`);
       }
     },
     within: <T>(errors: unknown[], entry: () => T): T => as(errors, "", entry),
@@ -877,7 +879,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
       if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
       const turn = turns.get(id);
-      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${turn || !pending.has(id) ? "" : unmadeSettles.has(id) ? `: its tries are over, and its settlement threw: it is made again ${unmadeSettles.get(id)}` : ": it waits behind another of its queue"}`);
+      if (!turn || turn.word) throw new Error(plain(`settleMessage: '${id}' is not a message being sent${turn || !pending.has(id) ? "" : unmadeSettles.has(id) ? `: its tries are over, and its settlement threw: it is made again ${unmadeSettles.get(id)}` : ": it waits behind another of its queue"}`));
       turn.word = { as, why: `settled by the operator: ${reason}` };
       notice(`message '${id}' is settled as '${as}' by the operator: ${reason}`);
       turn.cut.abort();
@@ -1098,7 +1100,18 @@ export function scheduledName(t: Scheduled): string {
 //     in its form), never settled `lost` (11.5). Without `peerAuth` the fencing headers are refused (a breaking change of M4c); `peerAuth: "none"` keeps
 //     them taken from anyone, as built with M4b-1 (OI-13 open), and says so in a notice at the start.
 
-export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output" | "unnamedCallers">, FrontendOptions {
+/** The options of `serveDurable`: the service, and the folder that its state is in (docs/design/durable-folder.md) */
+export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output" | "unnamedCallers" | "store" | "generation" | "hook" | "observe">, FrontendOptions {
+  /** the folder of this component's state, on a disk of this machine. It holds one component, and one process serves it at a time. One
+   *  that is not there, or that holds no store, is refused (`runtime.store_missing`), unless `create` is true */
+  folder: string;
+  /** true: for the first start of a service. Where the folder holds no store, one is made, and the folder too if it is not there (its
+   *  parent must be). A store that is there is opened as without it. Where it stays set, a wrong path, or a volume that is not mounted,
+   *  begins a new store, which knows nothing of what was answered: only a notice says so */
+  create?: boolean;
+  /** the id of the program whose state in the folder this one goes on from (`runtime.store_other_program` gives it as `stored`): the
+   *  host's word that every state of that one is a state that this one may start from. It says so of that program alone */
+  replaces?: string;
   /** a start without `authenticate` on a store whose ids are on record by caller is refused (`runtime.callers_unnamed`): `true` goes
    *  on all the same, and a retry of a request taken before is refused (`runtime.received_before`). With `authenticate` it changes nothing */
   unnamedCallers?: boolean;
@@ -1122,6 +1135,11 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
    *  from anyone (OI-13 open). Default: fencing headers refused (403) */
   peerAuth?: PeerAuth;
 }
+
+/** how a run on a folder ended: by the host (`closed`: `close`, or `runtime.stop()`), or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
+ *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written). The `code` of the error of `fenced` says who has the folder: `runtime.store_taken` (a later run), `runtime.store_taken_ended` (it has
+ *  ended: a start is right) or `runtime.store_taken_unknown` (look first). In each case nothing is served any more, and the port and the folder are free */
+export type Ended = { why: "closed"; error?: undefined } | Ending;
 
 /** A private key: a `KeyObject`, or what `node:crypto`'s `createPrivateKey` takes (PEM or DER) */
 export type PrivateKeyLike = KeyObject | Parameters<typeof createPrivateKey>[0];
@@ -1185,9 +1203,9 @@ function holdsSecret(v: unknown): boolean {
  *  of that store, which only its own runs hold: PK of durable-op6.md 11.3) is refused, whatever its form */
 function peerKey(v: unknown, id: string): KeyObject {
   const secret = holdsSecret(v);
-  if (secret) throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (a private key is given: a peer's private key stays with that peer)`);
+  if (secret) throw new TypeError(plain(`peerAuth: the key of store '${id}' is not a public key (a private key is given: a peer's private key stays with that peer)`));
   if (v instanceof KeyObject) return v;
-  try { return createPublicKey(v as Parameters<typeof createPublicKey>[0]); } catch (e) { throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (${describeThrown(e)})`); }
+  try { return createPublicKey(v as Parameters<typeof createPublicKey>[0]); } catch (e) { throw new TypeError(plain(`peerAuth: the key of store '${id}' is not a public key (${describeThrown(e)})`)); }
 }
 
 /** `peerAuth`, checked: an Ed25519 private key, Ed25519 public keys, and ports of the service bound to a store of
@@ -1349,6 +1367,8 @@ export interface DurableHttp {
   /** closes the server; with `stop` (the default) a clean stop of the run first (its stop record, R6); without it, as a
    *  crash: nothing more is sent, and no stop record is written */
   close(o?: { stop?: boolean }): Promise<void>;
+  /** resolves once the service has ended, whatever ended it; it never rejects. A host that is to serve again starts again */
+  ended: Promise<Ended>;
 }
 
 const UNIT_PATH = /^\/v0\/([^/]+)\/([^/]+)$/;
@@ -1380,6 +1400,46 @@ export function breachToStderr(entity: string, breach: string[], _d?: Delivery, 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
  *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
 export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+  if (typeof opts !== "object" || !opts) throw new TypeError("serveDurable takes { folder, peers }: the folder of the service's state, and where its messages go");
+  if (ownStore.has(opts)) return serveStore(generated, opts as unknown as StoreHttpOptions) as Promise<DurableHttp>;
+  return serveFolder(generated, opts);
+}
+
+/** `serveDurable` on a folder: opened, served, and given back in the one order that the proofs ask for (store/folder.ts) */
+async function serveFolder(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+  for (const k of ["store", "generation"]) if ((opts as unknown as Record<string, unknown>)[k] !== undefined) throw new TypeError(`serveDurable takes no option '${k}': the state of the service is in a folder, which has a store and a generation of its own. Give its path: folder: "data"`);
+  const folder = opts.folder, create = opts.create, replaces = opts.replaces;
+  if (typeof folder !== "string" || !folder.trim() || folder.includes("\0")) throw new TypeError("folder is the path of the folder that holds the state of the service, a string");
+  if (create !== undefined && typeof create !== "boolean") throw new TypeError("create is true, for the first start of a service, or false");
+  if (replaces !== undefined && typeof replaces !== "string") throw new TypeError("replaces is the id of a program, a string");
+  checkModuleVersion(generated);
+  const tell = (text: () => string) => { if (heldBy(opts, "onNotice")) giveNotice(calledSafely(opts), text); else line(() => `viz runtime: ${text()}`); };
+  const held = await openFolder(folder, generated, { replaces, create }, undefined, (text) => { tell(() => text); });
+  let served: StoreHttp;
+  try {
+    for (const n of held.notices) tell(() => n);
+    served = await serveStore(generated, optionsOver(opts as unknown as StoreHttpOptions, { store: held.store, generation: held.generation, folder: undefined, create: undefined, replaces: undefined }));
+  } catch (e) { const its = held.refusal(e); held.abandon("the start failed"); throw its; }
+  const its = served;
+  let over: (e: Ended) => void, closing: Promise<void> | undefined;
+  const ended = new Promise<Ended>((ok) => { over = ok; });
+  /** once, whoever asks: the adapter first, which ends every answer and every timer, and with them all that uses the store */
+  const finish = (how: Ended, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
+    try { await its.close(o); } catch (e) { line(() => `viz runtime: the end of the service: ${say(e)}`); }
+    for (const e of held.close()) line(() => `viz runtime: the end of the store: ${say(e)}`);
+    over(how);
+  })());
+  void held.over.then((e) => {
+    if (closing) return;
+    const done = finish(e);
+    if (e.why === "closed") return done; // (by the host's own word)
+    tell(() => `the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
+    return done;
+  });
+  return { ...its, ended, close: (o) => finish({ why: "closed" }, o) };
+}
+
+async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise<StoreHttp> {
   // durable-proof.md 3.2: retention by age is internal until item 9's M3 builds OI-11's expiry check; a host that
   // passes it anyway is refused at the start
   if (opts && typeof opts === "object" && "aged" in opts) throw new TypeError("serveDurable takes no option 'aged': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");

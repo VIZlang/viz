@@ -7,5 +7,5 @@ export * from "./types.js";
 export { canonical, letGo, sha256 } from "./canonical.js";
 export { MemoryStore } from "./memory.js";
 export { firstUnit, holdsWait, mayAct, prepare, released, stopLifts, type StepSpec } from "./rule.js";
-export { check, namedKeys, type CheckOptions, type CheckResult, type Memory, type Named, type InputNaming, type OutboxNaming } from "./check.js";
+export { check, namedKeys, namedOf, type CheckOptions, type CheckResult, type Memory, type Named, type InputNaming, type OutboxNaming } from "./check.js";
 export { FaultyStore, opsOf, opLabel, type Call, type Op, type PendingOp, type Plan } from "./faulty.js";

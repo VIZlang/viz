@@ -119,11 +119,14 @@ export function orderedIn(x: unknown, out: Set<string> = new Set()): string[] {
   return [...out].sort(compare);
 }
 
-/** A value as an error message shows it; never throws (a bigint, a cycle or a symbol has no JSON form) */
+/** what JSON leaves as it is in a string, and a terminal acts on: DEL and the C1 controls, the ends of a line, and the characters that order a text */
+const ACTS = /[\x7f-\x9f\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
+/** A value as an error message shows it: its JSON form, in which each control character is written `\u` and its number, since a client may have
+ *  chosen it. Never throws (a bigint, a cycle or a symbol has no JSON form) */
 export function shownValue(v: unknown): string {
   try {
     const j = JSON.stringify(v);
-    if (j !== undefined) return j;
+    if (j !== undefined) return j.replace(ACTS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   } catch { /* below */ }
   return typeof v === "bigint" ? `${v}n` : `a ${typeof v}`;
 }

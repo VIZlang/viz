@@ -6,6 +6,7 @@
 // other than the state record are insert-only, and only a commit deletes one (2.1). In one process no fence can come
 // between a commit's application and its answer, so this store answers `fenced` only to a commit of a generation below
 // F; the fault-injecting store's `onApplied` makes the other case of durable-op6.md 3.1.
+import { plain } from "./plain.js";
 import { canonical, parsed } from "./canonical.js";
 import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type FenceResult, type Json, type OutboxEntry, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
@@ -42,7 +43,7 @@ export function takeTxn(x: string, T: Txn): Taken {
     const r = readOnce(one);
     plainKey(r, true);
     const k = keyOf(r);
-    if (recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+    if (recs.has(k)) throw new Error(plain(`insert of an existing key ${k} of ${x}`));
     recs.set(k, canonical(r));
   }
   return taken;
@@ -102,7 +103,7 @@ export class MemoryStore implements Store {
   }
   /** throws if `x` holds a key that the transaction inserts */
   checkNew(x: string, t: Taken): void {
-    for (const k of t.recs.keys()) if (this.has(x, k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+    for (const k of t.recs.keys()) if (this.has(x, k)) throw new Error(plain(`insert of an existing key ${k} of ${x}`));
   }
 
   /** a transaction taken, at once: the register, the inserts, the deletes (2.3). It runs no code of the caller, and does not throw */
@@ -131,7 +132,7 @@ export class MemoryStore implements Store {
   /** I(k): the record is inserted; a key is never written twice (NU), so an existing key is an error */
   insert(x: string, r: StoredRecord): void {
     const one = readOnce(r), recs = this.inst(x).recs, k = keyOf(one);
-    if (recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+    if (recs.has(k)) throw new Error(plain(`insert of an existing key ${k} of ${x}`));
     recs.set(k, canonical(one));
   }
   /** D(k): the key is deleted, if present */

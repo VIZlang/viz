@@ -544,6 +544,13 @@ breaking changes.
 
 ### Added
 
+- **A service that keeps its state in a folder: `serveDurable(generated, { folder: "data", peers })`** (docs/spec.md, "A service that keeps its state in a folder"; docs/design/durable-folder.md).
+  What was answered is there after a crash or a kill of the process, and a retry gets its answer. The folder's lock, the generations, the check of the files, their compaction and the end of a run are the runtime's.
+  - **The first start takes `create: true`.** A folder that is not there, or that holds no store, is refused with `runtime.store_missing`, and nothing is made: a wrong path, or a volume that is not mounted, does not begin an empty service. With `create` left set for good, that refusal is given up.
+  - `replaces: "ID"` goes on from the state of a program whose handlers were others.
+  - `ended` resolves when the service has ended: `closed`, `fenced` (another run has the folder) or `failed` (the disk). The `error` of `fenced` has a code: `runtime.store_taken`, `store_taken_ended` (that run has ended too: start again) or `store_taken_unknown` (look first).
+  - One process serves a folder at a time. A folder that cannot be served is refused at the start: `runtime.store_in_use`, `store_other_program`, `store_damaged`, `store_moved`, `store_format`, `store_unusable`.
+  - **Breaking: `serveDurable` takes no `store` and no `generation`.** The package never exported anything that makes a store. Both are out of the types, and a TypeError says so. `DurableHttpOptions` has `folder`, `create` and `replaces` in their place, and `DurableHttp` has `ended`.
 - **The runtime plays the broker's part on a port with `redeliver`** (docs/spec.md, "Brokers"; docs/design/f9-redelivery-proof.md, section 9). Before, it never saw a dead letter, and could keep a
   conversation for each key that it had seen. Now:
   - a delivery has the message's id and the broker's count of its sends (`delivery`, `Delivery-Count`), and `enqueued`, `Enqueue-Id`, if the broker has one. **Id and count are required on a port with
