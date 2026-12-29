@@ -2105,6 +2105,14 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
    - if a valid frame follows it, in its segment or a later one, it is **damage inside the log**: stop and report (a
      checksum failure, monitored); never truncate there, since every frame followed by another was durable before
      the next was written, and may have been acknowledged;
+   - the same if **bytes that a later append wrote** follow it, whole or not: any byte behind a frame whose header holds and which is whole
+     and fails its hash, or a second header that holds, behind a first frame that has none. The later append began only
+     after the first one's `fsync` returned, and a crash changes no durable byte (FS1), so the first frame was damaged on
+     the disk, after it may have been acknowledged. The bytes behind may be a torn append, never acknowledged, or
+     acknowledged commits, damaged too, of instances that nothing names (zeros, say): these cannot be told apart, so
+     recovery stops and reports. No crash meets this rule: it leaves at most the last append torn, with nothing behind it.
+     A stop record that says where the log ended (durable-op6.md 4.1) tells them apart: nothing behind that end was
+     acknowledged, and the frame is the last one, as below;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
      `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
@@ -2139,7 +2147,7 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
 
    An acknowledged commit is therefore never dropped in silence when its frame is whole and one field of its header
    is damaged, or its body; what remains is damage that
-   both destroys an acknowledged frame and makes it look cut short (OP-7).
+   both destroys an acknowledged frame and makes it look cut short, with no later header behind it (OP-7).
 4. Append an `OPEN` frame for the new run to the last segment (created as 6.4 says if there is none), `fsync`.
 
 Why a torn tail is only at the end: frames are written in order, each acknowledged only after its `fsync`; a frame
@@ -2149,7 +2157,7 @@ that commit. The classification of step 3 costs nothing on the commit path; tell
 acknowledged length made durable before each acknowledgement, a second `fsync` per commit (OP-7). With a group
 commit later (0.4, N3), several frames share an `fsync`, and a damaged frame of the group may be followed by valid
 ones of the same group; none of them was acknowledged, so recovery keeps the valid prefix only, and step 3's rule
-becomes "no valid frame after it beyond the last group" (decided then).
+becomes "no valid frame, and no other bytes, after it beyond the last group" (decided then).
 
 ### 6.6 Compaction
 

@@ -18,7 +18,7 @@ import crypto from "node:crypto";
 import { canonical, sha256, type Json } from "../canonical.js";
 import { MemoryStore, takeTxn, type Taken } from "../memory.js";
 import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
-import { FT, classify, encodeFrame, frameOf, placed, scan, validAfter, type Frame } from "./frame.js";
+import { FT, classify, encodeFrame, frameOf, laterAppend, placed, scan, validAfter, type Frame } from "./frame.js";
 import { CopyFS, codeOf, heldUp, noRoom, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
@@ -274,6 +274,9 @@ export class Engine implements Store {
       if (t.kind === "acked?") there = s.bad + t.end;
       if (end && there < end.size) throw damage(`${segName(s.n)} ends at ${there}, and STOP-${end.g} says that it had ${end.size} bytes when its run stopped: commits are lost`);
       if (!tail.length) continue;
+      // (with a stop record, nothing that was answered is behind its end)
+      const after = end ? -1 : laterAppend(tail, t, s.bad);
+      if (after >= 0) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails, and at ${s.bad + after} are bytes that were written after it was on the disk. No kill and no loss of power leaves that; steps that were answered may be among them, of other instances too`);
       if (t.kind === "torn") { if (!end) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
       else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);

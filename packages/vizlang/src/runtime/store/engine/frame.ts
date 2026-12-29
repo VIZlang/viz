@@ -170,3 +170,15 @@ export function classify(tail: Uint8Array, base = 0): Tail {
     case "frame": return { kind: "unreadable" };
   }
 }
+
+/** Where in `tail` (as `classify` takes it, and gave `t`) an append after its first one shows; -1: nowhere. An append is made only once the one
+ *  before is durable (6.4), and a crash damages none that is, so the first frame was damaged on the disk, and what was behind it may have been
+ *  answered. It shows by bytes behind a whole frame, or by a header that holds where the first frame has none: a body is canonical JSON, which has no
+ *  byte of a frame's type, so no part of one frame reads as the header of another */
+export function laterAppend(tail: Uint8Array, t: Tail, base = 0): number {
+  const b = Buffer.from(tail.buffer, tail.byteOffset, tail.byteLength);
+  if (t.kind === "acked?" && t.end < b.length) return t.end;
+  const first = b[0] === FILL || b[0] === 0 ? padTo(b, 0, base) : 0;
+  for (let i = b.indexOf(MAGIC, 1); i >= 0; i = b.indexOf(MAGIC, i + 1)) if (i !== first && ["frame", "cut", "bad-hash"].includes(at(b, i).kind)) return i;
+  return -1;
+}

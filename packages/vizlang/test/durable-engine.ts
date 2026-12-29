@@ -132,7 +132,7 @@ const MUTATIONS: Mutation[] = [
   { name: "no-quarantine", gate: "g4", what: "beyond G6: a whole last frame that fails its hash is dropped as torn (6.5 step 3)", file: "engine.ts",
     from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else notices.push(\"dropped\");" },
   { name: "no-damage-stop", gate: "g4", what: "beyond G6: damage inside the log is classified as a last frame (6.5 step 3)", file: "engine.ts",
-    from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" },
+    from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(", more: [["if (after >= 0) throw damage(", "if (false) throw damage("]] },
   { name: "no-second-listing", gate: "g8lock", what: "beyond G6: the lock without its second listing (section 7)", file: "lock.ts",
     from: "if (highest(fs.list()) > g) {", to: "if (false) {" },
   { name: "no-roll-check", gate: "g8fence", what: "beyond G6: compaction rolls with no writer's check before it and no check after the link (Lemma E2)", file: "engine.ts",
