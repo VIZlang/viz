@@ -93,7 +93,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, unkeyed } from "./hooks.js";
+import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, toStderr, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -427,6 +427,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
+  /** those whose settlement threw, by message id, with the ms after which it is made again */
+  const unmadeSettles = new Map<string, number>();
   /** the messages not yet settled, by id (a replay's copy: by its `ref`), those that wait behind another included. `left`: the runtime
    *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
    *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
@@ -572,21 +574,24 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
     try {
-      for (let again = false; ; again = true) {
+      for (let cuts = 1; ; cuts++) {
         try { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end); break; } catch (e) {
           // an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it
           // again: once more, with a stack of its own, and then (a getter of the host's `retention` that throws each time) after `retryDelay`, as a timer, until it is taken or the adapter
-          // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is: `onError` is given the timer that its error is of
-          const cut = runtime.cutByClock(o.entity, causeOf(e));
-          if (cut && !again) { await aTurn(); continue; }
-          line(`viz runtime: the settlement of message '${o.id}' threw ${say(e)}${!cut ? "" : closed ? ": it stays in flight, since the adapter is closed" : `: it is tried again after ${pause} ms`}`);
-          if (!cut || closed) break;
+          // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is, not at every pause: `onError` is given the timer that its error is of
+          // (the runtime may give it with the breaches it found, as the cause; a getter of the host may throw a StepError of its own)
+          const cut = [e, causeOf(e)].some((x) => runtime.cutByClock(o.entity, x));
+          if (!cut || (closed && cuts > 1) || cuts % TELL_EVERY === 2) line(`viz runtime: the settlement of message '${o.id}' threw ${say(e)}${!cut ? "" : closed ? ": it stays in flight, since the adapter is closed" : `: it is tried again every ${pause} ms`}`);
+          if (!cut || (closed && cuts > 1)) break;
           // (the host may settle it itself meanwhile: it knows then, and is told nothing)
+          flight.left = undefined;
           flights.set(own, flight);
-          await pauses.of(pause);
+          if (cuts === 1) await aTurn(); else { unmadeSettles.set(o.id, pause); await pauses.of(pause); unmadeSettles.delete(o.id); }
           flights.delete(own);
+          // (it did not, where a state that it put back since has it in flight: read before that is forgotten)
+          const its = settledBy(flight);
           notAgain(flight);
-          if (settledBy(flight)) return;
+          if (its) return;
         }
       }
     } finally { advance(q); }
@@ -671,7 +676,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         // a refused step has no caller to answer: without onViolation, the host learns of it here
         if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
       } catch (e) {
-        if (isA(e, StepError)) {
+        // (one that is itself what cut the step is of a getter of the host, and its breaches are not the step's)
+        if (isA(e, StepError) && !runtime.cutByClock(t.entity, e)) {
           const breach = breachOf(e);
           if (breach && !told.has(breach)) report(new StepError(breach));
           tell(causeOf(e));
@@ -846,7 +852,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
       if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
       const turn = turns.get(id);
-      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${pending.has(id) && !turn ? ": it waits behind another of its queue" : ""}`);
+      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${turn || !pending.has(id) ? "" : unmadeSettles.has(id) ? `: its tries are over, and its settlement threw: it is made again every ${unmadeSettles.get(id)} ms` : ": it waits behind another of its queue"}`);
       turn.word = { as, why: `settled by the operator: ${reason}` };
       notice(`message '${id}' is settled as '${as}' by the operator: ${reason}`);
       turn.cut.abort();
@@ -1370,7 +1376,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
    *  a promise that rejects, is ignored */
   const notice = (text: string, more?: string) => {
     // (`more`, lines of the runtime's own making, as they are)
-    if (!heldBy(opts, "onNotice")) { console.error(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
+    if (!heldBy(opts, "onNotice")) { toStderr(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
     giveNotice(opts, more !== undefined ? `${text}\n${more}` : text);
   };
   /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares

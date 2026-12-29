@@ -44,7 +44,9 @@ export const plain = (line: string): string => {
   const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
   return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
 };
-export const line = (text: string): void => { console.error(plain(text)); };
+export const line = (text: string): void => { toStderr(plain(text)); };
+/** One that cannot be written (a `console.error` of the host that throws, say) is lost, and changes nothing of what it is about */
+export const toStderr = (text: string): void => { try { console.error(text); } catch { /* there is nowhere to tell it */ } };
 
 /** a thrown value as text, for a report, which never throws */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };

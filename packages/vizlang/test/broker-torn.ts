@@ -477,7 +477,7 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
   let now = 1_000;
   const did: string[] = [];
   /** `method` throws at its next call, once */
-  const cut = (method: string) => { const was = on[method]; on[method] = function () { on[method] = was; did.push(method); throw new Cut(FULL); }; };
+  const cut = (method: string, e: unknown = new Cut(FULL)) => { const was = on[method]; on[method] = function () { on[method] = was; did.push(method); throw e; }; };
   const s = await mod.H.serveHttp(gen, { onNotice: () => {}, clock: () => now }, { peers: {}, retryDelay: 10, onError: (e: unknown) => { errors.push(e); }, onLost: (m: Any) => { lost.push(m.msg); } });
   try {
     const rt = s.runtime, inst = () => rt.instances.get("e");
@@ -492,6 +492,14 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
     now = 1_005;
     for (let k = 0; k < 200 && inst().state.v.x !== 0; k++) await new Promise((go) => { setTimeout(go, 10); });
     if (did.join() !== "prune,reschedule" || inst().state.v.x !== 0 || errors.length !== 1) return { bad: `serveHttp: after a timer's step that was cut (${did.join()}), x is ${inst().state.v.x}, and onError was called ${errors.length} times`, runs: 2 };
+    // the same, by a StepError that is not the runtime's (a getter of the host threw it): it is told as it is, and the timer fires again
+    const theirs = new mod.R.StepError(["a breach"], new Error("the inner one"));
+    errors.length = 0;
+    rt.receive("e", "a", "Inc", [4], { id: "1b" });
+    cut("reschedule", theirs);
+    now = 1_010;
+    for (let k = 0; k < 100 && inst().state.v.x !== 0; k++) await new Promise((go) => { setTimeout(go, 10); });
+    if (inst().state.v.x !== 0 || errors.length !== 1 || errors[0] !== theirs) return { bad: `serveHttp: after a timer's step that a StepError of the host cut, x is ${inst().state.v.x}, and onError was told ${errors.map(String).join()}`, runs: 3 };
     // the step is done, and what the adapter asks of a message before it is handed over throws: it is handed over all the same
     lost.length = 0;
     const over = on.handsOver;
@@ -518,31 +526,38 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
   const gen = await loadGenerated(load(PEERS[0], PEERS[1].replace(" send o!Out send o!Out", "")), tmp, "settle"), loose: unknown[] = [], said: string[] = [], tell = console.error, on = (e: unknown) => { loose.push(e); };
   const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => Promise.race([p.then(() => true), wait(3_000).then(() => false)]);
   process.on("unhandledRejection", on);
-  console.error = (...a: unknown[]) => { said.push(a.join(" ")); };
-  let runs = 0;
+  let runs = 0, broken = false;
+  console.error = (...a: unknown[]) => { said.push(a.join(" ")); if (broken) throw new Error("no standard error"); };
   try {
-    for (const how of ["the getter recovers", "the adapter closes", "the host settles it", "a hook throws after it"]) {
+    for (const how of ["the getter recovers", "it goes on for long", "the getter throws a StepError", "the standard error cannot be written", "the adapter closes", "the host settles it", "the host settles it at once", "the host settles it and puts back a state that has it", "a hook throws after it"]) {
       runs++;
       loose.length = said.length = 0;
       let down = true, within = false, tries = 0;
-      const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: 40, onLost: (m: Any) => { lost.push(m.id); } });
+      broken = how.includes("standard error");
+      const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
       const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
       rt.settle = function (...a: unknown[]) { tries++; within = !late; try { inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); };
       const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
       try {
         rt.receive("f", "a", "Inc", [], { id: "1" });
-        if (!late) {
-          const [id] = flying();
+        const [id] = flying(), atOnce = how.endsWith("at once");
+        if (atOnce) { down = false; inner.call(rt, "f", "a", id, "taken"); }
+        else if (!late) {
           await wait(200);
-          // (at once, in the next turn, and then once in each pause)
-          if (loose.length || lost.length || flying().join() !== id || tries < 3 || tries > 8 || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== tries - 1) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
-          if (how.startsWith("the host")) { down = false; inner.call(rt, "f", "a", id, "taken"); }
-          if (how.startsWith("the getter")) down = false;
+          // (a timer of 1 ms may take 15)
+          for (let k = 0; how.includes("long") && tries < 36 && k < 200; k++) await wait(20);
+          // (at once, in the next turn, and then once in each pause; told at the second, and at each 32nd after it)
+          const at2 = 1 + Math.floor((tries - 2) / 32), few = how.includes("long") ? tries < 36 : tries < 3 || tries > 8;
+          if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== at2) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+          const why = await s.settleMessage(id, "taken", "it was looked up").then(() => "nothing", String);
+          if (!why.includes("its tries are over, and its settlement threw")) return { bad: `${at}settleMessage says ${why}`, runs };
+          if (how.startsWith("the host")) { const had = JSON.parse(JSON.stringify(rt.exportInstance("f"))); down = false; inner.call(rt, "f", "a", id, "taken"); if (how.includes("puts back")) rt.importInstance("f", had); }
+          if (!how.startsWith("the adapter")) down = false;
         }
         if (!(await ends(how.startsWith("the adapter") ? s.close() : s.idle()))) return { bad: `${at}${how.startsWith("the adapter") ? "close" : "idle"} does not end`, runs };
         await wait(1);
-        const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : how.startsWith("the host") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
-        if (loose.length || flying().length !== left || lost.length !== losses || !said.at(-1)?.includes(told as string) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+        const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : atOnce ? [0, 0, ""] : how.startsWith("the host") && !how.includes("puts back") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
+        if (loose.length || flying().length !== left || lost.length !== losses || !(said.at(-1) ?? "").includes(told as string) || (atOnce && said.length > 0) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
       } finally { down = false; await ends(s.close()); }
     }
   } finally { console.error = tell; process.off("unhandledRejection", on); }

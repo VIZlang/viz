@@ -2457,7 +2457,7 @@ const MUTATIONS: Mutation[] = [
   { name: "said-notice-raw", what: "a notice written as it is", file: HTTP,
     edits: [["${plain(`viz runtime: ${text}`)}", "viz runtime: ${text}"]] },
   { name: "said-key-escaped", what: "the store's public key written as one line", file: HTTP,
-    edits: [["console.error(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\\n${more}` : \"\"}`)", "line(`viz runtime: ${text}${more !== undefined ? `\\n${more}` : \"\"}`)"]] },
+    edits: [["toStderr(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\\n${more}` : \"\"}`)", "line(`viz runtime: ${text}${more !== undefined ? `\\n${more}` : \"\"}`)"]] },
   { name: "peer-try-longer", what: "11.2: a Viz-Try that goes on past its 32 digits is taken", file: HTTP,
     edits: [["const TRY = /^[0-9a-f]{32}$/;", "const TRY = /^[0-9a-f]{32}/;"]] },
   { name: "peer-no-try-as-bad", what: "11.2: a signed request with no Viz-Try is reported as a bad signature, and so not again after one", file: HTTP,
