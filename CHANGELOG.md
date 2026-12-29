@@ -18,6 +18,8 @@ breaking changes.
   notice also when that delivery's own step is cut.
   Where `serveHttp` settles a message within the step's own hand-over and the stack has no room for it, the settlement is made once more with a stack of its own; before, near
   the end of the stack, the message stayed in flight and an unhandled rejection ended the process.
+  A settlement that throws again (a getter of `retention` that throws, say) ended the process too, or left its message in flight with no word to the host: it is now told on
+  standard error and made again after `retryDelay`, until it is made or the adapter closes.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the

@@ -111,7 +111,7 @@ export interface HttpOptions extends FrontendOptions {
    *  same: given up, it could arrive after a later one */
   attempts?: number;
   /** ms before the second try (default 200): each wait is twice the one before, up to 128 times this; also before a timer
-   *  whose clock could not be read is tried again (`onError`) */
+   *  whose clock could not be read is tried again (`onError`), and before a settlement that threw twice is (told on stderr) */
   retryDelay?: number;
   /** ms before a try with no answer is ended (default 10,000): its outcome is not known */
   timeout?: number;
@@ -151,7 +151,7 @@ export interface HttpRuntime {
    *  goes on with the queue, and is told to `onNotice` with its reason. Resolves once it is settled, and `onLost` called if it is lost. Rejects when `id` is not being sent */
   settleMessage(id: string, as: "taken" | "lost", reason: string): Promise<void>;
   /** stops the server, the timers and the waits for a next try, and makes no try more. A try in flight goes on to its answer, or
-   *  to its `timeout`. This resolves once every message is settled, and `onLost` called for each one lost, those that waited
+   *  to its `timeout`. This resolves once every message is settled, and `onLost` called for each one lost (one whose settlement throws still, a `retention` that cannot be read say, stays in flight, and is told on stderr), those that waited
    *  behind such a try included, and those that `onLost` itself sent meanwhile (so one that always sends again keeps it from resolving, as
    *  an `onError` does that always takes a step whose `schedule` throws): a host
    *  may exit then. A promise that `onLost` returns is not waited for */
@@ -571,13 +571,23 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (end === "gone") { advance(q); return; }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
-    const settle = () => { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end as "taken" | "lost"); };
     try {
-      try { settle(); } catch (e) {
-        // (an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it again: once more, with a stack of its own)
-        if (!runtime.cutByClock(o.entity, causeOf(e))) throw e;
-        await new Promise((go) => { setImmediate(go); });
-        settle();
+      for (let again = false; ; again = true) {
+        try { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end); break; } catch (e) {
+          // an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it
+          // again: once more, with a stack of its own, and then (a getter of the host's `retention` that throws each time) after `retryDelay`, as a timer, until it is taken or the adapter
+          // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is: `onError` is given the timer that its error is of
+          const cut = runtime.cutByClock(o.entity, causeOf(e));
+          if (cut && !again) { await aTurn(); continue; }
+          line(`viz runtime: the settlement of message '${o.id}' threw ${say(e)}${!cut ? "" : closed ? ": it stays in flight, since the adapter is closed" : `: it is tried again after ${pause} ms`}`);
+          if (!cut || closed) break;
+          // (the host may settle it itself meanwhile: it knows then, and is told nothing)
+          flights.set(own, flight);
+          await pauses.of(pause);
+          flights.delete(own);
+          notAgain(flight);
+          if (settledBy(flight)) return;
+        }
       }
     } finally { advance(q); }
     if (end === "lost") lost(o, why);

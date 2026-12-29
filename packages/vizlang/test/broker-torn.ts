@@ -512,3 +512,39 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
   } finally { await s.close(); }
   return { bad: null, runs: 4 };
 }
+
+/** `serveHttp` with no peer URL, whose settlement throws each time (a getter of the host's `retention`), or once it is done (a hook): no promise is left to end the process, the host is told, and the message is settled once that can be */
+export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(PEERS[0], PEERS[1].replace(" send o!Out send o!Out", "")), tmp, "settle"), loose: unknown[] = [], said: string[] = [], tell = console.error, on = (e: unknown) => { loose.push(e); };
+  const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => Promise.race([p.then(() => true), wait(3_000).then(() => false)]);
+  process.on("unhandledRejection", on);
+  console.error = (...a: unknown[]) => { said.push(a.join(" ")); };
+  let runs = 0;
+  try {
+    for (const how of ["the getter recovers", "the adapter closes", "the host settles it", "a hook throws after it"]) {
+      runs++;
+      loose.length = said.length = 0;
+      let down = true, within = false, tries = 0;
+      const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: 40, onLost: (m: Any) => { lost.push(m.id); } });
+      const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
+      rt.settle = function (...a: unknown[]) { tries++; within = !late; try { inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); };
+      const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
+      try {
+        rt.receive("f", "a", "Inc", [], { id: "1" });
+        if (!late) {
+          const [id] = flying();
+          await wait(200);
+          // (at once, in the next turn, and then once in each pause)
+          if (loose.length || lost.length || flying().join() !== id || tries < 3 || tries > 8 || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== tries - 1) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+          if (how.startsWith("the host")) { down = false; inner.call(rt, "f", "a", id, "taken"); }
+          if (how.startsWith("the getter")) down = false;
+        }
+        if (!(await ends(how.startsWith("the adapter") ? s.close() : s.idle()))) return { bad: `${at}${how.startsWith("the adapter") ? "close" : "idle"} does not end`, runs };
+        await wait(1);
+        const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : how.startsWith("the host") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
+        if (loose.length || flying().length !== left || lost.length !== losses || !said.at(-1)?.includes(told as string) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+      } finally { down = false; await ends(s.close()); }
+    }
+  } finally { console.error = tell; process.off("unhandledRejection", on); }
+  return { bad: null, runs };
+}
