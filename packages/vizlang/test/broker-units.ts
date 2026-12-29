@@ -798,6 +798,8 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["an error of the host that comes again with one of the engine is told each time", "if ((comes || ownError(e)) && !tellsCut", "if (ownError(e) && !tellsCut", "stray", HT],
   ["a breach whose telling an error of the runtime cuts is never told", "if (ownError(e)) m.reported.delete(b.id); throw e;", "throw e;", "stray", "runtime/durable/index.ts"],
   ["a breach is lost where the undoing of its step is cut", "hold.untold = !hold.done;", "", "stray"],
+  ["a hand-off that ends after the operator settled its unit forgets what the next one threw", " && threw.get(queueOf(h))?.unit === h.unit) threw.delete", ") threw.delete", "stray", HT],
+  ["an error of a hook that comes again with one of the engine is told each time", "hooks(comes);", "hooks();", "stray", HT],
   ["each try of a hand-off that throws is told", "if (tellsNth(threw.get(q)!.n, e)) failed(e);", "failed(e);", "stray", HT],
   ["the whole text of an error is kept to count it by", "text.length > 64 ? createHash(\"sha256\").update(text).digest(\"base64\") : text", "text", "stray", HT],
   ["errors that begin alike are counted as one", "text.length > 64 ? createHash(\"sha256\").update(text).digest(\"base64\") : text", "text.slice(0, 64)", "stray", HT],

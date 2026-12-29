@@ -1593,7 +1593,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     // (an error here is the settlement's, told as it is thrown: another entry may take its object as its own, `isArmingError`)
-    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { if (how !== "unknown") threw.delete(queueOf(h)); try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
+    // (the count may be of the next unit: the operator may have settled this one while its request was under way)
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { if (how !== "unknown" && threw.get(queueOf(h))?.unit === h.unit) threw.delete(queueOf(h)); try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
     const failed = (e: unknown) => { tell(where, e); };
     // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
     // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
@@ -1755,7 +1756,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { now = runtime.now(); } catch (e) { if (closed) return; report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
-      const errors: unknown[] = [], hooks = () => { for (const e of errors) report(e, t); };
+      const errors: unknown[] = [], hooks = (comes = false) => { for (const e of errors) report(e, t, undefined, comes); };
       const refusal = (d: Delivery | undefined) => { if (d?.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t); };
       unreturned.delete(runtime);
       try {
@@ -1768,10 +1769,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        const room = roomFor();
-        hooks();
+        const room = roomFor(), all = errorsOf(e), comes = all.some(ownError);
+        hooks(comes);
         cutBefore(t.entity, e);
-        const all = errorsOf(e), comes = all.some(ownError);
         all.forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room, comes); });
         refusal(unreturned.get(runtime) as Delivery | undefined);
       }
