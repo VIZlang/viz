@@ -131,7 +131,7 @@ project needs the package too:
 
 ```sh
 npm install vizlang
-viz gen service.viz component.viz --out payment.ts
+npx viz gen service.viz component.viz --out payment.ts
 ```
 
 ```ts

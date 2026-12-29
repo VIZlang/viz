@@ -10,6 +10,10 @@ breaking changes.
 
 ### Fixed
 
+- **An error of the runtime itself in the middle of a step could leave the instance half written, in process.** After a full stack, say, `Runtime` and `serveHttp` went on with a
+  part of the step: a message sent to nobody, a timer not armed, or an instance that each later entry threw on. Now the step is undone, but for what was
+  observed, and the same message runs again; or, where the host was given something of it already, it is done whole, and `takenDespite` has its delivery. `serveHttp` makes
+  a settlement that such an error cuts once more, and tries a timer again after `retryDelay` where the error cut its step while it was written.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
@@ -23,7 +27,6 @@ breaking changes.
   worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
 - **The durable runtime could store a part of a step.** An error inside the runtime while it wrote a step (a full stack or no memory, say) left the instance stored as it was then,
   or the whole step without the messages that it sent, so that the `Ack` of a job was never sent. Now nothing of such a step is stored but what it observed, and the same message runs again.
-  In process, without a store, it is open (B17 of docs/design/f9-redelivery-proof.md).
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.
