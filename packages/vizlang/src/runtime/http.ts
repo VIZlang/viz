@@ -1360,7 +1360,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
 
 /** `serveDurable` on a folder: opened, served, and given back in the one order that the proofs ask for (store/folder.ts) */
 async function serveFolder(generated: Generated, opts: FolderOptions): Promise<FolderHttp> {
-  const { folder, replaces } = opts;
+  const folder = opts.folder, replaces = opts.replaces;
   if (typeof folder !== "string" || !folder.trim() || folder.includes("\0")) throw new TypeError("folder is the path of a folder");
   if (replaces !== undefined && typeof replaces !== "string") throw new TypeError("replaces is the id of a program, a string");
   for (const k of ["store", "generation"]) if ((opts as unknown as Record<string, unknown>)[k] !== undefined) throw new TypeError(`with a folder, '${k}' is not given: the folder has its own`);

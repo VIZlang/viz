@@ -7,6 +7,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -411,22 +412,25 @@ async function installed(): Promise<string | null> {
     npm("npm install", ["install", "--offline", "--no-audit", "--no-fund", tgz]);
     fs.writeFileSync(path.join(app, "service.viz"), SERVICE); fs.writeFileSync(path.join(app, "component.viz"), component());
     cmd("viz gen", process.execPath, ["node_modules/vizlang/dist/cli.js", "gen", "--out", "counter.ts", "service.viz", "component.viz"]);
-    // the host of the documentation, and a line on its input for a signal, which Windows has not
-    fs.writeFileSync(path.join(app, "server.ts"), `import { serveDurable } from "vizlang/runtime/http";
+    // the host of the documentation; and one that does not end its process, so that what the service left open keeps it there, and is told
+    const host = `import { serveDurable } from "vizlang/runtime/http";
 import { generated } from "./counter.js";
 
 const service = await serveDurable(generated, { folder: "data", peers: { cli: process.argv[2]! } });
 console.log(service.url);
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
-process.stdin.once("data", () => { void service.close(); process.stdin.destroy(); });
 const { why } = await service.ended;
-if (why !== "closed") process.exitCode = 1;
-`);
-    fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts"] }));
+process.exit(why === "closed" ? 0 : 1);
+`;
+    fs.writeFileSync(path.join(app, "server.ts"), host);
+    fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").concat('setTimeout(() => { console.error(`${why}, and still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 2000).unref();\n'));
+    fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts", "left.ts"] }));
     cmd("tsc", process.execPath, [path.join(ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", "."]);
     fs.writeFileSync(path.join(app, "out", "package.json"), '{"type":"module"}');
-    const run = async (): Promise<{ url: string; out: () => string; err: () => string; kid: ChildProcess; ended: Promise<number | null> }> => {
-      const kid = spawn(process.execPath, ["out/server.js", urlOf(peer)], { cwd: app, stdio: ["pipe", "pipe", "pipe"] });
+    // (Windows has no signal to send: a line on the input, which is then let go of, raises it in the process)
+    fs.writeFileSync(path.join(app, "out", "signal.js"), 'process.stdin.once("data", () => { process.stdin.destroy(); process.emit("SIGTERM"); });\nawait import(process.argv[3]);\n');
+    const run = async (file = "./server.js", to = urlOf(peer)): Promise<{ url: string; out: () => string; err: () => string; kid: ChildProcess; ended: Promise<number | null> }> => {
+      const kid = spawn(process.execPath, process.platform === "win32" ? ["out/signal.js", to, file] : [`out/${file}`, to], { cwd: app, stdio: ["pipe", "pipe", "pipe"] });
       kids.push(kid);
       let out = "", err = "";
       kid.stdout!.on("data", (b) => { out += b; }); kid.stderr!.on("data", (b) => { err += b; });
@@ -435,6 +439,14 @@ if (why !== "closed") process.exitCode = 1;
       void ended.then(() => { over = true; });
       await until(() => out.includes("\n") || over, "the service did not start");
       return { url: out.trim(), out: () => out, err: () => err, kid, ended };
+    };
+    /** asks it to end, as a user does: its exit code, once it is gone */
+    const stop = async (s: Awaited<ReturnType<typeof run>>, what: string) => {
+      const from = Date.now();
+      if (process.platform === "win32") s.kid.stdin!.write("end\n"); else s.kid.kill("SIGTERM");
+      const code = await Promise.race([s.ended, wait(10_000).then(() => "still there after 10 s")]);
+      same(code, 0, `the end of a process that was asked to, ${what} (${s.err()})`);
+      return Date.now() - from;
     };
     const kill = async (s: Awaited<ReturnType<typeof run>>) => { s.kid.kill("SIGKILL"); await s.ended; };
 
@@ -463,12 +475,32 @@ if (why !== "closed") process.exitCode = 1;
       for (const x of answered.slice(from)) same(await add(s.url, "e", x.id), got(Number(x.total), true), `the retry of ${x.id}`);
     }
     for (const x of answered) must(Number(x.total) === ++n, `${x.id} was taken as ${x.total}, not ${n}`);
-    if (process.platform === "win32") s.kid.stdin!.write("close\n"); else s.kid.kill("SIGTERM");
-    same(await Promise.race([s.ended, wait(10_000).then(() => "still there")]), 0, `the end of a process that was asked to (${s.err()})`);
+    await stop(s, "the host of the documentation");
     const z = await run();
     same([await add(z.url, "e", answered.at(-1)!.id), await add(z.url, "e", "z")], [got(n, true), got(n + 1)], "after a clean end");
     await kill(z);
-    console.log(`       (${answered.length} messages over 6 kills, each taken once)`);
+    // the end waits for no one: a peer that does not answer, or is not there, and clients that hold a connection, have sent nothing on one, or half a request
+    let asked = 0;
+    const mute = http.createServer((q) => { q.resume(); asked++; }), agent = new http.Agent({ keepAlive: true }), sockets: net.Socket[] = [], took: number[] = [];
+    await new Promise<void>((ok) => { mute.listen(0, "127.0.0.1", ok); });
+    try {
+      for (const [what, to] of [["its peer does not answer", urlOf(mute)], ["its peer is not there", "http://127.0.0.1:1"]] as const) {
+        const l = await run("./left.js", to), was = asked, port = Number(new URL(l.url).port);
+        must(l.url, `the service did not start: ${l.err()}`);
+        await new Promise<void>((ok, no) => { http.get(`${l.url}/none`, { agent }, (r) => { r.resume(); r.on("end", ok); }).on("error", no); });
+        for (const text of ["", "POST /v0/e/cli/Add HTTP/1.1\r\nhost: x\r\nmessage-id: half\r\ncontent-length: 7\r\n\r\n{"]) {
+          const c = net.connect(port, "127.0.0.1").on("error", () => { /* cut off */ });
+          sockets.push(c);
+          await new Promise<void>((ok) => { c.on("connect", () => { if (text) c.write(text, () => { ok(); }); else ok(); }); });
+        }
+        same((await add(l.url, "e", `left ${what}`)).status, 200, `a message, ${what}`);
+        if (to === urlOf(mute)) await until(() => asked > was, "the peer is not asked");
+        await wait(100);
+        took.push(await stop(l, what));
+        must(Math.max(...took) < 3000 && !l.err().includes("still open"), `the end took ${took.at(-1)} ms, ${what}: ${l.err()}`);
+      }
+    } finally { agent.destroy(); for (const c of sockets) c.destroy(); mute.closeAllConnections(); mute.close(); }
+    console.log(`       (${answered.length} messages over 6 kills, each taken once; asked to end while it sends and is asked: gone in ${took.join(" and ")} ms)`);
     return null;
   } catch (e) { return e instanceof Fail ? e.message : String((e as Error)?.stack ?? e); } finally { for (const k of kids) k.kill("SIGKILL"); await wait(200); }
 }

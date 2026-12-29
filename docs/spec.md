@@ -2334,7 +2334,7 @@ const service = await serveDurable(generated, { folder: "data", peers: { cli: "h
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 
 const { why } = await service.ended; // "closed", "fenced" or "failed"
-if (why !== "closed") process.exitCode = 1;
+process.exit(why === "closed" ? 0 : 1);
 ```
 
 `serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
@@ -2348,6 +2348,9 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
 - **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
   has ended, by `close` or by itself: `fenced`, when another run has the folder or a peer refused this one as an older run; `failed`, when the disk did (`error` says what). Then the port and the folder are free, and the operator is told
   (`onNotice`, or standard error). The service is not started again in the process: the host does that, or whatever runs the host.
+- **How long the end takes.** `close()` waits for no peer and no client: a message being sent is cut off, and sent again after the next start; an open request is cut off with no answer, and its retry gets the one that was recorded.
+  What is left is the last writes to the disk, a few milliseconds on most disks, and first the rewriting of the files, if it is under way. The service then keeps nothing open. What the host itself opened (standard input that it reads, a database), and the look-up of a peer's
+  name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
 - **Another program.** The folder records which program it is of: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
   one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
   from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) With other contracts, properties or variables, the component needs a folder of its own.
