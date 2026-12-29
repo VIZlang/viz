@@ -2369,9 +2369,9 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
 
   | `error.code` | what it says | what a program does |
   |---|---|---|
-  | `runtime.store_taken` | a later run has the folder, or has taken its lock and is starting (`generation`, not given for a run of a later version of vizlang) | it does not start the service again: that run serves |
+  | `runtime.store_taken` | a later run has the folder, or has taken its lock and is starting (`generation`, not given for a run of a later version of vizlang) | it does not start the service again: that run serves, or is starting. If it does not come to serve, end its process first: a start beside it is refused, and names it |
   | `runtime.store_taken_ended` | a later run had the folder (`generation`), and has ended, and as that was read no other run was there | it may start the service again; if one has started since, that start is refused as any (`runtime.store_in_use`) |
-  | `runtime.store_taken_unknown` | whether a later run goes on is not known: the files could not be read whole, asked again for about a second and a half, in which nothing is served; or a run has taken the lock, and cannot be known to live; or a peer refused this run as an older one, and no later run is in the folder, which may then be an older copy | it does not start the service by itself: somebody looks first whether another process serves it, and whether this is the right folder |
+  | `runtime.store_taken_unknown` | whether a later run goes on is not known: the files could not be read whole, asked again for about a second and a half, in which nothing is served; or a run has taken the lock, and cannot be known to live; or a peer refused this run as an older one, and no later run is in the folder, which may then be an older copy | it does not start the service by itself: somebody looks first whether another process serves it, and whether this is the right folder. If none does, start it: a lock whose owner is gone keeps nobody out |
 
   Each has the `folder` in its `values`. The `error` of a `failed` end has no code, but for `runtime.store_moved`: its text and its `cause` say what is to be mended.
   Where the lock tells that a process lives, a start beside it is refused (`runtime.store_in_use`), and takes nothing.
