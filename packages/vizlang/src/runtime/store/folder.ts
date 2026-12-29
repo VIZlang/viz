@@ -41,7 +41,7 @@ export interface OpenFolder {
 }
 
 const refused = (code: RuntimeCode, folder: string, text: string, values: Record<string, unknown> = {}): RuntimeError =>
-  new RuntimeError(`the folder ${JSON.stringify(folder)} ${text}`, undefined, { code, values: { folder, ...values } });
+  new RuntimeError(plain(`the folder ${JSON.stringify(folder)} ${text}`), undefined, { code, values: { folder, ...values } });
 const unusable = (folder: string, why: string): RuntimeError => refused("runtime.store_unusable", folder, `cannot hold a store: ${why}`, { why });
 const damaged = (folder: string, why: string): RuntimeError =>
   refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: keep this folder, whatever is done next. A copy of the whole folder that was made before can be served in its place, and it lacks each step that was answered after it was made`, { why });
@@ -306,6 +306,8 @@ function matches(folder: string, was: Program, is: Program, replaces: string | u
 
 /** what the writer's check finds, when no later run did it */
 const CHANGED = "the newest file of the log was deleted or changed while the service ran";
+/** what a run stopped for, by the error `e` that its engine keeps */
+const failedBy = (e: unknown): string => (ownError(e) ? "an error of the runtime's own stopped the store" : "the files of the store failed");
 /** what stopped a run (see `stopped`) */
 interface Question { readonly what: string; readonly cause: unknown; more: string; peer: boolean }
 /** the waits, in ms, before it is asked again who has the folder, when its files could not be read whole: about a second and a half in all */
@@ -332,8 +334,13 @@ class Watched implements Store {
   private grown = 1;
   /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host; `alive`: whether the owner of a lock is known to live */
   constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string, private readonly alive: (lock: number) => Promise<boolean>) {}
-  /** (`ended` once the host has it: an error in that call leaves the end to the next operation) */
-  private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.end({ why, error }); this.ended = true; } }
+  /** (`ended` once the host has it: an error in that call leaves the end to the next operation.) The one place that gives an end by itself, so a folder that was seen to be another is asked for here, whichever call saw it and whoever caught its
+   *  error: on Linux what is read afterwards, in the folder that was opened, is read without one */
+  private over(why: Ending["why"], error: Error): void {
+    if (this.ended) return;
+    const lost = this.lost();
+    this.end(lost ? { why: "failed", error: lost } : { why, error }); this.ended = true;
+  }
   /** The run cannot go on, for `what`, thrown as `cause` if anything was: `ended` says `failed` for it only once the log was read whole and no later run has the store. Whatever this one met, a host that starts it again would fence
    *  that one. When the log cannot be read whole it is asked again in later turns (`AGAIN`), and nothing is served meanwhile; then it is `fenced` too, the side that harms nobody, and says that it is not known. `more`: what is to be
    *  said with it; `peer`: a peer said that there is a later run, so it is never `failed` */
@@ -408,7 +415,7 @@ class Watched implements Store {
     try { return f(); } catch (e) {
       const gone = this.lost(), its = this.engine.failure;
       if (gone) this.over("failed", gone);
-      else if (its !== undefined && its !== null) this.stopped(ownError(its) ? "an error of the runtime's own stopped the store" : "the files of the store failed", its);
+      else if (its !== undefined && its !== null) this.stopped(failedBy(its), its);
       throw e;
     }
   }
@@ -479,7 +486,8 @@ class Watched implements Store {
     // (the host may take a step as it is told)
     const { goesOn } = this;
     this.goesOn = null;
-    if (goesOn) this.tell(goesOn);
+    // (a full stack that cuts the call itself: the next commit tells it)
+    if (goesOn) try { this.tell(goesOn); } catch (e) { this.goesOn = goesOn; throw e; }
     const { base, log } = this.engine.sizes();
     // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
     if (this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
@@ -514,7 +522,9 @@ class Watched implements Store {
   /** The host closes. A run that had ended by itself before ended so, whether or not its host has heard of it: what is not known yet is asked now, for the last time, since a close waits for nothing. Never throws */
   settle(): void {
     if (this.ended) return;
-    const its = this.asking ?? (this.engine.beaten ? { what: CHANGED, cause: undefined, more: "", peer: false } : null);
+    // (`failure`: a full stack may have cut the asking itself, with nothing left to go on with it)
+    const { beaten, failure } = this.engine, none = failure === undefined || failure === null;
+    const its = this.asking ?? (beaten || !none ? { what: beaten ? CHANGED : failedBy(failure), cause: beaten ? undefined : failure, more: "", peer: false } : null);
     clearTimeout(this.timer);
     if (its) this.anew(its, AGAIN.length);
   }

@@ -11,8 +11,8 @@ export const CHAIN = 100_000;
 /** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError`. Its message is one text, escaped once, as that of a HookError */
 export class SeveralErrors extends AggregateError {
   constructor(errors: unknown[]) {
-    const room = roomFor(), its = errors.map((e) => say(e, room)).join("; ");
-    super(errors, plain(its));
+    const room = roomFor();
+    super(errors, plain(errors.map((e) => say(e, room)).join("; ")));
     this.name = "SeveralErrors";
   }
 }

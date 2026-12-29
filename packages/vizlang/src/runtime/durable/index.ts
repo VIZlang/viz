@@ -1388,12 +1388,11 @@ export class DurableRuntime {
   private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
-    const say = (text: string) => { this.says(text); };
-    if (b.notice !== undefined) { say(`'${x}': ${b.notice}`); return; }
+    if (b.notice !== undefined) { this.says(`'${x}': ${b.notice}`); return; }
     if (!b.violation) return;
     const { v, d } = b.violation;
     if (this.opts.onViolation) this.opts.onViolation(x, v, d, b.id);
-    else say(brokenBy(x, v));
+    else this.says(brokenBy(x, v));
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
   private operatorRecords(): { g: number; notice: Json }[] {
@@ -1404,7 +1403,7 @@ export class DurableRuntime {
         if (byOperator(n)) out.push({ g, notice: n! });
       }
     } catch (e) {
-      out.push({ g: 0, notice: `the stop records could not be listed: ${say(e)}` });
+      out.push({ g: 0, notice: plain(`the stop records could not be listed: ${say(e)}`) });
     }
     return out;
   }

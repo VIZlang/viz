@@ -55,7 +55,8 @@ export const line = (make: () => string): void => { toStderr(() => plain(make())
 /** One that cannot be written (a `console.error` of the host that throws, say, or the end of the stack) is lost, and changes nothing of what it is about */
 export const toStderr = (make: () => string): void => { try { console.error(made(make, `viz runtime: ${UNWRITTEN}`)); } catch { /* there is nowhere to tell it */ } };
 
-/** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so an error of the runtime, whose message is escaped already, is given here as its text was before (`bare`) */
+/** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so an error of the runtime, whose message is escaped already, is given here as its text was before (`bare`). So is a text of the host in that form: what is made with this is escaped as a whole, by `plain` or by `line`
+ *  (`shapeOf` of test/host-hooks.ts finds a call that is not within one) */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room, true)); } catch { return "a value whose description throws"; } };
 /**
  * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
@@ -89,8 +90,7 @@ function aboutOf(name: string, args: readonly unknown[]): string {
 /** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about. Its message is one text, escaped once, since a host prints it: also what `cause` says */
 export class HookError extends Error {
   constructor(readonly hook: string, args: readonly unknown[], readonly cause: unknown, then = "") {
-    const its = made(() => `${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
-    super(plain(its));
+    super(made(() => plain(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`)));
     this.name = "HookError";
   }
 }
