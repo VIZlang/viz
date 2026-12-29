@@ -13,7 +13,7 @@
 // The gates, each on its own programs: the wanted results, and each counterexample by `viz run` (`programs`); each step of the search is one of
 // `viz run` (`walks`), and each of `viz run` one of the search (`follows`), and each
 // of `viz run` with none of the search's shortcuts (`alone`); the search that forgets nothing (`whole`), and with no bound
-// (`bound`); the model written apart (`model`, `records`, `wide`); what is still to come (`coming`); layer B on whole graphs (`orbit`);
+// (`bound`); the model written apart (`model`, `records`, `wide`); what is still to come (`coming`); Lemma C, played (`settled`, `saved`); layer B on whole graphs (`orbit`);
 // and the messages of a queue that may be taken out of order (`queues`, of test/share.ts).
 //
 // Each mutant that a program of either sweep reaches has a verdict of one of the two: `--judged FILE` writes the names that a run gave one, in both, and `--joined A,B,C` runs none and fails on a mutant that is in no file, but for ELSEWHERE, which it counts.
@@ -72,6 +72,8 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...upTo(count, (n) => ({ gate: "records", name: `program ${n}`, f: () => G.keptAcks(n) })),
+    ...upTo(count, (n) => ({ gate: "settled", name: `run ${n}`, f: () => G.settled(n) })),
+    ...upTo(count, (n) => ({ gate: "saved", name: `program ${n}`, f: () => G.saved(n) })), { gate: "saved", name: "two ports", f: () => G.savedTwice() },
     ...upTo(count, (n) => ({ gate: "rests", name: `program ${n}`, f: () => G.rests(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
     { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "words", f: () => G.words(Semantics) }, { gate: "walks", name: "marks", f: () => G.marks(Semantics) }, ...G.NOTES.map(([by, need]) => ({ gate: "walks", name: `notes, ${need}`, f: () => G.notes(ledgerPrograms.find((p) => p.name === by)!, need) })), { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "walks", name: "returns", f: () => G.returns(Semantics) }, { gate: "walks", name: "days", f: () => G.days(runComponent) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
