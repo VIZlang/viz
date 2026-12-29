@@ -2342,7 +2342,8 @@ folder. What was answered is there after a crash or a kill of the process: the n
 power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It takes the options of `serveDurable` above but `store` and `generation`, which the folder has of its own.
 
 - **The folder** is one component's, on a disk of this machine. It is made if it is not there (its parent must be), with a notice that a new store
-  is made. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped.
+  is made. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped, and it is not moved, replaced or deleted while it is served: the service then ends (`failed`, with an error whose code is
+  `runtime.store_moved`) and leaves alone what is there now. A link to it that is pointed elsewhere counts from the next start.
 - **One process at a time.** A start on a folder that a live process serves is refused, and that process goes on. A process that was killed does not keep the folder. If two processes
   that cannot see each other (two containers) are given one folder, the later one has it and the earlier one ends (`fenced`): both never act.
 - **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
@@ -2353,19 +2354,22 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
   name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
 - **Another program.** The folder records which program it is of: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
   one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
-  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) With other contracts, properties or variables, the component needs a folder of its own.
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) A start that fails before the new program has done a step leaves the folder to the old one; after that, going back takes `replaces` with the id of the new one, which a notice gives. With other contracts, properties or variables, the component needs a folder of its own.
 - **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
   kill: it writes that run's stop record, which `settleUnit` may ask for. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
-- **The size.** The files are written anew as they grow, so the folder has about three times what is alive, and 32 MiB, at most. All of it is in memory too.
+- **The size.** The files are written anew as they grow, so the folder has about three times what is alive, and 32 MiB, at most. All of it is in memory too. To write them anew takes room for all that is alive, beside what is there: without it the host is told (`onNotice`), the files grow, and it is
+  tried again as they do; the service goes on until there is no room for a step, which ends it (`failed`). Nothing is answered while they are written, which takes longer the more is alive: up to 30 ms for each MB on the machines measured, so 1 s for 33 MB, each time that the files have grown by as much (at least 16 MiB).
+  A file that is of no more use, and that another program has open (on Windows), is deleted later; the host is told.
 
-The errors of the start are `RuntimeError`s with a `code`, before anything is run; each has the `folder` in its `values`:
+The errors of the folder at the start are `RuntimeError`s with a `code`, before anything is served; each has the `folder` in its `values`:
 
 | code | when |
 |---|---|
 | `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
-| `runtime.store_damaged` | a part of what was acknowledged cannot be read (`why`) |
-| `runtime.store_unusable` | it cannot be made, read or written; it has other files; a later version of vizlang wrote it; it is on a network's file system, or on one without hard links (`why`) |
+| `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone (`why`) |
+| `runtime.store_moved` | the folder was moved, replaced or deleted meanwhile (also the error of a service that ends for it) |
+| `runtime.store_unusable` | it cannot be made, read or written; it has other files; a later version of vizlang wrote it; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

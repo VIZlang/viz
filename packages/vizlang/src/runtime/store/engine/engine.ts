@@ -11,6 +11,7 @@
 //   tail-K-L.viz        a side file: the bytes of log-K from offset L, a last frame that may have been acknowledged and
 //                       fails its hash (6.5 step 3); its instance stays quarantined while the side file exists
 //   STOP-g              the stop record of run g (durable-op6.md R6)
+//   RUN-g               the mark that run g has fenced the store (`mark`): with the stop records, what tells that a file of the log is gone
 //   LOCK-g              the lock files (lock.ts)
 //   tmp-G-NONCE-NAME    a temporary file of run G, made whole before it is linked to NAME
 import crypto from "node:crypto";
@@ -18,12 +19,12 @@ import { canonical, type Json } from "../canonical.js";
 import { MemoryStore, takeTxn, type Taken } from "../memory.js";
 import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
 import { FT, classify, encodeFrame, frameOf, placed, scan, validAfter, type Frame } from "./frame.js";
-import { CopyFS, codeOf, type EngineFS } from "./fs.js";
+import { CopyFS, codeOf, heldUp, noRoom, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
 export const segName = (n: number): string => `log-${pad(n)}.viz`;
 export const baseName = (m: number): string => `BASE-${pad(m)}`;
-const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
+const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, RUN_RE = /^RUN-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
 const nums = (names: string[], re: RegExp): number[] => names.map((n) => re.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).sort((a, b) => a - b);
 const top = (names: string[], re: RegExp): number => { const ns = nums(names, re); return ns.length ? ns[ns.length - 1] : 0; };
 
@@ -71,6 +72,16 @@ export class Engine implements Store {
   private size = 0;
   /** the open file of the segment that a fence under way has made */
   private made = -1;
+  /** whether the last new segment got its name; and its temporary name, when that is there still, its deletion held up */
+  private linked = false;
+  private twin: string | null = null;
+  /** the link count of the open segment: 1, and 2 while its temporary name is there */
+  private links = 1;
+  /** what could not be deleted yet, by name, with the error: files that no recovery reads (6.5 step 1) */
+  readonly left = new Map<string, unknown>();
+  /** why the last compaction is to be made later; and how many were put off */
+  hindered: unknown;
+  private tries = 0;
   private storeId = "";
   /** the generations that fenced the store (durable-op6.md 3.1, `stops()`) */
   private gens = new Set<number>();
@@ -107,6 +118,30 @@ export class Engine implements Store {
     if (n > M) return this.segHead(n)?.g ?? 0;
     return M > 0 ? Math.max(0, ...(this.readBase(M)?.gens ?? [])) : 0;
   }
+  /** The mark of this run, once it has fenced the store and before it answers anything; then the marks of the runs before it are
+   *  deleted. A stop record too is written by a run that has fenced the store, or found it fenced by a later one */
+  mark(): void {
+    this.usable();
+    this.fs.create(`RUN-${this.g}`, new Uint8Array(0));
+    this.fs.syncDir();
+    for (const k of nums(this.fs.list(), RUN_RE)) if (k < this.g) this.drop(`RUN-${k}`);
+  }
+  /** What tells that the newest file of the log is gone, before this run's fence; null when nothing does. No run leaves a folder of which
+   *  this is not null, wherever it is killed (docs/design/durable-folder.md, section 3): a generation is marked, or stopped, once a
+   *  segment of it or of a later one is durable; `BASE-M` gets its name after `log-(M+1)`, and `tail-K-L` after a segment above K */
+  lost(): string | null {
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE), last = this.last(), K = top(names, TAIL_RE);
+      if (this.fs.list().join() !== names.join()) continue; // (a run that is judged dead, and is not, still changes it)
+      if (M > 0 && n <= M) return `${baseName(M)} is there, and ${segName(M + 1)}, which was made before it, is not`;
+      if (K > 0 && K >= n) return `the side file of ${segName(K)} is there, and no segment after it is`;
+      for (const [re, of] of [[STOP_RE, "STOP"], [RUN_RE, "RUN"]] as const) if (top(names, re) > last) return `${of}-${top(names, re)} is there, and the newest file of the log is of ${last ? `the run ${last}` : "no run"}`;
+      return null;
+    }
+    throw new Error("the folder kept changing");
+  }
+  /** whether this run is still the store's, by the writer's check */
+  current(): boolean { this.usable(); return this.F === this.g && this.guard(() => this.writerCheck()); }
   /** the version of `x` in the index */
   version(x: string): number { return this.idx.version(x); }
 
@@ -119,8 +154,18 @@ export class Engine implements Store {
     try { return f(); } catch (e) { this.broken ??= e; throw e; }
   }
   private tmp(name: string, g: number): string { return `tmp-${g}-${this.o.nonce}-${name}`; }
-  private unlinkQuiet(name: string): void {
-    try { this.fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM") throw e; } // EPERM: on Windows, a name already deleted while open
+  /** deletes a name that nothing reads any more. False when another program holds it up: it is `left`, and tried again */
+  private drop(name: string): boolean {
+    try { this.fs.unlink(name); } catch (e) {
+      if (heldUp(e)) { this.left.set(name, e); return false; }
+      if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM") throw e; // EPERM: on Windows, a name already deleted while open
+    }
+    this.left.delete(name);
+    return true;
+  }
+  /** the temporary files that were left (the segments and snapshots are listed again by each compaction) */
+  private tidy(): void {
+    for (const name of [...this.left.keys()]) if (TMP_RE.test(name) && this.drop(name) && name === this.twin) { this.twin = null; this.links = 1; }
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -252,10 +297,11 @@ export class Engine implements Store {
     // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
     // generations (a lower run that was writing one is fenced: its link fails)
     const names = this.fs.list();
-    for (const k of nums(names, SEG_RE)) if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)
-    for (const m of nums(names, BASE_RE)) if (m < log.M) this.unlinkQuiet(baseName(m));
-    for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.unlinkQuiet(name); }
+    for (const k of nums(names, SEG_RE)) if (k <= log.M && !this.drop(segName(k))) break; // in increasing order (E2)
+    for (const m of nums(names, BASE_RE)) if (m < log.M) this.drop(baseName(m));
+    for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.drop(name); }
     if (this.fd >= 0) this.fs.close(this.fd);
+    this.links = this.twin ? 2 : 1;
     gens.add(h);
     const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
     Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined } });
@@ -289,19 +335,22 @@ export class Engine implements Store {
    *  base numbered at or above it exists once it is linked: its name was free only because a compaction had deleted
    *  the segment of that number, which the log no longer reads (the new segment is left to recovery's clean-up). */
   private newSegment(k: number, body: SegBody, g: number): number {
-    const tmp = this.tmp(segName(k), g);
+    const tmp = this.tmp(`${segName(k)}${this.tries ? `.${this.tries}` : ""}`, g); // (one that was left has its name still)
+    this.linked = false;
     this.fs.create(tmp, encodeFrame(FT.SEG, "", body as unknown as Json));
-    let fd: number;
-    try { fd = this.fs.openAppend(tmp); } catch (e) { if (codeOf(e) === "ENOENT") return -1; throw e; }
-    this.fs.syncDir(); // the barrier: the entries this run listed (log-(k-1), and its base) durable before their successor's
-    try { this.fs.link(tmp, segName(k)); }
-    catch (e) {
-      this.fs.close(fd);
-      this.unlinkQuiet(tmp);
+    let fd = -1;
+    try {
+      fd = this.fs.openAppend(tmp);
+      this.fs.syncDir(); // the barrier: the entries this run listed (log-(k-1), and its base) durable before their successor's
+      this.fs.link(tmp, segName(k));
+    } catch (e) {
+      if (fd >= 0) this.fs.close(fd);
+      this.drop(tmp);
       if (codeOf(e) === "EEXIST" || codeOf(e) === "ENOENT") return -1;
       throw e;
     }
-    this.unlinkQuiet(tmp);
+    this.linked = true;
+    this.twin = this.drop(tmp) ? null : tmp;
     if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; } // below a base: never a segment of the log
     return fd;
   }
@@ -315,12 +364,12 @@ export class Engine implements Store {
     this.fs.create(tmp, bytes);
     try { this.fs.link(tmp, name); }
     catch (e) {
-      this.unlinkQuiet(tmp);
+      this.drop(tmp);
       if (codeOf(e) !== "EEXIST") throw e;
       if (!Buffer.from(this.fs.read(name)).equals(Buffer.from(bytes))) throw damage(`${name} exists with other bytes`);
       return;
     }
-    this.unlinkQuiet(tmp);
+    this.drop(tmp);
     this.fs.syncDir();
   }
 
@@ -413,14 +462,14 @@ export class Engine implements Store {
   private writerCheck(): boolean {
     if (this.fs.exists(segName(this.n + 1))) return this.fenced();
     const st = this.fs.fstat(this.fd);
-    if (st.nlink === 0 || st.size !== this.size) return this.fenced();
+    if (st.nlink < this.links || st.size !== this.size) return this.fenced();
     return true;
   }
 
   /** the open segment still has a name and the size this run wrote (the second half of the writer's check) */
   private stillNamed(): boolean {
     const st = this.fs.fstat(this.fd);
-    return st.nlink > 0 && st.size === this.size;
+    return st.nlink >= this.links && st.size === this.size;
   }
 
   /** the store's generation is above this run's: the highest segment's, if it can be read */
@@ -449,38 +498,52 @@ export class Engine implements Store {
   // ---------------------------------------------------------------------------------------------------------------
   // compaction (6.6, durable-op6.md 4.5)
 
-  /** roll to the next segment, write the snapshot of the log up to the end of the old one, link it as BASE, delete the
-   *  segments it covers in increasing order. `fenced` if a fence came first: the writer's check fails before the roll,
+  /** write the snapshot of the log up to the end of this segment, roll to the next one, link the snapshot as BASE, delete the
+   *  segments it covers in increasing order. The two files that need room are made before anything is changed: `later`, with
+   *  the log as it was and the run going on, when there is no room for one (`hindered`). `fenced` if a fence came first: the writer's check fails before the roll,
    *  the next segment exists, or the old segment lost its name by the time the new one is linked (a higher run that
    *  freed the name of the next segment by a compaction deleted the old one before it: Lemma E2, in increasing order). */
-  compact(): "ok" | "fenced" {
+  compact(): "ok" | "fenced" | "later" {
     this.usable();
     if (this.F > this.g) return "fenced";
     return this.guard(() => {
       if (!this.writerCheck()) return "fenced"; // the roll's check, before it
-      const n = this.n;
+      this.tidy();
+      const n = this.n, twin = this.twin;
       const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size };
-      const fd = this.newSegment(n + 1, head, this.g);
-      if (fd < 0) return this.fenced(), "fenced";
-      if (!this.stillNamed()) { this.fs.close(fd); return this.fenced(), "fenced"; } // the roll's check, after the link
+      const tmp = this.tmp(`${baseName(n)}${this.tries ? `.${this.tries}` : ""}`, this.g);
+      let snap: Buffer, fd: number;
+      this.linked = false;
+      try {
+        snap = this.snapshot(n);
+        this.fs.create(tmp, snap);
+        fd = this.newSegment(n + 1, head, this.g);
+      } catch (e) {
+        if (this.linked || !noRoom(e)) throw e;
+        this.drop(tmp);
+        this.twin = twin;
+        this.hindered = e;
+        this.tries++;
+        return "later";
+      }
+      if (fd < 0) { this.drop(tmp); return this.fenced(), "fenced"; }
+      if (!this.stillNamed()) { this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
       this.fs.close(this.fd);
-      this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length;
-      const tmp = this.tmp(baseName(n), this.g);
-      const snap = this.snapshot(n);
-      this.fs.create(tmp, snap);
+      this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length; this.links = this.twin ? 2 : 1;
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
-        this.unlinkQuiet(tmp);
+        this.drop(tmp);
         if (codeOf(e) === "ENOENT") return this.fenced(), "fenced"; // a higher run removed the temporary file
         throw e;
       }
       this.fs.syncDir();
-      this.unlinkQuiet(tmp);
+      this.drop(tmp);
       const names = this.fs.list();
-      for (const k of nums(names, SEG_RE)) if (k <= n) this.unlinkQuiet(segName(k)); // in increasing order (E2)
-      for (const m of nums(names, BASE_RE)) if (m < n) this.unlinkQuiet(baseName(m));
+      for (const k of nums(names, SEG_RE)) if (k <= n && !this.drop(segName(k))) break; // in increasing order (E2): one that is held up keeps those after it
+      for (const m of nums(names, BASE_RE)) if (m < n) this.drop(baseName(m));
       this.based = snap.length; this.logged = this.size;
+      this.hindered = undefined;
       return "ok";
     });
   }
@@ -503,8 +566,8 @@ export class Engine implements Store {
   stop(g: number, notice: Json): void {
     const name = `STOP-${g}`, tmp = this.tmp(name, this.g);
     this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice }), "utf8"));
-    try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.unlinkQuiet(tmp); throw e; } }
-    this.unlinkQuiet(tmp);
+    try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }
+    this.drop(tmp);
     this.fs.syncDir();
   }
 

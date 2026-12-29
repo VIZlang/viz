@@ -630,6 +630,11 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     fs.rmSync(path.join(folder, "PROGRAM-1"));
     await refused("runtime.store_damaged", "a start on a store without its program", folder);
     fs.writeFileSync(path.join(dir, "file"), "");
+    // (a folder whose identity changes as the start goes on: another one, put in its place)
+    const real = fs.statSync, its = fs as unknown as { statSync: unknown };
+    let turn = 0n;
+    its.statSync = (f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(s, { ino: s.ino + (turn += 1n) }) : s; };
+    try { await refused("runtime.store_moved", "a start whose folder is replaced", path.join(dir, "moved")); } finally { its.statSync = real; }
     await refused("runtime.store_unusable", "a start on a file", path.join(dir, "file"));
   }
   // and, under 'key fresh', an opening with a used key

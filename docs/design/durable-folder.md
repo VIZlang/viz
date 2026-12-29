@@ -46,6 +46,22 @@ host with another transport, on the same `openFolder`; A does not change then. N
   safe side, until that process ends.
 - **Two containers on one folder** cannot see each other's processes: the later one takes the folder and the earlier one is fenced and
   ends. Neither state nor an answer is lost.
+- **The folder is the one that was locked.** A path may come to name another folder: a link is pointed elsewhere (`current`), or `data` is moved and a new one put there.
+  The path is resolved once, at the start, to one without links (`realpath`), so a link that is pointed elsewhere changes nothing for the run that serves. Then each operation that makes, links or deletes a
+  name asks first whether that path still names the same folder (its device and file number), and each one that reads asks it after (`HeldFolder`). If not, the run ends
+  (`failed`, `runtime.store_moved`) and changes nothing there. What is left between a question and its operation:
+  - *Linux:* nothing. The folder is held open, and each name is looked up in it (`/proc/self/fd/N/name`), wherever it was moved. So such a run also writes its stop record and releases its lock, in the folder that it served.
+  - *Windows:* nothing once the run has a segment open: the system refuses to move a folder with an open file in it. Between the lock and the fence no file is open; the deletions there are of lock files and temporary files, whose
+    loss is a delay (Lemma D).
+  - *Elsewhere (macOS, or Linux without `/proc`):* the time between two system calls. A name that is made there does no harm to a log: a link fails, since its source is not there; a temporary file is left; a mark `RUN-g` or
+    `LOCK-g.released` can make a start refused, or a run fenced. A deletion there could be of a segment of the other store. It takes an exchange of the two folders in that very moment; to close it takes `openat`, which Node does not have.
+- **The newest file of the log is there** (`Engine.lost`). A log says by itself that a file in its middle is gone, and not its last. Three things in the folder say it, each made only once that file is durable:
+  `BASE-M` gets its name after `log-(M+1)`; `tail-K-L.viz` after a segment above `K`; and `RUN-g`, the mark of the run `g`, and `STOP-g` after a segment of generation `g` or a later one. For `RUN-g`: the run makes it once its fence
+  answered `ok`, before it serves, and only then deletes the marks before it. For `STOP-g`: a run writes its own after its fence, or when the fence found a later segment; the operator's is written by a run that has fenced, for a generation
+  below its own (`stopRuns`). The generation of the last segment only grows (Lemma E1), and a segment is deleted only once a later `BASE` has its name. So no run, killed between any two operations, leaves a folder where a mark, a stop record, a
+  side file or a base is ahead of the log, and one that is found so has lost a file (`runtime.store_damaged`). The other way: a segment with a commit in it is the newest of a run that fenced, so its mark is there, or that of a later one, or a base just below the segment.
+  Without its newest segment a folder is therefore taken only if that segment had no commit: it was made by a fence, or by a compaction, that was killed before the next operation. The gate `kills` asks both of every folder that a sequence of runs leaves. A lock file says
+  nothing: a start may be killed between its lock and its fence.
 - **The generation is above every one that fenced the store**, by the lock files, or by the log when those were deleted by hand (`above`).
 - **What was answered is on the disk.** `fdatasync` before each answer (6.4), given FS1 to FS3 of durable-op6.md 4.6. The folder is tried at
   each start for what can be tried: an exclusive hard link, and a link count of 0 once an open file has lost its name. A file
@@ -56,15 +72,20 @@ host with another transport, on the same `openFolder`; A does not change then. N
 - **An instance whose last commit may be lost takes no step** (Q12). The engine names it at the fence (`Store.quarantined`), and the
   runtime quarantines it as it does one whose check fails: `onStoreBreach` has it, its requests are answered 500, and the others go on.
 - **The program** (D-EVO-1). `PROGRAM-n` holds an id of the program, made of two hashes: its *shape* (the contracts, the properties, the
-  variables, the timers) and its *code* (the text of the handlers, without its spaces). It is written under the lock and before the first
+  variables, the timers) and its *code* (the text of the handlers as it is written, but for the end of its lines). It is written under the lock and before the first
   segment, by an exclusive link as every other file. Another id is refused (`runtime.store_other_program`). `replaces: ID` is the host's word
   that every state of the program named is one that this one may start from. It holds for that program alone, so it can stay in a
   configuration and says nothing of the change after it. With another shape under the same version of vizlang it is not taken.
+  A program that goes on from another's state is put on record before its first commit, and at the latest when it serves: until then the state is the other's, so a start that fails (a port in use) leaves the folder to that one. A start may commit before it serves, when
+  it goes on with what the other owed; then the record is right, and the way back is `replaces` with the id of the new one, which the notice gives.
 - **The end.** `close` ends the adapter (every answer, timer and hand-off), writes the stop record, closes the engine, and releases the lock. A
   start that fails does the same, so it leaves no generation that a tombstone waits for.
 - **A run that ends by itself** (a later run took the folder; a peer refused its generation; the disk failed) frees its port and its folder,
   tells the operator, and resolves `ended`. It is not started again in the process: after a failed `fsync` only a new recovery knows
   what is on the disk.
+- **What only cleans does not end a run.** On Windows a program that has a file open (a backup, a scanner) may keep it from being deleted (`EBUSY`). Such a file is left, told once, and tried again by the next compaction and the next start. Nothing reads it as a part of the log:
+  a recovery reads the highest `BASE-M` and the segments above `M`; the segments up to `M` are deleted in increasing order, and the deletion stops at the first that is held, so that a writer that was fenced still finds its next segment, or its own gone (Lemma E2). A temporary name that is
+  left is a second name of the open segment: the writer's check then asks for two names, not one. Lock files, marks and records of programs count by the highest number.
 
 ## 4. A stopped process, and the size of the folder
 
@@ -74,7 +95,13 @@ of its records, until the operator says that it ended (`service.runtime.stopRuns
 installs no handler of a signal: that is the host's, one line.
 
 The log is compacted once it is over 16 MiB and over the size of its snapshot, between two entries. So a folder has at most about three times
-what is alive, and 32 MiB. A compaction writes all that is alive, and nothing is answered meanwhile. Recovery and a snapshot read and write files over
+what is alive, and 32 MiB, and the files that another program keeps from being deleted. A compaction writes all that is alive, and nothing is answered meanwhile (open item 7).
+
+It needs room for that beside what is there. It makes its two files, the snapshot and the next segment, before it changes anything; when one finds no room (`ENOSPC`, a quota, too many open files), the part that was written is deleted, the host is told, and the run goes on with the log
+as it was. It is tried again each time the log has grown by a quarter of what makes a compaction due. A disk with no room for a commit ends the run, as before (6.4). A killed compaction may leave a snapshot that fills the disk: a start deletes the temporary files of the runs that have ended
+before it writes anything.
+
+Recovery and a snapshot read and write files over
 2 GiB in parts (`RealFS`). The engine holds the store in memory, as before.
 
 ## 5. What is open
@@ -84,7 +111,7 @@ what is alive, and 32 MiB. A compaction writes all that is alive, and nothing is
    a hash of the program into the module, and the validator of PO17 checks it, which changes the module's form and rules R63 and R66 of po17-proof.md. Not done
    here: that proof comes first.
 2. **An empty folder in the place of a lost one** (a disk that is not mounted) begins a new store, and takes again what the old one had
-   answered. It is told (a notice at the start), not refused. A folder that has stop records and no log is refused as damaged; one that has only the name of its
+   answered. It is told (a notice at the start), not refused. A folder with a mark of a run, or a stop record, and no log is refused as damaged; one that has only the name of its
    program is as a first start that was killed before its first segment, so it is told too. An option `mustExist: true` (not built: the owner's answer first) would refuse all of these:
    - *When.* There is no log and no `BASE`, asked before the folder is made and again under the lock. The name of the program is not enough: a killed first start leaves it. So a first start that was killed
      is refused as well, and is started again without the option; it had answered nothing.
@@ -100,9 +127,13 @@ what is alive, and 32 MiB. A compaction writes all that is alive, and nothing is
 6. **A peer that has taken a much later generation of this store** (its folder was put back from an old copy, or a forged fence under `peerAuth: "none"`) refuses this
    one with 412, and names the generation. Each start takes only the next one, so the service ends again at each start until it has passed that one. The solution: an option
    that says the least generation to take; the lock has it already (`above`).
+7. **Nothing is answered during a compaction**, for a time that grows with what is alive: 0.35 to 0.95 s were measured with a snapshot of 33 MB, so 10 to 30 ms for each MB on such a machine, and seconds with some hundred MB. It comes each time that the log has grown by as much, so its share of the
+   work stays the same; the wait of one request does not. The solutions, by what they cost: (a) the canonical text of each instance and record is kept in memory already, so a snapshot of the pieces as they are, with no parse and no encoding again; (b) the snapshot made in parts,
+   between the entries: the roll first, then the instances one by one, each as of the roll (an instance that a commit is about to change is written before it), and the base linked at the end, which changes the order of 4.5 of durable-op6.md and its proof; (c) the writing in a thread, from the
+   segments that are sealed, which need nothing of the memory; (d) a base for each group of instances, so that a compaction writes a part of what is alive. (a) and (b) together bound the wait by the largest instance.
 
 ## 6. Gates
 
-`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
+`test/store-folder.ts`: `reopen`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
 sources, with a mutation for each rule; and the package itself, packed, installed offline in a folder of its own, with a module of `viz gen` and a host in TypeScript under `tsc --strict`:
 it is killed six times under requests, and every message answered is taken once, with its answer.

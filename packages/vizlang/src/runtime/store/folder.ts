@@ -11,7 +11,7 @@ import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
 import { canonical, sha256, type Json } from "./canonical.js";
 import { newNonce, type CommitResult, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, RealFS, acquire, codeOf, release, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
+import { Engine, EngineError, RealFS, acquire, codeOf, heldUp, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6): the folder then holds at most about three times
  *  what is alive, and twice this. A test sets it */
@@ -24,6 +24,8 @@ export interface OpenFolder {
   readonly generation: number;
   /** what the host is told at the start: a new store, a program that takes over another's */
   readonly notices: readonly string[];
+  /** the service serves: a program that goes on from another's state is put on record now, if no commit of it did it before */
+  serving(): void;
   /** resolves if the run ends and nobody closed it */
   readonly over: Promise<Ending>;
   /** a start that failed: the run hands nothing more, so its stop record is written (R6), then as `close` */
@@ -41,8 +43,63 @@ const damaged = (folder: string, why: string): RuntimeError =>
   refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: put back a copy of the whole folder, or keep it and ask for help`, { why });
 const inUse = (folder: string, why: string, values: Record<string, unknown> = {}): RuntimeError =>
   refused("runtime.store_in_use", folder, `is in use: ${why}. One process serves a folder at a time`, values);
-/** an error of the file system as a refusal; any other error as it is */
-const ofFiles = (folder: string, e: unknown): unknown => (typeof codeOf(e) === "string" && typeof (e as { syscall?: unknown }).syscall === "string" ? unusable(folder, (e as Error).message) : e);
+const moved = (folder: string): RuntimeError =>
+  refused("runtime.store_moved", folder, "is not where it was when this run started: it was moved, replaced or deleted. Its state is in the files of the folder that was there; nothing was written to another");
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The folder by its identity: a path may come to name another folder while the service runs
+
+const idOf = (at: string): string => { const s = fs.statSync(at, { bigint: true }); return `${s.dev}:${s.ino}`; };
+/** The files of the folder that `real` (a path without links) names now, and of no other. Before an operation that changes a name, and
+ *  after one that reads, `real` must name it still; if not, the run ends. On Linux each name is moreover looked up in the folder itself,
+ *  held open, wherever it is moved. On Windows a folder with an open file in it cannot be moved. Elsewhere the time between the check and its
+ *  operation is left (durable-folder.md, section 3). `error`: what is thrown once it is another; every error thrown here is `mine` */
+export class HeldFolder extends RealFS {
+  private readonly thrown = new WeakSet<object>();
+  private gone = false;
+  private constructor(at: string, private readonly real: string, private readonly fd: number, private readonly id: string, private readonly error: () => Error) { super(at); }
+  static open(real: string, error: () => Error): HeldFolder {
+    // (an open folder keeps its number from being given to another)
+    const fd = process.platform === "win32" ? -1 : fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try {
+      const id = idOf(real), own = `/proc/self/fd/${fd}`;
+      let at = real;
+      if (process.platform === "linux") try { if (idOf(own) === id) at = own; } catch { /* no /proc */ }
+      return new HeldFolder(at, real, fd, id, error);
+    } catch (e) { if (fd >= 0) fs.closeSync(fd); throw e; }
+  }
+  /** whether `e`, or an error that it was thrown for, is one of these files */
+  mine(e: unknown): unknown {
+    for (let x = e, k = 0; k < 8 && typeof x === "object" && x !== null; x = (x as { cause?: unknown }).cause, k++) if (this.thrown.has(x)) return x;
+    return undefined;
+  }
+  private same(): void {
+    // (told once; the names that are looked up in the folder itself are its own wherever it is, so the run ends as any other)
+    if (this.gone && this.dir !== this.real) return;
+    try { if (idOf(this.real) === this.id) return; } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "ENOTDIR") throw e; }
+    this.gone = true;
+    throw this.error();
+  }
+  private told<T>(f: () => T): T { try { return f(); } catch (e) { if (typeof e === "object" && e !== null) this.thrown.add(e); throw e; } }
+  private change<T>(f: () => T): T { return this.told(() => { this.same(); return f(); }); }
+  private ask<T>(f: () => T): T { return this.told(() => { const v = f(); this.same(); return v; }); }
+  override list() { return this.ask(() => super.list()); }
+  override read(name: string) { return this.ask(() => super.read(name)); }
+  /** (a name that cannot be asked for by an error of the disk says nothing: the run ends for that, and not as if a later run were there) */
+  override exists(name: string) {
+    return this.ask(() => { try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; if (heldUp(e) || codeOf(e) === "EPERM") return true; throw e; } });
+  }
+  override create(name: string, data: Uint8Array) { this.change(() => { super.create(name, data); }); }
+  override link(from: string, to: string) { this.change(() => { super.link(from, to); }); }
+  override unlink(name: string) { this.change(() => { super.unlink(name); }); }
+  override openAppend(name: string) { return this.change(() => super.openAppend(name)); }
+  override append(fd: number, data: Uint8Array) { this.told(() => { super.append(fd, data); }); }
+  override fdatasync(fd: number) { this.told(() => { super.fdatasync(fd); }); }
+  override fstat(fd: number) { return this.told(() => super.fstat(fd)); }
+  override close(fd: number) { this.told(() => { super.close(fd); }); }
+  override syncDir() { this.change(() => { super.syncDir(); }); }
+  shut(): void { if (this.fd >= 0) fs.closeSync(this.fd); }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The owner of a lock: whether it lives. A wrong "dead" is a delay (the new run's fence ends the old one: Lemma D of durable-op6.md);
@@ -75,38 +132,60 @@ export async function lives(o: Owner): Promise<boolean> {
 // The folder
 
 /** the names that VIZ gives; `made`: those a folder has only once its program is on record */
-const OURS = /^(LOCK-|tmp-|PROGRAM-\d+$)/, MADE = /^(log-\d+\.viz|BASE-\d+|STOP-\d+|tail-\d+-\d+\.viz)$/, PROGRAM = /^PROGRAM-(\d+)$/;
+const OURS = /^(LOCK-|tmp-|PROGRAM-\d+$)/, MADE = /^(log-\d+\.viz|BASE-\d+|STOP-\d+|RUN-\d+|tail-\d+-\d+\.viz)$/, PROGRAM = /^PROGRAM-(\d+)$/;
 /** the file systems of a network, by the number that Linux gives: NFS, SMB, SMB2, CIFS, AFS, Ceph (4.6: FS1 and FS2 do not hold there) */
 const REMOTE = new Set([0x6969, 0x517b, 0xfe534d42, 0xff534d42, 0x5346414f, 0x00c36400]);
 
-function prepare(folder: string): void {
+/** makes the folder if it is not there; its path without links, so that a link that is pointed elsewhere later changes nothing for this run */
+function prepare(folder: string): string {
   try { fs.mkdirSync(folder); } catch (e) { if (codeOf(e) !== "EEXIST") throw e; }
   if (!fs.statSync(folder).isDirectory()) throw unusable(folder, "it is a file");
-  if (process.platform === "win32" ? /^\\\\(?![?.]\\)/.test(fs.realpathSync.native(folder)) : process.platform === "linux" && REMOTE.has(fs.statfsSync(folder).type >>> 0))
+  const real = fs.realpathSync.native(folder);
+  if (process.platform === "win32" ? /^\\\\(?![?.]\\)/.test(real) : process.platform === "linux" && REMOTE.has(fs.statfsSync(folder).type >>> 0))
     throw unusable(folder, "it is on a network file system, which does not keep what the store rests on (one writer, and a commit on the disk once it is answered)");
+  return real;
+}
+/** The temporary files of runs that have ended: they may hold the room that this start needs, so they go before anything is written. The
+ *  run that holds the lock has ended, or so it is judged: a wrong judgment is a delay (its link of a file that is gone fails, and it is fenced) */
+async function sweep(files: EngineFS, alive: (o: Owner) => Promise<boolean>): Promise<void> {
+  const names = files.list(), top = Math.max(0, ...names.map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)));
+  if (!top) return;
+  if (!names.includes(`LOCK-${top}.released`)) {
+    let owner: Owner;
+    try { owner = JSON.parse(Buffer.from(files.read(`LOCK-${top}`)).toString("utf8")) as Owner; } catch (e) { if (codeOf(e) === "ENOENT") return; throw e; }
+    if (await alive(owner)) return;
+  }
+  for (const n of names) { const g = Number(/^tmp-(\d+)-/.exec(n)?.[1] ?? 0); if (g > 0 && g <= top) unlinkQuiet(files, n); }
 }
 
-/** what the store asks of the file system (FS2 of durable-op6.md 4.6, and an exclusive link): tried once, in names that go. Exported for a test */
+/** what the store asks of the file system (FS2 of durable-op6.md 4.6, and an exclusive link): tried in names that go. Exported for a test */
 export function probe(files: EngineFS, nonce: string): string | null {
-  const a = `tmp-0-${nonce}-a`, b = `tmp-0-${nonce}-b`;
+  // (a run that fences meanwhile deletes the temporary files of those before it, and these are such)
+  for (let k = 0; ; k++) try { return probed(files, `tmp-0-${nonce}-${k}`); } catch (e) { if (codeOf(e) !== "ENOENT" || k === 8) throw e; }
+}
+function probed(files: EngineFS, name: string): string | null {
+  const a = `${name}-a`, b = `${name}-b`;
   files.create(a, Buffer.from("viz"));
   const fd = files.openAppend(a);
   try {
-    try { files.link(a, b); } catch (e) { files.unlink(a); return `its file system makes no hard link (${codeOf(e)})`; }
+    try { files.link(a, b); } catch (e) { if (codeOf(e) === "ENOENT") throw e; files.unlink(a); return `its file system makes no hard link (${codeOf(e)})`; }
     let twice = true;
     try { files.link(a, b); } catch (e) { twice = codeOf(e) !== "EEXIST"; }
-    files.unlink(a); files.unlink(b);
+    // (one that another program holds up is left, and says nothing of the file system)
+    let held = false;
+    for (const n of [a, b]) try { files.unlink(n); } catch (e) { if (!heldUp(e)) throw e; held = true; }
     files.syncDir();
+    if (held) return null;
     if (twice) return "its file system makes a hard link to a name that is taken";
     return files.fstat(fd).nlink === 0 ? null : "its file system does not say that an open file lost its last name";
   } finally { files.close(fd); }
 }
 
-/** The program a folder is of. `shape`: its contracts and properties, and what the component keeps; `code`: its handlers, as text without
- *  its spaces, which a compiler may write otherwise. Together its `id` */
+/** The program a folder is of. `shape`: its contracts and properties, and what the component keeps; `code`: its handlers, as
+ *  they are written (a space may be of a text that they send). Together its `id` */
 export interface Program { format: number; vizlang: string; service: string; component: string; shape: string; code: string; id: string }
 export function programOf(g: Generated): Program {
-  const c = g.component, text = (f: unknown) => String(f).replace(/\s+/g, "");
+  const c = g.component, text = (f: unknown) => String(f).replaceAll("\r\n", "\n");
   const named = (o: Record<string, unknown> | undefined) => Object.keys(o ?? {}).sort();
   // (as JSON has it: what it leaves out, a member that is not given, is no difference)
   const data = JSON.parse(JSON.stringify({ service: g.service, component: { name: c.name, variables: c.variables, per: c.per, timers: c.timers, clocks: c.clocks, lines: c.lines, handlers: named(c.handlers), reads: named(c.reads) } })) as Json;
@@ -145,10 +224,32 @@ function matches(folder: string, was: Program, is: Program, replaces: string | u
 class Watched implements Store {
   ended = false;
   private due: ReturnType<typeof setImmediate> | undefined;
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly end: (e: Ending) => void) {}
+  /** the size of the log at which a compaction that was put off is tried again */
+  private wait = 0;
+  private readonly named = new Set<string>();
+  /** `first`: what is done before the first commit of the run; `tell`: a notice for the host */
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly first: () => void, private readonly tell: (text: string) => void, private readonly end: (e: Ending) => void) {}
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
   private on<T>(f: () => T): T {
-    try { return f(); } finally { if (this.engine.failure !== undefined && this.engine.failure !== null) this.over("failed", new Error("the files of the store failed", { cause: this.engine.failure })); }
+    try { return f(); } finally {
+      const its = this.engine.failure;
+      if (its !== undefined && its !== null) this.over("failed", its instanceof RuntimeError ? its : new Error("the files of the store failed", { cause: its }));
+    }
+  }
+  /** the files that nothing reads any more, and that another program keeps from being deleted: each is told once */
+  private leftovers(): void {
+    for (const [name, e] of this.engine.left) if (!this.named.has(name)) {
+      this.named.add(name);
+      this.tell(`the file ${name} of the store is of no more use, and could not be deleted (${(e as Error).message}): another program has it open. It is tried again; it takes room, and does no harm`);
+    }
+  }
+  private compact(): void {
+    const again = this.engine.hindered !== undefined, r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
+    if (r === "later") {
+      this.wait = log + Math.max(COMPACT.floor, base) / 4;
+      if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on`);
+    } else if (r === "ok") { this.wait = 0; if (again) this.tell("the files of the store were written anew: there is room again"); }
+    this.leftovers();
   }
   /** the damage that the looks before the fence met: such a store is refused before this run writes a segment of its own */
   private met: EngineError | undefined;
@@ -156,14 +257,21 @@ class Watched implements Store {
     this.met = undefined;
     try { return this.engine.look(); } catch (e) { if (e instanceof EngineError) this.met = e; throw e; }
   }
-  fence(h: number) { if (this.met) throw this.met; return this.on(() => this.engine.fence(h)); }
+  fence(h: number) {
+    if (this.met) throw this.met;
+    const r = this.on(() => this.engine.fence(h));
+    if (r === "ok") this.on(() => { this.engine.mark(); });
+    this.leftovers();
+    return r;
+  }
   read(x: string) { return this.on(() => this.engine.read(x)); }
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
+    this.on(this.first);
     const r = this.on(() => this.engine.commit(x, expect, g, T)), { base, log } = this.engine.sizes();
     // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
-    if (r === "ok" && this.due === undefined && log > Math.max(COMPACT.floor, base)) this.due = setImmediate(() => {
+    if (r === "ok" && this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
       this.due = undefined;
-      try { this.on(() => this.engine.compact()); } catch { /* the run is over, and its host is told */ }
+      try { this.compact(); } catch { /* the run is over, and its host is told */ }
     });
     return r;
   }
@@ -193,17 +301,18 @@ async function take(files: EngineFS, o: { nonce: string; proc?: string; pipe?: t
 
 /** Opens the store of `folder` for one run of `generated`: everything before the runtime's fence. A folder that is refused is as it was
  *  (a new one may have been made). `alive`: for a test */
-export async function openFolder(given: string, generated: Generated, replaces?: string, alive = lives): Promise<OpenFolder> {
+export async function openFolder(given: string, generated: Generated, replaces?: string, alive = lives, tell: (text: string) => void = () => { /* no host */ }): Promise<OpenFolder> {
   // (at once: a host that changes its working folder later has the same store)
-  const folder = path.resolve(given), nonce = newNonce(), files = new RealFS(folder), mine = programOf(generated), notices: string[] = [];
-  let pipe: net.Server | undefined, g = 0;
-  const closing: (() => void)[] = [() => { pipe?.close(); }, () => { if (g) release(files, g); }];
+  const folder = path.resolve(given), nonce = newNonce(), mine = programOf(generated), notices: string[] = [];
+  let pipe: net.Server | undefined, g = 0, held: HeldFolder | undefined;
+  const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g); }];
   const end = (): unknown[] => { const errors: unknown[] = []; while (closing.length) try { closing.pop()!(); } catch (e) { errors.push(e); } return errors; };
   try {
-    prepare(folder);
+    const files = held = HeldFolder.open(prepare(folder), () => moved(folder));
     // read before anything is written: a folder of another program, or of no store, is left as it is
     const before = recorded(folder, files);
     if (before) matches(folder, before.is, mine, replaces);
+    await sweep(files, alive);
     const why = probe(files, nonce);
     if (why) throw unusable(folder, why);
     if (process.platform === "win32") {
@@ -218,22 +327,31 @@ export async function openFolder(given: string, generated: Generated, replaces?:
     // again, under the lock: another run may have been there meanwhile
     const at = recorded(folder, files);
     if (at) matches(folder, at.is, mine, replaces);
-    // (a fence makes the first segment before any stop record or side file, and a segment is deleted only once a later file has what it had)
-    const names = files.list(), logged = names.some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x));
-    if (!logged && names.some((x) => MADE.test(x))) throw damaged(folder, "it has the records of earlier runs, and none of their log (log-…, BASE-…)");
-    if (!logged) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where it is`);
-    if (!at || at.is.id !== mine.id) {
-      // (a name that is linked once whole, as every other of the store: never written again)
-      const tmp = `tmp-${g}-${nonce}-program`, n = (at?.n ?? 0) + 1;
+    const lost = engine.lost();
+    if (lost) throw damaged(folder, `a file of its log is gone: ${lost}`);
+    if (!files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x))) notices.push(`a new store is made in ${JSON.stringify(folder)}: if it was to hold one, stop, and find where it is`);
+    /** puts this program on record: a name that is linked once whole, as every other of the store, and never written again */
+    const record = (n: number) => {
+      const tmp = `tmp-${g}-${nonce}-program`;
       files.create(tmp, Buffer.from(canonical(mine as unknown as Json), "utf8"));
-      files.link(tmp, `PROGRAM-${n}`); files.unlink(tmp);
+      try { files.link(tmp, `PROGRAM-${n}`); } finally { unlinkQuiet(files, tmp); }
       files.syncDir();
-      if (at) { files.unlink(`PROGRAM-${at.n}`); notices.push(`the program ${mine.id} of ${mine.component} goes on from the state of the program ${at.is.id}, as the host says (replaces)`); }
-    }
-    let tell: (e: Ending) => void;
-    const over = new Promise<Ending>((ok) => { tell = ok; }), store = new Watched(engine, g, (e) => { tell(e); });
+    };
+    // a new store has its program before its first segment. One that goes on from another's state is put on record before its first commit, and
+    // at the latest once it serves: a start that fails before leaves the folder to the program that was there
+    let pending = !!at && at.is.id !== mine.id;
+    if (!at) record(1);
+    const goesOn = () => {
+      if (!pending || !at || !engine.current()) return;
+      record(at.n + 1);
+      pending = false;
+      unlinkQuiet(files, `PROGRAM-${at.n}`);
+      tell(`the program ${mine.id} of ${mine.component} goes on from the state of the program ${at.is.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`);
+    };
+    let ends: (e: Ending) => void;
+    const over = new Promise<Ending>((ok) => { ends = ok; }), store = new Watched(engine, g, goesOn, tell, (e) => { ends(e); });
     closing.push(() => { store.close(); });
-    return { store, generation: g, notices, over, close: end,
+    return { store, generation: g, notices, over, close: end, serving: goesOn,
       abandon: (reason) => {
         if (engine.generation() === g) closing.push(() => { store.stop(g, { reason }); });
         end();
@@ -241,12 +359,15 @@ export async function openFolder(given: string, generated: Generated, replaces?:
       refusal: (e) => {
         const its = engine.failure ?? e;
         if (its instanceof EngineError) return damaged(folder, its.message);
-        if (engine.failure !== undefined && engine.failure !== null) return ofFiles(folder, engine.failure);
-        return e instanceof Error && e.name === "RunStopped" && engine.generation() !== g ? inUse(folder, "another run took it at the same time") : e;
+        const of = files.mine(its) ?? files.mine(e);
+        if (of) return of instanceof RuntimeError ? of : unusable(folder, (of as Error).message);
+        return e instanceof Error && e.name === "RunStopped" ? inUse(folder, "another run took it at the same time") : e;
       } };
   } catch (e) {
     end();
     if (e instanceof SyntaxError) throw damaged(folder, "a lock file cannot be read");
-    throw e instanceof EngineError ? damaged(folder, e.message) : ofFiles(folder, e);
+    if (e instanceof EngineError) throw damaged(folder, e.message);
+    // (an error of the file system, of these files or of the folder's path)
+    throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? unusable(folder, (e as Error).message) : e;
   }
 }

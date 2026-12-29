@@ -2087,7 +2087,8 @@ log that simply ends earlier. On Windows the directory cannot be `fsync`ed (6.8)
 An error at 3 to 5 stops the process (the roadmap's "a panic on any `fsync` error": after a failed `fsync` the page
 cache's state is unknown, and retrying can report data durable that is not). A reader of the index sees one commit
 or the other, never part of one, since the index changes in one synchronous call between two others (SA4 in one
-process). SA1 and SA2 hold in the process by this structure; across a crash they rest on recovery (6.5).
+process). (A compaction that finds no room for a file of its own, and a deletion that another program holds up, stop nothing: the log is
+as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structure; across a crash they rest on recovery (6.5).
 
 ### 6.5 Recovery
 

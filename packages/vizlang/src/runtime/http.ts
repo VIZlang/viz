@@ -1366,17 +1366,19 @@ async function serveFolder(generated: Generated, opts: FolderOptions): Promise<F
   for (const k of ["store", "generation"]) if ((opts as unknown as Record<string, unknown>)[k] !== undefined) throw new TypeError(`with a folder, '${k}' is not given: the folder has its own`);
   checkModuleVersion(generated);
   const tell = (text: string) => { if (heldBy(opts, "onNotice")) giveNotice(calledSafely(opts), text); else line(`viz runtime: ${text}`); };
-  const held = await openFolder(folder, generated, replaces);
-  let served: DurableHttp;
+  const held = await openFolder(folder, generated, replaces, undefined, tell);
+  let served: DurableHttp | undefined;
   try {
     for (const n of held.notices) tell(n);
     served = await serveStore(generated, optionsOver(opts, { store: held.store, generation: held.generation, folder: undefined, replaces: undefined }));
-  } catch (e) { const its = held.refusal(e); held.abandon("the start failed"); throw its; }
+    held.serving();
+  } catch (e) { const its = held.refusal(e); await served?.close({ stop: false }); held.abandon("the start failed"); throw its; }
+  const its = served;
   let over: (e: Ended) => void, closing: Promise<void> | undefined;
   const ended = new Promise<Ended>((ok) => { over = ok; });
   /** once, whoever asks: the adapter first, which ends every answer and every timer, and with them all that uses the store */
   const finish = (how: Ended, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
-    try { await served.close(o); } catch (e) { line(`viz runtime: the end of the service: ${say(e)}`); }
+    try { await its.close(o); } catch (e) { line(`viz runtime: the end of the service: ${say(e)}`); }
     for (const e of held.close()) line(`viz runtime: the end of the store: ${say(e)}`);
     over(how);
   })());
@@ -1386,7 +1388,7 @@ async function serveFolder(generated: Generated, opts: FolderOptions): Promise<F
     tell(`the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
     return done;
   });
-  return { ...served, ended, close: (o) => finish({ why: "closed" }, o) };
+  return { ...its, ended, close: (o) => finish({ why: "closed" }, o) };
 }
 
 async function serveStore(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {

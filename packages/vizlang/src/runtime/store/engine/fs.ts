@@ -39,11 +39,15 @@ export interface EngineFS {
 /** an error of the file system, with its code */
 export const fsError = (code: string, what: string): Error => Object.assign(new Error(`${code}: ${what}`), { code });
 export const codeOf = (e: unknown): string | undefined => (e as { code?: string } | null)?.code;
+/** a deletion that another program holds up: on Windows, one that has the file open and does not share its deletion */
+export const heldUp = (e: unknown): boolean => ["EBUSY", "EACCES"].includes(codeOf(e) ?? "");
+/** no room for a file, or no more files that may be open: what a file of its own may meet, the others being as they were */
+export const noRoom = (e: unknown): boolean => ["ENOSPC", "EDQUOT", "EFBIG", "EMFILE", "ENFILE"].includes(codeOf(e) ?? "");
 
 /** The engine's file system on a real directory (`node:fs`, synchronous). */
 export class RealFS implements EngineFS {
   constructor(readonly dir: string) {}
-  private p(name: string): string { return path.join(this.dir, name); }
+  protected p(name: string): string { return path.join(this.dir, name); }
   list(): string[] { return fs.readdirSync(this.dir); }
   // (in parts: `readFileSync` refuses a file of 2 GiB, and a snapshot that no start can read would be a store lost)
   read(name: string): Uint8Array {
@@ -60,7 +64,12 @@ export class RealFS implements EngineFS {
   }
   create(name: string, data: Uint8Array): void {
     const fd = fs.openSync(this.p(name), "wx");
-    try { writeAll(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    let made = false;
+    try { writeAll(fd, data); fs.fsyncSync(fd); made = true; } finally {
+      fs.closeSync(fd);
+      // (a part of a file would keep the room that it did not find; the name is this call's own, which made it)
+      if (!made) try { fs.unlinkSync(this.p(name)); } catch { /* the first error is the one to tell */ }
+    }
   }
   link(from: string, to: string): void { fs.linkSync(this.p(from), this.p(to)); }
   unlink(name: string): void { fs.unlinkSync(this.p(name)); }

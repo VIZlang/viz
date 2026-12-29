@@ -3,7 +3,7 @@
 // uniqueness, Lemma G0: no two runs hold one generation. A lock file is made whole in a temporary file of a unique name
 // and linked to its name (`link` fails if the name exists), then the directory is listed again; it is never renamed or
 // overwritten, and the highest one is never deleted.
-import { codeOf, type EngineFS } from "./fs.js";
+import { codeOf, heldUp, type EngineFS } from "./fs.js";
 
 /** what a lock file records of its owner. `proc`: which process the pid was (`procOf` of ../folder.ts), and `pipe`: whether it
  *  holds a pipe of its nonce, both to tell a pid given to another process; a lock without them has the pid alone */
@@ -27,8 +27,9 @@ const highest = (names: string[]): number => names.reduce((a, n) => Math.max(a, 
 /** the generation a leftover file of the lock belongs to: a release mark, or a temporary file */
 const leftover = (name: string): number => { const m = /^LOCK-(\d+)(\.released|\.[0-9a-zA-Z]+\.tmp)$/.exec(name); return m ? Number(m[1]) : 0; };
 
-function unlinkQuiet(fs: EngineFS, name: string): void {
-  try { fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM") throw e; } // EPERM: on Windows, a name already deleted while open
+/** a deletion that only cleans: one that another program holds up (Windows) is left, and is harmless: the highest generation counts */
+export function unlinkQuiet(fs: EngineFS, name: string): void {
+  try { fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM" && !heldUp(e)) throw e; } // EPERM: on Windows, a name already deleted while open
 }
 
 /** Takes the next generation (section 7, recommendation 1): with no lock file, `LOCK-1`; otherwise, if the highest,

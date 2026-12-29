@@ -339,3 +339,4 @@ runtime.store_in_use
 runtime.store_other_program
 runtime.store_damaged
 runtime.store_unusable
+runtime.store_moved

@@ -129,6 +129,26 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await b.close();
     await (await w.serve(dir, {}, code)).close();
     await w.refused(dir, "runtime.store_other_program", {}, old);
+    // a start that goes on from it and fails leaves the folder to the program that was there
+    const one = fresh(), first = await w.serve(one, {}, old);
+    await add(first.url, "e", "1"); await first.idle(); await wait(50);
+    await first.close();
+    let threw: unknown;
+    try { await w.serve(one, { replaces: s.stored, port: (peer.address() as { port: number }).port }, code); } catch (e) { threw = e; }
+    same([(threw as { code?: unknown }).code, fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM"))], ["EADDRINUSE", ["PROGRAM-1"]], "a start that goes on from a program, and fails");
+    await (await w.serve(one, {}, old)).close();
+    // and it is on record before its first commit, though it does not serve yet
+    const held = await w.code.folder.openFolder(one, code, s.stored as string), its = await w.code.http.serveDurable(code, { store: held.store, generation: held.generation, peers: { cli: urlOf(peer) } });
+    same(fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM")), ["PROGRAM-1"], "before a commit");
+    await add(its.url, "e", "2");
+    same(fs.readdirSync(one).filter((n) => n.startsWith("PROGRAM")), ["PROGRAM-2"], "after one");
+    await its.close(); held.close();
+    const id = w.code.folder.programOf(code).id;
+    same((await w.refused(one, "runtime.store_other_program", {}, old)).stored, id, "the program on record then");
+    same(await add((await w.serve(one, { replaces: id }, old)).url, "e", "1"), got(1, true), "and the way back");
+    // a space in a text is of the program; the end of a line is not
+    const of = (text: string) => w.code.folder.programOf({ ...old, component: { ...old.component, handlers: { h: { toString: () => text } } } } as unknown as Generated).id;
+    must(of('x.send("a b")') !== of('x.send("ab")') && of("a;\r\nb") === of("a;\nb"), "two handlers that send other texts have one id, or one of two checkouts has two");
   },
   /** a damaged store is refused, and no start writes a segment to it */
   damaged: async (w) => {
@@ -148,7 +168,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const left = files(gone);
     await w.refused(gone, "runtime.store_damaged");
     same(files(gone), left, "the folder without its log, after a start");
-    away(/^(STOP|LOCK)-/);
+    away(/^(STOP|RUN|LOCK)-/);
     w.notices.length = 0;
     await (await w.serve(gone)).close();
     must(w.notices.some((n) => n.includes("a new store is made")), "a store begun again is not told");
@@ -177,7 +197,13 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same([(await add(b.url, "e", "3")).status, await add(b.url, "other", "2")], [500, got(2)], "a step on it, and on another");
     await b.close();
     for (const x of fs.readdirSync(dir)) if (x.startsWith("tail-")) fs.rmSync(path.join(dir, x));
-    same(await add((await w.serve(dir)).url, "e", "3"), got(2), "once the file is away");
+    const c = await w.serve(dir);
+    same(await add(c.url, "e", "3"), got(2), "once the file is away");
+    await c.close();
+    // (with a side file and no segment after its own, the newest file is gone, whatever else is)
+    for (const x of fs.readdirSync(dir)) if (/^(RUN|STOP|LOCK)-|^log-00000[23]/.test(x)) fs.rmSync(path.join(dir, x));
+    fs.writeFileSync(path.join(dir, `tail-1-${f.start}.viz`), bytes.subarray(f.start));
+    must(String((await w.refused(dir, "runtime.store_damaged")).why).includes("side file"), "a side file whose next segment is gone");
   },
   /** folders that can hold no store */
   unusable: async (w) => {
@@ -220,6 +246,201 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const b = await w.serve(dir);
       same([await add(b.url, "e", "m150"), await add(b.url, "e", "n")], [got(150, true), got(151)], "after compactions");
     } finally { w.code.folder.COMPACT.floor = before; }
+  },
+  /** a path that comes to name another folder, which has a store of the same program: that one is not touched */
+  moved: async (w) => {
+    const before = w.code.folder.COMPACT.floor, A = fresh(), B = fresh(), J = fresh();
+    const b = await w.serve(B);
+    for (let i = 1; i <= 5; i++) await add(b.url, "e", `b${i}`);
+    await b.close();
+    const was = files(B);
+    w.code.folder.COMPACT.floor = 20_000;
+    try {
+      fs.mkdirSync(A); fs.symlinkSync(A, J, "junction");
+      const a = await w.serve(J, { horizon: 2 });
+      await add(a.url, "e", "a1");
+      if (process.platform === "win32") fs.rmdirSync(J); else fs.unlinkSync(J);
+      fs.symlinkSync(B, J, "junction");
+      for (let i = 2; i <= 60; i++) same(await add(a.url, "e", `a${i}`), got(i), "a step once the link is of another folder");
+      must(fs.readdirSync(A).some((n) => n.startsWith("BASE-")), "nothing was compacted");
+      await a.close();
+      same(files(B), was, "the folder that the link names now");
+      const again = await w.serve(A);
+      same(await add(again.url, "e", "a60"), got(60, true), "the folder that was served");
+      // the folder itself is another: the run ends, by its code
+      const real = fs.statSync, c = await w.serve(B);
+      await add(c.url, "e", "b6");
+      let error: unknown;
+      await patched("statSync", () => ((f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(s, { ino: s.ino + 1n }) : s; }) as unknown as typeof fs.statSync, async () => {
+        await add(c.url, "e", "b7").catch(() => null);
+        error = (await Promise.race([c.ended, wait(3000)]) as { error?: unknown } | undefined)?.error;
+      });
+      same((error as { code?: unknown } | undefined)?.code, "runtime.store_moved", "how a run whose folder is another ends");
+      // moved away while it is served: Windows refuses it; elsewhere the run ends, and the folder that is put there is not touched
+      const D = fresh(), d = await w.serve(D);
+      await add(d.url, "e", "d1");
+      let refused: unknown;
+      try { fs.renameSync(D, `${D}-old`); } catch (e) { refused = e; }
+      if (process.platform === "win32") must(refused, "Windows moves a folder that is served"); else {
+        fs.cpSync(A, D, { recursive: true });
+        const there = files(D);
+        await add(d.url, "e", "d2").catch(() => null);
+        same((await Promise.race([d.ended, wait(3000)]) as { error?: { code?: unknown } } | undefined)?.error?.code, "runtime.store_moved", "how a run whose folder was moved ends");
+        same(files(D), there, "the folder that was put in its place");
+        if (process.platform === "linux") same([await add((await w.serve(`${D}-old`)).url, "e", "d1"), fs.existsSync(path.join(`${D}-old`, "STOP-1"))], [got(1, true), true], "the folder that was moved");
+      }
+      if (process.platform === "win32") fs.rmdirSync(J); else fs.unlinkSync(J);
+      // each operation by itself, with a path that names another folder now
+      fs.symlinkSync(A, J, "junction");
+      const its = w.code.folder.HeldFolder.open(J, () => new Error("another")), seen = files(B);
+      if (process.platform === "win32") fs.rmdirSync(J); else fs.unlinkSync(J);
+      fs.symlinkSync(B, J, "junction");
+      const log = last(B), said: string[] = [];
+      for (const f of [() => { its.create("tmp-9-x", Buffer.from("x")); }, () => { its.link(log, "BASE-000009"); }, () => { its.unlink(log); }]) try { f(); said.push("done"); } catch (e) { said.push((e as Error).message); }
+      same([said[0], files(B)], ["another", seen], "the operations on a path that names another folder");
+      its.shut();
+    } finally { w.code.folder.COMPACT.floor = before; }
+  },
+  /** no room for a compaction: told, tried again as the log grows, and the service goes on; what a run left takes no room at the next start */
+  room: async (w) => {
+    const before = w.code.folder.COMPACT.floor;
+    w.code.folder.COMPACT.floor = 100_000;
+    try {
+      for (const which of [/BASE-/, /log-/]) {
+        const dir = fresh(), a = await w.serve(dir, { horizon: 2 }), fds = new Set<number>();
+        let full = true, tries = 0;
+        await patched("openSync", (real) => ((f: string, ...rest: unknown[]) => { const fd = (real as (...a: unknown[]) => number)(f, ...rest); fds.delete(fd); if (/^tmp-/.test(path.basename(f)) && which.test(path.basename(f)) && rest[0] === "wx") fds.add(fd); return fd; }) as typeof fs.openSync,
+          () => patched("writeSync", (real) => ((fd: number, b: Uint8Array, at = 0, n = b.length, ...rest: unknown[]) => {
+            if (full && fds.has(fd)) { tries++; (real as (...a: unknown[]) => number)(fd, b, at, Number(n) >> 1); throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }); }
+            return (real as (...a: unknown[]) => number)(fd, b, at, n, ...rest);
+          }) as typeof fs.writeSync, async () => {
+            for (let i = 1; i <= 90; i++) same(await add(a.url, "e", `m${i}`), got(i), `a step with no room for ${which}`);
+            must(tries >= 2 && tries <= 40, `a compaction with no room is tried ${tries} times in 90 steps`);
+            same(w.notices.filter((n) => n.includes("written anew")).length, 1, "the notices of it");
+            same(fs.readdirSync(dir).filter((n) => /^tmp-|^BASE-/.test(n) && fs.existsSync(path.join(dir, n))), [], "what it leaves");
+            full = false;
+            for (let i = 91; i <= 150; i++) same(await add(a.url, "e", `m${i}`), got(i), "a step once there is room");
+          }));
+        must(fs.readdirSync(dir).some((n) => n.startsWith("BASE-")) && w.notices.some((n) => n.includes("there is room again")), "it is not made once there is room");
+        await a.close();
+        same(await add((await w.serve(dir)).url, "e", "m150"), got(150, true), "the next run");
+        w.notices.length = 0;
+      }
+      // a start on a disk that a file of a killed run fills
+      const dir = fresh();
+      await (await w.serve(dir)).close();
+      const big = path.join(dir, "tmp-1-0123-BASE-000001");
+      fs.writeFileSync(big, "x");
+      await patched("writeSync", (real) => ((...a: unknown[]) => { if (fs.existsSync(big)) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }); return (real as (...a: unknown[]) => number)(...a); }) as typeof fs.writeSync, async () => { await w.serve(dir); });
+    } finally { w.code.folder.COMPACT.floor = before; }
+  },
+  /** a file that another program holds open (Windows) is not deleted: told, tried again, and never read as a part of the log */
+  held: async (w) => {
+    const before = w.code.folder.COMPACT.floor, dir = fresh();
+    w.code.folder.COMPACT.floor = 20_000;
+    let hold: RegExp | null = null;
+    const names = () => fs.readdirSync(dir).filter((n) => /^log-/.test(n)).map((n) => Number(/\d+/.exec(n)![0]));
+    try {
+      await patched("unlinkSync", (real) => ((f: string) => { if (hold?.test(path.basename(f)) && fs.existsSync(f)) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path.basename(f)}'`), { code: "EBUSY", syscall: "unlink" }); real(f); }) as typeof fs.unlinkSync, async () => {
+        const a = await w.serve(dir, { horizon: 2 });
+        hold = /^log-000002/;
+        let i = 0;
+        const go = async (s: typeof a, to: number) => { while (i < to) { i++; same(await add(s.url, "e", `m${i}`), got(i), "a step while a file is held"); } };
+        await go(a, 120);
+        const n = names();
+        must(n[0] === 2 && n.length >= 3 && n.every((k, j) => k === 2 + j), `while log-000002 is held the folder has ${n.join()}`);
+        same(w.notices.filter((x) => x.includes("log-000002")).length, 1, "the notices of a file that is held");
+        await a.close();
+        const b = await w.serve(dir, { horizon: 2 });
+        same(await add(b.url, "e", "m120"), got(120, true), "a start while it is held");
+        hold = null;
+        await go(b, 200);
+        must(names()[0]! > 4, `once it is let go the folder has ${names().join()}`);
+        hold = /./;
+        await go(b, 260);
+        await b.close();
+        same(await add((await w.serve(dir, { horizon: 2 })).url, "e", "m260"), got(260, true), "a start while every file is held");
+        hold = null;
+      });
+      // a segment whose temporary name is held has a name still when the segment's own is gone: its run is fenced all the same
+      const one = fresh();
+      fs.mkdirSync(one);
+      const { Engine, RealFS } = w.code.engine, real = new RealFS(one), low = Object.assign(Object.create(real) as typeof real, { unlink: (n: string) => { if (n.startsWith("tmp-1-")) throw Object.assign(new Error("held"), { code: "EBUSY" }); real.unlink(n); } });
+      const e1 = new Engine(low, { nonce: "a" }), e2 = new Engine(low, { nonce: "b" });
+      same([e1.fence(1), e1.current(), e2.fence(2), e2.compact(), e2.compact(), e1.current()], ["ok", true, "ok", "ok", "ok", false], "a run whose segment has its temporary name left, and a later one that compacts");
+      e1.close(); e2.close();
+    } finally { w.code.folder.COMPACT.floor = before; }
+  },
+  /** a run killed after any operation on its files leaves a folder that starts; without its newest segment that folder is refused, unless
+   *  the segment had no commit */
+  kills: async (w) => {
+    const before = w.code.folder.COMPACT.floor, dir = fresh(), g = await program(), dead = spawnSync(process.execPath, ["-e", ""]).pid, taken = new Map<string, string>();
+    w.code.folder.COMPACT.floor = 6000;
+    /** the folder as it is now, its lock of a process that has ended */
+    const take = () => {
+      if (!fs.existsSync(dir)) return;
+      const all: [string, Buffer][] = [];
+      for (const n of fs.readdirSync(dir)) try { all.push([n, fs.readFileSync(path.join(dir, n))]); } catch { /* a name that Windows is about to delete */ }
+      const key = all.map(([n, b]) => `${n}:${b.length}`).join();
+      if (taken.has(key)) return;
+      const to = fresh();
+      taken.set(key, to);
+      fs.mkdirSync(to);
+      for (const [n, b] of all) fs.writeFileSync(path.join(to, n), /^LOCK-\d+$/.test(n) ? JSON.stringify({ ...JSON.parse(b.toString()), pid: dead }) : b);
+    };
+    const after = <K extends "linkSync" | "unlinkSync" | "writeSync" | "openSync">(name: K, f: () => Promise<void>): Promise<void> => {
+      let inside = false;
+      return patched(name, (real) => ((...a: unknown[]) => { const r = (real as unknown as (...a: unknown[]) => unknown)(...a); if (!inside && taking) { inside = true; taking = false; try { take(); } finally { inside = false; taking = true; } } return r; }) as unknown as (typeof fs)[K], f);
+    };
+    let taking = true;
+    try {
+      await after("linkSync", () => after("unlinkSync", () => after("writeSync", () => after("openSync", async () => {
+        let i = 0;
+        const run = async (n: number, o: { stop?: boolean }, f?: (s: import("../src/runtime/http.js").FolderHttp) => void) => { const s = await w.serve(dir, { horizon: 2 }); f?.(s); for (; n > 0; n--) await add(s.url, "e", `m${i += 1}`); await s.idle(); await s.close(o); };
+        await run(3, { stop: false });
+        await run(2, {}, (s) => { s.runtime.stopRuns([1], { reason: "killed", log: () => {} }); });
+        await run(12, { stop: false });
+        await run(0, { stop: false });
+        await run(9, {}, (s) => { s.runtime.stopRuns([3, 4], { reason: "killed", log: () => {} }); });
+      }))));
+    } finally { taking = false; w.code.folder.COMPACT.floor = before; }
+    let refused = 0, empty = 0;
+    for (const at of taken.values()) {
+      const open = async (d: string) => { try { const h = await w.code.folder.openFolder(d, g); const ok = h.store.fence(h.generation); h.close(); return ok; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+      const cut = fresh(), segs = fs.readdirSync(at).filter((n) => /^log-/.test(n)), names = fs.readdirSync(at).join(" ");
+      if (segs.length) {
+        const newest = segs.sort().at(-1)!, commits = w.code.engine.scan(fs.readFileSync(path.join(at, newest))).frames.filter((f) => f.type === w.code.engine.FT.COMMIT).length;
+        fs.cpSync(at, cut, { recursive: true });
+        fs.rmSync(path.join(cut, newest));
+        const r = await open(cut);
+        if (r === "runtime.store_damaged") refused++; else { must(!commits, `without ${newest}, which has ${commits} commits, a folder is taken (${r}): ${names}`); empty++; }
+      }
+      same(await open(at), "ok", `a folder of a run that was killed: ${names}`);
+    }
+    must(taken.size > 150 && refused > 100 && empty > 0, `${taken.size} folders, ${refused} refused without their newest segment, ${empty} not`);
+  },
+  /** an error of the file system at any operation of a start is refused by a code of the store */
+  faults: async (w) => {
+    const from = fresh(), a = await w.serve(from), names = ["openSync", "writeSync", "fsyncSync", "fdatasyncSync", "linkSync", "unlinkSync", "readdirSync", "readSync", "statSync", "fstatSync", "closeSync"] as const;
+    await add(a.url, "e", "1");
+    await a.close();
+    let n = 0, at = 0, hit = "", refused = 0;
+    const all = (k: number, f: () => Promise<void>): Promise<void> => (k === names.length ? f() : patched(names[k]!, (real) => ((...x: unknown[]) => {
+      if (at && ++n === at) { hit = names[k]!; if (hit === "closeSync") (real as unknown as (...x: unknown[]) => unknown)(...x); throw Object.assign(new Error(`EIO: i/o error, ${hit}`), { code: "EIO", syscall: hit }); }
+      return (real as unknown as (...x: unknown[]) => unknown)(...x);
+    }) as never, () => all(k + 1, f)));
+    for (let k = 1; ; k++) {
+      const dir = fresh();
+      fs.cpSync(from, dir, { recursive: true });
+      hit = "";
+      let e: unknown;
+      await all(0, async () => { n = 0; at = k; try { const s = await w.serve(dir); at = 0; await s.close(); } catch (x) { e = x; } at = 0; });
+      if (!hit) break;
+      if (e === undefined) continue;
+      refused++;
+      must(/^runtime\.store_(unusable|damaged)$/.test(String((e as { code?: unknown }).code)), `an error at operation ${k} (${hit}) of a start: ${String((e as Error).stack).slice(0, 300)}`);
+    }
+    must(refused > 40, `${refused} starts refused`);
   },
   /** the lock files deleted by hand: the next generation is above those of the log all the same */
   locks: async (w) => {
@@ -319,19 +540,19 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
 // ---------------------------------------------------------------------------------------------------------------------
 type Edit = { file?: string; from: string; to: string };
 const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
-  { name: "the folder is found again by its name at each use", gate: "reopen", edits: [{ from: "const folder = path.resolve(given)", to: "const folder = given" }] },
-  { name: "the lock is released before the engine is closed", gate: "reopen", edits: [{ from: "closing.pop()!()", to: "(closing.length > 1 ? closing.splice(1, 1)[0]! : closing.pop()!)()" }] },
+  { name: "the folder is found again by its name at each use", gate: "reopen", edits: [{ from: "const folder = path.resolve(given)", to: "const folder = given" }, { from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }] },
+  { name: "the lock is released before the engine is closed", gate: "reopen", edits: [{ from: "closing.pop()!()", to: "(closing.length > 2 ? closing.splice(2, 1)[0]! : closing.pop()!)()" }] },
   { name: "a second start in one process", gate: "busy", edits: [{ from: "export async function lives(o: Owner): Promise<boolean> {", to: "export async function lives(o: Owner): Promise<boolean> {\n  if (o.pid === process.pid) return false;" }] },
   { name: "a start that fails keeps the folder", gate: "failed", edits: [{ file: "http.ts", from: 'held.abandon("the start failed"); throw its;', to: "throw its;" }] },
   { name: "a start that fails leaves no stop record", gate: "failed", edits: [{ from: "if (engine.generation() === g) closing.push", to: "if (engine.generation() < 0) closing.push" }] },
   { name: "the handlers are no part of a program", gate: "program", edits: [{ from: "id: sha256([shape, code])", to: "id: sha256([shape])" }] },
   { name: "'replaces' takes any program", gate: "program", edits: [{ from: "if (!other && replaces", to: "if (replaces" }] },
   { name: "'replaces' names no program", gate: "program", edits: [{ from: "replaces === was.id) return;", to: "replaces !== undefined) return;" }] },
-  { name: "the program that goes on is not on record", gate: "program", edits: [{ from: "if (!at || at.is.id !== mine.id) {", to: "if (!at) {" }] },
-  { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "if (this.met) throw this.met; ", to: "" }] },
+  { name: "the program that goes on is not on record", gate: "program", edits: [{ from: "if (!pending || !at || !engine.current()) return;", to: "if (pending || !pending || !at) return;" }] },
+  { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "    if (this.met) throw this.met;\n", to: "" }] },
   { name: "a store with no name of a program is a new one", gate: "damaged", edits: [{ from: "if (names.some((x) => MADE.test(x)))", to: "if (!names)" }, { from: "!OURS.test(x) &&", to: "!OURS.test(x) && !MADE.test(x) &&" }] },
-  { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (!logged && names", to: "if (logged && !names" }] },
-  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!logged) notices", to: "if (!at) notices" }] },
+  { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (!files.list().some(", to: "if (!at && !files.list().some(" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "  quarantined() { return this.engine.quarantined(); }\n", to: "" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
@@ -342,13 +563,32 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: engine.last()", to: "above: 0" }] },
   { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'if (g === this.g) this.over("fenced"', to: 'if (g < 0) this.over("fenced"' }] },
-  { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'this.over("failed", new', to: 'if (this.g < 0) this.over("failed", new' }] },
+  { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'this.over("failed", its', to: 'if (this.g < 0) this.over("failed", its' }] },
+  { name: "a link is followed again at each use", gate: "moved", edits: [{ from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }, { from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
+  { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
+  { name: "a name is changed in a folder that nobody looked at", gate: "moved", edits: [{ from: "this.told(() => { this.same(); return f(); })", to: "this.told(() => f())" }] },
+  { name: "no room for a compaction ends the run", gate: "room", edits: [{ file: "store/engine/engine.ts", from: "if (this.linked || !noRoom(e)) throw e;", to: "throw e;" }] },
+  { name: "a compaction that found no room is tried at each step", gate: "room", edits: [{ from: "this.wait = log + Math.max(COMPACT.floor, base) / 4;", to: "" }] },
+  { name: "the part of a file that found no room stays", gate: "room", edits: [{ file: "store/engine/fs.ts", from: "if (!made) try", to: "if (made && !made) try" }, { file: "store/engine/engine.ts", from: "        this.drop(tmp);\n        this.twin", to: "        this.twin" }] },
+  { name: "what a killed run left stays until the fence", gate: "room", edits: [{ from: "    await sweep(files, alive);\n", to: "" }] },
+  { name: "a file that is held ends the run", gate: "held", edits: [{ file: "store/engine/fs.ts", from: '["EBUSY", "EACCES"].includes', to: '["held"].includes' }] },
+  { name: "the segments after one that is held are deleted", gate: "held", edits: [{ file: "store/engine/engine.ts", from: "if (k <= n && !this.drop(segName(k))) break;", to: "if (k <= n) this.drop(segName(k));" }] },
+  { name: "a temporary name that is left counts as the segment's", gate: "held", edits: [{ file: "store/engine/engine.ts", from: "st.nlink < this.links", to: "st.nlink < 1" }] },
+  { name: "a file that is held is not told", gate: "held", edits: [{ from: "      this.named.add(name);\n", to: "      this.named.add(name);\n      if (name) continue;\n" }] },
+  { name: "a run leaves no mark that it fenced", gate: "kills", edits: [{ from: 'if (r === "ok") this.on(() => { this.engine.mark(); });', to: "" }] },
+  { name: "the mark is made before the fence", gate: "kills", edits: [{ from: "    const r = this.on(() => this.engine.fence(h));\n", to: "    fs.writeFileSync(path.join((this.engine as unknown as { fs: RealFS }).fs.dir, `RUN-${h}`), \"\");\n    const r = this.on(() => this.engine.fence(h));\n    fs.rmSync(path.join((this.engine as unknown as { fs: RealFS }).fs.dir, `RUN-${h}`));\n" }] },
+  { name: "a snapshot whose next segment is gone is the whole store", gate: "kills", edits: [{ file: "store/engine/engine.ts", from: "if (M > 0 && n <= M) return", to: "if (M < 0) return" }] },
+  { name: "a side file says nothing of the log", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "if (K > 0 && K >= n) return", to: "if (K < 0) return" }] },
+  { name: "a program that goes on is on record before it serves", gate: "program", edits: [{ from: "    const goesOn = () => {", to: "    if (pending) { record(at!.n + 1); unlinkQuiet(files, `PROGRAM-${at!.n}`); pending = false; }\n    const goesOn = () => {" }] },
+  { name: "its first commit does not wait for the record", gate: "program", edits: [{ from: "    this.on(this.first);\n", to: "" }] },
+  { name: "the spaces of a handler are no part of it", gate: "program", edits: [{ from: 'String(f).replaceAll("\\r\\n", "\\n")', to: 'String(f).replace(/\\s+/g, "")' }] },
+  { name: "an error of the disk late in a start has no code", gate: "faults", edits: [{ from: "if (of) return of instanceof RuntimeError ? of : unusable(folder, (of as Error).message);", to: "" }] },
   { name: "a file is read by one call of Node", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: '    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all', to: '    if (name) return fs.readFileSync(this.p(name));\n    const fd = fs.openSync(this.p(name), "r");\n    try {\n      const all' }] },
   { name: "a part is of more than Node takes", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "const PART = 2 ** 30;", to: "const PART = 2 ** 31;" }] },
   { name: "each part is read from the start of the file", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, all.length - off), off);", to: "Math.min(PART, all.length - off), 0);" }] },
   { name: "a file is read by its first part alone", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "for (let n = 1; n > 0 && off < all.length; off += n)", to: "for (let n = 1; n > 0 && off === 0 && all.length > 0; off += n)" }] },
   { name: "a file is written by one call", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, data.length - off)", to: "data.length - off" }] },
-  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "try { await served.close(o); }", to: 'try { if (how.why === "closed") await served.close(o); }' }] },
+  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "try { await its.close(o); }", to: 'try { if (how.why === "closed") await its.close(o); }' }] },
   ...(process.platform === "win32" ? [{ name: "a pid is its process for ever (Windows)", gate: "owner", edits: [{ from: "return o.pipe ? answers(o.nonce) : true;", to: "return true;" }] }] : []),
   ...(process.platform === "linux" ? [{ name: "a pid is its process for ever (Linux)", gate: "owner", edits: [{ from: "now.id === o.proc && !now.gone", to: "!now.gone" }] }] : []),
   { name: "a process that ended and is not reaped lives", gate: "owner", edits: [{ from: 'gone: f[0] === "Z" || f[0] === "X"', to: "gone: false" }] },

@@ -394,6 +394,15 @@
       ]
     },
     {
+      "code": "runtime.store_moved",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The folder that serveDurable was given was moved, replaced or deleted while the service had it. The service ends, or does not start, and writes nothing to the folder that is there now.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
       "code": "runtime.store_other_program",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",

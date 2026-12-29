@@ -454,10 +454,13 @@ fence of 4.2.
 
 ### 4.5 Compaction
 
-The writer of `log-n` compacts by: rolling first (creating `log-(n+1)` with its own generation and the length of
-`log-n`, exclusively: if `log-(n+1)` exists, the run is fenced and stops); writing the snapshot of the store as of the
-end of `log-n` under a name of its own; creating `BASE-n` by an exclusive link; then deleting the segments up to `n`,
-in increasing order. A paused compaction can do no harm: its snapshot holds only frames of valid parts (everything up
+The writer of `log-n` compacts, in one synchronous call, by: writing the snapshot of the store as of the end of `log-n`
+under a name of its own; rolling (creating `log-(n+1)` with its own generation and the length of `log-n`, exclusively: if
+`log-(n+1)` exists, the run is fenced and stops, and its snapshot, which has no other name, is nothing); creating `BASE-n` by an exclusive link; then deleting the segments up to `n`,
+in increasing order. (The snapshot comes first, so that a compaction that finds no room for its two files has changed
+nothing: it deletes them and is made later. No commit is between the snapshot and the roll, which are in one call, so the
+snapshot is the same as one made after the roll.) A deletion that another program holds up (Windows) ends the deletions of
+that compaction, in their order, and is tried again by the next one. A paused compaction can do no harm: its snapshot holds only frames of valid parts (everything up
 to `n` was sealed by its own roll, before any later fence), a late `BASE-n` below an existing one is ignored, and
 deleting segments that the highest base covers removes nothing a later run needs (a recovery reading them at that
 moment fails and starts again: a delay).
