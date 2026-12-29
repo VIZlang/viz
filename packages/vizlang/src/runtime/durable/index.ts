@@ -66,7 +66,7 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
+import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, ownError, rejected, writtenTo } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -424,11 +424,11 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  threw): it stays in flight, reported `unknown` */
   onUnknown?: (entity: string, h: HandOff) => void;
   /** rule O (durable-proof.md 3.9): an operation of the store on `entity`, the clock of a step on it (which threw, or
-   *  gave a reading that is refused), or a `copies` before a hand-off threw, so what the
+   *  gave a reading that is refused), or a `copies` before a hand-off threw, or an error of the runtime itself (a full stack, say) cut a firing, a wake, or an entry on it after its commit began, so what the
    *  committed state owes the host there (a timer to arm, a breach to report, a unit to hand) may not have been given.
    *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
    *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called
-   *  inside the entry that failed, whose error is thrown all the same; the error of one that throws is
+   *  inside the entry that failed, or at its end, whose error is thrown all the same; the error of one that throws is
    *  written to standard error. It must never call `wake` or `owe` at once, itself or in a microtask: `owe` is
    *  told here again at once, and so is `wake` while the store is down, a loop with no pause */
   onOwed?: (entity: string) => void;
@@ -568,7 +568,7 @@ interface HostErrors { first: { e: unknown } | null; x?: string }
 /** where an error that leaves an instance owing comes from (rule O): the store, a reading of the clock that the entry's own work
  *  asked for, or one to arm a timer, which cuts none of it */
 type Owed = "store" | "clock" | "arming";
-interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; read: Map<unknown, "store" | "clock">; found: Set<unknown>; since: number }
+interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; read: Map<unknown, "store" | "clock">; found: Set<unknown>; since: number; /** the 0.1 runtime was cut as it wrote a step */ torn?: boolean; /** it is a firing or a wake, or has come to its commit */ due?: boolean }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
@@ -1055,6 +1055,7 @@ export class DurableRuntime {
   private wentBack(x: string, e: unknown): void {
     const c = causeOf(e);
     if (isA(c, ClockWentBack) && this.inner.cutByClock(x, c)) this.clockError(c);
+    if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;
   }
   /** an error of the store (rule O): one the store threw in an entry is the store's there, also when the clock throws the same (`whole`) */
   private storeError(e: unknown): void {
@@ -1133,6 +1134,7 @@ export class DurableRuntime {
   }
 
   private *wakeSteps(x: string): Gen<void> {
+    this.frame!.due = true;
     if (!this.started) throw new Error("the durable runtime takes no entry before its restart (start)");
     yield* this.pumpAll(x);
   }
@@ -1142,7 +1144,7 @@ export class DurableRuntime {
     const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), read: new Map(), found: new Set(), since: giftsSoFar() };
     // Q12: a store breach on x that a callback of the host found while the entry goes on, in an entry of its own (the restart is
     // none of one instance)
-    const before = this.mems.get(x)?.breach, on = this.started;
+    const m = this.mems.get(x), before = m?.breach, marks = m?.marks ?? 0, on = this.started;
     const unsound = () => { const sb = on ? this.mems.get(x)?.breach : undefined; return sb === before ? undefined : sb; };
     /** the error it ends with, for `e`, which it throws: that breach, with `e` (the run's own stop is over all) */
     const over = (e: unknown): unknown => { const sb = unsound(); return sb && !this.cuts(e, x) ? sb : e; };
@@ -1161,6 +1163,8 @@ export class DurableRuntime {
         // (a notice of an error that can hold no other is a call of the host too)
         const last = over(e);
         if (last !== e) { frame.kept.push(e); this.whole(x, last, frame, outer); }
+        // (rule O: an error of the runtime itself that cut a firing or a wake, a payment, or any entry from its commit on: what is committed may owe the host something then. One mark an entry is enough)
+        if (on && (frame.due || (this.mems.get(x)?.owes ?? "nothing") !== "nothing") && (frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k)))) && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x);
         throw last;
       } finally { this.frame = mine; going = outer; }
       if (r.done) return r.value;
@@ -1765,9 +1769,11 @@ export class DurableRuntime {
       }, (a, entryIds) => asUnit(a, ids, entryIds), ackOf(o), true);
   }
   private *fireSteps(x: string, timer: string, generation: number, key?: Value): Gen<Delivery> {
+    this.frame!.due = true;
     return yield* this.stepSteps(x, null, () => [this.inner.fire(x, timer, generation, key)], (a, e) => asDelivery(a, undefined, e), undefined, false);
   }
   private *timeoutSteps(x: string, port: string, msg: string, generation: number, key?: Value): Gen<Delivery> {
+    this.frame!.due = true;
     return yield* this.stepSteps(x, null, () => [this.inner.timeout(x, port, msg, generation, key)], (a, e) => asDelivery(a, undefined, e), undefined, false);
   }
 
@@ -2679,6 +2685,7 @@ export class DurableRuntime {
     o.still?.();
     if (!P.inst && inst) this.unsure.add(x);
     m.doubt = true; // (if it throws)
+    if (this.frame) this.frame.due = true;
     const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));
     m.doubt = false;
     this.opts.observe?.({ t: "commit", x, result: res, T });

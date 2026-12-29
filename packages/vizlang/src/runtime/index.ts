@@ -61,12 +61,9 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, isHosts, line, toStderr } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ownError, toStderr } from "./hooks.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
-
-/** an error of the engine, a full stack say, that no function of the host threw */
-const ownError = (e: unknown): boolean => isA(e, RangeError) && !isHosts(e);
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
 export type RType = InModule<LangType>;
@@ -1281,19 +1278,23 @@ export class Runtime {
    *  `current`, the semantics' own) is restored after each callback. A host defers a delivery to the same entity
    *  until the call returns (a queue, or `queueMicrotask`). */
   private exclusive<T>(entity: string, entry: Entry, run: (hold: Hold) => T): T {
-    const was = this.holds.get(entity);
-    // every entry this one would be nested in restricts it, not only the innermost: a `tick` taken from `output` and
-    // done with the instance (its `onBreach`) leaves the enclosing hand-off going on
-    for (let h = was; h; h = h.outer) {
-      if (h.p === "step" || (h.p === "out" && entry !== "tick" && entry !== "settle")) {
-        throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${h.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
-          undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
+    let was: Hold | undefined, waits: string[], hold: Hold;
+    try {
+      was = this.holds.get(entity);
+      // every entry this one would be nested in restricts it, not only the innermost: a `tick` taken from `output` and
+      // done with the instance (its `onBreach`) leaves the enclosing hand-off going on
+      for (let h = was; h; h = h.outer) {
+        if (h.p === "step" || (h.p === "out" && entry !== "tick" && entry !== "settle")) {
+          throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${h.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
+            undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
+        }
       }
-    }
-    const hold: Hold = was ? { p: "step", outer: was } : { p: "step" }, waits = this.waiting(entity);
-    // (for all that follows a step, whatever the step itself takes: putting it back, or handing it over)
-    try { roomOnStack(); } catch (e) { this.cuts.set(entity, { e }); throw e; }
-    this.holds.set(entity, hold);
+      hold = was ? { p: "step", outer: was } : { p: "step" };
+      waits = this.waiting(entity);
+      // (for all that follows a step, whatever the step itself takes: putting it back, or handing it over)
+      roomOnStack();
+      this.holds.set(entity, hold);
+    } catch (e) { if (ownError(e)) this.cuts.set(entity, { e }); throw e; }
     // (what an entry on another entity writes, taken while a step of this one runs, is no part of that step)
     const log = logsTo(null);
     let ended = false;
@@ -1394,8 +1395,7 @@ export class Runtime {
     const v: Violation = { kind: "outside_date_range", message: `the reply to ${name} at ${new Date(now).toISOString()} may be due ${within} ms later, not before the range ends at ${new Date(end).toISOString()}` };
     const rr = (inst.rr ??= noExchanges());
     if (!rr.end.includes(name)) {
-      this.found(fresh, `outside_date_range: ${v.message}`, `A9|${name}|${n}`);
-      rr.end.push(name);
+      this.found(fresh, `outside_date_range: ${v.message}`, `A9|${name}|${n}`, () => { rr.end.push(name); });
     }
     return v;
   }
@@ -1628,7 +1628,8 @@ export class Runtime {
     // the step is taken, and all its work made: the first error is thrown (with the breaches, when it is of the work: a
     // host without `onBreach` has them there alone), and every other one is told
     let e = met[0].e;
-    if (work && r.breach) {
+    // (nor has a host whose `onBreach` an error of the runtime itself kept from being called)
+    if ((work || (hook?.hook === "onBreach" && ownError(hook.e))) && r.breach) {
       const err = new StepError(r.breach, e);
       if (hook) { err.hookFailed = true; err.hookError = hook.e; }
       e = err;
@@ -1656,11 +1657,12 @@ export class Runtime {
   /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded
    *  in `fresh` (and its identity beside it, for `onOccurrences`) */
   private readonly identities = new WeakMap<string[], (string | null)[]>();
-  private found(fresh: string[], text: string, identity: string | null) {
+  private found(fresh: string[], text: string, identity: string | null, mark?: () => void) {
     let ids = this.identities.get(fresh);
     if (!ids) this.identities.set(fresh, (ids = []));
-    fresh.push(text);
-    ids.push(identity);
+    // (`mark` puts it into the instance's ledger, which no undo touches: an error between the two takes the breach back, and the next attempt finds it. Else it would be told by both)
+    const n = fresh.length, k = ids.length;
+    try { fresh.push(text); ids.push(identity); mark?.(); } catch (e) { fresh.length = n; ids.length = k; throw e; }
   }
   /** Of an attempt that was undone: the breaches of a client whose ledger is the record of the refusal (A6), which is not made. The next attempt finds them again */
   private unmade(fresh: string[]): void {
@@ -1708,8 +1710,7 @@ export class Runtime {
       const starts = clocks.filter((k) => !inst.tz?.includes(k));
       if (!starts.length) return;
       this.found(fresh, `tz_rules_differ: ${host === null ? `the host has no tz data for ${name}, to compare with tz ${release}`
-        : `at ${new Date(now).toISOString()} the host's tz data gives ${name} the offset ${offsetText(host)}, and tz ${release}, which this runtime follows, ${offsetText(pinned)}`}`, `A5|${name}|${n}`);
-      (inst.tz ??= []).push(...starts);
+        : `at ${new Date(now).toISOString()} the host's tz data gives ${name} the offset ${offsetText(host)}, and tz ${release}, which this runtime follows, ${offsetText(pinned)}`}`, `A5|${name}|${n}`, () => { (inst.tz ??= []).push(...starts); });
     });
   }
   /** PO11: numbers an observation of the instance by monitor `a`, on its own count (`Instance.obs`, the one rule) */
@@ -1729,8 +1730,7 @@ export class Runtime {
       const id = `${x.id ?? x.what}@${x.h}`;
       if (inst.lagged.has(id)) continue;
       const a = this.arming(inst.gen, x);
-      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${JSON.stringify([a.name, a.g, id])}`);
-      inst.lagged.add(id);
+      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${JSON.stringify([a.name, a.g, id])}`, () => { inst.lagged.add(id); });
     }
   }
   /** PO11, A1: the arming of deadline `x`: the name of its generations and the one the runtime gave it (`gen`); a date
@@ -2379,8 +2379,7 @@ export class Runtime {
       if (!own) this.adds(fresh, this.textOf(kind, i, key, of, `${what}. This breach was told before under this name, and now it can be of another message`));
       return false;
     }
-    this.found(fresh, this.textOf(kind, i, key, of, what), occ);
-    L.told.add(occ);
+    this.found(fresh, this.textOf(kind, i, key, of, what), occ, () => { L.told.add(occ); });
     if (L.told.size > TOLD_KEEP) L.told.delete(L.told.values().next().value!);
     return true;
   }

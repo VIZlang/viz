@@ -1936,8 +1936,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
   object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
-  closed it.) With `serveHttp`, a timer whose step an error of the runtime itself cuts before it is done (a full stack, say) is tried again in the same
-  way: nothing of that step is kept. One that a function of the host throws is reported, and that timer is not fired again. Whether an error is the clock's, the
+  closed it.) A timer whose step is cut before it is done is fired again after the same pause, and nothing of that step is kept, where the error is
+  one of the engine that no function of the host threw (a `RangeError`, a full stack say), wherever it comes; or any error
+  while the step is written, one of the host's `retention` getter included (`serveHttp` reads it then). `serveDurable` does so by the wake that `onOwed` tells of
+  (below), and a step that was committed is not made again. `onError` is told of the engine's error at the first time, and at every 32nd after
+  it until the timer has its step. Any other error is reported once and the timer is not fired again: one that another function of the host throws, also a
+  `RangeError`, and a `TypeError` before anything is written. An error of the engine inside the component's own code is an answer, a refusal with `runtime_error`. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -2204,7 +2208,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`, counted from that attempt. No wake hands it sooner, one the host asks for (`wake`) included; a step
-  taken meanwhile does, and the wait then starts again. An error of the store or of the clock at any entry (a request, a
+  taken meanwhile does, and the wait then starts again. An error of the store or of the clock, or one of the runtime itself (as said of a timer's step, above) from the commit on, at any entry (a request, a
   timer, a settlement, a wake, or the restart once every instance has passed its check) is reported (to `onError` for a
   timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units

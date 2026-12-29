@@ -93,7 +93,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, toStderr, unkeyed } from "./hooks.js";
+import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, ownError, plain, say, toStderr, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -223,6 +223,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
  * together may take (rule H)
  */
 function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor()): void {
+  if (ownError(e) && !tellsCut(opts, t)) return;
   const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
@@ -231,6 +232,18 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
     hear(tell.call(opts, err, t), (h) => { line(`${where}: onError rejected with ${written(h, room)} on: ${written(err, room)}`); });
   } catch (h) { line(`${where}: onError threw ${written(h, room)} on: ${written(err, room)}`); }
 }
+
+/** by the options of an adapter: how often an error of the runtime itself (`ownError`) cut each timer that is due still. It is fired again each time, and the host is told of the first, and then of every 32nd, as of a settlement */
+const cutsOf = new WeakMap<object, Map<string, { generation: number; n: number }>>();
+function tellsCut(opts: object, t: Scheduled): boolean {
+  let of = cutsOf.get(opts);
+  if (!of) cutsOf.set(opts, of = new Map());
+  const name = scheduledName(t), was = of.get(name), n = was?.generation === t.generation ? was.n + 1 : 1;
+  of.set(name, { generation: t.generation, n });
+  return n % TELL_EVERY === 1;
+}
+/** `t` had its step, or is dropped */
+const cutsEnd = (opts: object, t: Scheduled): void => { cutsOf.get(opts)?.delete(scheduledName(t)); };
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 /** F9': the report of a message that its broker ended without an `Ack`, and the free places of a broker's port, at the path of a message */
@@ -676,6 +689,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const errors: unknown[] = [];
       try {
         const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
+        cutsEnd(opts, t);
         if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
         // a refused step has no caller to answer: without onViolation, the host learns of it here
         if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
@@ -702,7 +716,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     clock,
     // (a timer that the host's own `schedule` threw at may be armed by nobody: the runtime asks again at the instance's next step)
     schedule: (t: Scheduled) => { guarded("schedule", [t], () => { try { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); } catch (e) { runtime.unarmed(t); throw e; } }, UNARMED); },
-    unschedule: (t: Scheduled) => { guarded("unschedule", [t], () => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); }); },
+    unschedule: (t: Scheduled) => { guarded("unschedule", [t], () => { cutsEnd(opts, t); const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); }); },
     get onOccurrences() { const tell = rt.onOccurrences; return tell && ((entity: string, ids: (string | null)[]) => { guarded("onOccurrences", [entity, ids], () => { tell.call(rt, entity, ids); }); }); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
@@ -1726,6 +1740,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       unreturned.delete(runtime);
       try {
         const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
+        cutsEnd(opts, t);
         hooks();
         // a timer's step has no caller: its breaches went to onBreach (the host's, or the adapter's own), and, without
         // onViolation, its refusal is reported here
@@ -1735,6 +1750,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // its cause, and the errors of the host's callbacks with it, are reported here
         const room = roomFor();
         hooks();
+        cutBefore(t.entity, e);
         errorsOf(e).forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
         refusal(unreturned.get(runtime) as Delivery | undefined);
       }
@@ -1749,6 +1765,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // armed after `retryDelay` (one such wake per instance at a time, so that they never pile up; none after the run's
   // stop, nor on a quarantined instance, on which nothing is done, Q12)
   const again = new Set<string>();
+  /** the same for an error of the runtime itself that came before the entry had begun, so that nothing marked the instance */
+  const cutBefore = (entity: string, e: unknown) => { if (errorsOf(e).some(ownError) && !runtime.owing(entity)) runtime.owe(entity); };
   const rewake = (entity: string) => {
     if (closed || runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
     again.add(entity);
@@ -1765,7 +1783,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (left - step > 0) { part(left - step); return; }
         before();
         const where = `a wake of '${entity}'`;
-        try { during(where, () => { runtime.wake(entity); }); } catch (e) { tell(where, e); }
+        try { during(where, () => { runtime.wake(entity); }); } catch (e) { cutBefore(entity, e); tell(where, e); }
       }, step);
       wakes.add(last = h);
     };
@@ -1809,7 +1827,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     },
     // (an error of the clock, as the adapter arms a timer itself, is the entry's: the instance then owes the timer)
     schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) after("schedule", [t], () => { try { arms.call(opts, t); } catch (e) { runtime.notTaken(t); throw e; } }, UNARMED_KEPT); else arm(t); },
-    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) after("unschedule", [t], () => { drops.call(opts, t); }); else unarm(t); },
+    unschedule: (t: Scheduled) => { cutsEnd(opts, t); const drops = opts.unschedule; if (drops) after("unschedule", [t], () => { drops.call(opts, t); }); else unarm(t); },
     transport,
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
     // included; any other waits `retryDelay`, unless a step taken hands it before

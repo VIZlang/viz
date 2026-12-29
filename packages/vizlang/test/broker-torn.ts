@@ -584,23 +584,63 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
   return { bad: null, runs };
 }
 
-const DUE = ["contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D requires o: O external ok(): bool time { timer lag 1h } }",
-  "component C for S { var t: bool = false var l: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { t = ok() } on o?Late { l = true } }"] as const;
-/** `serveHttp`: an error of the runtime itself at each internal call of the entries that it alone makes, a timer's, a contract timeout's and a settlement's, from the moment it has the room it asks for, one instance for each. Each timer has its step in the end, and each message is settled. One of the host's own (`ok` throws) is told once, and the timer is not fired again */
-export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
-  const gen = await loadGenerated(load(...DUE), tmp, "due"), on = mod.R.Runtime.prototype as Any, back: (() => void)[] = [], errors: string[] = [], tell = console.error;
-  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, now = "", outer: unknown;
+/** `Runtime` alone: a breach is told once, wherever the attempt that found it was cut: a deadline past its lag, at a timer, and a message that its broker sent too often */
+export async function toldTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const own = [await loadGenerated(load(PLAIN[0], PLAIN[1]), tmp, "told0"), await loadGenerated(load(...KEYED_BROKER), tmp, "told1")];
+  let armed = false, inside = false, count = 0, at = 0, where = "", runs = 0;
+  const back: (() => void)[] = [];
   const wrap = (x: Any, name: string, k: string) => {
     const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
     if (k === "constructor" || typeof f !== "function") return;
     back.push(() => { Object.defineProperty(x, k, d); });
     Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
-      if (armed && !inside) { inside = true; if (!entered()) { inside = false; return Reflect.apply(f, this, a) as unknown; } const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      if (armed && !inside) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
       return Reflect.apply(f, this, a) as unknown;
     } });
   };
-  // (an entry looks for the room that it needs before it does anything, so what comes before that has the whole stack of a timer's callback)
-  const entered = () => s.runtime.holds.get(now) !== outer;
+  const run = (what: number, n: number): string[] => {
+    let now = 1_000;
+    const told: string[] = [], timers: Any[] = [], rt: Any = new mod.R.Runtime(own[what] as never, { clock: () => now, externals: { ok: () => false }, schedule: (t: Any) => { timers.push(t); }, unschedule: () => {}, output: () => {}, onNoted: () => {}, onViolation: () => {}, onBreach: (_e: string, l: string[]) => { for (const x of l) told[told.length] = x; } } as never);
+    const entry = what ? () => rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 9 }) : () => rt.fire("e", timers[0].timer, timers[0].generation);
+    if (what) rt.receive("e", "a", "Job", [], { id: "j", key: "#k", delivery: 1 }); else rt.receive("e", "a", "Inc", [3], { id: "1" });
+    now += 1_000; count = 0; at = n; armed = true;
+    // (a cut of the call to `onBreach` itself: the error has the breaches, rule H)
+    try { entry(); } catch (e) { if (!told.length) told.push(...(e as { breach?: string[] }).breach ?? []); } finally { armed = false; }
+    const all = count;
+    try { entry(); } catch { /* it had its step: the delivery is a copy, or the timer is discarded */ }
+    count = all;
+    return told;
+  };
+  try {
+    run(0, Infinity); run(1, Infinity);
+    for (const k of Object.getOwnPropertyNames(mod.R.Runtime.prototype)) wrap(mod.R.Runtime.prototype, "Runtime", k);
+    for (const k of ["get", "set", "has"]) wrap(Map.prototype, "Map", k);
+    for (const k of ["add", "has"]) wrap(Set.prototype, "Set", k);
+    for (const k of ["push", "map", "filter"]) wrap(Array.prototype, "Array", k);
+    for (const what of [0, 1]) {
+      const whole = run(what, Infinity), calls = count;
+      if (!whole.length || calls < 50) return { bad: `the entry ${what} finds ${whole.length} breaches in ${calls} calls`, runs };
+      for (let n = 1; n <= calls; n++) { runs++; const told = run(what, n); if (told.join() !== whole.join()) return { bad: `cut at call ${n} of ${calls}, ${where}, and made again: told ${JSON.stringify(told)}, and not ${JSON.stringify(whole)}`, runs }; }
+    }
+  } finally { armed = false; for (const f of back.reverse()) f(); }
+  return { bad: null, runs };
+}
+
+const DUE = ["contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D requires o: O external ok(): bool time { timer lag 1h } }",
+  "component C for S { var t: bool = false var l: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { t = ok() } on o?Late { l = true } }"] as const;
+/** `serveHttp`: an error of the runtime itself at each internal call of the entries that it alone makes, a timer's, a contract timeout's and a settlement's, from the first call of `exclusive` on, one instance for each. Each timer has its step in the end, and each message is settled. One of the host's own (`ok` throws) is told once, and the timer is not fired again */
+export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...DUE), tmp, "due"), on = mod.R.Runtime.prototype as Any, back: (() => void)[] = [], errors: string[] = [], tell = console.error;
+  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, entered = false;
+  const wrap = (x: Any, name: string, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+    if (k === "constructor" || typeof f !== "function") return;
+    back.push(() => { Object.defineProperty(x, k, d); });
+    Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
+      if (armed && !inside) { inside = true; const hit = entered && ++count === at; if (name === "Runtime" && k === "exclusive") entered = true; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      return Reflect.apply(f, this, a) as unknown;
+    } });
+  };
   const s = await mod.H.serveHttp(gen, { externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {} }, { peers: {}, retryDelay: 5, onError: (e: Any) => { errors.push(String(e?.message)); }, onLost: () => {} });
   console.error = () => {};
   let runs = 0;
@@ -611,7 +651,7 @@ export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string
       rt[k] = function (...a: unknown[]) {
         const mine = names.get(`${k} ${String(a[0])}`);
         if (!mine || mine.calls !== undefined) return f.apply(rt, a);
-        count = 0; at = mine.n; where = ""; now = a[0] as string; outer = rt.holds.get(now); armed = true;
+        count = 0; at = mine.n; where = ""; entered = false; armed = true;
         try { const d = f.apply(rt, a); mine.refused = d?.violation?.kind === "runtime_error"; return d; } finally { armed = false; mine.calls = count; mine.where = where; }
       };
     }
@@ -631,10 +671,108 @@ export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string
       runs += calls;
       if (calls < 20 || left.length) return { bad: `serveHttp, ${k}, cut at each of ${calls} internal calls: ${left.length} are never made, cut at ${left.map((e) => `${names.get(`${k} ${e}`)!.where} (${e})`).join(", ")}`, runs };
     }
+    // one that goes on for long is told at the first, and at every 32nd after it; then the timer has its step
+    const P = on, fireIn = P.fireIn;
+    let tries = 0;
+    errors.length = 0;
+    P.fireIn = function (...a: unknown[]) { if (tries < 40) { tries++; throw new Cut(FULL); } return fireIn.apply(this, a); };
+    const slow = await play(["long"]);
+    P.fireIn = fireIn;
+    if (slow.length || tries !== 40 || errors.length !== 2) return { bad: `serveHttp, a timer cut ${tries} times: told ${errors.length}, never made: ${slow.join()}`, runs };
     throws = true; errors.length = asked = 0;
     rt.receive("host", "a", "Inc", [], { id: "host" });
     await new Promise((go) => { setTimeout(go, 150); });
     if (asked !== 1 || errors.join() !== "the host's own") return { bad: `serveHttp, an external that throws in a timer's step: it is asked ${asked} times, and onError told ${errors.join()}`, runs };
+  } finally { armed = false; console.error = tell; for (const f of back.reverse()) f(); await s.close(); }
+  return { bad: null, runs };
+}
+
+const OWED = [DUE[0], "component C for S { var n: int[0..5] = 0 var l: int[0..5] = 0 var y: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { n = min(n + 1, 5) y = ok() } on o?Late { l = min(l + 1, 5) } }"] as const;
+/** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
+ *  had done, and `onError` and `onOwed` hear of the cut once; a message that was cut is sent again by its sender, and the timers of its step fire. Then what goes on for long, what the host threw, a wake of the host's, a close and a restart */
+export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp: string, on: string, open: () => Any, every = 1): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...OWED), tmp, "owed"), back: (() => void)[] = [], tell = console.error, errors = new Map<string, string[]>(), owed = new Map<string, number>();
+  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0;
+  const wrap = (x: Any, name: string, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+    if (k === "constructor" || typeof f !== "function") return;
+    back.push(() => { Object.defineProperty(x, k, d); });
+    Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
+      if (armed && !inside && !(k === "delete" && locks().includes(this))) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      return Reflect.apply(f, this, a) as unknown;
+    } });
+  };
+  const its = open(), store = new Proxy(its, { get: (_o, k) => { const f = its[k]; return typeof f !== "function" ? f : (...a: unknown[]) => { const was = inside; inside = true; try { return f.apply(its, a); } finally { inside = was; } }; } });
+  const serve = (generation: number, more: object = {}) => mod.H.serveDurable(gen, { store, generation, peerAuth: "none", peers: {}, retryDelay: 5, externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {},
+    onError: (e: Any, t: Any) => { errors.set(t.entity, [...errors.get(t.entity) ?? [], String(e?.message)]); }, onOwed: (x: string) => { owed.set(x, (owed.get(x) ?? 0) + 1); }, ...more });
+  // (the calls that give an instance back at the end of an entry, at its own depth: nothing could make one again)
+  const locks = (): unknown[] => [s.runtime.inner.holds, s.runtime.held, s.runtime.cap];
+  const wait = (ms: number) => new Promise((go) => { setTimeout(go, ms); });
+  let s = await serve(1);
+  console.error = () => {};
+  try {
+    const names = new Map<string, { n: number; where?: string; calls?: number; refused?: boolean }>();
+    const cutting = (rt: Any) => {
+      for (const k of ["fire", "timeout", "receive"]) {
+        const f = rt[k];
+        rt[k] = function (...a: unknown[]) {
+          const mine = names.get(`${k} ${String(a[0])}`);
+          if (!mine || mine.calls !== undefined) return f.apply(rt, a);
+          count = 0; at = mine.n; where = ""; armed = true;
+          try { const d = f.apply(rt, a); mine.refused = d?.violation?.kind === "runtime_error"; return d; } finally { armed = false; mine.calls = count; mine.where = where; }
+        };
+      }
+    };
+    cutting(s.runtime);
+    const vars = (e: string) => its.read(e).state && s.runtime.payload(e).inst.state.v, done = (e: string) => { const v = vars(e); return v?.n >= 1 && v.l >= 1; };
+    const send = (e: string) => { for (let k = 0; k < 2; k++) try { s.runtime.receive(e, "a", "Inc", [], { id: e, retry: k > 0 }); return; } catch { /* its sender sends it again */ } };
+    const until = async (is: () => boolean) => { for (let k = 0; k < 200 && !is(); k++) await wait(10); return is(); };
+    const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every(done)); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1); }); };
+    await play(["warm"]);
+    for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
+    for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
+    wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
+    for (const k of ["fire", "timeout", "receive"]) {
+      names.set(`${k} ${k}0`, { n: Infinity });
+      if ((await play([`${k}0`])).length) return { bad: `serveDurable, ${on}, ${k}: with no cut, a timer has no step`, runs };
+      const calls = names.get(`${k} ${k}0`)!.calls!, all = Array.from({ length: Math.ceil(calls / every) }, (_x, n) => `${k}${n * every + 1}`);
+      if (calls < 100) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
+      for (const e of all) names.set(`${k} ${e}`, { n: Number(e.slice(k.length)) });
+      const of = (e: string) => names.get(`${k} ${e}`)!, says = (e: string) => { const v = vars(e); return `${of(e).where} (${e}: ${v?.n}, ${v?.l}, told ${errors.get(e)?.length ?? 0}, owed ${owed.get(e) ?? 0})`; };
+      for (let n = 0; n < all.length; n += 100) {
+        const es = all.slice(n, n + 100), left = (await play(es)).filter((e) => !of(e).refused);
+        runs += es.length;
+        if (left.length) return { bad: `serveDurable, ${on}, ${k}, cut at each of ${calls} internal calls: ${left.length} are not made once, cut at ${left.map(says).join(", ")}`, runs };
+        const loud = k === "receive" ? [] : es.filter((e) => !of(e).refused && of(e).where && ((errors.get(e)?.length ?? 0) !== 1 || (owed.get(e) ?? 0) !== 1));
+        if (loud.length) return { bad: `serveDurable, ${on}, ${k}: ${loud.length} cuts are not told once, cut at ${loud.map(says).join(", ")}`, runs };
+      }
+    }
+    // one that goes on for long is told at the first, and at every 32nd after it; then the timer has its step
+    const P = mod.R.Runtime.prototype as Any, { fireIn, timeoutIn } = P;
+    let tries = 0, stop = 40, both = false;
+    P.fireIn = function (e: string, ...a: unknown[]) { if (e.startsWith("long") && tries < stop) { tries++; throw new Cut(FULL); } return fireIn.call(this, e, ...a); };
+    P.timeoutIn = function (e: string, ...a: unknown[]) { if (both && e.startsWith("long") && tries < stop) { tries++; throw new Cut(FULL); } return timeoutIn.call(this, e, ...a); };
+    back.push(() => { Object.assign(P, { fireIn, timeoutIn }); });
+    if ((await play(["long"])).length || errors.get("long")?.length !== 2 || owed.get("long") !== 40) return { bad: `serveDurable, ${on}, a timer cut 40 times: told ${errors.get("long")?.length}, owed ${owed.get("long")}, ${JSON.stringify(vars("long"))}`, runs };
+    throws = true; asked = 0;
+    send("host");
+    await wait(150);
+    throws = false;
+    if (asked !== 1 || errors.get("host")?.join() !== "the host's own" || owed.has("host")) return { bad: `serveDurable, ${on}, an external that throws in a timer's step: it is asked ${asked} times, onError told ${errors.get("host")?.join()}, and it is owed ${owed.get("host")}`, runs };
+    // a wake of the host's comes before the adapter's own; and after a close nothing comes, until the next run
+    await s.close(); s = await serve(2, { retryDelay: 60_000 });
+    // (its contract timeout is cut too: any other entry on the instance gives what it is owed)
+    tries = 0; stop = 2; both = true;
+    send("longWake"); await until(() => tries === 2); await wait(20);
+    if (done("longWake")) return { bad: `serveDurable, ${on}: a timer that was cut fires before retryDelay`, runs };
+    s.runtime.wake("longWake");
+    if (!await until(() => done("longWake"))) return { bad: `serveDurable, ${on}: a wake of the host's does not arm a timer that was cut`, runs };
+    tries = 0; send("longStop"); await until(() => tries === 2); send("dueAtClose");
+    await s.close(); await wait(50);
+    if (vars("longStop").n !== 0 || vars("dueAtClose").n !== 0) return { bad: `serveDurable, ${on}: a timer fires after the close`, runs };
+    s = await serve(3);
+    const left = await until(() => done("longStop") && done("dueAtClose")) && vars("longStop").n === 1 && vars("dueAtClose").n === 1;
+    if (!left) return { bad: `serveDurable, ${on}: a timer that was cut before a close, or due at it, does not fire once after the restart: ${JSON.stringify([vars("longStop"), vars("dueAtClose")])}`, runs };
   } finally { armed = false; console.error = tell; for (const f of back.reverse()) f(); await s.close(); }
   return { bad: null, runs };
 }
