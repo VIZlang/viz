@@ -298,6 +298,12 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same(w.notices.filter((n) => n.includes("goes on from")), [], "what is told before a step");
     await add(its.url, "e", "2"); await add(its.url, "e", "3");
     same(w.notices.filter((n) => n.includes("goes on from")).length, 1, "the notices that the state is of another program now");
+    // (a host that takes a step as it is told)
+    const two = fresh(), o1 = await w.serve(two, {}, old);
+    await add(o1.url, "e", "1"); await o1.idle(); await wait(50); await o1.close();
+    const told: string[] = [], nests = await w.serve(two, { replaces: s.stored, onNotice: (n: string) => { told.push(n); if (told.length < 5 && n.includes("goes on from")) nests.runtime.receive("other", "cli", "Add", [1], { id: `n${told.length}` }); } }, code);
+    await add(nests.url, "e", "2");
+    same(told.filter((n) => n.includes("goes on from")).length, 1, "the same notices, to a host that takes a step as it is told");
     await its.close();
     const id = w.code.folder.programOf(code).id;
     same((await w.refused(one, "runtime.store_other_program", {}, old)).stored, id, "the program on record then");
@@ -535,6 +541,12 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       let x: unknown;
       try { await f(); } catch (y) { x = y; }
       must(x instanceof Error, `${what} throws nothing`);
+      // (and in a report, which is escaped as a whole, it is escaped once: alone, among others, and in the error of a step)
+      const K = await import(w.code.at("hooks.ts")) as typeof import("../src/runtime/hooks.js"), { SeveralErrors } = await import(w.code.at("errors.ts")) as typeof import("../src/runtime/errors.js"), { StepError } = await import(w.code.at("index.ts")) as typeof import("../src/runtime/index.js");
+      for (const [how, y] of [["", x], [" among others", new SeveralErrors([x, new Error(odd)])], [" in a StepError", new StepError(["b"], x)], [" of a hook", new K.HookError("onOwed", ["e"], x)]] as const) {
+        const line = K.plain(`viz runtime: ${odd}: ${K.say(y)}`);
+        must(line.split("written as in a JSON").length === 2 && !line.includes("\\\\u001b"), `${what}${how}: a line with it is ${JSON.stringify(line)}`);
+      }
       must(!raw.test(x.message) && x.message.includes("a\\u001b[2J\\u009b1m\\u202e\\u000aviz: fake"), `${what} says ${JSON.stringify(x.message)}`);
       return x;
     };
@@ -1228,7 +1240,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       ["the disk, whole", "fenced", UNKNOWN, /^the files of the store failed.*not known.*EIO/, (s) => dead(s, () => Promise.race([s.ended, wait(10000)]))],
       ["the disk, whole, and a stop by the host as it is asked who has the folder", "failed", undefined, /^the files of the store failed: EIO/, (s) => dead(s, () => { s.runtime.stop(); })],
       ["the disk, whole, and a stop as it is asked, its record not written", "failed", undefined, /^the files of the store failed; its stop record could not be written: EIO/, (s) => dead(s, () => failing("openSync", eio("open"), () => { quiet(() => { s.runtime.stop(); }); }, STOP))],
-      ["the disk, whole, and close as it is asked who has the folder", "closed", undefined, /^$/, (s) => dead(s, () => s.close())],
+      ["the disk, whole, and close as it is asked who has the folder", "fenced", UNKNOWN, /^the files of the store failed.*not known.*EIO/, (s) => dead(s, () => s.close())],
       ["the disk, whole, for a moment", "failed", undefined, /^the files of the store failed: EIO/, (s) => dead(s)],
       ["the disk, whole, for a moment, after a later run", "fenced", TAKEN, /^a later run has the folder \(generation 2\); the files of the store failed: EIO/, async (s, dir) => { const o = rival(dir); await patched("statSync", () => (() => { throw eio("stat"); }) as never, () => dead(s)); return () => { o.close(); }; }],
       ["an own error, and no room to ask who has the folder, now or later", "failed", undefined, /^an error of the runtime's own stopped the store: Maximum/, async (s) => { await noTurn(() => patched("readdirSync", () => (() => { throw full(); }) as never, () => failing("fdatasyncSync", full(), () => step(s)))); await step(s); }],
@@ -1277,6 +1289,67 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         same(next, name.startsWith("its files deleted") ? "runtime.store_damaged" : got(1, true), `${name}: the next start`);
       }
     } finally { console.error = was; process.off("uncaughtException", hear); }
+  },
+  /** The ways to end as a table of states: what ended the run, who has the folder, whether its files can be read, and what came next; each combination is made, and `ended` is what `wanted` says of it, a rule of a few lines */
+  endings: async (w) => {
+    const BY = ["close", "a stop", "a stop not written", "a peer", "the disk", "an own error", "a commit fenced", "its files deleted"] as const;
+    const HAS = ["nobody", "a run", "a run that ended", "a lock that lives", "a lock"] as const, LISTS = ["read", "read later", "not read"] as const, THEN = ["nothing", "close at once", "close later", "a peer", "a stop"] as const;
+    type Row = { by: (typeof BY)[number]; has: (typeof HAS)[number]; lists: (typeof LISTS)[number]; then: (typeof THEN)[number] };
+    /** those that cannot be: a commit is fenced by a run alone; a run whose files were deleted has none there; and once the runtime has stopped no peer is heard, and no second stop */
+    const can = ({ by, has, then }: Row) => (by !== "a commit fenced" || has === "a run" || has === "a run that ended") && (by !== "its files deleted" || (has !== "a run" && has !== "a run that ended"))
+      && ((then !== "a peer" && then !== "a stop") || by === "the disk" || by === "an own error") && (by !== "close" || then === "nothing");
+    const wanted = ({ by, has, lists, then }: Row): string => {
+      // the host ended it, and what it asked for was done; what it did not find out it cannot tell
+      if (by === "close" || by === "a stop") return "closed";
+      // the end is known at once where the files are read, but for the life of the owner of a lock, which is asked in a later turn; close waits for neither
+      const now = then === "close at once", waits = now || then === "close later";
+      if (lists === "not read" || (lists === "read later" && waits)) return "fenced unknown";
+      if (has === "a run") return "fenced taken 2";
+      if (has === "a run that ended") return "fenced ended 2";
+      if (has === "a lock that lives") return now ? "fenced unknown" : "fenced taken 2";
+      if (has === "a lock") return "fenced unknown";
+      // nobody is there: a peer that knows of one is believed, if it was heard before the end was known
+      return by === "a peer" || (then === "a peer" && lists === "read later") ? "fenced unknown" : "failed";
+    };
+    const its = w.code.folder.programOf(await program()) as never, R3 = "a receiver of 'e' on 'cli' refused generation 1 (R3)", wrong: string[] = [];
+    const SHORT: Record<string, string> = { "runtime.store_taken": "taken", "runtime.store_taken_ended": "ended", "runtime.store_taken_unknown": "unknown" };
+    const one = async (row: Row): Promise<void> => {
+      const dir = fresh(), told: string[] = [], s = await w.serve(dir, { onNotice: (n: string) => { told.push(n); } }), after: (() => void)[] = [], quiet = (f: () => void) => { try { f(); } catch { /* told by `ended` */ } };
+      const rt = s.runtime as unknown as { stopRun(why: string): void; store: { engine: { fs: Record<string, unknown> } } }, disk = rt.store.engine.fs, eio = () => { throw Object.assign(new Error("EIO: i/o error"), { code: "EIO", syscall: "read" }); };
+      const send = (id: string) => { quiet(() => { s.runtime.receive("e", "cli", "Add", [1], { id }); }); };
+      send("1"); await s.idle(); await wait(20);
+      if (row.has === "a run" || row.has === "a run that ended") {
+        const o = new w.code.engine.Engine(new w.code.engine.RealFS(dir), { nonce: "e".repeat(32), program: its });
+        same(o.fence(2), "ok", "the fence of a later run");
+        if (row.has === "a run") after.push(() => { o.close(); }); else { o.stop(2, { reason: "a clean stop" }); o.close(); }
+      } else if (row.has === "a lock that lives") { const t = await w.code.folder.openFolder(dir, await program(), {}, async () => false); after.push(() => { t.close(); }); }
+      else if (row.has === "a lock") fs.writeFileSync(path.join(dir, "LOCK-2"), JSON.stringify({ pid: process.pid, nonce: "ab", start: 1 }));
+      if (row.by === "its files deleted") for (const n of fs.readdirSync(dir)) if (/^(log|RUN)-/.test(n)) fs.unlinkSync(path.join(dir, n));
+      if (row.lists !== "read") disk.list = eio;
+      if (row.lists === "read later") setTimeout(() => { delete disk.list; }, 500);
+      if (row.by === "close") void s.close();
+      else if (row.by === "a stop") s.runtime.stop();
+      else if (row.by === "a stop not written") { disk.create = eio; quiet(() => { s.runtime.stop(); }); }
+      else if (row.by === "a peer") quiet(() => { rt.stopRun(R3); });
+      else { if (row.by === "the disk") disk.fdatasync = eio; if (row.by === "an own error") disk.fdatasync = () => { throw new RangeError("Maximum call stack size exceeded"); }; send("2"); }
+      if (row.then === "close at once") void s.close();
+      else if (row.then === "close later") setTimeout(() => { void s.close(); }, 250);
+      else if (row.then === "a peer") quiet(() => { rt.stopRun(R3); });
+      else if (row.then === "a stop") quiet(() => { s.runtime.stop(); });
+      const e = await Promise.race([s.ended, wait(15000)]) as { why?: string; error?: Error & { code?: string; coded?: { values?: { generation?: number } } } } | undefined;
+      const is = [e?.why ?? "NOT ENDED", ...(e?.error?.code ? [SHORT[e.error.code] ?? e.error.code] : []), ...(e?.error?.coded?.values?.generation ? [e.error.coded.values.generation] : [])].join(" "), at = `${row.by}; ${row.has}; ${row.lists}; then ${row.then}`;
+      if (is !== wanted(row)) wrong.push(`${at}: ${is}, not ${wanted(row)}`);
+      if (e?.why !== "closed" && (row.by === "a peer" || (row.then === "a peer" && row.lists !== "read")) && !e?.error?.message.includes("(R3)")) wrong.push(`${at}: the peer's word is not told: ${e?.error?.message}`);
+      await wait(20);
+      const n = told.filter((x) => x.includes("ended by itself")).length;
+      if (s.server.listening || n !== (e?.why === "closed" ? 0 : 1)) wrong.push(`${at}: it serves: ${s.server.listening}; ${n} notices of the end`);
+      delete disk.list;
+      for (const f of after) f();
+    };
+    const rows = BY.flatMap((by) => HAS.flatMap((has) => LISTS.flatMap((lists) => THEN.map((then): Row => ({ by, has, lists, then }))))).filter(can);
+    must(rows.length === 345, `${rows.length} combinations`);
+    for (let k = 0; k < rows.length; k += 40) await Promise.all(rows.slice(k, k + 40).map(one));
+    must(!wrong.length, `${wrong.length} of the ${rows.length} combinations end otherwise: ${wrong.join(" | ")}`);
   },
   /** 6.4: an error of the disk ends the run; the next one has all that was answered */
   disk: async (w) => {
@@ -1380,7 +1453,7 @@ type Edit = { file?: string; from: string; to: string };
 const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the folder is found again by its name at each use", gate: "reopen", edits: [{ from: "const folder = path.resolve(given)", to: "const folder = given" }, { from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }] },
   { name: "the lock is released before the engine is closed", gate: "reopen", edits: [{ from: "closing.pop()!()", to: "(closing.length > 2 ? closing.splice(2, 1)[0]! : closing.pop()!)()" }] },
-  { name: "a second start in one process", gate: "busy", edits: [{ from: "export async function lives(o: Owner): Promise<boolean> {", to: "export async function lives(o: Owner): Promise<boolean> {\n  if (o.pid === process.pid) return false;" }] },
+  { name: "a second start in one process", gate: "busy", edits: [{ from: "export async function lives(o: Owner, known = false): Promise<boolean> {", to: "export async function lives(o: Owner, known = false): Promise<boolean> {\n  if (o.pid === process.pid) return false;" }] },
   { name: "a start that fails keeps the folder", gate: "failed", edits: [{ file: "http.ts", from: 'held.abandon("the start failed"); throw its;', to: "throw its;" }] },
   { name: "a start that fails leaves no stop record", gate: "failed", edits: [{ from: "if (engine.generation() === g) closing.push", to: "if (engine.generation() < 0) closing.push" }] },
   { name: "the handlers are no part of a program", gate: "program", edits: [{ from: "id: sha256([shape, code])", to: "id: sha256([shape])" }] },
@@ -1390,7 +1463,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a store is of the program that fenced it last", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "log.segs.find((s) => s.n === stepped)", to: "log.segs.filter((s) => s.n !== created).at(-1)" }] },
   { name: "a snapshot does not say whose state it is", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "...(this.by ? { program: this.by } : {})", to: "" }] },
   { name: "a commit that may be lost is of no program", gate: "program", edits: [{ file: "store/engine/engine.ts", from: " stepped = Math.max(stepped, Number(TAIL_RE.exec(name)![1])); }", to: " }" }] },
-  { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "this.tell(this.goesOn); this.goesOn = null;", to: "this.goesOn = null;" }] },
+  { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "    if (goesOn) this.tell(goesOn);\n", to: "" }] },
   { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "    if (this.met) throw this.met;\n", to: "" }] },
   { name: "a store that names no program is taken", gate: "unusable", edits: [{ from: "if (newest !== undefined) readable", to: "if (newest) readable" }] },
   { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && there < end.size)", to: "if (!end && end)" }] },
@@ -1432,18 +1505,24 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a volume is refused for what its parent answers", gate: "parent", edits: [{ from: "if (!made && !files.sameDevice()) return null;", to: "" }] },
   { name: "a file system that syncs no folder is a disk that fails", gate: "parent", edits: [{ from: "if (!closed && !UNSYNCED.has(code)) throw e;", to: "if (!closed) throw e;" }] },
   { name: "a folder that is another's now is taken away", gate: "parent", edits: [{ from: "remove(): void { this.change(() => { fs.rmdirSync(this.real); }); }", to: "remove(): void { fs.rmdirSync(this.real); }" }] }]),
-  { name: "files that were deleted are a later run", gate: "ends", edits: [{ from: "return [\"failed\", new Error(`${what}${what", to: "return [\"fenced\", new Error(`${what}${what" }] },
+  { name: "files that were deleted are a later run", gate: "ends", edits: [{ from: "return [\"failed\", new Error(plain(`${what}${what", to: "return [\"fenced\", new Error(plain(`${what}${what" }] },
   { name: "the log is read once, whatever goes meanwhile", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "if (!gens || gens[0] === undefined) continue;", to: "if (!gens || gens[0] === undefined) return null;" }] },
   { name: "a log that cannot be read whole has no later run", gate: "ends", edits: [{ from: "return [\"fenced\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "return [\"failed\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether" }] },
   { name: "a failure is told without a look for a later run", gate: "ends", edits: [{ from: "      const its = this.engine.heir();\n", to: "      const its = cause === undefined ? this.engine.heir() : null;\n" }] },
   { name: "a full stack hides who has the folder", gate: "ends", edits: [{ from: "if (!last) return null;", to: "if (!last && !ownError(e)) return null;" }] },
+  { name: "a close hides an end that the store knows", gate: "endings", edits: [{ file: "http.ts", from: "finished(held.ending() ?? { why: \"closed\" }, o)", to: "finished({ why: \"closed\" }, o)" }] },
+  { name: "a close hides an end that is asked for", gate: "endings", edits: [{ from: "const its = this.asking ?? (", to: "const its = (" }] },
+  { name: "a peer's word that comes as it is asked is dropped", gate: "endings", edits: [{ from: "this.asking.peer ||= peer; ", to: "" }] },
+  { name: "an end that a close tells has no notice", gate: "endings", edits: [{ file: "http.ts", from: "finished(held.ending() ?? { why: \"closed\" }, o)", to: "finish(held.ending() ?? { why: \"closed\" }, o)" }] },
+  { name: "a host that takes a step as it is told that the program goes on is told again", gate: "program", edits: [{ from: "    this.goesOn = null;\n    if (goesOn) this.tell(goesOn);", to: "    if (goesOn) this.tell(goesOn);\n    this.goesOn = null;" }] },
+  { name: "an error of the runtime is escaped again in a report", gate: "said", edits: [{ file: "index.ts", from: "whole ? bare(textOf(v, room)) : textOf(v, room)", to: "textOf(v, room)" }] },
   { name: "a disk that is good again a moment later is not asked", gate: "ends", edits: [{ from: "if (!last) return null;", to: "if (!last && ownError(e)) return null;" }] },
   { name: "it is asked once more, and at once", gate: "ends", edits: [{ from: "const AGAIN = [0, 50, 100, 200, 400, 800];", to: "const AGAIN = [0];" }] },
   { name: "it is asked for ever", gate: "ends", edits: [{ from: "k + 1 === AGAIN.length", to: "k < 0" }] },
   { name: "a later turn that was refused is waited for", gate: "ends", edits: [{ from: "    this.timer = setTimeout(", to: "    this.asking = its;\n    this.timer = setTimeout(" }] },
   { name: "a stop as it is asked hides what stopped the run", gate: "ends", edits: [{ from: "else if (this.asking || this.engine.beaten)", to: "else if (this.engine.beaten)" }] },
-  { name: "a stop as it is asked hides that its record could not be written", gate: "ends", edits: [{ from: "{ this.asking.more ||= more; return; }", to: "return;" }] },
-  { name: "a peer's word is not known from an end of this run's own", gate: "ends", edits: [{ from: "`), e, more, true);", to: "`), e, more);" }] },
+  { name: "a stop as it is asked hides that its record could not be written", gate: "ends", edits: [{ from: "this.asking.more += more; ", to: "" }] },
+  { name: "a peer's word is not known from an end of this run's own", gate: "ends", edits: [{ from: "this.stopped(why, e, more, peer);", to: "this.stopped(why, e, more);" }] },
   { name: "the code of a later run that has ended is that of one that serves", gate: "ends", edits: [{ from: "its.ended ? \"runtime.store_taken_ended\" : \"runtime.store_taken\"", to: "\"runtime.store_taken\"" }] },
   { name: "the code of what is not known is that of a later run", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "coded(\"runtime.store_taken\", `${what}${more}; whether" }] },
   { name: "the code of a peer's word is that of a later run in the folder", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; no later", to: "coded(\"runtime.store_taken\", `${what}${more}; no later" }] },
@@ -1465,7 +1544,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a later version is a damage", gate: "format", edits: [{ from: "if (e instanceof EngineError && e.kind === \"format\") return", to: "if (!e) return" }] },
   { name: "a stop by the host is a later run", gate: "ends", edits: [{ from: "else if (reason !== CLEAN_STOP) this.stopped(", to: "else if (reason) this.stopped(" }] },
   { name: "a stop record that could not be written is no end of its own", gate: "ends", edits: [{ from: "else if (!wrote) this.stopped(", to: "else if (!wrote && !reason) this.stopped(" }] },
-  { name: "a later run hides that the stop record could not be written", gate: "ends", edits: [{ from: "this.stopped(CHANGED, e, more);", to: "this.beaten();" }] },
+  { name: "a later run hides that the stop record could not be written", gate: "ends", edits: [{ from: "this.stopped(CHANGED, e, `${peer ? `; ${why}` : \"\"}${more}`, peer);", to: "this.beaten();" }] },
   { name: "an error of the runtime's own is one of the files", gate: "ends", edits: [{ from: "ownError(its) ? ", to: "!its ? " }] },
   { name: "a question of the runtime that finds another folder ends nothing", gate: "moved", edits: [{ from: "stops() { return this.on(() => this.engine.stops()); }", to: "stops() { return this.engine.stops(); }" }] },
   { name: "a name that another folder has not is taken for not there", gate: "moved", edits: [{ from: "catch (e) { this.same(); throw e; } this.same(); return v;", to: "catch (e) { throw e; } this.same(); return v;" }] },
@@ -1516,7 +1595,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (this.due === undefined && log >', to: 'if (this.due !== undefined && log >' }] },
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: engine.last()", to: "above: 0" }] },
-  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, more);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
+  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, `${peer ? `; ${why}` : ""}${more}`, peer);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'else if (its !== undefined && its !== null) this.stopped(', to: 'else if (!this) this.stopped(' }] },
   { name: "a link is followed again at each use", gate: "moved", edits: [{ from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }, { from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
   { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },

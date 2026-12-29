@@ -1429,14 +1429,16 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
     for (const e of held.close()) line(() => `viz runtime: the end of the store: ${say(e)}`);
     over(how);
   })());
-  void held.over.then((e) => {
-    if (closing) return;
-    const done = finish(e);
+  const finished = (e: Ended, o?: { stop?: boolean }): Promise<void> => {
+    if (closing) return closing;
+    const done = finish(e, o);
     if (e.why === "closed") return done; // (by the host's own word)
-    tell(() => `the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
+    tell(() => `the service has ended by itself (${e.why}): ${say(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
     return done;
-  });
-  return { ...its, ended, close: (o) => finish({ why: "closed" }, o) };
+  };
+  void held.over.then((e) => finished(e));
+  // (a run that has ended already is not closed by its host, who may not have heard of it yet)
+  return { ...its, ended, close: (o) => finished(held.ending() ?? { why: "closed" }, o) };
 }
 
 async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise<StoreHttp> {

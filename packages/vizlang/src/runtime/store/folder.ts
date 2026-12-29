@@ -12,7 +12,7 @@ import type { Generated } from "../index.js";
 import { ownError, say } from "../hooks.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
-import { CLEAN_STOP, newNonce, type CommitResult, type Store, type Txn } from "./types.js";
+import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type Store, type Txn } from "./types.js";
 import { Engine, EngineError, FORMAT, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
@@ -30,6 +30,8 @@ export interface OpenFolder {
   readonly notices: readonly string[];
   /** resolves if the run ends and nobody closed it */
   readonly over: Promise<Ending | Stopped>;
+  /** how the run has ended, if it has by now, as the host closes it (`Watched.settle`): `over` tells it in a later turn */
+  ending(): Ending | Stopped | undefined;
   /** a start that failed: the run hands nothing more, so its stop record is written (R6), then as `close` */
   abandon(why: string): void;
   /** the engine closed, then the lock released; the errors of either, once both were tried */
@@ -305,12 +307,12 @@ function matches(folder: string, was: Program, is: Program, replaces: string | u
 /** what the writer's check finds, when no later run did it */
 const CHANGED = "the newest file of the log was deleted or changed while the service ran";
 /** what stopped a run (see `stopped`) */
-interface Question { readonly what: string; readonly cause: unknown; more: string; readonly peer: boolean }
+interface Question { readonly what: string; readonly cause: unknown; more: string; peer: boolean }
 /** the waits, in ms, before it is asked again who has the folder, when its files could not be read whole: about a second and a half in all */
 const AGAIN = [0, 50, 100, 200, 400, 800];
 /** the error of an end that a host may have to tell from others: its code says who has the folder */
 const coded = (code: RuntimeCode, text: string, values: Record<string, unknown>, cause: unknown): RuntimeError => {
-  const e = new RuntimeError(text, undefined, { code, values });
+  const e = new RuntimeError(plain(text), undefined, { code, values });
   return cause === undefined ? e : Object.defineProperty(e, "cause", { value: cause, configurable: true, writable: true });
 };
 /** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries */
@@ -337,7 +339,7 @@ class Watched implements Store {
    *  said with it; `peer`: a peer said that there is a later run, so it is never `failed` */
   private stopped(what: string, cause?: unknown, more = "", peer = false): void {
     if (this.ended) return;
-    if (this.asking) { this.asking.more ||= more; return; }
+    if (this.asking) { this.asking.more += more; this.asking.peer ||= peer; return; }
     const its: Question = { what, cause, more, peer };
     try {
       const now = this.answer(its, false);
@@ -357,7 +359,7 @@ class Watched implements Store {
       }
       if (its) return ["fenced", coded(its.ended ? "runtime.store_taken_ended" : "runtime.store_taken", `a later run ${its.ended ? "had" : "has"} the folder (generation ${its.g})${its.ended ? ", and has ended" : ""}${met}`, { folder: this.folder, generation: its.g }, cause)];
       if (peer) return ["fenced", coded("runtime.store_taken_unknown", `${what}${more}; no later run is in the folder, so it is not known where the one is that the receiver has heard of (this may be an older copy of its folder)`, { folder: this.folder }, cause)];
-      return ["failed", new Error(`${what}${what === CHANGED ? ", and no later run is there that did it" : ""}${more}`, cause === undefined ? undefined : { cause })];
+      return ["failed", new Error(plain(`${what}${what === CHANGED ? ", and no later run is there that did it" : ""}${more}`), cause === undefined ? undefined : { cause })];
     } catch (e) {
       const lost = this.lost();
       if (lost) return ["failed", lost];
@@ -474,7 +476,10 @@ class Watched implements Store {
   }
   /** what a commit that stands gives rise to */
   private after(): void {
-    if (this.goesOn) { this.tell(this.goesOn); this.goesOn = null; }
+    // (the host may take a step as it is told)
+    const { goesOn } = this;
+    this.goesOn = null;
+    if (goesOn) this.tell(goesOn);
     const { base, log } = this.engine.sizes();
     // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
     if (this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
@@ -498,13 +503,20 @@ class Watched implements Store {
     let e: unknown, wrote = false;
     try { this.engine.stop(g, notice); wrote = true; } catch (x) { e = x; throw x; } finally {
       // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
-      const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written";
+      const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written", peer = reason.endsWith(REFUSED), why = `the run stopped: ${reason}`;
       if (lost) this.over("failed", lost);
-      else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, more);
-      else if (reason !== CLEAN_STOP) this.stopped(plain(`the run stopped: ${reason}`), e, more, true);
+      else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, `${peer ? `; ${why}` : ""}${more}`, peer);
+      else if (reason !== CLEAN_STOP) this.stopped(why, e, more, peer);
       else if (!wrote) this.stopped("the run was stopped by its host, and its stop record could not be written", e);
       else if (!this.ended) { this.end({ why: "closed" }); this.ended = true; }
     }
+  }
+  /** The host closes. A run that had ended by itself before ended so, whether or not its host has heard of it: what is not known yet is asked now, for the last time, since a close waits for nothing. Never throws */
+  settle(): void {
+    if (this.ended) return;
+    const its = this.asking ?? (this.engine.beaten ? { what: CHANGED, cause: undefined, more: "", peer: false } : null);
+    clearTimeout(this.timer);
+    if (its) this.anew(its, AGAIN.length);
   }
   close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); this.engine.close(); }
 }
@@ -566,10 +578,10 @@ export async function openFolder(given: string, generated: Generated, { replaces
       matches(folder, was, mine, replaces);
       return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
     };
-    let ends: (e: Ending | Stopped) => void;
-    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder, async (n) => lives(ownerOf(files.read(`LOCK-${n}`)), true));
+    let ends: (e: Ending | Stopped) => void, how: Ending | Stopped | undefined;
+    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { how ??= e; ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder, async (n) => lives(ownerOf(files.read(`LOCK-${n}`)), true));
     closing.push(() => { store.close(); });
-    return { store, generation: g, notices, over, close: end,
+    return { store, generation: g, notices, over, ending: () => { store.settle(); return how; }, close: end,
       abandon: (reason) => {
         if (engine.generation() === g) closing.push(() => { store.stop(g, { reason }); });
         end();

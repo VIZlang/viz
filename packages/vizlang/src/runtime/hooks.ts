@@ -55,12 +55,8 @@ export const line = (make: () => string): void => { toStderr(() => plain(make())
 /** One that cannot be written (a `console.error` of the host that throws, say, or the end of the stack) is lost, and changes nothing of what it is about */
 export const toStderr = (make: () => string): void => { try { console.error(made(make, `viz runtime: ${UNWRITTEN}`)); } catch { /* there is nowhere to tell it */ } };
 
-/** the text of each error that escapes what others said (a HookError, a SeveralErrors), before it was escaped */
-const unescaped = new WeakMap<object, string>();
-/** `e`, whose message is `plain(text)`, is written by its `text` in a report, which is escaped as a whole (`say`) */
-export const escapes = (e: object, text: string): void => { unescaped.set(e, text); };
-/** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so such an error is given here as its text was before its own message was */
-export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown((typeof x === "object" && x !== null ? unescaped.get(x) : undefined) ?? x, room)); } catch { return "a value whose description throws"; } };
+/** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so an error of the runtime, whose message is escaped already, is given here as its text was before (`bare`) */
+export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room, true)); } catch { return "a value whose description throws"; } };
 /**
  * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
  * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
@@ -96,7 +92,6 @@ export class HookError extends Error {
     const its = made(() => `${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
     super(plain(its));
     this.name = "HookError";
-    escapes(this, its);
   }
 }
 /** Hears the promise that a function of the host may have returned as `r`: with none to hear it, one that rejects ends the process. `failed`

@@ -3,7 +3,7 @@
 // errors nothing more, but its text: so one guard is enough, and two bounds, on the values read and on what is written of them
 // (`Room`).
 import { StepError, roomFor } from "./index.js";
-import { escapes, heldBy, isA, plain, say } from "./hooks.js";
+import { heldBy, isA, plain, say } from "./hooks.js";
 
 /** the most values one reading takes from the errors of an entry: a getter of the host may make another each time */
 export const CHAIN = 100_000;
@@ -14,7 +14,6 @@ export class SeveralErrors extends AggregateError {
     const room = roomFor(), its = errors.map((e) => say(e, room)).join("; ");
     super(errors, plain(its));
     this.name = "SeveralErrors";
-    escapes(this, its);
   }
 }
 
