@@ -417,6 +417,9 @@ contract K { key k: Id  message Open  message Done  protocol { initial I  I ? Op
 contract X { key exchange  message Q  message A  protocol { initial I  I ? Q -> W  W ! A -> F } }
 service S { provides u: U  provides p: K max 1  requires x: X  external ok(): bool  property few: at_most 1 u?Bad }`,
 "component X for S { var h: H  var n: int[0..1000] = 0  on u?Go { n = n + 1  h = now(H)  send x!Q }  on u?At(t) { n = n + 1 }  on u?Bad { n = n + 1 }  on u?Ask { if ok() { n = n + 1 } }  on u?No { n = n + 1 }  on p[k]?Open { send p[k]!Done }  on x?A { n = n + 1 } }"];
+const WORK: [string, string] = [`contract U { message Arm  message Off  protocol { initial I  I ? Arm -> I  I ? Off -> I } }
+contract X { message Q  queue 9  protocol { initial I  I ? Q -> I } }
+service S { provides u: U  requires x: X  time { timer lag 10ms } }`, "component C for S { timer A  timer B  on u?Arm { start A after 5ms  start B after 6ms  send x!Q }  on u?Off { cancel A  cancel B  send x!Q }  on A { }  on B { } }"];
 const DAYS: [string, string] = [`type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
 contract U { message Go  protocol { initial I  I ? Go -> I } }
 service S { provides u: U  time { timer lag 10ms } }`, "component X for S { var d: Day  on u?Go { d = now(Day) } }"];
@@ -466,6 +469,15 @@ async function ends(mod: Mod, tmp: string, must: (ok: boolean, what: string) => 
   ask("1", "#1")();
   plays(ct, "rejected, an id used again", "rejected", false, ask("1", "#2"));
   plays(ct, "rejected, a key used again", "rejected", false, ask("2", "#1"));
+  // what is left of the work of a step whose `schedule` or `unschedule` throws: each timer is asked for, or dropped, and the message is handed out
+  const work = await loadGenerated(load(...WORK), tmp, "work"), did: string[] = [], down = (hook: string) => () => { did.push(hook); throw new Error(DOWN); };
+  const wt: Any = new mod.R.Runtime(work, { clock: () => 0, output: () => { did.push("output"); }, schedule: down("schedule"), unschedule: down("unschedule") });
+  for (const [m, hook] of [["Arm", "schedule"], ["Off", "unschedule"]]) {
+    did.length = 0;
+    let e: unknown;
+    try { wt.receive("e", "u", m, []); } catch (x) { e = x; }
+    must(textOf(e) === DOWN && wt.takenDespite("e", e)?.outcome === "received" && did.join() === `${hook},${hook},output`, `the work left of a step whose ${hook} throws: ${textOf(e)}, called ${did.join()}`);
+  }
 }
 
 /** what is written to the options of a runtime, or to a record they hold, goes to the host's own object, where it is read from */
@@ -809,12 +821,12 @@ const MUTATIONS: Mutation[] = [
   { name: "the same, for a host that tells its callers apart", fails: "onBreach throws: told to nobody", file: "runtime/http-frontend.ts", from: "finally { errors.forEach(report); }", to: "finally { errors.length = 0; }", modes: ["serveHttp, authenticated"], hooks: ["onBreach"] },
   { name: "a notice that throws is told to nobody", fails: "onNotice throws: told to nobody", file: HOOKS_TS, from: "host.onNotice?.(text); } catch (e) { line(", to: "host.onNotice?.(text); } catch (e) { void (", modes: ["serveDurable"], hooks: ["onNotice"] },
   { name: "an onOwed that throws is told to nobody", fails: "onOwed throws: told to nobody", file: DUR, from: "      line(`viz runtime: ${new HookError(\"onOwed\", [entity], e).message}`);\n", to: "      void e;\n", modes: ["DurableRuntime"], hooks: ["onOwed"] },
-  { name: "a schedule that throws cuts the step's work", fails: "a schedule that throws: ", file: INDEX, from: "catch (e) { met.push({ hook: \"schedule\", args: [t], e }); }", to: "catch (e) { throw e; }", modes: [], parts: ["taken"] },
+  { name: "a schedule that throws cuts the step's work", fails: "the work left of a step whose schedule throws", file: INDEX, from: "met.push({ hook: \"schedule\", args: [t], e }); }\n    }\n    for (const t of drops)", to: "throw e; }\n    }\n    for (const t of drops)", modes: [], parts: ["ends"] },
   { name: "a timer that schedule threw at is not asked for again", fails: "the timer is asked for again: ", file: INDEX, from: "try { call(); } catch (e) { this.unarmed(t); throw e; }", to: "try { call(); } catch (e) { throw e; }", modes: [], parts: ["taken"] },
   { name: "serveHttp does not say that a timer is armed by nobody", fails: "the timer is asked for again: ", file: HTTP_TS, from: "runtime.unarmed(t); throw e;", to: "throw e;", modes: [], parts: ["taken"] },
-  { name: "a timer that schedule threw at is asked for at every step", fails: "the timer is asked for again: ", file: INDEX, from: "      inst.unasked?.delete(name);\n      try {", to: "      try {", modes: [], parts: ["taken"] },
+  { name: "a timer that schedule threw at is asked for at every step", fails: "the timer is asked for again: ", file: INDEX, from: "      inst.unasked!.delete(name);\n      try {", to: "      try {", modes: [], parts: ["taken"] },
   { name: "an output that throws keeps the messages after it", fails: "an output that throws: ", file: INDEX, from: "met.push({ hook: \"output\", args: [o], e }); }", to: "met.push({ hook: \"output\", args: [o], e }); break; }", modes: [], parts: ["taken"] },
-  { name: "an unschedule that throws cuts the step's work", fails: "unschedule throws: the steps are changed", file: INDEX, from: "met.push({ hook: \"unschedule\", args: [t], e }); }", to: "throw e; }", modes: ["Runtime"], hooks: ["unschedule"], parts: [] },
+  { name: "an unschedule that throws cuts the step's work", fails: "the work left of a step whose unschedule throws", file: INDEX, from: "met.push({ hook: \"unschedule\", args: [t], e }); }", to: "throw e; }", modes: [], parts: ["ends"] },
   { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d && hold.met) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
   { name: "any error has the delivery of the last step", fails: "another error, or another instance, has the delivery", file: INDEX, from: "return t && Object.is(t.e, e) ? t.d : undefined;", to: "return t ? t.d : undefined;", modes: [], parts: ["taken"] },
   { name: "the second error of a step is told to nobody", fails: "the second error of a step is told by []", file: INDEX, from: "for (const m of met.slice(1)) if (!work || m !== hook) line(", to: "for (const m of met.slice(1)) if (!work || m !== hook) void (", modes: [], parts: ["taken"] },
@@ -846,11 +858,11 @@ const MUTATIONS: Mutation[] = [
   { name: "the operator's log that rejects ends the process", fails: "log that rejects: ends the process", file: DUR, from: "    hear(o.log(`OL:", to: "    ((_r: unknown, _f: unknown) => {})(o.log(`OL:", modes: [], parts: ["rest"] },
   { name: "onLost that rejects ends the process", fails: "onError and onLost, rejects: one ends the process", file: HTTP_TS, from: "hear(opts.onLost?.(o, why), (h) =>", to: "((_r: unknown, _f: (h: unknown) => void) => {})(opts.onLost?.(o, why), (h) =>", modes: [], parts: ["own"] },
   { name: "onRequestError that rejects ends the process", fails: "onRequestError and authenticate, rejects: one ends the process", file: "runtime/http-frontend.ts", from: "hear(tell.call(opts, e, where), (x) =>", to: "((_r: unknown, _f: (x: unknown) => void) => {})(tell.call(opts, e, where), (x) =>", modes: [], parts: ["own"] },
-  { name: "a timer that a report's step asks for, and schedule throws at, is told to nobody", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "port: this.sem.ports[i].name } as Action, (hold.met ??= []));", to: "port: this.sem.ports[i].name } as Action, []); hold.met ??= [];", modes: [], parts: ["brokers"] },
+  { name: "a timer that a report's step asks for, and schedule throws at, is told to nobody", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "    if (of) hold.ended = { inferred: out, of };\n    this.arms(entity, inst, armed, (hold.met ??= []));", to: "    if (of) hold.ended = { inferred: out, of };\n    this.arms(entity, inst, armed, []);\n    hold.met ??= [];", modes: [], parts: ["brokers"] },
   { name: "what onViolation throws cuts the report of what it is told of", fails: "a report whose schedule and onViolation throw", file: INDEX, from: "catch (e) { hold.met!.push({ hook: this.opts.onBroken ? \"onBroken\" : \"onViolation\", args: [entity, v, d], e }); }", to: "finally { void d; }", modes: [], parts: ["brokers"] },
-  { name: "a step forgets the errors of the dead letter before it", fails: "a delivery that says the message before it was given up, whose onViolation throws", file: INDEX, from: "const met: Met[] = (hold.met ??= []);\n    this.reschedule(entity, inst, act, met);", to: "const met: Met[] = (hold.met = []);\n    this.reschedule(entity, inst, act, met);", modes: [], parts: ["brokers"] },
+  { name: "a step forgets the errors of the dead letter before it", fails: "a delivery that says the message before it was given up, whose onViolation throws", file: INDEX, from: "const met: Met[] = (hold.met ??= []);\n    if (att)", to: "const met: Met[] = (hold.met = []);\n    if (att)", modes: [], parts: ["brokers"] },
   { name: "the errors of a dead letter whose delivery's own step throws are told to nobody", fails: "a delivery that says the message before it was given up, whose own step throws", file: INDEX, from: "for (const m of hold.met ?? []) line(", to: "for (const m of hold.met ?? []) void (", modes: [], parts: ["brokers"] },
-  { name: "a report changes the ledger before the clock is read", fails: "the same report again, of a message that never came", file: INDEX, from: "    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", to: "    isOver(L, i, id, enq, { how: \"dead\", d: N!, c: what });\n    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", modes: [], parts: ["brokers"] },
+  { name: "a report changes the ledger before the clock is read, and nothing puts it back", fails: "the same report again, of a message that never came", file: INDEX, from: "    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", to: "    hold.undo = undefined; isOver(L, i, id, enq, { how: \"dead\", d: N!, c: what });\n    const s = this.asOf(entity, inst, null, fresh);\n    if (!was && rd) this.note(", modes: [], parts: ["brokers"] },
   { name: "an onNoted that throws cuts the entry", fails: "Runtime: onBroken and onNoted, throws", file: INDEX, from: "catch (e) { line(`viz runtime: ${new HookError(\"onNoted\"", to: "catch (e) { if (text) throw e; line(`viz runtime: ${new HookError(\"onNoted\"", modes: [], parts: ["brokers"] },
   { name: "what onBroken throws is the answer of serveHttp", fails: "serveHttp: onBroken and onNoted, throws", file: HTTP_TS, from: "guarded(\"onBroken\", [entity, v, d], () => { tell.call(rt, entity, v, d); });", to: "tell.call(rt, entity, v, d);", modes: [], parts: ["brokers"] },
   { name: "a notice of the runtime is written as it is", fails: "Runtime: a notice on standard error", file: INDEX, from: "else line(`viz runtime: '${entity}': ${text}`);", to: "else console.error(`viz runtime: '${entity}': ${text}`);", modes: [], parts: ["brokers"] },

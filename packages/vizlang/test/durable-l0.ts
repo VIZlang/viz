@@ -3501,7 +3501,7 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "what a timeout discarded comes before the next message (L0-F17)", from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });", first: startWalks },
   { name: "what the peer's timeout discarded opens nothing (L0-F18)", from: "if (drops.has(to)) add({ ...n, e: to, h: true, u: gone(u, msg) });", to: "", first: startWalks },
   { name: "an opening refused past max is taken for one the step takes", from: "if (record || !gate || full) {", to: "if (record || !gate) {" },
-  { name: "a side is not bounded after a unit turned away", from: "    if (moved) this.peerRestarts(inst);\n    return moved;", to: "    return moved;" },
+  { name: "a side is not bounded after a unit turned away", from: "    if (moved) { this.afresh(inst); this.peerRestarts(inst); }\n    return moved;", to: "    return moved;" },
   { name: "a unit turned away on a request port moves its client", from: "if (isRR(p) || (copy && !this.redelivers(i))) return null;", to: "if (copy && !this.redelivers(i)) return null;" },
   { name: "a message seen before counts in a unit turned away", from: "copy: inst.seen[i].has(id) })))", to: "copy: false })))" },
   { name: "a stored side forgets the redelivery", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { rd: _rd, ...x }]) => [q, x] as [string, PeerSide]), replies", first: newJob },

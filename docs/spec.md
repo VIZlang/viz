@@ -1936,7 +1936,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
   object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
-  closed it.) Whether an error is the clock's, the
+  closed it.) A timer whose step an error of the runtime itself cuts while it is written (a full stack, say) is tried again in the same
+  way: nothing of that step is kept. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 

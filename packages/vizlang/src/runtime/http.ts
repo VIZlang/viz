@@ -571,7 +571,15 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (end === "gone") { advance(q); return; }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
-    try { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end); } finally { advance(q); }
+    const settle = () => { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end as "taken" | "lost"); };
+    try {
+      try { settle(); } catch (e) {
+        // (an error of the runtime itself, a full stack say, took nothing of it, and nobody else says it again: once more, with a stack of its own)
+        if (!runtime.cutByClock(o.entity, causeOf(e))) throw e;
+        await new Promise((go) => { setImmediate(go); });
+        settle();
+      }
+    } finally { advance(q); }
     if (end === "lost") lost(o, why);
   };
   // onLost is called in a turn of the event loop of its own (`Apart`: with no peer URL, one that steps the instance again is told
@@ -644,7 +652,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       const report = (e: unknown) => { reportOf(opts, t, e); };
-      // (an error of the clock, as this step read it, cut the step: it was not taken, and the timer is still due)
+      // (an error of the clock, as this step read it, or of the runtime itself as it wrote it, cut the step: it was not taken, and the timer is still due)
       const tell = (e: unknown) => { (runtime.cutByClock(t.entity, e) ? later : report)(e); };
       const errors: unknown[] = [];
       try {
