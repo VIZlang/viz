@@ -809,8 +809,8 @@ this run has done: every timer and timeout of `due(x)`, with its persisted gener
 payload whose id this run has not reported; the head unit of each queue, under 3.5's rules. An operation of the store
 for `x` that throws (a read, a commit, a listing of the stop records), a clock that throws, or gives a reading the
 runtime refuses (not whole ms, or before the instance's last instant), in a step on `x` or, in the HTTP adapter, at a
-timer, and an error of whatever origin that cuts a publisher of `x` before its hand-off (a `copies` of the host that
-throws) mark `x` as owed, whatever entry it cut, and the host is told (`onOwed`). The next entry that reads `x`, passes
+timer, an error of whatever origin that cuts a publisher of `x` before its hand-off (a `copies` of the host that
+throws), and an error of the runtime itself (below) mark `x` as owed, whatever entry it cut, and the host is told (`onOwed`). The next entry that reads `x`, passes
 its check and is not cut so itself pays, but for the exceptions below (a firing whose step is refused, say): after its
 own commit's timers and reports it runs PAY, then hands the units, as
 steps 3 and 4 of RESTART do. The mark is dropped once the publisher of every queue has run, not before.*
@@ -830,6 +830,25 @@ then, but for the exception below
   7  if x is still marked `units`, and nothing marked it again since line 5: drop the mark; run the settlements that
      waited for the window
 ```
+
+*An error of the runtime itself* is one of the engine, a `RangeError` of a full stack say, that no function of the host threw, wherever it
+cuts an entry on `x`; or any error that cuts the 0.1 runtime while it writes a step, or before that step has its answer. (Not one that the runtime throws on purpose, a refusal
+by throwing, say: it would come each time. Nor one in the component's code, which is an answer, `runtime_error`.) It cuts a firing, a wake, an entry that pays,
+or any entry that has come to its commit: another one, cut before its commit, has kept nothing from the host, and its caller makes it again. It marks `x` once, at the end of the
+entry, whose error is thrown as before; so that entry pays nothing for it. A firing so cut is made again, and not twice, since the commit alone decides, as
+for the store's errors: before it, nothing of the step is kept, and the timer is in `due(x)` with its generation still, so PAY arms it;
+after it, or with its outcome unknown, PAY reads what is committed: if the step is, its timer has left `due(x)` or has another generation, and
+a firing at the old one is stale; what PAY gives is the rest of that step's due, its timers, reports and units. An attempt that
+fires late finds its deadline past the lag, and the breach has the arming's identity (po11-proof.md), so `sift` tells it once over all
+attempts. A restart reads the same `due(x)`, so a close between the cut and the wake loses nothing. The bound of *How often* holds as it stands: the mark is the same cause, with the one wake.
+A step is done for the durable runtime once it has all that the step made: an error as the 0.1 runtime hands a timer or a message to the capture is one that cut the step, whatever error it is, and nothing of it is kept (shown: the
+step was committed without its messages; `halfMade`). And no commit is made of a state with a message in flight on any queue that is neither an unsettled entry nor one of the step's own (`settledBy`), but for one that the state read had so already:
+an earlier version may have left it (shown: a step cut at the capture), and a refusal would stop the instance for good. The checks of the commit leave such a message out, the host is told of it once in a run (`onNotice`, or standard error),
+it is handed over by nobody, and on a queue in order the next settlement clears it. Where it fills its queue there is none (shown: every later send was refused, `queue_full`), so the operator settles it by its id (`settleUnit`), as `lost` alone:
+a run hands a message from its entry only, so no receiver took it, and none will (OU). A refused step whose undoing, or the report of whose breaches, such an error cuts commits no observation either, nor does a taken one whose report is cut, so the next attempt finds the breach again and it is told
+(`untold`; both checked by `strayTorn`). An answer of the
+transport that such an error cuts before its settlement has begun marks `x` too, and its unit is handed again as one whose outcome is unknown. The end of an entry frees its instance by a plain write, so an error there keeps it from nobody.
+The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. A try of a hand-off that throws is told so too, for each unit. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer of the transport, cut at each internal call of the two runtimes.)
 
 Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark, also when an entry
 taken meanwhile has paid, since the queue the error cut may have had its turn: the wake the host was asked for hands it.

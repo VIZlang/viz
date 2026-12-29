@@ -93,7 +93,7 @@ const UNCHOSEN: Record<string, string[]> = {
   "frontend.ts": ["p.name"],
   "hooks.ts": ["hook", "say(cause)", "plain(aboutOf(hook, args))", "then"],
   "http-frontend.ts": ["p.name", "JSON.stringify(o)", "JSON.stringify(is)", "String(cors.maxAge)", "from.name", "who", "AUTH_WAIT"],
-  "http.ts": ["say(e, room)", "String(maxBody)", "now", "String(as)", "violation.kind", "violation.property", "violation.code", "(e as Error).message", "Object.prototype.toString.call(pa)", "extra", "what", "type", "port", "JSON.stringify(v)", "k", "say(x, room)", "JSON.stringify(runtime.storeId)", "untravelled(runtime.storeId)"],
+  "http.ts": ["say(e, room)", "String(maxBody)", "now", "String(as)", "violation.kind", "violation.property", "violation.code", "describeThrown(e)", "Object.prototype.toString.call(pa)", "extra", "what", "type", "port", "JSON.stringify(v)", "k", "say(x, room)", "JSON.stringify(runtime.storeId)", "untravelled(runtime.storeId)"],
   "index.ts": ["v", "VERSION", "zone", "why", "name", "x", "op", "timer", "type", "describeThrown(cause)", "fp.name", "shownValue(sender!)", "p.name", "ev", "l.name", "reading[i]", "o[i]", "x.name", "a", "(x.type as { name: string }).name", "t", "s.now", "now", "describeThrown(got)", "got", "describeThrown(again)", "r.k", "rec.r.length", "ids.length", "e.msg", "fresh"],
   "store/canonical.ts": ["u", "i", "proto?.constructor?.name ?? \"unknown\"", "typeof u"],
   "store/engine/engine.ts": ["h"],

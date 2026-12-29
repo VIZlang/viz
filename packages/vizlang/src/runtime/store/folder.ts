@@ -9,6 +9,7 @@ import { RuntimeErr as RuntimeError } from "../../check/impl.js";
 import type { RuntimeCode } from "../../codes/index.js";
 import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
+import { say } from "../hooks.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { newNonce, type CommitResult, type Store, type Txn } from "./types.js";
@@ -60,7 +61,7 @@ const unlocked = (folder: string, name: string): RuntimeError => {
   return refused("runtime.store_damaged", folder, `is not served: ${why}`, { why });
 };
 /** an error of the disk is no reason to make room among these files */
-const ofDisk = (folder: string, e: unknown): RuntimeError => unusable(folder, `${(e as Error).message}. If it holds one, that is as it was: delete nothing in it`);
+const ofDisk = (folder: string, e: unknown): RuntimeError => unusable(folder, `${say(e)}. If it holds one, that is as it was: delete nothing in it`);
 const inUse = (folder: string, why: string, values: Record<string, unknown> = {}): RuntimeError =>
   refused("runtime.store_in_use", folder, `is in use: ${why}. One process serves a folder at a time`, values);
 const moved = (folder: string): RuntimeError =>

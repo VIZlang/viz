@@ -9,7 +9,7 @@ import { frontendPort, type RPort, type RService, type RType, type Value } from 
 import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
-import { breachOf, hear, isA, line } from "./hooks.js";
+import { breachOf, hear, isA, line, textsOf } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
@@ -222,9 +222,9 @@ export function reportTo(opts: FrontendOptions, e: unknown, path: string, where:
   const name = `viz runtime: ${where.method} ${clip(JSON.stringify(path))}`;
   try {
     const tell = opts.onRequestError;
-    if (!tell) { line(`${name}: ${say(e)}`); return; }
-    hear(tell.call(opts, e, where), (x) => { line(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
-  } catch (x) { line(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
+    if (!tell) { line(() => `${name}: ${say(e)}`); return; }
+    hear(tell.call(opts, e, where), (x) => { line(() => `${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
+  } catch (x) { line(() => `${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
 }
 /** Runs what a request's listener does, and lets nothing thrown leave it, which would end the process */
 export type Safe = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => void;
@@ -308,7 +308,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
      *  `cause`, whether the step's own error is one more than its breaches */
     const fault = (e: unknown, error: string, cause = true, [status, headers]: [number, Record<string, string>] = [500, {}]) => {
       const breach = isA(e, StepError) ? breachOf(e) : undefined, own = causeOf(e);
-      if (breach && !told(breach)) report(new StepError(breach));
+      if (breach && !told(breach)) report(new StepError(textsOf(breach) ?? []));
       for (const x of errorsOf(e)) if (cause || !breach || x !== own) report(x);
       answer(status, { outcome: "error", error }, headers);
     };

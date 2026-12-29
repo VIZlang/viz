@@ -315,7 +315,7 @@ async function cutEnd(mod: Mod, by: "settlement" | "operator" | "step" | "kept s
   // (the step is committed, and the end of its window throws before the host is asked for the timer)
   else if (by === "kept step") quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); });
   // (the step is cut once it has asked for the timer, so nothing of it is kept)
-  else { const on = rt.inner as unknown as { absEvents: unknown }; on.absEvents = () => { delete on.absEvents; throw new RangeError("Maximum call stack size exceeded"); }; quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); }); }
+  else { const on = rt.inner as unknown as { sayNoted: unknown }; on.sayNoted = () => { delete on.sayNoted; throw new RangeError("Maximum call stack size exceeded"); }; quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); }); }
   if (cuts !== 1) return `${at}${cuts} errors`;
   cut = false;
   for (let n = 0; n < 6 && !arms.length; n++) { quiet(() => { rt.wake(E); }); const h = hands.shift(); if (h) quiet(() => { h.done("taken"); }); }

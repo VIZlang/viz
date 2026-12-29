@@ -1822,7 +1822,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `onOccurrences`, `onBreach`) changes nothing of it either: the rest of the step's work is done, every other message handed and timer
   armed. How the host learns of that error depends on the call:
   - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
-    written to standard error. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
+    written to standard error. An error that throws as it is read (a getter, a proxy, a list of breaches with functions of its own) is told with a text that says so, and changes nothing else. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
     gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
     `undefined` when none was (the message was refused, deferred, or rejected or discarded before a step), in which case the message may be given again. To give
     again a message that was taken, without an id, runs its step twice.
@@ -1936,7 +1936,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
   object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
-  closed it.) Whether an error is the clock's, the
+  closed it.) A timer whose step is cut before it is done is fired again after the same pause, and nothing of that step is kept, where the error is
+  one of the engine that no function of the host threw (a `RangeError`, a full stack say), wherever it comes; or any error
+  while the step is written, one of the host's `retention` getter included (`serveHttp` reads it then). `serveDurable` does so by the wake that `onOwed` tells of
+  (below), and a step that was committed is not made again. `onError` is told of the engine's error at the first time, and at every 32nd time after
+  it until the timer has its step; each error is counted by its text, so another one that comes in between is told at its own first time. (No more than 32 different texts are kept for a timer: at the next one all of them are forgotten, so an earlier one that comes again after it is told as at a first time. An error that each try of one unit of a hand-off throws is written to standard error so too.) Any other error is reported once and the timer is not fired again: one that another function of the host throws, also a
+  `RangeError`, and a `TypeError` before anything is written. An error of the engine inside the component's own code is an answer, a refusal with `runtime_error`. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -2130,7 +2135,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   is POSTed once the one before it on its queue is settled, whatever its retries. The proof assumes of the network, and of the receiver, that a request which the runtime gave up (no answer in time, a connection that broke, a process that ended) does not take effect after a later one of its queue. No sender can make sure of that, since a proxy or the
   receiver may still hold the request. Such a late request is a copy of a message that was taken already, unless a contract timeout discarded it, or the host or the operator settled it by their own word. So a receiver that drops a repeated `Message-Id` meets the assumption for the rest. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
-  with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a turn of the event loop after
+  with no peer URL is settled at once, before the call that sent it returns (near the end of the stack, where there is no room for that: in the next turn of the event loop). A settlement that the runtime cannot make then either, since the host's `retention` throws when it is read, say, is told on standard error (then at every 32nd try more) and made again after `retryDelay`, until it is made, the host settles the message itself (`runtime.settle`: `onLost` is not called then), or the adapter closes; the messages behind it on its queue wait, and so does `idle`. `onLost` is called in a turn of the event loop after
   that call, so it may deliver a fallback to the same entity, and one whose fallback is lost too keeps no request waiting; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). `idle`, `settled` and `settleMessage` resolve once `onLost` has been
   called for the messages lost, so what such a fallback delivered has been taken then; they do not wait for a promise that it returns, and its error is written to stderr. An `onLost` that sends again at every call what is lost again keeps `idle` and `close` waiting, and `settled` too when it asks the same request again on a port with `dedup`, whose replay has the id of the first. After `close`, no timer is armed and no request is started: a step run then (an
@@ -2203,12 +2208,12 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`, counted from that attempt. No wake hands it sooner, one the host asks for (`wake`) included; a step
-  taken meanwhile does, and the wait then starts again. An error of the store or of the clock at any entry (a request, a
+  taken meanwhile does, and the wait then starts again. An error of the store or of the clock, or one of the runtime itself (as said of a timer's step, above) from the commit on, at any entry (a request, a
   timer, a settlement, a wake, or the restart once every instance has passed its check) is reported (to `onError` for a
   timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
   handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
-  meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
+  meanwhile is armed again by that wake, not at once. (A `DurableRuntime` alone wakes no instance itself, also not after `onUnknown`: a host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
@@ -2224,7 +2229,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
   `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
   as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
-  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  counts it (`monitors().operatorUnits`; a message that an earlier version left in flight with no outbox entry, which a notice names, is settled so by its id, as `"lost"` only), and refuses `"lost"` while an earlier run with no stop record may still hand
   the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
   wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
   known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point
