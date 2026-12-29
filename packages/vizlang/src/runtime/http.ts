@@ -1136,8 +1136,8 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   peerAuth?: PeerAuth;
 }
 
-/** how a run on a folder ended: by `close`, or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
- *  older run; `failed`: the disk, or an error of the runtime's own as it wrote). In each case nothing is served any more, and the port and the folder are free */
+/** how a run on a folder ended: by the host (`closed`: `close`, or `runtime.stop()`), or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
+ *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written). In each case nothing is served any more, and the port and the folder are free */
 export type Ended = { why: "closed"; error?: undefined } | Ending;
 
 /** A private key: a `KeyObject`, or what `node:crypto`'s `createPrivateKey` takes (PEM or DER) */
@@ -1431,6 +1431,7 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
   void held.over.then((e) => {
     if (closing) return;
     const done = finish(e);
+    if (e.why === "closed") return done; // (by the host's own word)
     tell(() => `the service has ended by itself (${e.why}): ${describeThrown(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept`);
     return done;
   });

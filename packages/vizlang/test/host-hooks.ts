@@ -494,6 +494,11 @@ async function names(mod: Mod, must: (ok: boolean, what: string) => void): Promi
       must(count(l) === 1 && back(l) === whole, `a HookError, an odd name in ${what}: a line with ${at} is ${JSON.stringify(l)}`);
     }
   }
+  // (with others, in the one error that holds them)
+  const { SeveralErrors } = await import(pathToFileURL(path.join(mod.src, "runtime/errors.ts")).href) as typeof import("../src/runtime/errors.js"), all = new SeveralErrors([inner, new Error(odd)]), raw = `onOwed threw down on '${odd}'; ${odd}`;
+  must(!/[\p{Cc}\p{Bidi_Control}]/u.test(all.message) && count(all.message) === 1 && back(all.message) === raw, `several errors, a HookError among them: the text is ${JSON.stringify(all.message)}`);
+  const l = told(() => `viz runtime: ${odd}: ${K.say(all)}`);
+  must(count(l) === 1 && back(l) === `viz runtime: ${odd}: ${raw}`, `several errors, a HookError among them: a line with them is ${JSON.stringify(l)}`);
 }
 async function written(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
   for (const mode of ["Runtime", "DurableRuntime"] as Mode[]) {
@@ -988,7 +993,9 @@ const MUTATIONS: Mutation[] = [
   { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
   { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
   { name: "the error of a hook escapes a part of its text", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "${aboutOf(hook, args)}${then}`);\n    super(plain(its));", to: "${plain(aboutOf(hook, args))}${then}`);\n    super(its);", modes: [], parts: ["names"] },
-  { name: "the error of a hook is escaped again in the line that tells it", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "    unescaped.set(this, its);\n", to: "", modes: [], parts: ["names"] },
+  { name: "several errors escape a part of their text", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "super(errors, plain(its));", to: "super(errors, its);", modes: [], parts: ["names"] },
+  { name: "several errors are escaped again in the line that tells them", fails: "several errors, a HookError among them: a line with them", file: "runtime/errors.ts", from: "    escapes(this, its);\n", to: "", modes: [], parts: ["names"] },
+  { name: "the error of a hook is escaped again in the line that tells it", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "    escapes(this, its);\n", to: "", modes: [], parts: ["names"] },
   { name: "a diagnostic is a text made before its call", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "if (!tell) { line(() => `${where}: ${written(err, room)}`); return; }", to: "if (!tell) { const text = `${where}: ${written(err, room)}`; line(() => text); return; }", modes: [], parts: ["shape"] },
   { name: "the message of a host's error is read with no guard", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "over = true; why = say(e); }", to: "over = true; why = (e as Error).message; }", modes: [], parts: ["shape"] },
   { name: "the adapter makes an error of the host's own list of breaches", fails: "ends the process", file: HTTP_TS, from: "report(new StepError(textsOf(breach) ?? []));", to: "report(new StepError(breach));", modes: [], parts: ["unread"] },

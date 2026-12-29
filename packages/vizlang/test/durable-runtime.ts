@@ -2309,7 +2309,7 @@ const MUTATIONS: Mutation[] = [
   { name: "text-message-errors-opened", what: "rule H: the own text of a message that is an error opens each place of the errors it holds", file: "runtime/index.ts",
     edits: [["![Object, Array, Error].some(", "![Object, Array].some("]] },
   { name: "text-several-each-its-own", what: "rule H: the message of several errors writes each with a bound of its own, and none together", file: ERRORS,
-    edits: [["errors.map((e) => describeThrown(e, room))", "errors.map((e) => describeThrown(e))"], ["    const room = roomFor();\n", ""]] },
+    edits: [["errors.map((e) => say(e, room))", "errors.map((e) => say(e))"], ["    const room = roomFor(), its", "    const its"]] },
   { name: "timer-text-each-its-own", what: "rule H: the reports of one timer's step in serveDurable are not bounded together", file: HTTP,
     edits: [["a callback of the host threw ${say(x, room)}`), t, room, comes);", "a callback of the host threw ${say(x)}`), t);"]] },
   { name: "record-shared", what: "rule H: the record of a value that holds nothing is one for all, and what is read of a function that is a list is written on it", file: ERRORS,

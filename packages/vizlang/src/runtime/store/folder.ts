@@ -9,25 +9,27 @@ import { RuntimeErr as RuntimeError } from "../../check/impl.js";
 import type { RuntimeCode } from "../../codes/index.js";
 import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
-import { say } from "../hooks.js";
+import { ownError, say } from "../hooks.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
-import { newNonce, type CommitResult, type Store, type Txn } from "./types.js";
+import { CLEAN_STOP, newNonce, type CommitResult, type Store, type Txn } from "./types.js";
 import { Engine, EngineError, FORMAT, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
  *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). A test sets it */
 export const COMPACT = { floor: 16 * 2 ** 20 };
 
-/** Why a run on a folder ended by itself: a later run took the folder (or a peer refused this one's generation), or the files failed */
+/** Why a run on a folder ended by itself: a later run took the folder (or a peer refused this one's generation), or it could not go on: the disk, an error of the runtime's own, files that something else deleted, a folder that was moved */
 export interface Ending { why: "fenced" | "failed"; error: Error }
+/** The host stopped the run (`service.runtime.stop()`), which has nothing more to do */
+export interface Stopped { why: "closed"; error?: undefined }
 export interface OpenFolder {
   readonly store: Store;
   readonly generation: number;
   /** what the host is told at the start: a new store */
   readonly notices: readonly string[];
   /** resolves if the run ends and nobody closed it */
-  readonly over: Promise<Ending>;
+  readonly over: Promise<Ending | Stopped>;
   /** a start that failed: the run hands nothing more, so its stop record is written (R6), then as `close` */
   abandon(why: string): void;
   /** the engine closed, then the lock released; the errors of either, once both were tried */
@@ -130,6 +132,10 @@ export class HeldFolder extends RealFS {
       try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     });
   }
+  /** whether the folder is on the device of the one that it is in: else it is a volume of its own there (or a subvolume). One bound to another place of the same device is not told from any other folder */
+  sameDevice(): boolean { return fs.statSync(this.real, { bigint: true }).dev === fs.statSync(path.dirname(this.real), { bigint: true }).dev; }
+  /** the folder, which holds nothing, deleted, if it is still the one that was opened (the time between the two calls is left) */
+  remove(): void { this.change(() => { fs.rmdirSync(this.real); }); }
   shut(): void { if (this.fd >= 0) fs.closeSync(this.fd); }
 }
 
@@ -187,15 +193,22 @@ function prepare(folder: string, create: boolean): { real: string; made: boolean
     throw unusable(folder, "it is on a network file system, which does not keep what the store rests on (one writer, and a commit on the disk once it is answered)");
   return { real, made };
 }
+/** what a parent answers that cannot be asked to be made durable, by this process, or by its file system. It says nothing of the disk */
+const UNASKED = new Set(["EACCES", "EPERM"]), UNSYNCED = new Set(["EINVAL", "ENOTSUP"]);
 /** Before a new store is begun: the folder's own entry is durable, whoever made the folder (an earlier start that was killed, the host). Without that a loss of power could take the folder away, with all that
- *  was answered, though each file in it is synced. One that this start made goes again when that cannot be had: the next start would find it there, and not know. Gives what to tell the host, if anything */
+ *  was answered, though each file in it is synced. One that this start made goes again when that cannot be had: the next start would find it there, and not know. Where the folder is on another device than its
+ *  parent, that one's entry holds the place of a volume, and not the volume, so its answer decides nothing (it is asked all the same: a subvolume of btrfs has a device of its own, and is an entry of its
+ *  parent). Gives what to tell the host, if anything */
 function rooted(folder: string, files: HeldFolder, real: string, made: boolean): string | null {
   try { files.syncEntry(); return null; } catch (e) {
-    const closed = codeOf(e) === "EACCES" || codeOf(e) === "EPERM";
-    if (made) try { fs.rmdirSync(real); } catch { /* another start has begun there */ }
-    if (!closed) throw e;
-    const why = `the folder that it is in cannot be opened by this process (${codeOf(e)}), so its own entry there could not be made durable`;
-    if (made) throw unusable(folder, `${why}, and a loss of power could take it away with all that was answered. Give this process the right to read that folder; or make the folder of the store before the start, and see to it that it is on the disk (the command sync)`);
+    if (files.lost) throw e;
+    if (!made && !files.sameDevice()) return null;
+    if (made) try { files.remove(); } catch { /* another start has begun there; or the folder is another's now, and stays */ }
+    if (files.lost) throw files.lost;
+    const code = codeOf(e) ?? "", closed = UNASKED.has(code);
+    if (!closed && !UNSYNCED.has(code)) throw e;
+    const why = `${closed ? "the folder that it is in cannot be opened by this process" : "the file system of the folder that it is in makes no entry of a folder durable when asked"} (${code}), so its own entry there could not be made durable`;
+    if (made) throw unusable(folder, `${why}, and a loss of power could take it away with all that was answered. ${closed ? "Give this process the right to read that folder" : "Give a folder on another file system"}; or make the folder of the store before the start, and see to it that it is on the disk (the command sync)`);
     return `${why}. If ${JSON.stringify(folder)} was made just now, run the command sync: until then a loss of power could take it away, with all that was answered. If it has been there for longer, nothing is to be done`;
   }
 }
@@ -299,8 +312,21 @@ class Watched implements Store {
   /** the count of the segments kept by one that is held up, at which the host is told again */
   private grown = 1;
   /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined) {}
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined) {}
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
+  /** the run found that it is fenced: by a later run, as the log says; or something else deleted or changed the newest file of the log, which looks the same to the writer's check. `more`: what is to be said with it */
+  private beaten(more = "", cause?: unknown): void {
+    const o = cause === undefined ? undefined : { cause };
+    try {
+      const G = this.engine.last();
+      if (G > this.g) this.over("fenced", new Error(`a later run has the folder (generation ${G})${more}`, o));
+      else this.over("failed", new Error(`the newest file of the log was deleted or changed while the service ran, and no later run is there that did it${more}`, o));
+    } catch (e) {
+      // (a run writes its segment whole, and the next one after its own: one of a later format is that of a later run)
+      if (e instanceof EngineError && e.kind === "format") this.over("fenced", new Error(`a later version of vizlang has the folder${more}`, o));
+      else this.over("failed", new Error(`the store is not as this run left it, and whether a later run has the folder could not be read${more}`, { cause: e }));
+    }
+  }
   /** Each operation that reaches the files. A folder that was seen to be another ends the run, whichever of them saw it, and whoever caught its error: none begins after that. (On Linux the names are looked up in the folder that was
    *  opened, wherever it is, so that a run that ends can still write its last word there: that is no leave to go on) */
   private on<T>(f: () => T): T {
@@ -309,7 +335,7 @@ class Watched implements Store {
     // (asked where it throws alone: nothing is run after an operation that stands, so nothing can make an error of it)
     try { return f(); } catch (e) {
       const its = this.lost() ?? this.engine.failure;
-      if (its !== undefined && its !== null) this.over("failed", its instanceof RuntimeError ? its : new Error("the files of the store failed", { cause: its }));
+      if (its !== undefined && its !== null) this.over("failed", its instanceof RuntimeError ? its : new Error(ownError(its) ? "an error of the runtime's own stopped the store" : "the files of the store failed", { cause: its }));
       throw e;
     }
   }
@@ -335,7 +361,7 @@ class Watched implements Store {
       if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
     } else if (r === "ok") { this.wait = 0; if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
-    if (r === "fenced") this.over("fenced", new Error("a later run has the folder: a compaction found it"));
+    if (r === "fenced") this.beaten();
     this.leftovers();
   }
   /** the damage that the looks before the fence met: such a store is refused before this run writes a segment of its own */
@@ -390,7 +416,17 @@ class Watched implements Store {
   stop(g: number, notice: Json) {
     // (that of another run, by the operator's word, is an operation as any; the run's own is its last, and is tried whatever ended it)
     if (g !== this.g) { this.on(() => { this.engine.stop(g, notice); }); return; }
-    try { this.engine.stop(g, notice); } finally { const lost = this.lost(); if (lost) this.over("failed", lost); else this.over("fenced", new Error(plain(`the run stopped: ${String((notice as { reason?: unknown }).reason)}`))); }
+    const reason = String((notice as { reason?: unknown }).reason);
+    let e: unknown, wrote = false;
+    try { this.engine.stop(g, notice); wrote = true; } catch (x) { e = x; throw x; } finally {
+      // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
+      const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written";
+      if (lost) this.over("failed", lost);
+      else if (this.engine.beaten) this.beaten(more, e);
+      else if (reason !== CLEAN_STOP) this.over("fenced", new Error(plain(`the run stopped: ${reason}${more}`), wrote ? undefined : { cause: e }));
+      else if (!wrote) this.over("failed", new Error("the run was stopped by its host, and its stop record could not be written", { cause: e }));
+      else if (!this.ended) { this.ended = true; this.end({ why: "closed" }); }
+    }
   }
   close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); this.engine.close(); }
 }
@@ -452,8 +488,8 @@ export async function openFolder(given: string, generated: Generated, { replaces
       matches(folder, was, mine, replaces);
       return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
     };
-    let ends: (e: Ending) => void;
-    const over = new Promise<Ending>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost);
+    let ends: (e: Ending | Stopped) => void;
+    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost);
     closing.push(() => { store.close(); });
     return { store, generation: g, notices, over, close: end,
       abandon: (reason) => {

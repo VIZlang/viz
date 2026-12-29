@@ -70,6 +70,7 @@ import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs,
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
+  CLEAN_STOP,
 } from "../store/index.js";
 
 /** The crash points of durable-proof.md 3.8 that the runtime reaches. χ2 (inside the commit) is χ1 or χ3 by SA1, which
@@ -1021,7 +1022,7 @@ export class DurableRuntime {
     return operatorStop(this.store, generations, o);
   }
   /** a clean stop: the stop flag, then the stop record (R6) */
-  stop(): void { this.stopRun("a clean stop"); }
+  stop(): void { this.stopRun(CLEAN_STOP); }
 
   /** the generators themselves, for a test that pauses a run at a point */
   readonly steps = {

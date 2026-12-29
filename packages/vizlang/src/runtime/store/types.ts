@@ -98,6 +98,9 @@ export interface Txn { state: StateRecord; commit: CommitRecord; outbox: OutboxE
 /** What `read(x)` returns, as one snapshot (SA4): the register, every record of `x`, and the store's generation. */
 export interface Snapshot { F: number; state: StateRecord | null; records: Map<RecordKey, StoredRecord> }
 
+/** the reason of the stop record that a run writes as its host stops it */
+export const CLEAN_STOP = "a clean stop";
+
 export type CommitResult = "ok" | "conflict" | "fenced";
 export type FenceResult = "ok" | "fenced";
 

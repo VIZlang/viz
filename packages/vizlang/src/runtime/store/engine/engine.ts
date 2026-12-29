@@ -132,6 +132,8 @@ export class Engine implements Store {
   }
   /** the error of the file system, or of recovery, that this engine stopped at (6.4: a panic); none while it works */
   get failure(): unknown { return this.broken; }
+  /** whether this run found that it is fenced: by a later run, or since its open segment has not the name or the size that it left it with */
+  get beaten(): boolean { return this.F > this.g; }
   /** the bytes of the snapshot, and those of the log after it: a host compacts when the second pass the first (6.6) */
   sizes(): { base: number; log: number } { return { base: this.based, log: this.logged }; }
   /** the instances whose last commit in the log is damaged, and may have been acknowledged (6.5 step 3, Q12) */
