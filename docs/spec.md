@@ -2365,7 +2365,15 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
 - **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
   has ended: `closed`, by the host (`close()`, or `service.runtime.stop()`); `fenced`, when a later run has the folder or a peer refused this one as an older run; `failed`, when the disk did, an error of the runtime's own came while it wrote, the folder was moved, something else deleted or changed the newest file of its log, or a stop by the host could not be recorded, and no later run has the folder (`error` says what; it and its `cause` can hold a name as it is, control characters too: escape them before a terminal or a log gets them). Then the port and the folder are free, and the operator is told
   (`onNotice`, or standard error). The service is not started again in the process: the host does that, or whatever runs the host.
-  After `failed` it may be started again on the folder where that is now, once what `error` says is mended. After `fenced` it is not to be started while the later run serves: the two would take the folder from each other. When `error` says that the later run "has ended", starting again is right; when it says that it "is not known" whether there is one, look first whether another process serves the folder.
+  After `failed` it may be started again on the folder where that is now, once what `error` says is mended. After `fenced` it is not to be started while the later run serves: the two would take the folder from each other. `error.code` says which it is, and a program goes by that, not by the text:
+
+  | `error.code` | what it says | what a program does |
+  |---|---|---|
+  | `runtime.store_taken` | a later run has the folder (`generation`, not given for a run of a later version of vizlang) | it does not start the service again: that run serves |
+  | `runtime.store_taken_ended` | a later run had the folder (`generation`), and has ended | it may start the service again |
+  | `runtime.store_taken_unknown` | whether a later run goes on is not known: the files could not be read whole, asked again for about a second and a half, in which nothing is served; or a peer refused this run as an older one, and no later run is in the folder, which may then be an older copy | it does not start the service by itself: somebody looks first whether another process serves it, and whether this is the right folder |
+
+  Each has the `folder` in its `values`. The `error` of a `failed` end has no code, but for `runtime.store_moved`: its text and its `cause` say what is to be mended.
   Where the lock tells that a process lives, a start beside it is refused (`runtime.store_in_use`), and takes nothing.
 - **How long the end takes.** `close()` waits for no peer and no client: a message being sent is cut off, and sent again after the next start; an open request is cut off with no answer, and its retry gets the one that was recorded.
   What is left is the last writes to the disk, a few milliseconds on most disks, and first the rewriting of the files, if it is under way. The service then keeps nothing open. What the host itself opened (standard input that it reads, a database), and the look-up of a peer's
@@ -2391,7 +2399,7 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
 | `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
-| `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it) |
+| `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 

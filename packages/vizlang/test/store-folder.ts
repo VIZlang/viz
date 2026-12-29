@@ -101,7 +101,7 @@ const UNCHOSEN: Record<string, string[]> = {
   "store/engine/frame.ts": ["len", "0xffffffff", "MAX_INSTANCE_BYTES"],
   "store/engine/fs.ts": ["code", "what"],
   "store/faulty.ts": ["id"],
-  "store/folder.ts": ["JSON.stringify(folder)", "text", "what", "none", "more", "met", "its.g", "its.ended ? \"had\" : \"has\"", "its.ended ? \", and has ended\" : \"\""],
+  "store/folder.ts": ["JSON.stringify(folder)", "text", "what", "what === CHANGED ? \", and no later run is there that did it\" : \"\"", "more", "met", "its.g", "its.ended ? \"had\" : \"has\"", "its.ended ? \", and has ended\" : \"\""],
   "store/memory.ts": ["what", "v === null ? \"null\" : typeof v", "v", "k === null ? \"null\" : typeof k"],
   "store/rule.ts": ["k"],
   "store/types.ts": ["typeof x", "MAX_INSTANCE_BYTES", "k"],
@@ -632,7 +632,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const r = await add(a.url, "e", "9").catch(() => null); // (the run ends, and its server with it)
     must(r?.status !== 200, "a step is answered once a later version has the folder");
     const how = await a.ended;
-    same([how.why, how.error?.message, fs.readFileSync(path.join(whole, "log-000002.viz")).equals(later)], ["fenced", "a later version of vizlang has the folder", true], "the run of this version");
+    same([how.why, (how.error as { code?: string } | undefined)?.code, how.error?.message, fs.readFileSync(path.join(whole, "log-000002.viz")).equals(later)], ["fenced", "runtime.store_taken", "a later version of vizlang has the folder", true], "the run of this version");
   },
   /** a run of this version that is held still while a later one takes the folder leaves names there: they are no harm to the later one (durable-proof.md 6.3) */
   heldover: async (w) => {
@@ -1188,43 +1188,66 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     /** `f` with an error at the calls of `name` whose first argument, or the file that it is the number of, is one of `which` */
     const failing = (name: "fdatasyncSync" | "openSync", e: Error, f: () => unknown, which = /./) => patched(name, (real) => ((...a: unknown[]) => { if (name === "fdatasyncSync" || which.test(path.basename(String(a[0])))) throw e; return (real as (...a: unknown[]) => unknown)(...a); }) as never, async () => { await f(); });
     const STOP = /^tmp-.*STOP-/;
-    const ways: [name: string, why: string, says: RegExp, end: (s: S, dir: string) => unknown][] = [
-      ["close", "closed", /^$/, (s) => s.close()],
-      ["close, its stop record not written", "closed", /^$/, (s) => failing("openSync", eio("open"), () => s.close(), STOP)],
-      ["close, its CLOSE not written", "closed", /^$/, (s) => failing("fdatasyncSync", eio("fdatasync"), () => s.close())],
-      ["a stop by the host", "closed", /^$/, (s) => { s.runtime.stop(); }],
-      ["a stop by the host, its record not written", "failed", /stop record.*EIO/, (s) => failing("openSync", eio("open"), async () => { quiet(() => { s.runtime.stop(); }); await wait(20); }, STOP)],
-      ["a later run, found by a commit", "fenced", /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const t = await later(dir); await step(s); return t; }],
-      ["a later run, found by a compaction", "fenced", /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const t = await later(dir); inner(s).store.compact(); return t; }],
-      ["a later run, and no stop record", "fenced", /^a later run has the folder.*stop record.*EIO/, async (s, dir) => { const t = await later(dir); await failing("openSync", eio("open"), () => step(s), STOP); return t; }],
-      ...[1, 2, 3, 4, 5].map((n): (typeof ways)[number] => [`a later run that compacts after the list ${n}`, "fenced", /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const o = rival(dir); await listed(n, () => { o.compact(); }, () => step(s)); return () => { o.close(); }; }]),
-      ["a later run that compacts at each list", "fenced", /not known/, async (s, dir) => { const o = rival(dir); await listed(1, () => { o.compact(); }, () => step(s), true); return () => { o.close(); }; }],
-      ["a later run, and the disk as it is looked for", "fenced", /^a later run has the folder \(generation 2\).*: EIO/, async (s, dir) => { const o = rival(dir); let k = 0; await patched("statSync", (real) => ((f: string, ...a: unknown[]) => { if (/log-0*2\.viz$/.test(f) && !k++) throw eio("stat"); return (real as (...a: unknown[]) => unknown)(f, ...a); }) as never, async () => { await step(s); }); return () => { o.close(); }; }],
-      ["a later run, and an own error as it is looked for", "fenced", /^a later run has the folder \(generation 2\).*: Maximum/, async (s, dir) => { const o = rival(dir); let k = 0; await patched("statSync", (real) => ((f: string, ...a: unknown[]) => { if (/log-0*2\.viz$/.test(f) && !k++) throw full(); return (real as (...a: unknown[]) => unknown)(f, ...a); }) as never, async () => { await step(s); }); return () => { o.close(); }; }],
-      ["a later run that deletes the file of a compaction", "fenced", /^a later run has the folder \(generation 2\).*: EPERM/, async (s, dir) => { let o: ReturnType<typeof rival> | undefined; await patched("linkSync", (real) => ((a: string, b: string) => { if (/BASE-/.test(b) && !o) { o = rival(dir); throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM", syscall: "link" }); } real(a, b); }) as typeof fs.linkSync, async () => { quiet(() => { inner(s).store.compact(); }); }); return () => { o!.close(); }; }],
-      ["a stop by the host, its record not written, after a later run", "fenced", /^a later run has the folder \(generation 2\).*stop record.*EIO/, async (s, dir) => { const o = rival(dir); await failing("openSync", eio("open"), () => { quiet(() => { s.runtime.stop(); }); }, STOP); return () => { o.close(); }; }],
-      ["the disk, whole", "fenced", /^the files of the store failed.*not known.*EIO/, (s) => patched("readdirSync", () => (() => { throw eio("scandir"); }) as never, () => failing("fdatasyncSync", eio("fdatasync"), () => step(s)))],
-      ["an own error, and one more as it is asked who has the folder", "failed", /^an error of the runtime's own stopped the store: Maximum/, (s) => { let k = 0; return patched("readdirSync", (real) => ((...a: unknown[]) => { if (!k++) throw full(); return (real as (...a: unknown[]) => unknown)(...a); }) as never, () => failing("fdatasyncSync", full(), () => step(s))); }],
-      ["a peer's word, and an own error as the hand-offs end", "fenced", /^the run stopped: a receiver/, (s) => { inner(s).endAll = () => { throw full(); }; quiet(() => { inner(s).stopRun("a receiver of 'e' on 'cli' refused generation 1 (R3)"); }); }],
-      ["a later run, and an own error in place of the stop", "fenced", /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const o = rival(dir), of = inner(s).store as { stop?(): void }; of.stop = () => { delete of.stop; throw full(); }; await step(s); return () => { o.close(); }; }],
-      ["a later run that has ended", "fenced", /^a later run had the folder \(generation 2\), and has ended$/, async (s, dir) => { const o = rival(dir); o.stop(2, { reason: "a clean stop" }); o.close(); await step(s); }],
-      ["a peer's word", "fenced", /^the run stopped: a receiver of 'e' on 'cli' refused generation 1 \(R3\)$/, (s) => { inner(s).stopRun("a receiver of 'e' on 'cli' refused generation 1 (R3)"); }],
-      ["its files deleted, found by a commit", "failed", /^the newest file of the log was deleted or changed.*no later run/, async (s, dir) => { gone(dir); await step(s); }],
-      ["its files deleted, found by a compaction", "failed", /^the newest file of the log was deleted or changed.*no later run/, (s, dir) => { gone(dir); inner(s).store.compact(); }],
-      ["the disk at a commit", "failed", /^the files of the store failed: EIO/, (s) => failing("fdatasyncSync", eio("fdatasync"), () => step(s))],
-      ["the disk at a compaction", "failed", /^the files of the store failed: EIO/, (s) => failing("openSync", eio("open"), () => { quiet(() => { inner(s).store.compact(); }); }, /BASE-/)],
-      ["an error of the runtime's own at a commit", "failed", /^an error of the runtime's own stopped the store: Maximum/, (s) => failing("fdatasyncSync", new RangeError("Maximum call stack size exceeded"), () => step(s))],
-      ["the folder moved", "failed", /is not where it was/, (s) => patched("statSync", (real) => ((f: string, o?: { bigint?: boolean }) => { const x = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(x, { ino: x.ino + 1n }) : x; }) as unknown as typeof fs.statSync, async () => { await step(s); await wait(20); })],
+    const TAKEN = "runtime.store_taken", ENDED = "runtime.store_taken_ended", UNKNOWN = "runtime.store_taken_unknown", R3 = "a receiver of 'e' on 'cli' refused generation 1 (R3)";
+    /** the disk gives no list and takes no write, while a step is tried, one that was answered is sent again, and then `f` goes on */
+    const dead = (s: S, f?: () => unknown) => patched("readdirSync", () => (() => { throw eio("scandir"); }) as never, () => failing("fdatasyncSync", eio("fdatasync"), async () => {
+      await step(s);
+      must((await add(s.url, "e", "1").catch(() => null))?.status !== 200, "a request is answered while it is asked who has the folder");
+      await f?.();
+    }));
+    /** `f` with no room on the stack for what the store would do in a later turn */
+    const noTurn = async (f: () => unknown) => {
+      const was = [globalThis.setImmediate, globalThis.setTimeout], g = globalThis as unknown as Record<string, unknown>;
+      ["setImmediate", "setTimeout"].forEach((n, k) => { g[n] = Object.assign((...a: unknown[]) => { if (/store[\\/]folder\./.test(new Error().stack ?? "")) throw full(); return (was[k] as (...a: unknown[]) => unknown)(...a); }, was[k]); });
+      try { await f(); } finally { [g.setImmediate, g.setTimeout] = was; }
+    };
+    const ways: [name: string, why: string, code: string | undefined, says: RegExp, end: (s: S, dir: string) => unknown][] = [
+      ["close", "closed", undefined, /^$/, (s) => s.close()],
+      ["close, its stop record not written", "closed", undefined, /^$/, (s) => failing("openSync", eio("open"), () => s.close(), STOP)],
+      ["close, its CLOSE not written", "closed", undefined, /^$/, (s) => failing("fdatasyncSync", eio("fdatasync"), () => s.close())],
+      ["a stop by the host", "closed", undefined, /^$/, (s) => { s.runtime.stop(); }],
+      ["a stop by the host, its record not written", "failed", undefined, /stop record.*EIO/, (s) => failing("openSync", eio("open"), async () => { quiet(() => { s.runtime.stop(); }); await wait(20); }, STOP)],
+      ["a later run, found by a commit", "fenced", TAKEN, /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const t = await later(dir); await step(s); return t; }],
+      ["a later run, found by a compaction", "fenced", TAKEN, /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const t = await later(dir); inner(s).store.compact(); return t; }],
+      ["a later run, and no stop record", "fenced", TAKEN, /^a later run has the folder.*stop record.*EIO/, async (s, dir) => { const t = await later(dir); await failing("openSync", eio("open"), () => step(s), STOP); return t; }],
+      ...[1, 2, 3, 4, 5].map((n): (typeof ways)[number] => [`a later run that compacts after the list ${n}`, "fenced", TAKEN, /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const o = rival(dir); await listed(n, () => { o.compact(); }, () => step(s)); return () => { o.close(); }; }]),
+      ["a later run that compacts at each list", "fenced", UNKNOWN, /not known/, async (s, dir) => { const o = rival(dir); await listed(1, () => { o.compact(); }, async () => { await step(s); await Promise.race([s.ended, wait(10000)]); }, true); return () => { o.close(); }; }],
+      ["a later run, and the disk as it is looked for", "fenced", TAKEN, /^a later run has the folder \(generation 2\).*: EIO/, async (s, dir) => { const o = rival(dir); let k = 0; await patched("statSync", (real) => ((f: string, ...a: unknown[]) => { if (/log-0*2\.viz$/.test(f) && !k++) throw eio("stat"); return (real as (...a: unknown[]) => unknown)(f, ...a); }) as never, async () => { await step(s); }); return () => { o.close(); }; }],
+      ["a later run, and an own error as it is looked for", "fenced", TAKEN, /^a later run has the folder \(generation 2\).*: Maximum/, async (s, dir) => { const o = rival(dir); let k = 0; await patched("statSync", (real) => ((f: string, ...a: unknown[]) => { if (/log-0*2\.viz$/.test(f) && !k++) throw full(); return (real as (...a: unknown[]) => unknown)(f, ...a); }) as never, async () => { await step(s); }); return () => { o.close(); }; }],
+      ["a later run that deletes the file of a compaction", "fenced", TAKEN, /^a later run has the folder \(generation 2\).*: EPERM/, async (s, dir) => { let o: ReturnType<typeof rival> | undefined; await patched("linkSync", (real) => ((a: string, b: string) => { if (/BASE-/.test(b) && !o) { o = rival(dir); throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM", syscall: "link" }); } real(a, b); }) as typeof fs.linkSync, async () => { quiet(() => { inner(s).store.compact(); }); }); return () => { o!.close(); }; }],
+      ["a stop by the host, its record not written, after a later run", "fenced", TAKEN, /^a later run has the folder \(generation 2\).*stop record.*EIO/, async (s, dir) => { const o = rival(dir); await failing("openSync", eio("open"), () => { quiet(() => { s.runtime.stop(); }); }, STOP); return () => { o.close(); }; }],
+      ["the disk, whole", "fenced", UNKNOWN, /^the files of the store failed.*not known.*EIO/, (s) => dead(s, () => Promise.race([s.ended, wait(10000)]))],
+      ["the disk, whole, and a stop by the host as it is asked who has the folder", "failed", undefined, /^the files of the store failed: EIO/, (s) => dead(s, () => { s.runtime.stop(); })],
+      ["the disk, whole, and a stop as it is asked, its record not written", "failed", undefined, /^the files of the store failed; its stop record could not be written: EIO/, (s) => dead(s, () => failing("openSync", eio("open"), () => { quiet(() => { s.runtime.stop(); }); }, STOP))],
+      ["the disk, whole, and close as it is asked who has the folder", "closed", undefined, /^$/, (s) => dead(s, () => s.close())],
+      ["the disk, whole, for a moment", "failed", undefined, /^the files of the store failed: EIO/, (s) => dead(s)],
+      ["the disk, whole, for a moment, after a later run", "fenced", TAKEN, /^a later run has the folder \(generation 2\); the files of the store failed: EIO/, async (s, dir) => { const o = rival(dir); await patched("statSync", () => (() => { throw eio("stat"); }) as never, () => dead(s)); return () => { o.close(); }; }],
+      ["an own error, and no room to ask who has the folder, now or later", "failed", undefined, /^an error of the runtime's own stopped the store: Maximum/, async (s) => { await noTurn(() => patched("readdirSync", () => (() => { throw full(); }) as never, () => failing("fdatasyncSync", full(), () => step(s)))); await step(s); }],
+      ["a later run, and no room for a later turn", "fenced", TAKEN, /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const o = rival(dir); await noTurn(() => step(s)); await step(s); return () => { o.close(); }; }],
+      ["an own error, and one more as it is asked who has the folder", "failed", undefined, /^an error of the runtime's own stopped the store: Maximum/, (s) => { let k = 0; return patched("readdirSync", (real) => ((...a: unknown[]) => { if (!k++) throw full(); return (real as (...a: unknown[]) => unknown)(...a); }) as never, () => failing("fdatasyncSync", full(), () => step(s))); }],
+      ["a peer's word, and an own error as the hand-offs end", "fenced", UNKNOWN, /^the run stopped: a receiver/, (s) => { inner(s).endAll = () => { throw full(); }; quiet(() => { inner(s).stopRun(R3); }); }],
+      ["a later run, and an own error in place of the stop", "fenced", TAKEN, /^a later run has the folder \(generation 2\)$/, async (s, dir) => { const o = rival(dir), of = inner(s).store as { stop?(): void }; of.stop = () => { delete of.stop; throw full(); }; await step(s); return () => { o.close(); }; }],
+      ["a later run that has ended", "fenced", ENDED, /^a later run had the folder \(generation 2\), and has ended$/, async (s, dir) => { const o = rival(dir); o.stop(2, { reason: "a clean stop" }); o.close(); await step(s); }],
+      ["a peer's word", "fenced", UNKNOWN, /^the run stopped: a receiver of 'e' on 'cli' refused generation 1 \(R3\); no later run is in the folder/, (s) => { inner(s).stopRun(R3); }],
+      ["a peer's word, and a later run", "fenced", TAKEN, /^a later run has the folder \(generation 2\); the run stopped: a receiver/, (s, dir) => { const o = rival(dir); inner(s).stopRun(R3); return () => { o.close(); }; }],
+      ["a peer's word, and a later run that has ended", "fenced", ENDED, /^a later run had the folder \(generation 2\), and has ended; the run stopped: a receiver/, (s, dir) => { const o = rival(dir); o.stop(2, { reason: "a clean stop" }); o.close(); inner(s).stopRun(R3); }],
+      ["its files deleted, found by a commit", "failed", undefined, /^the newest file of the log was deleted or changed.*no later run/, async (s, dir) => { gone(dir); await step(s); }],
+      ["its files deleted, found by a compaction", "failed", undefined, /^the newest file of the log was deleted or changed.*no later run/, (s, dir) => { gone(dir); inner(s).store.compact(); }],
+      ["the disk at a commit", "failed", undefined, /^the files of the store failed: EIO/, (s) => failing("fdatasyncSync", eio("fdatasync"), () => step(s))],
+      ["the disk at a compaction", "failed", undefined, /^the files of the store failed: EIO/, (s) => failing("openSync", eio("open"), () => { quiet(() => { inner(s).store.compact(); }); }, /BASE-/)],
+      ["an error of the runtime's own at a commit", "failed", undefined, /^an error of the runtime's own stopped the store: Maximum/, (s) => failing("fdatasyncSync", new RangeError("Maximum call stack size exceeded"), () => step(s))],
+      ["the folder moved", "failed", "runtime.store_moved", /is not where it was/, (s) => patched("statSync", (real) => ((f: string, o?: { bigint?: boolean }) => { const x = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(x, { ino: x.ino + 1n }) : x; }) as unknown as typeof fs.statSync, async () => { await step(s); await wait(20); })],
     ];
     console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
     try {
-      for (const [name, why, says, end] of ways) {
+      for (const [name, why, code, says, end] of ways) {
         const dir = fresh(), s = await w.serve(dir), at = said.length, told = w.notices.length;
         same(await add(s.url, "e", "1"), got(1), "a step");
         await s.idle(); await wait(5);
-        const after = await end(s, dir) as (() => void) | undefined, how = await Promise.race([s.ended, wait(3000)]) as { why?: string; error?: Error } | undefined;
+        const after = await end(s, dir) as (() => void) | undefined, how = await Promise.race([s.ended, wait(10000)]) as { why?: string; error?: Error & { code?: string; coded?: { values?: unknown } } } | undefined;
         const text = how?.error ? `${how.error.message}${how.error.cause === undefined ? "" : `: ${(how.error.cause as Error).message}`}` : "";
         must(how?.why === why && says.test(text), `${name}: ended says ${how?.why}, ${JSON.stringify(text)}`);
+        same([how?.error?.code, how?.error?.coded?.values], [code, code === undefined ? undefined : { folder: dir, ...(code === TAKEN || code === ENDED ? { generation: 2 } : {}) }], `${name}: the code, and its values`);
         same([s.server.listening, w.notices.slice(told).filter((n) => n.includes("ended by itself")).length], [false, why === "closed" ? 0 : 1], `${name}: whether it serves still, and the notices of an end by itself`);
         if (name.startsWith("close, ")) must(said.slice(at).some((l) => l.includes("EIO")), `${name}: the error is told nowhere`);
         if (typeof after === "function") after();
@@ -1388,16 +1411,27 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a volume is refused for what its parent answers", gate: "parent", edits: [{ from: "if (!made && !files.sameDevice()) return null;", to: "" }] },
   { name: "a file system that syncs no folder is a disk that fails", gate: "parent", edits: [{ from: "if (!closed && !UNSYNCED.has(code)) throw e;", to: "if (!closed) throw e;" }] },
   { name: "a folder that is another's now is taken away", gate: "parent", edits: [{ from: "remove(): void { this.change(() => { fs.rmdirSync(this.real); }); }", to: "remove(): void { fs.rmdirSync(this.real); }" }] }]),
-  { name: "files that were deleted are a later run", gate: "ends", edits: [{ from: "if (!its) return { why: \"failed\"", to: "if (!its) return { why: \"fenced\"" }] },
+  { name: "files that were deleted are a later run", gate: "ends", edits: [{ from: "return [\"failed\", new Error(`${what}${what", to: "return [\"fenced\", new Error(`${what}${what" }] },
   { name: "the log is read once, whatever goes meanwhile", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "if (!gens || gens[0] === undefined) continue;", to: "if (!gens || gens[0] === undefined) return null;" }] },
-  { name: "a log that cannot be read whole has no later run", gate: "ends", edits: [{ from: "return { why: \"fenced\", error: new Error(`${what}${more}; whether", to: "return { why: \"failed\", error: new Error(`${what}${more}; whether" }] },
-  { name: "a failure is told without a look for a later run", gate: "ends", edits: [{ from: "        const its = this.engine.heir();\n", to: "        const its = cause === undefined ? this.engine.heir() : null;\n" }] },
-  { name: "a full stack hides who has the folder", gate: "ends", edits: [{ from: "if (!last && ownError(e)) return null;", to: "" }] },
+  { name: "a log that cannot be read whole has no later run", gate: "ends", edits: [{ from: "return [\"fenced\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "return [\"failed\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether" }] },
+  { name: "a failure is told without a look for a later run", gate: "ends", edits: [{ from: "      const its = this.engine.heir();\n", to: "      const its = cause === undefined ? this.engine.heir() : null;\n" }] },
+  { name: "a full stack hides who has the folder", gate: "ends", edits: [{ from: "if (!last) return null;", to: "if (!last && !ownError(e)) return null;" }] },
+  { name: "a disk that is good again a moment later is not asked", gate: "ends", edits: [{ from: "if (!last) return null;", to: "if (!last && ownError(e)) return null;" }] },
+  { name: "it is asked once more, and at once", gate: "ends", edits: [{ from: "const AGAIN = [0, 50, 100, 200, 400, 800];", to: "const AGAIN = [0];" }] },
+  { name: "it is asked for ever", gate: "ends", edits: [{ from: "k + 1 === AGAIN.length", to: "k < 0" }] },
+  { name: "a later turn that was refused is waited for", gate: "ends", edits: [{ from: "    this.timer = setTimeout(", to: "    this.asking = its;\n    this.timer = setTimeout(" }] },
+  { name: "a stop as it is asked hides what stopped the run", gate: "ends", edits: [{ from: "else if (this.asking || this.engine.beaten)", to: "else if (this.engine.beaten)" }] },
+  { name: "a stop as it is asked hides that its record could not be written", gate: "ends", edits: [{ from: "{ this.asking.more ||= more; return; }", to: "return;" }] },
+  { name: "a peer's word is not known from an end of this run's own", gate: "ends", edits: [{ from: "`), e, more, true);", to: "`), e, more);" }] },
+  { name: "the code of a later run that has ended is that of one that serves", gate: "ends", edits: [{ from: "its.ended ? \"runtime.store_taken_ended\" : \"runtime.store_taken\"", to: "\"runtime.store_taken\"" }] },
+  { name: "the code of what is not known is that of a later run", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "coded(\"runtime.store_taken\", `${what}${more}; whether" }] },
+  { name: "the code of a peer's word is that of a later run in the folder", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; no later", to: "coded(\"runtime.store_taken\", `${what}${more}; no later" }] },
+  { name: "a run of a later version has no code", gate: "format", edits: [{ from: "coded(\"runtime.store_taken\", `a later version of vizlang has the folder${met}`, { folder: this.folder }, cause)", to: "new Error(`a later version of vizlang has the folder${met}`)" }] },
   { name: "an own error as the hand-offs end leaves the store unstopped", gate: "ends", edits: [{ file: "durable/index.ts", from: "} finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }", to: "} finally { /* nothing */ }\n    this.store.stop(this.g, { reason, nonce: this.nonce, effects });" }] },
   { name: "the end of a fenced run hangs on its stop", gate: "ends", edits: [{ from: "if (this.engine.beaten && !this.ended) setImmediate(", to: "if (!this.g) setImmediate(" }, { from: "if (r === \"fenced\") setImmediate(", to: "if (!this.g) setImmediate(" }] },
   { name: "a later run that has ended is told as one that serves", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "ended: names.includes(`STOP-${g}`)", to: "ended: false" }] },
   { name: "a later version is a damage", gate: "format", edits: [{ from: "if (e instanceof EngineError && e.kind === \"format\") return", to: "if (!e) return" }] },
-  { name: "a stop by the host is a later run", gate: "ends", edits: [{ from: "else if (reason !== CLEAN_STOP) this.over(", to: "else if (reason) this.over(" }] },
+  { name: "a stop by the host is a later run", gate: "ends", edits: [{ from: "else if (reason !== CLEAN_STOP) this.stopped(", to: "else if (reason) this.stopped(" }] },
   { name: "a stop record that could not be written is no end of its own", gate: "ends", edits: [{ from: "else if (!wrote) this.stopped(", to: "else if (!wrote && !reason) this.stopped(" }] },
   { name: "a later run hides that the stop record could not be written", gate: "ends", edits: [{ from: "this.stopped(CHANGED, e, more);", to: "this.beaten();" }] },
   { name: "an error of the runtime's own is one of the files", gate: "ends", edits: [{ from: "ownError(its) ? ", to: "!its ? " }] },
@@ -1450,7 +1484,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (this.due === undefined && log >', to: 'if (this.due !== undefined && log >' }] },
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: engine.last()", to: "above: 0" }] },
-  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.engine.beaten) this.stopped(CHANGED, e, more);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
+  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, more);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'else if (its !== undefined && its !== null) this.stopped(', to: 'else if (!this) this.stopped(' }] },
   { name: "a link is followed again at each use", gate: "moved", edits: [{ from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }, { from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
   { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },

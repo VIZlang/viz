@@ -1137,7 +1137,8 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
 }
 
 /** how a run on a folder ended: by the host (`closed`: `close`, or `runtime.stop()`), or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
- *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written). In each case nothing is served any more, and the port and the folder are free */
+ *  older run; `failed`: the disk, an error of the runtime's own as it wrote, a folder that was moved, or files of it that something else deleted; also a stop by the host whose record could not be written). The `code` of the error of `fenced` says who has the folder: `runtime.store_taken` (a later run), `runtime.store_taken_ended` (it has
+ *  ended: a start is right) or `runtime.store_taken_unknown` (look first). In each case nothing is served any more, and the port and the folder are free */
 export type Ended = { why: "closed"; error?: undefined } | Ending;
 
 /** A private key: a `KeyObject`, or what `node:crypto`'s `createPrivateKey` takes (PEM or DER) */

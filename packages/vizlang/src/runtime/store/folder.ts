@@ -304,9 +304,21 @@ function matches(folder: string, was: Program, is: Program, replaces: string | u
 
 /** what the writer's check finds, when no later run did it */
 const CHANGED = "the newest file of the log was deleted or changed while the service ran";
+/** what stopped a run (see `stopped`) */
+interface Question { readonly what: string; readonly cause: unknown; more: string; readonly peer: boolean }
+/** the waits, in ms, before it is asked again who has the folder, when its files could not be read whole: about a second and a half in all */
+const AGAIN = [0, 50, 100, 200, 400, 800];
+/** the error of an end that a host may have to tell from others: its code says who has the folder */
+const coded = (code: RuntimeCode, text: string, values: Record<string, unknown>, cause: unknown): RuntimeError => {
+  const e = new RuntimeError(text, undefined, { code, values });
+  return cause === undefined ? e : Object.defineProperty(e, "cause", { value: cause, configurable: true, writable: true });
+};
 /** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries */
 class Watched implements Store {
   ended = false;
+  /** why the run cannot go on, while it is not known who has the folder, and is asked again */
+  private asking: Question | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private due: ReturnType<typeof setImmediate> | undefined;
   /** the size of the log at which a compaction that was put off is tried again */
   private wait = 0;
@@ -314,31 +326,43 @@ class Watched implements Store {
   /** the count of the segments kept by one that is held up, at which the host is told again */
   private grown = 1;
   /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined) {}
-  private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string) {}
+  /** (`ended` once the host has it: an error in that call leaves the end to the next operation) */
+  private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.end({ why, error }); this.ended = true; } }
   /** The run cannot go on, for `what`, thrown as `cause` if anything was: `ended` says `failed` for it only once the log was read whole and no later run has the store. Whatever this one met, a host that starts it again would fence
-   *  that one. When the log cannot be read whole it is `fenced` too, the side that harms nobody, and says that it is not known. `more`: what is to be said with it */
-  private stopped(what: string, cause?: unknown, more = ""): void {
+   *  that one. When the log cannot be read whole it is asked again in later turns (`AGAIN`), and nothing is served meanwhile; then it is `fenced` too, the side that harms nobody, and says that it is not known. `more`: what is to be
+   *  said with it; `peer`: a peer said that there is a later run, so it is never `failed` */
+  private stopped(what: string, cause?: unknown, more = "", peer = false): void {
     if (this.ended) return;
-    this.ended = true;
-    const o = cause === undefined ? undefined : { cause }, met = what === CHANGED ? "" : `; ${what}`, none = what === CHANGED ? ", and no later run is there that did it" : "";
-    const as = (last: boolean): Ending | null => {
-      try {
-        const its = this.engine.heir();
-        if (!its) return { why: "failed", error: new Error(`${what}${none}${more}`, o) };
-        return { why: "fenced", error: new Error(`a later run ${its.ended ? "had" : "has"} the folder (generation ${its.g})${its.ended ? ", and has ended" : ""}${met}${more}`, o) };
-      } catch (e) {
-        const lost = this.lost();
-        if (lost) return { why: "failed", error: lost };
-        // (a run writes its segment whole, and the next one after its own: one of a later format is that of a later run)
-        if (e instanceof EngineError && e.kind === "format") return { why: "fenced", error: new Error(`a later version of vizlang has the folder${met}${more}`, o) };
-        // (a full stack is of this turn)
-        if (!last && ownError(e)) return null;
-        return { why: "fenced", error: new Error(`${what}${more}; whether a later run has the folder is not known, since its files could not be read whole`, { cause: cause ?? e }) };
-      }
-    };
-    const now = as(false);
-    if (now) this.end(now); else setImmediate(() => { this.end(as(true)!); });
+    if (this.asking) { this.asking.more ||= more; return; }
+    const its: Question = { what, cause, more, peer }, now = this.answer(its, false);
+    if (now) this.over(...now); else this.again(its, 0);
+  }
+  private answer({ what, cause, more, peer }: Question, last: boolean): [why: Ending["why"], error: Error] | null {
+    const met = `${what === CHANGED ? "" : `; ${what}`}${more}`;
+    try {
+      const its = this.engine.heir();
+      if (its) return ["fenced", coded(its.ended ? "runtime.store_taken_ended" : "runtime.store_taken", `a later run ${its.ended ? "had" : "has"} the folder (generation ${its.g})${its.ended ? ", and has ended" : ""}${met}`, { folder: this.folder, generation: its.g }, cause)];
+      if (peer) return ["fenced", coded("runtime.store_taken_unknown", `${what}${more}; no later run is in the folder, so it is not known where the one is that the receiver has heard of (this may be an older copy of its folder)`, { folder: this.folder }, cause)];
+      return ["failed", new Error(`${what}${what === CHANGED ? ", and no later run is there that did it" : ""}${more}`, cause === undefined ? undefined : { cause })];
+    } catch (e) {
+      const lost = this.lost();
+      if (lost) return ["failed", lost];
+      // (a run writes its segment whole, and the next one after its own: one of a later format is that of a later run)
+      if (e instanceof EngineError && e.kind === "format") return ["fenced", coded("runtime.store_taken", `a later version of vizlang has the folder${met}`, { folder: this.folder }, cause)];
+      // (a disk may be good again in a moment, and a full stack is of this turn)
+      if (!last) return null;
+      return ["fenced", coded("runtime.store_taken_unknown", `${what}${more}; whether a later run has the folder is not known, since its files could not be read whole`, { folder: this.folder }, cause ?? e)];
+    }
+  }
+  /** asks in a later turn. `asking` is set once the timer is: where a full stack cuts that call too, the next operation asks anew */
+  private again(its: Question, k: number): void {
+    this.timer = setTimeout(() => {
+      if (this.ended) return;
+      const now = this.answer(its, k + 1 === AGAIN.length);
+      if (now) this.over(...now); else this.again(its, k + 1);
+    }, AGAIN[k]);
+    this.asking = its;
   }
   /** the run found that it is fenced: by a later run; or something else deleted or changed the newest file of the log, which looks the same to the writer's check */
   private beaten(): void { this.stopped(CHANGED); }
@@ -444,13 +468,13 @@ class Watched implements Store {
       // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
       const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written";
       if (lost) this.over("failed", lost);
-      else if (this.engine.beaten) this.stopped(CHANGED, e, more);
-      else if (reason !== CLEAN_STOP) this.over("fenced", new Error(plain(`the run stopped: ${reason}${more}`), wrote ? undefined : { cause: e }));
+      else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, more);
+      else if (reason !== CLEAN_STOP) this.stopped(plain(`the run stopped: ${reason}`), e, more, true);
       else if (!wrote) this.stopped("the run was stopped by its host, and its stop record could not be written", e);
-      else if (!this.ended) { this.ended = true; this.end({ why: "closed" }); }
+      else if (!this.ended) { this.end({ why: "closed" }); this.ended = true; }
     }
   }
-  close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); this.engine.close(); }
+  close(): void { this.ended = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); this.engine.close(); }
 }
 
 /** takes the lock (section 7): its owner's life is asked for first, apart, since a pipe answers in a later turn */
@@ -511,7 +535,7 @@ export async function openFolder(given: string, generated: Generated, { replaces
       return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
     };
     let ends: (e: Ending | Stopped) => void;
-    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost);
+    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder);
     closing.push(() => { store.close(); });
     return { store, generation: g, notices, over, close: end,
       abandon: (reason) => {

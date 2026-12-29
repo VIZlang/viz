@@ -14,6 +14,7 @@ import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { serveHttp } from "../src/runtime/http.js";
+import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -640,6 +641,20 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     its.statSync = (f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(s, { ino: s.ino + (turn += 1n) }) : s; };
     try { await refused("runtime.store_moved", "a start whose folder is replaced", path.join(dir, "moved"), g, true); } finally { its.statSync = real; }
     await refused("runtime.store_unusable", "a start on a file", path.join(dir, "file"));
+    // how a service on a folder ended, by a later run or by a disk that does not say
+    for (const code of ["runtime.store_taken", "runtime.store_taken_ended", "runtime.store_taken_unknown"]) {
+      const at = path.join(dir, code), s = await serveDurable(g, { folder: at, create: true, peers: {}, onNotice: () => {} }), o = new Engine(new RealFS(at), { nonce: "e".repeat(32) }), list = fs.readdirSync;
+      s.runtime.receive("e", "cli", "Ping", [1], { id: "a" });
+      o.fence(2);
+      if (code.endsWith("_ended")) { o.stop(2, { reason: "a clean stop" }); o.close(); }
+      if (code.endsWith("_unknown")) (fs as unknown as { readdirSync: unknown }).readdirSync = () => { throw Object.assign(new Error("EIO: i/o error, scandir"), { code: "EIO", syscall: "scandir" }); };
+      try {
+        try { s.runtime.receive("e", "cli", "Ping", [1], { id: "b" }); } catch { /* told by `ended` */ }
+        const { error } = await s.ended;
+        expect(code, "the end of a service on a folder", error instanceof RuntimeError ? { code: error.code, values: error.coded?.values } : { code: String(error) });
+      } finally { fs.readdirSync = list; }
+      if (!code.endsWith("_ended")) o.close();
+    }
   }
   // and, under 'key fresh', an opening with a used key
   {
