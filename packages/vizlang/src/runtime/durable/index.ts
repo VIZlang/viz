@@ -619,6 +619,8 @@ interface Mem {
    *  that the committed payload may still have (item9-proof.md 3.12) */
   lost: Map<CommitId, Lost>;
   lostTold: Set<CommitId>;
+  /** the messages in flight with no entry in the outbox that the host was told of by this run (`settledBy`) */
+  strays?: Set<string>;
   /** how many times x was marked, and how many `pumpAll` are going through its queues now */
   marks: number;
   pumps: number;
@@ -1367,9 +1369,11 @@ export class DurableRuntime {
     for (const o of b.occ ?? []) m.occ.set(o, b.id);
     tell.call(this.opts, x, b.breach, d, b.id);
   }
+  /** a notice, on standard error where the host takes none */
+  private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
-    const say = (text: string) => { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); };
+    const say = (text: string) => { this.says(text); };
     if (b.notice !== undefined) { say(`'${x}': ${b.notice}`); return; }
     if (!b.violation) return;
     const { v, d } = b.violation;
@@ -2095,12 +2099,15 @@ export class DurableRuntime {
     // (F9': nor does a message of a broker that made no step, or a report that says nothing new, commit anything; nor a unit of such messages, whose answer is that it was
     //  taken, and none on record: the record of the step that a message did make is the one that answers for it)
     const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), half = thrown !== undefined && this.inner.halfMade(x);
+    // (and where the report of what it observed was cut too, not even that: the next attempt observes it again)
+    const untold = thrown !== undefined && this.inner.untold(x);
+    if (untold) { cap.breach = []; cap.occ = []; cap.told = []; }
     // (a step that threw while it wrote the instance leaves it half made: nothing of it is kept but what it observed, as of a unit refused whole, and the same message runs again)
-    const whole = (unit && !still) || half;
+    const whole = (unit && !still) || half || untold;
     const refused = still || thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded");
     // nothing of a refused unit is committed; what its attempt observed of the world is, as a single refused step's
     // (PO11 (i), `Runtime.observed`)
-    let inst = refused && whole ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
+    let inst = untold ? P.inst : refused && whole ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
     // L0-F11: the peer sent the messages of a unit deferred past the bound of its queue, and moved by them: a sender
     // outside VIZ may give them up
     if (refused && whole && inp?.msgs && thrown === undefined && last?.outcome === "deferred" && last.reason === "receipt")
@@ -2674,7 +2681,7 @@ export class DurableRuntime {
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
     // an entry already settled; the stop records of the runs below the hold lift it (O2 (b), `stopLifts`)
-    const settledBy = this.settledBy(D, inst, o.sent ?? []).filter((k) => !(o.settles ?? []).includes(k));
+    const strays = new Map<string, string>(), settledBy = this.settledBy(D, P.inst, inst, o.sent ?? [], strays).filter((k) => !(o.settles ?? []).includes(k));
     const readIndex = new Set(Object.values(P.index).flatMap((es) => es.map((e) => e.key)));
     let spec: StepSpec = {
       read: D, c, g: this.g, payload: payload as unknown as Json, step: o.step, input: o.input ?? null, response: o.response === undefined ? null : JSON.stringify(o.response), trace: o.trace === undefined ? null : JSON.stringify(o.trace),
@@ -2710,6 +2717,10 @@ export class DurableRuntime {
       m.acked = new Set();
       m.lostTold.clear();
       this.toTell(m, lost);
+      for (const [id, q] of strays) if (!m.strays?.has(id)) {
+        (m.strays ??= new Set()).add(id);
+        this.says(`the message '${id}' of '${x}' on '${this.inner.sem.ports[Number(q.split("|")[0])].name}' is in flight in the store, and has no entry in the outbox: an earlier version of the runtime committed its step without it. This version cannot hand it over; it stays in flight, on a queue in order until a later message there is settled`);
+      }
       // PO11 (i): the occurrences this run reported that the committed instance has absorbed (the one rule,
       // `Runtime.absorbed`, as `Payload.known` drops them) are forgotten: no attempt from it finds them again
       for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);
@@ -2761,8 +2772,9 @@ export class DurableRuntime {
   /** The unsettled outbox entries of `D` whose message the new payload no longer holds in flight: the step settled
    *  them (a lazy receipt, a settlement, or a timeout that closed their conversation). Per queue, the payload's ids in
    *  flight are the unsettled entries' in order, then the step's new messages; an entry missing from that order was
-   *  taken off. */
-  private settledBy(D: Snapshot, inst: InstanceData | null, sent: Outbound[]): RecordKey[] {
+   *  taken off. No message is in flight with no entry, but for one that was so in the state read already, `was`: a store
+   *  that an earlier version wrote may have it, and the instance goes on. Each such one is put in `strays`, with its queue. */
+  private settledBy(D: Snapshot, was: InstanceData | null, inst: InstanceData | null, sent: Outbound[], strays: Map<string, string>): RecordKey[] {
     const after = new Map(inst?.inflight ?? []);
     const byQueue = new Map<string, { key: RecordKey; id: string }[]>();
     for (const e of D.state?.man.live ?? []) {
@@ -2773,12 +2785,18 @@ export class DurableRuntime {
       // F1: a replay's copy is in flight by its own identity, `ref`
       byQueue.get(q)!.push({ key: e.key, id: o.ref ?? o.id, ...{ v: r.v, j: r.j } } as { key: RecordKey; id: string });
     }
+    for (const [q, ids] of was?.inflight ?? []) {
+      const has = new Set((byQueue.get(q) ?? []).map((e) => e.id));
+      for (const id of ids) if (!has.has(id)) strays.set(id, q);
+    }
+    const fresh = new Map<string, Set<string>>();
+    for (const s of sent) { const q = this.innerQueue(s); if (!fresh.has(q)) fresh.set(q, new Set()); fresh.get(q)!.add(s.ref ?? s.id); }
+    if (strays.size) for (const [q, ids] of after) after.set(q, ids.filter((id) => strays.get(id) !== q));
     const gone: RecordKey[] = [];
     for (const [q, es] of byQueue) {
       es.sort((a, b) => { const ra = D.records.get(a.key) as OutboxEntry, rb = D.records.get(b.key) as OutboxEntry; return ra.v - rb.v || ra.j - rb.j; });
       const ids = after.get(q) ?? [];
-      const fresh = sent.filter((s) => this.innerQueue(s) === q).length;
-      const old = ids.slice(0, ids.length - fresh);
+      const old = ids.slice(0, ids.length - (fresh.get(q)?.size ?? 0));
       let p = 0;
       for (const e of es) {
         if (p < old.length && old[p] === e.id) p++;
@@ -2788,9 +2806,8 @@ export class DurableRuntime {
     }
     // (and on every queue, one with no entry before included: a message in flight that no entry has would never be sent)
     for (const [q, ids] of after) {
-      const has = new Set((byQueue.get(q) ?? []).map((e) => e.id));
-      for (const s of sent) if (this.innerQueue(s) === q) has.add(s.ref ?? s.id);
-      const lost = ids.find((id) => !has.has(id));
+      const has = new Set((byQueue.get(q) ?? []).map((e) => e.id)), its = fresh.get(q);
+      const lost = ids.find((id) => !has.has(id) && !its?.has(id));
       if (lost !== undefined) throw new Error(`internal error: the message '${lost}' in flight on ${q} has no entry in the outbox`);
     }
     return gone;

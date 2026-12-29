@@ -85,7 +85,7 @@
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
 import { subscribe } from "node:diagnostics_channel";
-import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
+import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
@@ -233,17 +233,21 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
   } catch (h) { line(() => `${where}: onError threw ${written(h, room)} on: ${written(err, room)}`); }
 }
 
+/** counts the error `e` in `its`, by its text (by a hash of a long one, which is not kept), and says whether it is told: the first of each, and then every 32nd. (Errors whose text is another each time are told each time, and no more of them are kept than this) */
+function tellsNth(its: Map<string, number>, e: unknown): boolean {
+  const text = say(e), key = text.length > 64 ? createHash("sha256").update(text).digest("base64") : text, n = (its.get(key) ?? 0) + 1;
+  if (n === 1 && its.size >= TELL_EVERY) its.clear();
+  its.set(key, n);
+  return n % TELL_EVERY === 1;
+}
 /** by the options of an adapter: how often each error of the runtime itself (`ownError`), known by its text, cut each timer that is due still. It is fired again each time, and the host is told of the first of each, and then of every 32nd, as of a settlement */
 const cutsOf = new WeakMap<object, Map<string, { generation: number; n: Map<string, number> }>>();
 function tellsCut(opts: object, t: Scheduled, e: unknown): boolean {
   let of = cutsOf.get(opts);
   if (!of) cutsOf.set(opts, of = new Map());
-  const name = scheduledName(t), was = of.get(name), its = was?.generation === t.generation ? was.n : new Map<string, number>(), text = say(e), n = (its.get(text) ?? 0) + 1;
-  // (a store whose text is another each time is told each time, and no more of them are kept than this)
-  if (n === 1 && its.size >= TELL_EVERY) its.clear();
-  its.set(text, n);
+  const name = scheduledName(t), was = of.get(name), its = was?.generation === t.generation ? was.n : new Map<string, number>();
   of.set(name, { generation: t.generation, n: its });
-  return n % TELL_EVERY === 1;
+  return tellsNth(its, e);
 }
 /** `t` had its step, or is dropped */
 const cutsEnd = (opts: object, t: Scheduled): void => { cutsOf.get(opts)?.delete(scheduledName(t)); };
@@ -1555,6 +1559,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
    *  2xx of a stale run of the receiver, a settlement the store cut) */
   const forgotten = new WeakMap<HandOff, { unit: string; n: number }>();
   const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
+  /** by queue: how often the tries of the unit handed there threw each error (`tellsNth`) */
+  const threw = new Map<string, { unit: string; n: Map<string, number> }>();
   const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
   const settledWith = (h: HandOff) => `the unit is ${h.unit} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
@@ -1669,7 +1675,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (how === "taken") { h.words = undefined; rejections(r, h); }
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
-        if (how) { done(how === "taken" && h.messages.some((o) => o.answers) && isAbsent(r.status, textOf(r)) ? "absent" : how, r.from, undefined, !r.from); return; }
+        if (how) { threw.delete(queueOf(h)); done(how === "taken" && h.messages.some((o) => o.answers) && isAbsent(r.status, textOf(r)) ? "absent" : how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 307, 308 or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
@@ -1692,7 +1698,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // a stale generation, at any try, makes the outcome unknown
       // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
       done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
-    })().catch((e) => { failed(e); if (!closed) done("unknown"); }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
+    })().catch((e) => {
+      // (the unit is handed again after `retryDelay`, and may throw so each time)
+      const q = queueOf(h);
+      if (threw.get(q)?.unit !== h.unit) threw.set(q, { unit: h.unit, n: new Map() });
+      if (tellsNth(threw.get(q)!.n, e)) failed(e);
+      if (!closed) done("unknown");
+    }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
     sending.add(run);
     void run.finally(() => sending.delete(run));
   };
@@ -2094,7 +2106,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` sends it
         // again after longer and longer waits, and loses it only after its `attempts`, if the host set them and no try of it may still be taken (`onLost`)
-        if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
+        if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: describeThrown(e) }, { "retry-after": STORED_RULES_WAIT }); return; }
         if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }
         const breach = isA(e, StepError) ? { breach: textsOf(breachOf(e)) } : {};
         if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }

@@ -737,7 +737,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** a step that threw is being undone, or its breaches told (`Runtime.untold`) */ untold?: boolean; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
@@ -1597,6 +1597,7 @@ export class Runtime {
       hold.p = null;
       this.sayNoted(entity, fresh);
     } catch (e) {
+      hold.untold = !hold.done;
       this.undone(hold, e);
       hold.p = null;
       if (!hold.done) {
@@ -1609,14 +1610,16 @@ export class Runtime {
           if (ownError(m.e)) hold.half = true;
           line(() => `viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
         }
-        if (!fresh.length) throw e;
+        if (!fresh.length) { hold.untold = false; throw e; }
         const list = [...fresh];
         const err = new StepError(list, e);
         // rule H: a host callback that throws neither skips the report nor replaces the step's error (the first host
         // error goes with it)
-        const fail = (h: unknown) => { if (!err.hookFailed) { err.hookFailed = true; err.hookError = h; } };
+        let own = false;
+        const fail = (h: unknown) => { own ||= ownError(h); if (!err.hookFailed) { err.hookFailed = true; err.hookError = h; } };
         try { this.identify(entity, fresh); } catch (h) { fail(h); }
         try { this.opts.onBreach?.(entity, list); } catch (h) { fail(h); }
+        hold.untold = own;
         throw err;
       }
       // (an error of the runtime once the step was done: it is thrown as one of the host's own functions is, and the step stands)
@@ -1888,6 +1891,8 @@ export class Runtime {
   halfMade(entity: string): boolean { const h = this.last; return h?.of === entity && (!!h.half || h.done !== undefined); }
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
    *  ms, or went back; or the runtime's own: what the step wrote is undone since, or it wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
+  /** The durable runtime: whether the last entry on `entity` threw, and an error of the runtime itself then cut the undoing of its step, or the report of its breaches: nobody has them. No host calls this */
+  untold(entity: string): boolean { const h = this.last; return h?.of === entity && !!h.untold; }
   cutByClock(entity: string, e: unknown): boolean { const c = this.last?.of === entity ? this.last.cut : this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */

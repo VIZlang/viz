@@ -776,7 +776,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
-    edits: [["let inst = refused && whole ? this.inner.observed(", "let inst = refused && whole ? !cap.breach.length ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = untold ? P.inst : refused && whole ? this.inner.observed(", "let inst = refused && whole ? !cap.breach.length ? P.inst : this.inner.observed("]] },
   { name: "unit-new-entity-forgotten", what: "PO11 (i): a unit refused whole on an entity with no stored instance leaves none (its episode is found again)", file: "runtime/index.ts",
     edits: [["    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n", "    if (!before) return before;\n    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n"]] },
   { name: "unit-time-kept", what: "PO11 (i): the instance a refused unit leaves on a new entity has the instant of the unit's last member (an earlier entry is refused: the clock went back)", file: "runtime/index.ts",
@@ -793,7 +793,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-generations-kept", what: "PO11 (i): a refused unit's commit keeps the generations it gave (the timer armed before it is stale)", file: "runtime/index.ts",
     edits: [["return { ...rest, state: { ...b.state, ...(a.state.tl", "return { ...rest, gen: a.gen, state: { ...b.state, ...(a.state.tl"]] },
   { name: "unit-deferral-forgotten", what: "PO11 (i): a unit refused because a member is deferred keeps nothing of what it observed", file: DUR,
-    edits: [["let inst = refused && whole ? this.inner.observed(", "let inst = refused && whole ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = untold ? P.inst : refused && whole ? this.inner.observed(", "let inst = refused && whole ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
   { name: "unit-one-zone", what: "PO11 (i), A5: a refused unit's commit keeps the episode of one zone alone", file: "runtime/index.ts",
     edits: [["{ tz: a.tz } : {}), ...(a.obs", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.obs"]] },
   { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps every response reported late, also of a trigger inside the unit", file: "runtime/index.ts",
@@ -924,7 +924,7 @@ const MUTATIONS: Mutation[] = [
   { name: "responses-refused-alone", what: "PO11: a step refused alone forgets the response it reported late (each retry reports it again)", file: DUR,
     edits: [["this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);", "this.inner.observed(x, P.inst, cap.occ) : refused && P.inst && this.inner.exportInstance(x) ? { ...this.inner.exportInstance(x)!, late: P.inst.late } : this.inner.exportInstance(x);"]] },
   { name: "responses-deferred-forgotten", what: "PO11 (i): a unit refused because a member waits for a receipt forgets the response it reported late", file: DUR,
-    edits: [["let inst = refused && whole ? this.inner.observed(x, P.inst, cap.occ) :", "let inst = refused && whole ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
+    edits: [["let inst = untold ? P.inst : refused && whole ? this.inner.observed(x, P.inst, cap.occ) :", "let inst = refused && whole ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
   { name: "responses-tick-uncommitted", what: "PO11: a tick that only drops entries of responses answered commits nothing", file: DUR,
     edits: [[" late: i?.late ?? [], origin: i?.origin", " origin: i?.origin"]] },
   { name: "instance-field-unlisted", what: "PO11 (i): a new field of the persisted instance, of which nothing says whether a refused unit's commit keeps it", file: "runtime/index.ts",
@@ -1796,9 +1796,9 @@ const MUTATIONS: Mutation[] = [
   { name: "host-error-unheld", what: "rule H: an error of the host lost when the entry's own error cannot hold it", file: DUR,
     edits: [["if (others.length && !given) giveNotice(this.opts,", "if (others.length && !given) giveNotice({},"]] },
   { name: "clock-reading-unmarked", what: "rule O: a clock reading that is refused (NaN) leaves the instance owing nothing (the timer is lost)", file: DUR,
-    edits: [["if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`), arms);", "if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);"]] },
+    edits: [["if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`), arms);", "if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);"], ["if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", ""]] },
   { name: "aged-xi-unmarked", what: "rule O: a reading retention by age refuses leaves the instance owing nothing", file: DUR,
-    edits: [["throw this.clockError(new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`));", "throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);"]] },
+    edits: [["throw this.clockError(new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`));", "throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);"], ["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"]] },
   { name: "owed-error-value", what: "rule O: an error of the store that is no object is not known as the store's", file: DUR,
     edits: [[": this.owedValue !== null && same(this.owedValue.e, e) ? this.owedValue.from : undefined; }", ": undefined; }"]] },
   { name: "owed-hook-hides", what: "rule O: an onOwed that throws hides the store's error", file: DUR,
@@ -2214,7 +2214,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
     edits: [["if (!unread) { over = true;", "if (true) { over = true;"]] },
   { name: "clock-getter-unmarked", what: "rule O: a clock of the durable runtime that cannot be read (a getter that throws) is no error of the clock, and leaves nothing owed", file: DUR,
-    edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"]] },
+    edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"], ["if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", ""]] },
   { name: "error-read-again", what: "rule H: an error that several lists hold is read again for each of them", file: ERRORS,
     edits: [["if (!this.held.has(v)) { this.held.set(v, NONE); next.push(v); }", "this.held.set(v, NONE); next.push(v);"]] },
   { name: "several-with-dropped", what: "rule H: what came with a SeveralErrors of the host is lost", file: ERRORS,
@@ -2457,7 +2457,7 @@ const MUTATIONS: Mutation[] = [
   { name: "said-notice-raw", what: "a notice written as it is", file: HTTP,
     edits: [["${plain(`viz runtime: ${text}`)}", "viz runtime: ${text}"]] },
   { name: "said-key-escaped", what: "the store's public key written as one line", file: HTTP,
-    edits: [["toStderr(() => `${plain(`viz runtime: ${text}`)}${more !== undefined ? `\\n${more}` : \"\"}`)", "line(`viz runtime: ${text}${more !== undefined ? `\\n${more}` : \"\"}`)"]] },
+    edits: [["toStderr(() => `${plain(`viz runtime: ${text}`)}${more !== undefined ? `\\n${more}` : \"\"}`)", "line(() => `viz runtime: ${text}${more !== undefined ? `\\n${more}` : \"\"}`)"]] },
   { name: "peer-try-longer", what: "11.2: a Viz-Try that goes on past its 32 digits is taken", file: HTTP,
     edits: [["const TRY = /^[0-9a-f]{32}$/;", "const TRY = /^[0-9a-f]{32}/;"]] },
   { name: "peer-no-try-as-bad", what: "11.2: a signed request with no Viz-Try is reported as a bad signature, and so not again after one", file: HTTP,
@@ -14628,7 +14628,9 @@ component C for S {
     send(r, "Go", "g1");
     r.at.t = 900;
     const e = tryIt(() => send(r, "Beat", "b1"));
-    f.ok(/clock went back/.test(says(e)) && JSON.stringify(e) === "{}", `[${b}] the error of a clock gone back holds no runtime a host would write out (${says(e)}; ${JSON.stringify(e)?.slice(0, 80)})`);
+    // (one that holds the runtime cannot be written at all)
+    const out = ((): string | undefined => { try { return JSON.stringify(e); } catch (x) { return says(x); } })();
+    f.ok(/clock went back/.test(says(e)) && out === "{}", `[${b}] the error of a clock gone back holds no runtime a host would write out (${says(e)}; ${out?.slice(0, 80)})`);
   }
   // a firing refused on an owed instance, its timer left to the wake, runs the settlements that waited for its window
   for (const loud of [false, true]) {

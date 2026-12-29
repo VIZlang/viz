@@ -591,20 +591,47 @@ async function unread(mod: Mod, small: Any, must: (ok: boolean, what: string) =>
 }
 /** the places of the runtime where the text of an error is made, or a field of one is read, outside what guards it: a function given to `line`, `toStderr`, `made` or `giveNotice`, or a `try`. `say` and
  *  `describeThrown` guard themselves; `written`, `saysOf`, `unkeyed` and a list of breaches do not. By the syntax, so that a new place is found, whatever it is called from */
-function shapeOf(src: string): string[] {
+function shapeOf(src: string, sample?: string): string[] {
   const GUARDS = ["line", "toStderr", "made", "giveNotice"], BARE = ["written", "saysOf"], FIELDS = ["message", "stack", "cause", "breach", "name", "errors", "hookError", "hostError", "toString"], out: string[] = [];
-  for (const f of ["index.ts", "hooks.ts", "errors.ts", "http.ts", "http-frontend.ts", "durable/index.ts"]) {
-    const text = fs.readFileSync(path.join(src, "runtime", f), "utf8"), file = ts.createSourceFile(f, text, ts.ScriptTarget.ES2022, true);
+  for (const f of ["index.ts", "hooks.ts", "errors.ts", "http.ts", "http-frontend.ts", "durable/index.ts"].slice(0, sample === undefined ? undefined : 1)) {
+    const text = sample ?? fs.readFileSync(path.join(src, "runtime", f), "utf8"), file = ts.createSourceFile(f, text, ts.ScriptTarget.ES2022, true);
     const bare = (x: ts.Expression): ts.Expression => (ts.isAsExpression(x) || ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) ? bare(x.expression) : x);
     const called = (x: ts.CallExpression) => (ts.isIdentifier(x.expression) ? x.expression.text : "");
-    // (a `try` is no guard of a text: its `catch` may be there for the call that the text is about)
+    // (a `try` is no guard of a text: its `catch` may be there for the call that the text is about. Nor is one round a function of what the function does, which may be called once the `try` is over, but for one called there and then)
     const guarded = (n: ts.Node, text: boolean): boolean => {
       for (let x = n; x.parent; x = x.parent) {
         const p = x.parent;
         if (!text && ts.isTryStatement(p) && p.tryBlock === x) return true;
+        if (ts.isFunctionDeclaration(x)) return BARE.includes(x.name?.text ?? "");
+        if (!ts.isFunctionLike(x)) continue;
         if (ts.isCallExpression(p) && GUARDS.includes(called(p)) && ts.isArrowFunction(x)) return true;
         if (ts.isVariableDeclaration(p) && BARE.includes(p.name.getText())) return true;
-        if (ts.isFunctionDeclaration(p) && BARE.includes(p.name?.text ?? "")) return true;
+        const now = ts.isCallExpression(p) && p.expression.getText() === "JSON.stringify" || ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ["map", "filter", "find", "some", "every", "forEach", "flatMap"].includes(p.expression.name.text) && p.arguments[0] === x;
+        if (!now && !(ts.isParenthesizedExpression(p) && ts.isCallExpression(p.parent) && p.parent.expression === p)) return false;
+      }
+      return false;
+    };
+    // (a value that is asked for a class that the runtime alone throws, whose fields are plain ones, is known where the answer is yes)
+    const KNOWN = ["AnswerStop", "StoreBreach", "OtherRules", "Malformed", "BadMessage"];
+    /** whether `name` is of such a class where `c` is `yes` */
+    const says = (c: ts.Expression, yes: boolean, name: string): boolean => {
+      const x = bare(c);
+      if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) return says(x.operand, !yes, name);
+      if (ts.isBinaryExpression(x)) {
+        const and = x.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken, l = says(x.left, yes, name), r = says(x.right, yes, name);
+        return and || x.operatorToken.kind === ts.SyntaxKind.BarBarToken ? (and === yes ? l || r : l && r) : false;
+      }
+      return yes && ts.isCallExpression(x) && called(x) === "isA" && x.arguments[0]?.getText() === name && KNOWN.includes(x.arguments[1]?.getText() ?? "");
+    };
+    const leaves = (x: ts.Statement | undefined): boolean => !!x && (ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isContinueStatement(x) || ts.isBreakStatement(x) || (ts.isBlock(x) && leaves(x.statements[x.statements.length - 1])));
+    /** whether the place `n`, inside `top`, is reached only where `name` is of such a class */
+    const known = (n: ts.Node, top: ts.Node, name: string): boolean => {
+      for (let x = n; x !== top; x = x.parent) {
+        const p = x.parent;
+        if (ts.isIfStatement(p) && (x === p.thenStatement || x === p.elseStatement) && says(p.expression, x === p.thenStatement, name)) return true;
+        if (ts.isConditionalExpression(p) && x !== p.condition && says(p.condition, x === p.whenTrue, name)) return true;
+        if (ts.isBinaryExpression(p) && x === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && says(p.left, p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken, name)) return true;
+        if (ts.isBlock(p) && p.statements.slice(0, p.statements.indexOf(x as ts.Statement)).some((s) => ts.isIfStatement(s) && !s.elseStatement && leaves(s.thenStatement) && says(s.expression, false, name))) return true;
       }
       return false;
     };
@@ -614,10 +641,8 @@ function shapeOf(src: string): string[] {
       if (!ts.isIdentifier(id)) return false;
       for (let n: ts.Node = id; n.parent; n = n.parent) {
         const p = n.parent;
-        // (one that is asked there for a class that the runtime alone throws, whose fields are plain ones, is known)
-        const known = () => new RegExp(`isA\\(${id.text}, (?:AnswerStop|StoreBreach|OtherRules|Malformed)\\)`).test(p.getText());
-        if (ts.isCatchClause(p) && p.variableDeclaration?.name.getText() === id.text) return !known();
-        if (ts.isFunctionLike(p)) { const a = p.parameters.find((y) => y.name.getText() === id.text); if (a) return a.type?.kind === ts.SyntaxKind.UnknownKeyword && !known(); }
+        if (ts.isCatchClause(p) && p.variableDeclaration?.name.getText() === id.text) return !known(id, p, id.text);
+        if (ts.isFunctionLike(p)) { const a = p.parameters.find((y) => y.name.getText() === id.text); if (a) return a.type?.kind === ts.SyntaxKind.UnknownKeyword && !known(id, p, id.text); }
       }
       return false;
     };
@@ -925,7 +950,18 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   if (parts.includes("brokers")) await brokers(mod, tmp, must);
   if (parts.includes("unread")) await unread(mod, small, must);
-  if (parts.includes("shape")) for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
+  if (parts.includes("shape")) {
+    for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
+    // (what it must find, and what it must not)
+    for (const [n, code] of [
+      [1, "function f(e: unknown) { try { setTimeout(() => { use((e as Error).message); }, 0); } catch { return; } }"], [0, "function f(e: unknown) { try { use((e as Error).message); } catch { return; } }"],
+      [0, "function f(e: unknown) { try { [1].map(() => use((e as Error).message)); } catch { return; } }"], [1, "function f(e: unknown) { try { return () => (e as Error).message; } catch { return; } }"],
+      [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) return; use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, StoreBreach)) return; use((e as Error).message); }"],
+      [0, "try { go(); } catch (e) { if (isA(e, StoreBreach)) use(e.message); }"], [1, "try { go(); } catch (e) { if (isA(e, StoreBreach)) go(); else use((e as Error).message); }"],
+      [1, "try { go(); } catch (e) { if (isA(e, StoreBreach) || other) use((e as Error).message); }"], [0, "try { go(); } catch (e) { if (!isA(e, Malformed) && !isA(e, BadMessage)) throw e; use(e.message); }"],
+      [1, "try { go(); } catch (e) { use(isA(e, StoreBreach) ? 1 : (e as Error).message); }"], [1, "function f(e: unknown) { const text = written(e); line(() => text); }"], [0, "function f(e: unknown) { line(() => written(e)); }"],
+    ] as [number, string][]) must(shapeOf(mod.src, code).length === n, `the gate of the guards finds ${shapeOf(mod.src, code).length} places, not ${n}, in: ${code}`);
+  }
   return wrong;
 }
 
@@ -1012,7 +1048,7 @@ const MUTATIONS: Mutation[] = [
   { name: "what onBroken throws is the answer of serveHttp", fails: "serveHttp: onBroken and onNoted, throws", file: HTTP_TS, from: "guarded(\"onBroken\", [entity, v, d], () => { tell.call(rt, entity, v, d); });", to: "tell.call(rt, entity, v, d);", modes: [], parts: ["brokers"] },
   { name: "a notice of the runtime is written as it is", fails: "Runtime: a notice on standard error", file: INDEX, from: "else line(() => `viz runtime: '${entity}': ${text}`);", to: "else console.error(`viz runtime: '${entity}': ${text}`);", modes: [], parts: ["brokers"] },
   { name: "a notice of the durable runtime is written as it is", fails: "DurableRuntime: a notice on standard error", file: DUR, from: "giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`);", to: "giveNotice(this.opts, text); else console.error(`viz runtime: ${text}`);", modes: [], parts: ["brokers"] },
-  { name: "a stored notice that onNotice throws at cuts the entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "const say = (text: string) => { if (this.opts.onNotice) giveNotice(this.opts, text);", to: "const say = (text: string) => { if (this.opts.onNotice) this.opts.onNotice(text);", modes: [], parts: ["brokers"] },
+  { name: "a stored notice that onNotice throws at cuts the entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text);", to: "private says(text: string): void { if (this.opts.onNotice) this.opts.onNotice(text);", modes: [], parts: ["brokers"] },
   { name: "a stored notice is told again by each entry", fails: "DurableRuntime: a notice whose onNotice throws", file: DUR, from: "{ m.reported.add(b.id); this.tellKept(x, b); }", to: "{ this.tellKept(x, b); }", modes: [], parts: ["brokers"] },
   { name: "serveHttp tells the errors of a report's hooks without their request", fails: "serveHttp: a report whose onViolation throws", file: HTTP_TS, from: "d = within(errors, () => (report ? runtime.deadLetter(", to: "d = report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : within(errors, () => (report ? runtime.deadLetter(", modes: [], parts: ["brokers"] },
   { name: "serveDurable tells the errors of a report's hooks without their request", fails: "serveDurable: a report whose onViolation throws", file: HTTP_TS, from: "enter(() => { runtime.deadLetter(", to: "((f: () => void) => { f(); })(() => { runtime.deadLetter(", modes: [], parts: ["brokers"] },

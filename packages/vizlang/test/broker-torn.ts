@@ -629,6 +629,105 @@ export async function toldTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{
   return { bad: null, runs };
 }
 
+const STRAY = ["contract In { message Go message Tick queue 2 protocol { initial I I ? Go -> I I ? Tick -> I } } contract Ev { message Did queue 9 protocol { initial I I ! Did -> I } } service S { provides i: In provides ev: Ev external ok(): bool time { timer lag 1ms } }",
+  "component C for S { var a: int[0..9] = 0 timer T on i?Go { start T after 5ms send ev!Did } on i?Tick { a = min(a + 1, 9) } on T { if ok() { a = min(a + 1, 9) } send ev!Did } }"] as const;
+/** What a store of an earlier version may have, and what is told of errors that come again. A message in flight with no entry in the outbox, which that version committed: the instance goes on, the host is told of it once, the messages behind it are handed, and
+ *  another one with no entry is refused still. A timer that is late, whose step throws by the host, cut at each internal call by an error of the engine: its breach is told, by `onBreach` or by the error thrown, at that firing or at the next. And a try of a
+ *  hand-off that throws each time is told at the first and at every 32nd, each error by its whole text, with no long text kept */
+export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...STRAY), tmp, "stray"), back: (() => void)[] = [], tell = console.error, said: string[] = [];
+  let runs = 0;
+  console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
+  back.push(() => { console.error = tell; });
+  try {
+    for (const followed of [false, true]) {
+      runs++;
+      const store = new mod.S.MemoryStore(), notices: string[] = [];
+      let units: Any[] = [];
+      const open = (generation: number): Any => { units = []; const rt: Any = new mod.D.DurableRuntime(gen, { store, generation, clock: () => 0, externals: { ok: () => true }, schedule: () => {}, transport: (h: Any) => { units.push(h); }, onNotice: (n: string) => { notices.push(n); } } as never); rt.start(); return rt; };
+      // the step as the earlier version committed it: its message is in flight, and in no entry
+      const damage = (rt: Any, id: string) => { const { inner } = rt, take = inner.receive, check = rt.settledBy; inner.receive = (...a: unknown[]) => ({ ...take.apply(inner, a), sent: [] }); if (id === "1") rt.settledBy = () => []; try { return rt.receive("e", "i", "Go", [], { id }).outcome as string; } catch (e) { return (e as Error).message; } finally { inner.receive = take; rt.settledBy = check; } };
+      const inFlight = (rt: Any): number => rt.payload("e").inst.inflight.flatMap((q: Any) => q[1]).length;
+      let rt = open(1);
+      damage(rt, "1");
+      if (inFlight(rt) !== 1 || store.outbox("e").length) return { bad: `the store is not as the earlier version left it: ${inFlight(rt)} in flight, ${store.outbox("e").length} entries`, runs };
+      if (followed) rt.receive("e", "i", "Go", [], { id: "2" });
+      rt.stop();
+      notices.length = 0;
+      rt = open(2);
+      const did: string[] = [], take = (run: () => unknown) => { try { did.push(String(run())); } catch (e) { did.push(`threw ${(e as Error).message}`); } };
+      const send = (msg: string, id: string) => { take(() => rt.receive("e", "i", msg, [], { id }).outcome); };
+      const settle = () => { take(() => { let n = 0; while (units.length) { units.shift().done("taken"); n++; } return n; }); };
+      const at = `a store with a message in flight and no entry${followed ? ", and one behind it" : ""}`;
+      send("Tick", "3"); send("Tick", "4");
+      const another = damage(rt, "5");
+      if (!another.includes(followed ? "are not the unsettled entries of the store in order" : "has no entry in the outbox")) return { bad: `${at}: another such message is not refused: ${another}`, runs };
+      take(() => rt.wake("e")); send("Go", "6"); settle(); send("Tick", "7");
+      const told = notices.filter((n) => n.includes("no entry in the outbox"));
+      if (did.join() !== `received,received,undefined,received,${followed ? 2 : 1},received` || inFlight(rt) !== 0 || told.length !== 1 || !told[0].includes("of 'e' on 'ev'")) return { bad: `${at}: the entries answer ${did.join(", ")}, ${inFlight(rt)} are in flight, and the host is told ${JSON.stringify(told)}`, runs };
+      rt.stop();
+    }
+    // a step that sends one message on each of many queues asks for the queue of each a few times, however many there are
+    {
+      const rt: Any = new mod.D.DurableRuntime(gen, { store: new mod.S.MemoryStore(), generation: 1 } as never), sent = Array.from({ length: 200 }, (_x, k) => ({ id: `m${k}`, q: `0|${k}` }));
+      let asked = 0;
+      rt.innerQueue = (o: { q: string }) => { asked++; return o.q; };
+      const gone = rt.settledBy({ state: null, records: new Map() }, null, { inflight: sent.map((o) => [o.q, [o.id]]) }, sent, new Map());
+      runs++;
+      if (gone.length || asked > 5 * sent.length) return { bad: `a commit with ${sent.length} messages on as many queues asks ${asked} times for the queue of one`, runs };
+    }
+    // a late timer
+    let armed = false, inside = false, count = 0, at = 0, where = "";
+    const undo: (() => void)[] = [], wrap = (x: Any, name: string, k: string) => {
+      const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+      undo.push(() => { Object.defineProperty(x, k, d); });
+      Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
+        if (armed && !inside) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+        return Reflect.apply(f, this, a) as unknown;
+      } });
+    };
+    const apart = <T,>(run: () => T): T => { const was = inside; inside = true; try { return run(); } finally { inside = was; } };
+    const late = (n: number): { told: number; a: number; calls: number } => {
+      const its = new mod.S.MemoryStore() as Any, store = new Proxy(its, { get: (_o, k) => { const f = its[k]; return typeof f !== "function" ? f : (...a: unknown[]) => apart(() => f.apply(its, a)); } });
+      let now = 0, fails = true;
+      const ids = new Set<string>();
+      const rt: Any = new mod.D.DurableRuntime(gen, { store, generation: 1, clock: () => now, externals: { ok: () => apart(() => { if (fails) { fails = false; throw new Error("the host's own"); } return true; }) }, schedule: () => {}, transport: () => {}, onNotice: () => {}, onOwed: () => {}, onBreach: (_e: string, _b: string[], _d: unknown, id: string) => { apart(() => { ids.add(id); }); } } as never);
+      rt.start(); rt.receive("e", "i", "Go", [], { id: "1" });
+      now = 1_000;
+      const fire = () => { const t = rt.payload("e").inst.due[0]?.[1]; if (t) try { rt.fire("e", "T", t.generation); } catch (e) { armed = false; const { id } = e as { id?: string }; if (id) ids.add(id); } };
+      const t = rt.payload("e").inst.due[0][1];
+      count = 0; at = n; where = ""; armed = true;
+      try { rt.fire("e", "T", t.generation); } catch (e) { armed = false; const { id } = e as { id?: string }; if (id) ids.add(id); } finally { armed = false; }
+      const calls = count;
+      fire(); fire();
+      return { told: ids.size, a: rt.payload("e").inst.state.v.a, calls };
+    };
+    back.push(() => { armed = false; for (const f of undo.reverse()) f(); });
+    late(Infinity);
+    for (const k of ["get", "set", "has", "delete"]) wrap(Map.prototype, "Map", k);
+    for (const k of ["add", "has", "delete"]) wrap(Set.prototype, "Set", k);
+    for (const k of ["push", "map", "filter", "slice"]) wrap(Array.prototype, "Array", k);
+    const whole = late(Infinity);
+    if (whole.told !== 1 || whole.a !== 1 || whole.calls < 300) return { bad: `a late timer, with no cut: ${JSON.stringify(whole)}`, runs };
+    for (let n = 1; n <= whole.calls; n++) { runs++; const { told, a } = late(n); if (told !== 1 || a !== 1) return { bad: `a late timer whose step throws, cut at call ${n} of ${whole.calls}, ${where}: its breach is told ${told} times, and it has ${a} steps`, runs }; }
+    // a hand-off whose every try throws one of two long errors, which differ at their end alone
+    const P = http.ClientRequest.prototype as Any, { getHeaders } = P, { set } = Map.prototype, LONG = "x".repeat(100_000);
+    let tries = 0, kept = 0;
+    P.getHeaders = function () { if (this.path.includes("/torn/")) throw new Error(LONG + String(tries++ % 2)); return getHeaders.call(this); };
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) { if (typeof k === "string" && k.length >= LONG.length) kept++; return set.call(this, k, v); } as never;
+    back.push(() => { P.getHeaders = getHeaders; Map.prototype.set = set; });
+    said.length = 0;
+    const s = await mod.H.serveDurable(gen, { store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none", peers: { ev: "http://127.0.0.1:9/torn" }, retryDelay: 1, externals: { ok: () => true }, onNotice: () => {}, onError: () => {} });
+    s.runtime.receive("e", "i", "Go", [], { id: "1" });
+    for (let k = 0; k < 1000 && tries < 80; k++) await new Promise((go) => { setTimeout(go, 5); });
+    await s.close();
+    const lines = said.filter((l) => l.includes("a hand-off of 'e'") && l.includes("xxx")).length, most = 2 * Math.ceil(tries / 64);
+    runs++;
+    if (tries < 80 || lines < 4 || lines > most || kept) return { bad: `a hand-off whose tries throw: ${tries} tries, ${lines} lines, from 4 to ${most} are due, and ${kept} long texts are kept`, runs };
+  } finally { for (const f of back.reverse()) f(); }
+  return { bad: null, runs };
+}
+
 const DUE = ["contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D requires o: O external ok(): bool time { timer lag 1h } }",
   "component C for S { var t: bool = false var l: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { t = ok() } on o?Late { l = true } }"] as const;
 /** `serveHttp`: an error of the runtime itself at each internal call of the entries that it alone makes, a timer's, a contract timeout's and a settlement's, from the first call of `exclusive` on, one instance for each. Each timer has its step in the end, and each message is settled. One of the host's own (`ok` throws) is told once, and the timer is not fired again */

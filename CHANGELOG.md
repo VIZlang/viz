@@ -30,6 +30,8 @@ breaking changes.
   A step that such an error cut while its timers or messages were handed to the durable runtime is no longer committed without its messages, and the commit refuses a state with a
   message that is not in the outbox. One that cuts the answer of a message, or its request, no longer leaves the message in flight; one just after a commit no longer quarantines the
   instance; one at the end of an entry no longer keeps the instance locked.
+  An instance that an earlier version left with a message in flight and no outbox entry goes on, and the host is told of that message once in a run. The breach of a late timer is no
+  longer lost where such an error cuts its report. An error that each try of a hand-off throws is written at the first and every 32nd time.
 - An error of the host that throws as it is read (a getter, a proxy, a `toString`), and a request to a peer that fails before it is sent, no longer end the process or stop a retry: one
   line on standard error says that the error could not be written.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
