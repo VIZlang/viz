@@ -7,6 +7,7 @@ import type { InModule } from "../lang/dates.js";
 import { parseUnit } from "../lang/dates.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
 import { compDir, typeName, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
+import { plain } from "./store/plain.js";
 
 /** The form of a value: a type of the language, as the checker has it or as a generated module does. A window is no part of it: it is
  *  checked when the message arrives (409) */
@@ -44,8 +45,9 @@ export function tableOf(ports: readonly RPort[], per: boolean, hash: (p: RPort) 
   }]));
 }
 
-/** A malformed request: its text, about the request alone, is given to the caller (400) */
-export class Malformed extends Error {}
+/** A malformed request: its text, about the request alone, is given to the caller (400). A client chose the names in it: they are written as in the
+ *  text of a `BadMessage`, so that the two say the same */
+export class Malformed extends Error { constructor(message: string) { super(plain(message)); } }
 
 /** Why `v`, a value of the JSON body (or of the query), is no value of the type; null when it is one */
 export function refusalOf(t: WireType, v: unknown, name: string): string | null {

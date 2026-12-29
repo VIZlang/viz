@@ -82,7 +82,7 @@ const MADE_NAMES: [string, string][] = [
   ["a whole frame", "aVIZF\u0002\u0000\u0000\u0000\u000e\u0000\fxb0maffckfaa'ZO\u0005c\u00a7c\u0017o\u001bj\ud8d6\udfa91]lpe\u000f\u000fG\u000b~I\u01ccI)X\"xb0boiikncaa\"rW)QR~/&ci.Y\u001c}\u001b\u001e)\u0018\"`XzK\u0017\u000fb>\u0005F/#Z"],
 ];
 
-/** the errors whose constructor escapes their text; and those that are the text of an HTTP answer alone, which is JSON */
+/** the errors whose constructor escapes their text */
 const ESCAPES = new Set(["BadMessage", "EngineError", "RunStopped", "Malformed"]);
 /** what the errors of each file of the runtime hold as it is: of the program, of the host's options, or a number */
 const UNCHOSEN: Record<string, string[]> = {
@@ -490,6 +490,11 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(!raw.test(shownValue(odd)) && JSON.parse(shownValue(odd)) === odd, `a value is shown as ${shownValue(odd)}`);
     for (const [what, f] of [["a port that is not", () => rt.receive("first", odd, "Add", [1], { id: "2" })], ["a read that the port has not", () => rt.read("first", "cli", odd)], ["the arguments of such a read", () => rt.readArguments("cli", odd, [])]] as [string, () => unknown][])
       must(await thrown(what, f) instanceof R.BadMessage, what);
+    // (the table of the wire says the same as the runtime of a date that is none, with nothing for the constructor to escape; and of a name that a request gives)
+    const W = await import(w.code.at("wire.ts")) as typeof import("../src/runtime/wire.js"), { parseUnit, parseLocal } = await import(w.code.at("../lang/dates.ts")) as typeof import("../src/lang/dates.js");
+    for (const [what, x] of [["parseLocal", parseLocal(odd)], ["parseUnit", parseUnit(odd, {} as never, "d")]] as const) must(typeof x === "string" && !raw.test(x) && x.includes(JSON.stringify("a\u001b[2J").slice(0, -1)), `${what} says ${JSON.stringify(x)}`);
+    await thrown("a field that the message has not", () => W.valuesOf("Add", [], { [odd]: 1 }));
+    await thrown("a parameter that the read has not", () => W.argumentsOf("Total", [], `${e}=1`));
     // every other one, by the source: in the text of an error, what is neither escaped nor of a class whose constructor escapes its text is one of these, which no client chooses
     const from = path.dirname(fileURLToPath(w.code.at("index.ts"))), bare: string[] = [];
     for (const n of (fs.readdirSync(from, { recursive: true }) as string[]).map((x) => x.replaceAll("\\", "/")).filter((x) => x.endsWith(".ts"))) {
@@ -1021,6 +1026,8 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a value is shown with the controls that JSON leaves", gate: "said", edits: [{ file: "../lang/ordered.ts", from: "\\x7f-\\x9f\\p{Zl}", to: "\\p{Zl}" }] },
   { name: "a segment below the snapshot is read", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "nums(names, SEG_RE).filter((k) => k > M);", to: "nums(names, SEG_RE);" }] },
   { name: "a mark of an earlier run is one of a lost file", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "if (top(names, re) > last) return", to: "if (top(names, re) >= 2) return" }] },
+  { name: "a date that is none is shown as it is", gate: "said", edits: [{ file: "../lang/dates.ts", from: "`${shownValue(text)} is not a date: write", to: "`'${text}' is not a date: write" }] },
+  { name: "the names of a malformed request are as they are", gate: "said", edits: [{ file: "wire.ts", from: "{ constructor(message: string) { super(plain(message)); } }", to: "{}" }] },
   { name: "a stop record does not say what is behind", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "const after = end ? -1 :", to: "const after =" }] },
   { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
   { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },
