@@ -202,7 +202,7 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
       schedule: (t: Any) => { if (t.entity === "e") asked.set(name(t), t); }, unschedule: (t: Any) => { asked.delete(name(t)); } } as never) };
     const again = () => {
       Object.assign(keep ?? {}, c.keep);
-      for (const x of ["e", "f"]) h.rt.importInstance(x, null); h.other = undefined; h.rt.seq = 0; h.rt.waits.clear();
+      for (const x of ["e", "f"]) h.rt.importInstance(x, null); h.other = undefined; h.rt.seq = h.rt.given = 0; h.rt.waits.clear();
       now = 1_000; ok = false; sent.length = h.notes.length = 0; asked.clear();
       c.before(h);
       return h;
@@ -417,6 +417,58 @@ export async function stackTorn(src: string, tmp: string, depths = DEPTHS): Prom
   const queue = [...all];
   await Promise.all([1, 2, 3, 4].map(async () => { for (let x = queue.shift(); x; x = queue.shift()) await one(x); }));
   return { bad: bads.length ? `${bads.length} of ${runs}: ${bads.sort()[0]}` : null, runs };
+}
+
+const PEERS = ["type Id = opaque contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract P { key k: Id message Q message R queue 1 protocol { initial I I ? Q -> A A ! R -> E } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D dedup provides p: P max 3 requires o: O time { timer lag 1ms } }",
+  "component C for S { on a?Inc { send a!Done send o!Out send o!Out } on p[k]?Q { send p[k]!R } on o?Late { } }"] as const;
+/** What a step leaves behind. A getter of the host's options, read while a step is written, delivers to another instance and then throws: no id is given twice. And what a step takes away is held by nothing of the instance, whether the step was done or undone */
+export async function leftTorn(mod: Pick<CrossMod, "R">, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...PEERS), tmp, "left") as never;
+  let runs = 0;
+  for (const how of ["retention", "ids", "records"]) {
+    runs++;
+    let act: (() => void) | undefined;
+    const sent: Any[] = [], fire = (at: string) => { const f = at === how ? act : undefined; if (f) { act = undefined; f(); } };
+    const keep = { get ids() { fire("ids"); return 9; }, get records() { fire("records"); return 0; } };
+    const rt: Any = new mod.R.Runtime(gen, { get retention() { fire("retention"); return keep; }, clock: () => 1_000, schedule: () => {}, unschedule: () => {}, output: (m: Any) => { sent.push(m); } } as never);
+    const ask = (k: string) => rt.receive("f", "p", "Q", [], { key: k, id: `q${k}` }), inc = (id: string) => rt.receive("e", "a", "Inc", [], { id });
+    inc("1"); inc("2");
+    let e: unknown, before = 0;
+    act = () => { before = sent.length; ask("#1"); throw new Cut("the getter"); };
+    try { inc("3"); } catch (x) { e = x; }
+    if (String(e) !== "RangeError: the getter" || sent.length !== before + 1) return { bad: `a getter, ${how}, that throws after a step of another instance: ${String(e)}, ${sent.length - before} sent`, runs };
+    // (more ids than the step that was undone gave; the message of the other step is still in flight)
+    for (const k of ["#2", "#3", "#4", "#5", "#6"]) { ask(k); rt.settle("f", "p", sent.at(-1).id, "taken"); }
+    inc("3");
+    const ids = sent.map((m) => m.id as string), twice = ids.find((x, k) => ids.indexOf(x) !== k);
+    const flying = [...rt.instances.get("f").inflight].filter(([, x]: Any) => x.length).map(([k]: Any) => k).join();
+    if (twice || flying !== '1|"#1"') return { bad: `a getter, ${how}, that throws after a step of another instance: the id ${twice ?? "of none"} is given twice, and ${flying} is in flight`, runs };
+  }
+  /** whether something of `x` names `id`, by the entries of a map, the items of a set or any own field */
+  const names = (x: unknown, id: string, seen = new Set<unknown>()): boolean => {
+    if (typeof x === "string") return x.includes(id);
+    if (typeof x !== "object" || x === null || seen.has(x)) return false;
+    seen.add(x);
+    return [...(x instanceof Map || x instanceof Set ? [...x].flat() : []), ...Reflect.ownKeys(x).map((k) => (x as Any)[k])].some((y) => names(y, id, seen));
+  };
+  let now = 1_000;
+  const sent: Any[] = [], timers: Any[] = [], opts = { keep: { ids: 2, records: 0 } };
+  const rt: Any = new mod.R.Runtime(gen, { get retention() { return opts.keep; }, clock: () => now, schedule: (t: Any) => { timers.push(t); }, unschedule: () => {}, output: (m: Any) => { sent.push(m); } } as never);
+  const inc = (id: string) => rt.receive("e", "a", "Inc", [], { id }), holds = (what: string, id: string) => { runs++; return names(rt.instances.get("e"), id) ? { bad: `${what}: the instance still holds ${id}, which left it`, runs } : null; };
+  for (const k of [1, 2, 3, 4]) inc(`in-${k}`);
+  const first = holds("an id beyond the retention", "in-1");
+  if (first) return first;
+  const t = timers.at(-1), out = sent.filter((m) => m.port === "o")[0].id;
+  now = t.at;
+  rt.timeout("e", t.port, t.msg, t.generation, t.key);
+  for (const m of sent.filter((x) => x.port === "a").slice(-1)) rt.settle("e", m.port, m.ref ?? m.id, "taken");
+  const queue = holds("a queue that a contract timeout discarded", out);
+  if (queue) return queue;
+  // (the step that takes "in-3" away is undone once, at the last moment: "new" came with it alone)
+  const on = mod.R.Runtime.prototype as Any, was = on.handsOver;
+  on.handsOver = () => { on.handsOver = was; throw new Cut(FULL); };
+  try { inc("new"); } catch { /* the cut */ } finally { on.handsOver = was; }
+  return holds("a step that was undone", "new") ?? { bad: null, runs };
 }
 
 /** `serveHttp`, whose timers and settlements nobody else asks for again: one that an error of the runtime cuts is made after it */

@@ -973,6 +973,8 @@ export class Runtime {
   private view: Renderer;
   private instances = new Map<string, Instance>();
   private seq = 0;
+  /** `seq` where the last step that gave an id was done: none up to it is given again */
+  private given = 0;
   /** a random prefix of this runtime's outgoing ids and exchange keys: a restarted runtime counts from 1 again, and
    *  a peer that is still running must not take its new messages for copies of the old ones */
   private readonly run = crypto.randomUUID().slice(0, 12);
@@ -1319,16 +1321,20 @@ export class Runtime {
   private handsOver(hold: Hold): void {
     if (!hold.undo) return;
     logsTo(null);
+    if (hold.seq !== undefined) this.given = this.seq;
+    // (a map still names the last log that a key of it went in: what went would stay in memory. After an undo no map does: each that a key went from is replaced)
+    hold.undo.log.length = 0;
     hold.undo = hold.seq = undefined;
   }
-  /** The entry was cut: the instance is as it was before the step, but for what was observed, unless the step is done. The ids that it gave its messages reached nobody, and no other entry has run since the first */
+  /** The entry was cut: the instance is as it was before the step, but for what was observed, unless the step is done. The ids that it gave its messages reached nobody, and are given again,
+   *  but for those before one that a step of another instance gave since (one that a getter of the host's options took, say): that step stands */
   private undone(hold: Hold, e: unknown): void {
     if (!hold.undo) return;
     logsTo(null);
-    // (no function of the host is called while the step is written: the error is the runtime's own)
+    // (the error is the runtime's own, or of a getter of the host's options, `retention` and `fresh`: nothing else of the host is called while the step is written)
     if (hold.half) hold.cut = { e };
     undo(hold.undo);
-    if (hold.seq !== undefined) this.seq = hold.seq;
+    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);
     hold.undo = hold.seq = hold.done = undefined;
   }
 
