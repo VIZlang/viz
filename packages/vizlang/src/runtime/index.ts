@@ -1287,7 +1287,7 @@ export class Runtime {
     }
     const hold: Hold = was ? { p: "step", outer: was } : { p: "step" }, waits = this.waiting(entity);
     // (for all that follows a step, whatever the step itself takes: putting it back, or handing it over)
-    roomOnStack();
+    try { roomOnStack(); } catch (e) { this.cuts.set(entity, { e }); throw e; }
     this.holds.set(entity, hold);
     // (what an entry on another entity writes, taken while a step of this one runs, is no part of that step)
     const log = logsTo(null);
@@ -1867,7 +1867,7 @@ export class Runtime {
   halfMade(entity: string): boolean { return this.halves.has(entity); }
   private readonly halves = new Set<string>();
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
-   *  ms, or went back; or the runtime's own, as it wrote what is undone since. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
+   *  ms, or went back; or the runtime's own: it wrote what is undone since, or found too little of the stack and wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
   cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
@@ -2256,7 +2256,8 @@ export class Runtime {
     hold.p = "out";
     for (const [x, o] of sent.entries()) {
       // (the host may have settled it while an earlier one was handed over)
-      if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o);
+      // (where this throws, the message is handed over all the same: it is then sent though it was settled)
+      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { hold.own = { hook: "the runtime", args: [], e }; }
       try { this.opts.output?.(o); } catch (e) { met.push({ hook: "output", args: [o], e }); }
     }
     hold.p = null;

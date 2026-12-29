@@ -765,6 +765,8 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["an entry has too little of the stack for the undo, which the engine compiles then", "new Array<number>(8192)", "new Array<number>(2048)", "stack", UN],
   ["an entry on another instance ends the log of the step that it came in", "      logsTo(log);\n", "", "beside"],
   ["a settlement of serveHttp that was cut is not made again", "if (!runtime.cutByClock(o.entity, causeOf(e))) throw e;", "throw e;", "http", HT],
+  ["a settlement of serveHttp that found too little of the stack is not made again", "    try { roomOnStack(); } catch (e) { this.cuts.set(entity, { e }); throw e; }\n", "    roomOnStack();\n", "stack"],
+  ["a message is not handed over where what the adapter asks of it is cut", "      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { hold.own = { hook: \"the runtime\", args: [], e }; }\n", "      if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o);\n", "http"],
   ["a timer of serveHttp whose step was cut never fires again", "    if (hold.half) hold.cut = { e };\n", "", "http"],
   ["a key that a step wrote again keeps its value", 'how: this.has(k) ? "set" : "new"', 'how: "new"', "per key: a second", UN],
   ["the oldest id comes back as the newest", "x.m.was = new Map([[x.k, x.v], ...at]);", "at.set(x.k, x.v);", "ids kept are full", UN],

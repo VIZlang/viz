@@ -405,14 +405,14 @@ export async function stackTorn(src: string, tmp: string, depths = DEPTHS): Prom
   compiled(src, out);
   const gens = new Map<string, string>();
   for (const [name, x] of [["fire", ENDS], ["deliver", AT_ONCE]] as const) { const f = path.join(dir, `${name}.js`), { service, component, serviceSrc, componentSrc } = load(x[0], x[1]); fs.writeFileSync(f, js(generateTs(service, component, { runtime: url(path.join(out, "runtime", "index.js")), sources: { service: serviceSrc, component: componentSrc } }))); gens.set(name, url(f)); }
-  const all = depths.flatMap((kb) => ["fire", "deliver"].flatMap((entry) => [["process"], ["process", "cut"], ["stored"]].map((how) => [String(kb), entry, ...how]))), bads: string[] = [];
+  const all = depths.flatMap((kb) => ["fire", "deliver"].flatMap((entry) => [["process"], ["process", "cut"], ["stored"], ...(entry === "deliver" ? [["http"]] : [])].map((how) => [String(kb), entry, ...how]))), bads: string[] = [];
   let runs = 0;
   const one = async ([kb, entry, ...how]: string[]) => {
     const said = await new Promise<string>((go) => { execFile(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "full-stack.mjs"), url(out + path.sep), gens.get(entry)!, kb, entry, ...how], (e, stdout, stderr) => { go(stdout || `${String(e)} ${stderr}`); }); });
     runs++;
-    const x = said.startsWith("{") ? JSON.parse(said) as { first: string; taken?: string; again?: string; torn: boolean; sent: string[] } : null;
+    const x = said.startsWith("{") ? JSON.parse(said) as { first: string; taken?: string; again?: string; torn: boolean; sent: string[]; flying: number } : null;
     const acks = x?.sent.filter((m) => m === "Ack").length;
-    if (!x || x.torn || acks !== 1 || (x.again ?? x.taken ?? x.first) !== "received") bads.push(`${entry}, ${how.join()}, with ${kb} KB of stack left: ${said.trim().slice(0, 400)}`);
+    if (!x || x.torn || x.flying || acks !== 1 || (x.again ?? x.taken ?? x.first) !== "received") bads.push(`${entry}, ${how.join()}, with ${kb} KB of stack left: ${said.trim().slice(0, 400)}`);
   };
   const queue = [...all];
   await Promise.all([1, 2, 3, 4].map(async () => { for (let x = queue.shift(); x; x = queue.shift()) await one(x); }));
@@ -421,12 +421,12 @@ export async function stackTorn(src: string, tmp: string, depths = DEPTHS): Prom
 
 /** `serveHttp`, whose timers and settlements nobody else asks for again: one that an error of the runtime cuts is made after it */
 export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
-  const gen = await loadGenerated(load(...PLAIN), tmp, "http"), on = mod.R.Runtime.prototype as Any, errors: unknown[] = [];
+  const gen = await loadGenerated(load(...PLAIN), tmp, "http"), on = mod.R.Runtime.prototype as Any, errors: unknown[] = [], lost: string[] = [];
   let now = 1_000;
   const did: string[] = [];
   /** `method` throws at its next call, once */
   const cut = (method: string) => { const was = on[method]; on[method] = function () { on[method] = was; did.push(method); throw new Cut(FULL); }; };
-  const s = await mod.H.serveHttp(gen, { onNotice: () => {}, clock: () => now }, { peers: {}, retryDelay: 10, onError: (e: unknown) => { errors.push(e); } });
+  const s = await mod.H.serveHttp(gen, { onNotice: () => {}, clock: () => now }, { peers: {}, retryDelay: 10, onError: (e: unknown) => { errors.push(e); }, onLost: (m: Any) => { lost.push(m.msg); } });
   try {
     const rt = s.runtime, inst = () => rt.instances.get("e");
     // the settlement of the reply, with no peer to send it to, is lost inside the step; then the timer's step
@@ -440,6 +440,14 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
     now = 1_005;
     for (let k = 0; k < 200 && inst().state.v.x !== 0; k++) await new Promise((go) => { setTimeout(go, 10); });
     if (did.join() !== "prune,reschedule" || inst().state.v.x !== 0 || errors.length !== 1) return { bad: `serveHttp: after a timer's step that was cut (${did.join()}), x is ${inst().state.v.x}, and onError was called ${errors.length} times`, runs: 2 };
+    // the step is done, and what the adapter asks of a message before it is handed over throws: it is handed over all the same
+    lost.length = 0;
+    const over = on.handsOver;
+    on.handsOver = function (...a: unknown[]) { on.handsOver = over; over.apply(this, a); const q = inst().inflight; q.get = () => { delete q.get; did.push("get"); throw new Cut(FULL); }; };
+    let e: unknown, taken: unknown;
+    try { rt.receive("e", "a", "Inc", [3], { id: "2" }); } catch (x) { e = x; taken = rt.takenDespite("e", x)?.outcome; }
+    await s.idle();
+    if (did.at(-1) !== "get" || taken !== "received" || lost.join() !== "Done" || [...inst().inflight.values()].some((x: string[]) => x.length)) return { bad: `serveHttp: after a cut between two messages (${did.join()}: ${String(e)}, ${String(taken)}), onLost was told ${lost.join()}, and ${JSON.stringify([...inst().inflight])} is in flight`, runs: 3 };
   } finally { await s.close(); }
-  return { bad: null, runs: 2 };
+  return { bad: null, runs: 3 };
 }

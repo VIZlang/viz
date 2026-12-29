@@ -574,7 +574,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const settle = () => { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end as "taken" | "lost"); };
     try {
       try { settle(); } catch (e) {
-        // (an error of the runtime itself, a full stack say, took nothing of it, and nobody else says it again: once more, with a stack of its own)
+        // (an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it again: once more, with a stack of its own)
         if (!runtime.cutByClock(o.entity, causeOf(e))) throw e;
         await new Promise((go) => { setImmediate(go); });
         settle();

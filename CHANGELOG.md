@@ -16,6 +16,8 @@ breaking changes.
   a settlement that such an error cuts once more, and tries a timer again after `retryDelay` where the error cut its step while it was written.
   Each entry asks for 64 KB of stack before it writes anything, and throws with nothing done where they are not there. A dead letter that a delivery showed is told by its
   notice also when that delivery's own step is cut.
+  Where `serveHttp` settles a message within the step's own hand-over and the stack has no room for it, the settlement is made once more with a stack of its own; before, near
+  the end of the stack, the message stayed in flight and an unhandled rejection ended the process.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
