@@ -1162,6 +1162,29 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       must(cut === 1 && b && !(b instanceof Error), `${how}: a start in the notice of the end: ${b instanceof Error ? b.message : cut ? "no notice" : "nothing failed"}`);
       same(await add((b as { url: string }).url, "e", "1"), got(1, true), `${how}: what was answered, from that start`);
     }
+    // an adapter that does not close, for a connection that the host has upgraded: the folder is free and the host is told all the same, a second later, and `ended` waits for the connection
+    for (const how of ["the disk", "the disk, after a close that keeps the run", "a close"]) {
+      const dir = fresh(), told: string[] = [], a = await w.serve(dir, { onNotice: (n: string) => { if (n.includes("ended by itself")) told.push(n); } }), at = Number(new URL(a.url).port), log: string[] = [];
+      let its: net.Socket | undefined;
+      a.server.on("upgrade", (_q, s) => { its = s as net.Socket; its.on("error", () => { /* gone */ }); its.write("HTTP/1.1 101 x\r\nupgrade: x\r\nconnection: upgrade\r\n\r\n"); });
+      same(await add(a.url, "e", "1"), got(1), "a step");
+      await a.idle(); await wait(20);
+      const c = net.connect(at, "127.0.0.1").on("error", () => { /* gone */ });
+      c.write("GET / HTTP/1.1\r\nhost: x\r\nupgrade: x\r\nconnection: upgrade\r\n\r\n");
+      for (let k = 0; !its && k < 200; k++) await wait(10);
+      void a.ended.then((e) => { log.push(e.why); });
+      const free = () => fs.existsSync(path.join(dir, "LOCK-1.released"));
+      if (how !== "the disk") void a.close({ stop: how === "a close" });
+      if (how.includes("keeps")) { await wait(1500); same([free(), told.length], [false, 0], `${how}: whether the lock of a run that goes on is released, and the notices`); }
+      if (how !== "a close") await patched("fdatasyncSync", () => (() => { throw Object.assign(new Error("EIO: i/o error, fdatasync"), { code: "EIO", syscall: "fdatasync" }); }) as typeof fs.fdatasyncSync, async () => { try { a.runtime.receive("e", "cli", "Add", [1], { id: "2" }); } catch { /* told by the notice */ } });
+      for (let k = 0; !free() && k < 300; k++) await wait(10);
+      await wait(100);
+      same([free(), told.length, told.every((n) => n.includes("not closed yet")), log], [true, how === "a close" ? 0 : 1, true, []], `${how}, with a connection open: whether the lock is released, the notices, whether they say so, and the ends`);
+      same(await add((await w.serve(dir)).url, "e", "1"), got(1, true), `${how}, with a connection open: a start on the folder`);
+      its!.destroy(); c.destroy();
+      await Promise.race([a.ended, wait(3000)]);
+      same([log, told.length], [[how === "a close" ? "closed" : "failed"], how === "a close" ? 0 : 1], `${how}: the end once the connection is gone, and the notices`);
+    }
   },
   /** a compaction that finds a later run ends this one too, though no message comes any more */
   idle: async (w) => {
@@ -1575,9 +1598,11 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a close hides an end that the store knows", gate: "endings", edits: [{ file: "http.ts", from: "finish(held.ending(), o)", to: "finish({ why: \"closed\" }, o)" }] },
   { name: "a close asks who has the folder once it has stopped the run", gate: "endings", edits: [{ file: "http.ts", from: "finish(held.ending(), o)", to: "finish(undefined, o)" }] },
   { name: "a close hides an end that comes as it closes", gate: "ends", edits: [{ file: "http.ts", from: "how ?? held.ending() ??", to: "how ??" }] },
-  { name: "an end by itself has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last);\n", to: "" }] },
-  { name: "an end that comes as the host closes has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last);\n", to: "    if (how) told(last);\n" }] },
-  { name: "the end is told before the folder is free", gate: "again", edits: [{ file: "http.ts", from: "    for (const e of held.close())", to: "    told(last);\n    for (const e of held.close())" }, { file: "http.ts", from: "    told(last);\n    over(last);", to: "    over(last);" }] },
+  { name: "an end by itself has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "" }] },
+  { name: "an end that comes as the host closes has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "    if (how) told(last, open);\n" }] },
+  { name: "the end is told before the folder is free", gate: "again", edits: [{ file: "http.ts", from: "    for (const e of held.close())", to: "    told(last, open);\n    for (const e of held.close())" }, { file: "http.ts", from: "    told(last, open);\n    return last;", to: "    return last;" }] },
+  { name: "the folder and the notice wait for a connection that the host has upgraded", gate: "again", edits: [{ file: "http.ts", from: "    if (!last) late ??=", to: "    if (last) late ??=" }] },
+  { name: "a run that goes on as its adapter closes loses its folder", gate: "again", edits: [{ file: "http.ts", from: "if (how || o?.stop !== false) soon(how);", to: "soon(how);" }] },
   { name: "a close hides an error whose asking a full stack cut", gate: "endings", edits: [{ from: "(beaten || !none ?", to: "(beaten ?" }] },
   { name: "a close hides an end that is asked for", gate: "endings", edits: [{ from: "const its = this.asking ?? (", to: "const its = (" }] },
   { name: "a peer's word that comes as it is asked is dropped", gate: "endings", edits: [{ from: "this.asking.peer ||= peer; ", to: "" }] },
@@ -1692,7 +1717,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "each part is read from the start of the file", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, all.length - off), off);", to: "Math.min(PART, all.length - off), 0);" }] },
   { name: "a file is read by its first part alone", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "for (let n = 1; n > 0 && off < all.length; off += n)", to: "for (let n = 1; n > 0 && off === 0 && all.length > 0; off += n)" }] },
   { name: "a file is written by one call", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, data.length - off)", to: "data.length - off" }] },
-  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "try { await its.close(o); }", to: 'try { if (how.why === "closed") await its.close(o); }' }] },
+  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "const done = its.close(o);", to: 'const done = how?.why === "failed" ? undefined : its.close(o);' }] },
   ...(process.platform === "win32" ? [{ name: "a pid is its process for ever (Windows)", gate: "owner", edits: [{ from: "return o.pipe ? answers(o.nonce) : !known;", to: "return true;" }] }] : []),
   ...(process.platform === "linux" ? [{ name: "a pid is its process for ever (Linux)", gate: "owner", edits: [{ from: "now.id === o.proc && !now.gone", to: "!now.gone" }] },
     { name: "a folder that the look at a lock finds to be another is told as a lock not known to live (Linux)", gate: "endings", edits: [{ from: "this.end(lost ? {", to: "this.end(lost && !this.g ? {" }] }] : []),

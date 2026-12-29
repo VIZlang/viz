@@ -103,7 +103,8 @@ The agent reads the steps and corrects the handler:
   on cli?Authorize(amount) { send acq!Request(amount) }
 ```
 
-Now the answer is a proof, over every amount, every order of messages, one loss and one copy:
+Now the answer is a proof, over every amount and every order of events, with one message to or from the client lost and one
+repeated:
 
 ```
 "result": "proved",
@@ -181,7 +182,8 @@ process.exit(why === "closed" ? 0 : free ? 1 : 2); // 1: start it again. 2: do n
 
 The first start is `npx tsx durable.ts --create`, and each later one is without `--create`. A folder that holds no store is then refused
 (`runtime.store_missing`): a wrong path, or a volume that is not mounted, does not begin an empty service. One process at a time
-serves a folder; set whatever runs yours not to start it again on exit code 2. More is in the
+serves a folder; set whatever runs yours not to start it again on exit code 2. A start that is refused ends with 1 too, and its
+error says what to mend first. More is in the
 [language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md), "A service that keeps its state in a folder".
 
 `viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service.
@@ -193,9 +195,9 @@ serves a folder; set whatever runs yours not to start it again on exit code 2. M
 - **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`).
 - **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving (0.2).
 - **Many instances**: one for each order, room or account, with maps and sets of a declared size.
-- **Checks outside the service**: a fraud check or a price, with every answer it can give.
+- **Checks outside the service**: a fraud check or a permission, with either answer.
 
-The [examples](https://github.com/VIZlang/viz/tree/main/examples) have a right and a wrong component for each.
+Each of the [examples](https://github.com/VIZlang/viz/tree/main/examples) has a right and a wrong component.
 
 ## What it does not promise
 
