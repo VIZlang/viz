@@ -2126,7 +2126,8 @@ frame after it stays damage: zeros would not tell a filler from a lost sector. T
    not exist and the segment's link count must not be 0, in that order (durable-op6.md 4.3, Lemma E2 (a)), otherwise
    the result is `fenced`: the frame is then applied if and only if the fencing run's seal covers it (Lemma E2 (b)), so
    the outcome is unknown to the executor, which stops as at a crash at χ2 (3.8) and sends nothing of the step;
-6. the in-memory index updated; the result `ok`.
+6. the in-memory index updated, and the size up to the last answered commit, which the stop record names; the result
+   `ok`. What a store adds after a commit that stands (a notice, a compaction that is due) makes no error of it.
 
 **A new segment** (the first one of a store, `log-(M+1)` after compaction, one that recovery creates) is created
 with `wx`, `fdatasync`ed, and then the directory is `fsync`ed, all before the first commit appended to it is
@@ -2134,7 +2135,12 @@ acknowledged. `fdatasync` of a file makes its data and size durable, not its dir
 `fsync`, a power loss could take away the whole segment, with commits acknowledged from it, and recovery would see a
 log that simply ends earlier. On Windows the directory cannot be `fsync`ed (6.8).
 
-An error at 3 to 5 stops the process (the roadmap's "a panic on any `fsync` error": after a failed `fsync` the page
+An error at 3 to 6 stops the engine: a panic, after which only a new recovery reads the store. At 6 only an error of the
+runtime's own (a full stack) can come. The frame is on the disk then: were the index left without it and the engine in use,
+the next commit would be of the same version, the log would hold two of it, and no recovery would take that log. After the
+panic the next start reads the commit, and a retry gets its answer. A compaction is one panic too, and its new segment and
+that segment's size change together in memory, since the stop record names both (gate `cut` of `test/store-folder.ts`). (Of 3
+to 5: the roadmap's "a panic on any `fsync` error": after a failed `fsync` the page
 cache's state is unknown, and retrying can report data durable that is not). A reader of the index sees one commit
 or the other, never part of one, since the index changes in one synchronous call between two others (SA4 in one
 process). (A compaction that finds no room for a file of its own, and a deletion that another program holds up, stop nothing: the log is
@@ -2287,8 +2293,7 @@ index, which is what the engine serves. Six facts, each a property of the code:
    nothing. It appends one frame, `fdatasync`s it, then does the writer's check (durable-op6.md 4.3: `stat` of the next
    segment's name, then `fstat`: a link count above 0 and the length this run wrote), and only then updates the index
    and answers `ok`. One commit at a time, so every frame before it was `fdatasync`ed before it was written. An error
-   of the file system at the append, the `fdatasync` or the check stops the engine (6.4: an error at 3 to 5 stops the
-   process), and the commit's outcome is then unknown: its frame may be in the log, whole or not, and recovery
+   at the append, the `fdatasync`, the check or the index's update stops the engine (6.4: an error at 3 to 6), and the commit's outcome is then unknown: its frame may be in the log, whole or not, and recovery
    decides, as for a commit not acknowledged at a crash (the crash points below).
 3. **An acknowledged frame is durable and valid** (given FS3): its bytes and the segment's length by its `fdatasync`;
    the segment's directory entry by the directory `fsync` that follows the creation of every new segment, by a fence

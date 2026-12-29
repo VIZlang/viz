@@ -235,13 +235,15 @@ export function programOf(g: Generated): Program {
   return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16) };
 }
 
-/** the folders that a system has at the root of a volume (Linux; Windows) */
-const SYSTEMS = new Set(["lost+found", "System Volume Information", "$RECYCLE.BIN"]);
+/** the folders that a system has at the root of a volume (Linux; Windows, which spells them in more than one way) */
+const SYSTEMS = new Set(["lost+found", "system volume information", "$recycle.bin"]);
 /** whether these are the names of a store, or of a folder that may hold one; refused: files of others */
 function stored(folder: string, names: string[]): boolean {
   if (names.some((x) => MADE.test(x))) return true;
   // (what a new disk or an editor leaves there is no one's data)
-  const other = names.find((x) => !OURS.test(x) && !x.startsWith(".") && !SYSTEMS.has(x));
+  // (by the list of the folder: Windows lets nobody ask one of these itself)
+  const isFolder = (x: string) => fs.readdirSync(folder, { withFileTypes: true }).some((d) => d.name === x && d.isDirectory());
+  const other = names.find((x) => !OURS.test(x) && !x.startsWith(".") && !(SYSTEMS.has(x.toLowerCase()) && isFolder(x)));
   if (other !== undefined) throw unusable(folder, `it holds files that are not of a store (${JSON.stringify(other)}): give another folder, one that is empty or that does not exist`);
   return false;
 }
@@ -277,9 +279,11 @@ class Watched implements Store {
   constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending) => void, private readonly fresh: boolean, private readonly gone: () => Error | null) {}
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
   private on<T>(f: () => T): T {
-    try { return f(); } finally {
+    // (asked where it throws alone: nothing is run after an operation that stands, so nothing can make an error of it)
+    try { return f(); } catch (e) {
       const its = this.engine.failure;
       if (its !== undefined && its !== null) this.over("failed", its instanceof RuntimeError ? its : new Error("the files of the store failed", { cause: its }));
+      throw e;
     }
   }
   /** the files that nothing reads any more, and that another program keeps from being deleted: each is told once; and, since a file of the log
@@ -332,14 +336,19 @@ class Watched implements Store {
   }
   read(x: string) { return this.on(() => this.engine.read(x)); }
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    const r = this.on(() => this.engine.commit(x, expect, g, T)), { base, log } = this.engine.sizes();
-    if (r === "ok" && this.goesOn) { const text = this.goesOn; this.goesOn = null; this.tell(text); }
-    // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
-    if (r === "ok" && this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
-      this.due = undefined;
-      try { this.compact(); } catch { /* the run is over, and its host is told */ }
-    });
+    const r = this.on(() => this.engine.commit(x, expect, g, T));
+    if (r === "ok") try { this.after(); } catch { /* the next commit asks again */ }
     return r;
+  }
+  /** what a commit that stands gives rise to */
+  private after(): void {
+    if (this.goesOn) { this.tell(this.goesOn); this.goesOn = null; }
+    const { base, log } = this.engine.sizes();
+    // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
+    if (this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
+      this.due = undefined;
+      try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
+    });
   }
   list() { return this.engine.list(); }
   outbox(x: string) { return this.engine.outbox(x); }

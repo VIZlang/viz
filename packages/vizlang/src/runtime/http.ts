@@ -1137,7 +1137,7 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
 }
 
 /** how a run on a folder ended: by `close`, or by itself (`fenced`: a later run serves the folder, or a peer refused this one as an
- *  older run; `failed`: the disk). In each case nothing is served any more, and the port and the folder are free */
+ *  older run; `failed`: the disk, or an error of the runtime's own as it wrote). In each case nothing is served any more, and the port and the folder are free */
 export type Ended = { why: "closed"; error?: undefined } | Ending;
 
 /** A private key: a `KeyObject`, or what `node:crypto`'s `createPrivateKey` takes (PEM or DER) */

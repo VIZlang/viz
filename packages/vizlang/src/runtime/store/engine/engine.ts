@@ -83,7 +83,7 @@ export class Engine implements Store {
   private size = 0;
   /** the size up to the last commit that was answered */
   private acked = 0;
-  /** the open file of the segment that a fence under way has made */
+  /** the open file of the segment that a fence or a compaction under way has made, until it is this run's own (-1: none) */
   private made = -1;
   /** whether the last new segment got its name; and its temporary name, when that is there still, its deletion held up */
   private linked = false;
@@ -209,11 +209,12 @@ export class Engine implements Store {
     if (this.broken || this.closed) this.usable();
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
     if (h <= this.F) return "fenced";
-    return this.guard(() => {
-      this.made = -1;
-      // (a recovery that stops leaves no file open: on Windows its temporary name would stay until the process ends)
-      try { return this.fenceAt(h); } catch (e) { if (this.made >= 0) try { this.fs.close(this.made); } catch { /* the error is recovery's */ } throw e; }
-    });
+    return this.guard(() => this.making(() => this.fenceAt(h)));
+  }
+  /** what makes a segment, and leaves no file open when it stops: on Windows its temporary name would stay until the process ends */
+  private making<T>(f: () => T): T {
+    this.made = -1;
+    try { return f(); } catch (e) { if (this.made >= 0 && this.made !== this.fd) try { this.fs.close(this.made); } catch { /* the error is the one that stopped it */ } throw e; }
   }
 
   /** the store as its log is now, before this run's fence (durable-op6.md 4.7): a recovery of a copy, whose fence and
@@ -236,7 +237,7 @@ export class Engine implements Store {
     const log = this.readLog(); // R5: the log read after the next segment exists, so that the read of log-n fixes its seal (E2)
     const created = next.n, store = next.store, fd = next.fd;
     // a higher run fenced and compacted past the new segment, or created one above it: this fence is fenced
-    const beaten = (G: number): FenceResult => { this.fs.close(fd); this.F = Math.max(this.F, h + 1, G); return "fenced"; };
+    const beaten = (G: number): FenceResult => { this.made = -1; this.fs.close(fd); this.F = Math.max(this.F, h + 1, G); return "fenced"; };
     if (log.M >= created || log.segs.some((s) => s.n > created)) return beaten(this.highestGen(log.segs));
     // the new segment holds what this run wrote, its SEG frame; no other run appends to it
     if (!log.segs.length || log.segs[log.segs.length - 1].n !== created) log.segs.push({ n: created, buf: next.bytes, ...scan(next.bytes) });
@@ -373,7 +374,6 @@ export class Engine implements Store {
       if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
       const body: SegBody = { g: h, nonce: this.o.nonce, store, ...this.named() };
       const fd = this.newSegment(n + 1, body, h);
-      this.made = fd;
       if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
     }
   }
@@ -389,10 +389,11 @@ export class Engine implements Store {
     this.fs.create(tmp, encodeFrame(FT.SEG, "", body as unknown as Json));
     let fd = -1;
     try {
-      fd = this.fs.openAppend(tmp);
+      this.made = fd = this.fs.openAppend(tmp);
       this.fs.syncDir(); // the barrier: the entries this run listed (log-(k-1), and its base) durable before their successor's
       this.fs.link(tmp, segName(k));
     } catch (e) {
+      this.made = -1;
       if (fd >= 0) this.fs.close(fd);
       this.drop(tmp);
       if (codeOf(e) === "EEXIST" || codeOf(e) === "ENOENT") return -1;
@@ -400,7 +401,7 @@ export class Engine implements Store {
     }
     this.linked = true;
     this.twin = this.drop(tmp) ? null : tmp;
-    if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; } // below a base: never a segment of the log
+    if (top(this.fs.list(), BASE_RE) >= k) { this.made = -1; this.fs.close(fd); return -1; } // below a base: never a segment of the log
     return fd;
   }
 
@@ -478,7 +479,7 @@ export class Engine implements Store {
   // ---------------------------------------------------------------------------------------------------------------
   // the operations (2.3, durable-op6.md 3.1)
 
-  /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index */
+  /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index; an error at any of them once the append has begun is a panic */
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
     const no = this.refuses(x, expect, g); // step 1
     if (no) return no;
@@ -493,13 +494,14 @@ export class Engine implements Store {
       this.fs.append(this.fd, frame); // step 3
       this.size += frame.length; this.logged += frame.length;
       this.fs.fdatasync(this.fd); // step 4
-      return this.writerCheck(); // step 5
+      if (!this.writerCheck()) return false; // step 5: the frame applied if and only if the fencing run's seal covers it (E2 (b))
+      // (within the panic: with the frame on the disk and an index that does not have it, the next commit would be of the same version, and the log one that no start takes)
+      this.idx.apply(x, t); // step 6
+      this.acked = this.size;
+      this.by = this.o.program ?? null;
+      return true;
     });
-    if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
-    this.idx.apply(x, t); // step 6
-    this.acked = this.size;
-    this.by = this.o.program ?? null;
-    return "ok";
+    return ok ? "ok" : "fenced";
   }
 
   /** the answer to a commit that does not stand; throws if the engine is closed or broken */
@@ -559,7 +561,7 @@ export class Engine implements Store {
   compact(): "ok" | "fenced" | "later" {
     this.usable();
     if (this.F > this.g) return "fenced";
-    return this.guard(() => {
+    return this.guard(() => this.making(() => {
       if (!this.writerCheck()) return "fenced"; // the roll's check, before it
       this.tidy();
       const n = this.n, twin = this.twin;
@@ -580,10 +582,12 @@ export class Engine implements Store {
         return "later";
       }
       if (fd < 0) { this.drop(tmp); return this.fenced(), "fenced"; }
-      if (!this.stillNamed()) { this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
+      if (!this.stillNamed()) { this.made = -1; this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
-      this.fs.close(this.fd);
-      this.fd = fd; this.n = n + 1; this.size = this.acked = encodeFrame(FT.SEG, "", head).length; this.links = this.twin ? 2 : 1;
+      // (the segment and its size change together, with nothing called between: this run's stop record names both, and one of the old segment's size would say that the new one was cut)
+      const size = encodeFrame(FT.SEG, "", head).length, old = this.fd;
+      this.fd = fd; this.n = n + 1; this.size = this.acked = size; this.links = this.twin ? 2 : 1;
+      this.fs.close(old);
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
         this.drop(tmp);
@@ -599,7 +603,7 @@ export class Engine implements Store {
       this.based = snap.length; this.logged = this.size;
       this.hindered = undefined;
       return "ok";
-    });
+    }));
   }
 
   private snapshot(m: number): Buffer {
@@ -663,7 +667,8 @@ export class Engine implements Store {
   close(): void {
     if (this.closed || this.g === 0) { this.closed = true; return; }
     this.closed = true;
-    if (!this.broken && this.F === this.g) { this.fs.append(this.fd, placed(this.size, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce }))); this.fs.fdatasync(this.fd); }
-    this.fs.close(this.fd);
+    try {
+      if (!this.broken && this.F === this.g) { this.fs.append(this.fd, placed(this.size, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce }))); this.fs.fdatasync(this.fd); }
+    } finally { this.fs.close(this.fd); }
   }
 }

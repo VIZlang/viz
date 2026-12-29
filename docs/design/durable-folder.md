@@ -157,6 +157,6 @@ Recovery and a snapshot read and write files over
 
 ## 6. Gates
 
-`test/store-folder.ts`: `reopen`, `first`, `busy`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `said`, `format`, `heldover`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
+`test/store-folder.ts`: `reopen`, `first`, `busy`, `cut`, `failed`, `program`, `damaged`, `torn`, `unusable`, `compact`, `room`, `held`, `moved`, `kills`, `behind`, `names`, `said`, `format`, `heldover`, `faults`, `locks`, `fenced`, `disk`, `parts`, `owner` and `operator` on the
 sources, with a mutation for each rule; and the package itself, packed, installed offline in a folder of its own, with a module of `viz gen` and a host in TypeScript under `tsc --strict`:
 it is refused without `create`, begun with it, and killed six times under requests, and every message answered is taken once, with its answer.
