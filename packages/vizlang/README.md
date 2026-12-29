@@ -103,7 +103,8 @@ The agent reads the steps and corrects the handler:
   on cli?Authorize(amount) { send acq!Request(amount) }
 ```
 
-Now the answer is a proof, over every amount, every order of messages, one loss and one copy:
+Now the answer is a proof, over every amount and every order of events, with one message to or from the client lost and one
+repeated:
 
 ```
 "result": "proved",
@@ -173,15 +174,30 @@ const service = await serveDurable(generated, {
 });
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 
-const { why } = await service.ended; // "closed", or it ended by itself: "fenced" or "failed"
-process.exit(why === "closed" ? 0 : 1);
+const { why, error } = await service.ended; // "closed", or it ended by itself: "failed" or "fenced"
+if (error) console.error(error);
+const free = why === "failed" || (error as { code?: string } | undefined)?.code === "runtime.store_taken_ended";
+process.exit(why === "closed" ? 0 : free ? 1 : 2); // 1: start it again. 2: do not, another process may have the folder
 ```
 
 The first start is `npx tsx durable.ts --create`, and each later one is without `--create`. A folder that holds no store is then refused
-(`runtime.store_missing`): a wrong path, or a volume that is not mounted, does not begin an empty service. More is in the
+(`runtime.store_missing`): a wrong path, or a volume that is not mounted, does not begin an empty service. One process at a time
+serves a folder; set whatever runs yours not to start it again on exit code 2. A start that is refused ends with 1 too, and its
+error says what to mend first. More is in the
 [language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md), "A service that keeps its state in a folder".
 
 `viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service.
+
+## What you can describe
+
+- **Protocols and rules**: who may say what, and when; what must come before what; what must be reachable.
+- **Faults**: messages that are lost, late, out of order or repeated.
+- **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`).
+- **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving (0.2).
+- **Many instances**: one for each order, room or account, with maps and sets of a declared size.
+- **Checks outside the service**: a fraud check or a permission, with either answer.
+
+Each of the [examples](https://github.com/VIZlang/viz/tree/main/examples) has a right and a wrong component.
 
 ## What it does not promise
 
@@ -193,7 +209,7 @@ What the language does not cover yet is in the
 
 - [Getting started](https://github.com/VIZlang/viz/blob/main/docs/guide/getting-started.md)
 - [Language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md)
-- [Examples](https://github.com/VIZlang/viz/tree/main/examples): deadlines, retries, queues, calendar dates, bookings
+- [Examples](https://github.com/VIZlang/viz/tree/main/examples): deadlines, retries, queues, calendar dates, time zones, bookings
 - [Issues](https://github.com/VIZlang/viz/issues)
 
 License: Apache-2.0.

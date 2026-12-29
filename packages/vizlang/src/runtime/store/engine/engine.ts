@@ -127,6 +127,7 @@ export class Engine implements Store {
   /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing. Throws when another version of the format wrote the
    *  newest file, the log's or a snapshot whose log is gone: that is asked before anything is written */
   newest(): Json | null | undefined {
+    this.open();
     const names = this.fs.list(), n = top(names, SEG_RE), M = top(names, BASE_RE), s = n > M ? this.segHead(n) : null;
     if (M > 0 && n <= M) this.readBase(M);
     return s ? s.program ?? null : undefined;
@@ -143,6 +144,7 @@ export class Engine implements Store {
   }
   /** the generation that fenced the store last, as its files say, before this run's fence (0: a new store). It changes nothing */
   last(): number {
+    this.open();
     const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE);
     if (n > M) return this.segHead(n)?.g ?? 0;
     return M > 0 ? Math.max(0, ...(this.readBase(M)?.gens ?? [])) : 0;
@@ -152,6 +154,7 @@ export class Engine implements Store {
    *  may be compacted, or taken by one more run, between two calls: so it is listed again after a file that went meanwhile, and before "ended" or "none" is said, which are then true of the time of that list (a run locks before
    *  it fences). Throws when no reading is whole. It asks no guard: the engine may have stopped already, and this changes nothing of it */
   heir(): { g: number; ended: boolean; lock: number } | null {
+    this.open();
     for (let attempt = 0; attempt < 64; attempt++) {
       const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE);
       let g = 0;
@@ -180,6 +183,7 @@ export class Engine implements Store {
    *  this is not null, wherever it is killed (docs/design/durable-folder.md, section 3): a generation is marked, or stopped, once a
    *  segment of it or of a later one is durable; `BASE-M` gets its name after `log-(M+1)`, and `tail-K-L` after a segment above K */
   lost(): string | null {
+    this.open();
     for (let attempt = 0; attempt < 64; attempt++) {
       const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE), last = this.last(), K = top(names, TAIL_RE);
       if (this.fs.list().join() !== names.join()) continue; // (a run that is judged dead, and is not, still changes it)
@@ -195,9 +199,11 @@ export class Engine implements Store {
   /** the version of `x` in the index */
   version(x: string): number { return this.idx.version(x); }
 
+  /** (each call that reads or writes a file, also one that an engine stopped by an error takes still) */
+  private open(): void { if (this.closed) throw new Error("the engine is closed"); }
   private usable(): void {
     if (this.broken) throw new Error("the engine stopped at an error of the file system (6.4: a panic)", { cause: this.broken });
-    if (this.closed) throw new Error("the engine is closed");
+    this.open();
     if (this.g === 0) throw new Error("the engine is not open: fence it first");
   }
   private guard<T>(f: () => T): T {
@@ -665,8 +671,9 @@ export class Engine implements Store {
   }
   /** writes the stop record of generation `g`, once */
   stop(g: number, notice: Json): void {
+    this.open();
     if (this.g === 0 && this.another(g)) return;
-    const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g && !this.closed;
+    const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g;
     this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.acked) } : {}) }), "utf8"));
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }
     this.drop(tmp);
@@ -677,6 +684,7 @@ export class Engine implements Store {
    *  with no notice: the name is the record, R6). An error reading the file other than its absence is thrown: the
    *  runtime takes it as a notice and reads the record again at its next listing (OL) */
   stopRecord(g: number): Json | undefined {
+    this.open();
     let bytes: Uint8Array;
     try { bytes = this.fs.read(`STOP-${g}`); } catch (e) { if (codeOf(e) === "ENOENT") return undefined; throw e; }
     try { return (JSON.parse(Buffer.from(bytes).toString("utf8")) as { notice?: Json }).notice ?? null; } catch { return null; }
@@ -684,6 +692,7 @@ export class Engine implements Store {
 
   /** the generations whose stop record is written, and those that fenced the store */
   stops(): { stopped: number[]; fenced: number[] } {
+    this.open();
     return { stopped: nums(this.fs.list(), STOP_RE), fenced: [...this.gens].sort((a, b) => a - b) };
   }
 
