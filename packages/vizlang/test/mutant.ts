@@ -17,6 +17,16 @@ export interface Mutation { name: string; file: SourceFile; from: string; to: st
  *  With `part` (a directory of src that imports nothing outside itself), a copy holds that directory only. */
 export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check, load: (file: string) => Promise<unknown>, dir: string) => void | Promise<void>, tz = false, checker = true, part = ""): Promise<void> {
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+  // every text is looked for before the first mutant runs: a stale one is told at once, with all the others, and not after an hour of runs
+  const stale = mutations.flatMap((m) => {
+    const now = new Map<string, string>();
+    return ([[m.from, m.to], ...(m.also ?? [])] as [string, string, string?][]).flatMap(([from, to, file = m.file]) => {
+      const text = now.get(file) ?? fs.readFileSync(path.join(src, file), "utf8").replace(/\r\n/g, "\n"), n = text.split(from).length - 1;
+      now.set(file, text.replace(from, () => to));
+      return n === 1 ? [] : [`mutation ${m.name}: the text to replace occurs ${n} times in ${file}`];
+    });
+  });
+  if (stale.length) throw new Error(stale.join("\n"));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-mutant-"));
   try {
     if (tz) fs.cpSync(path.join(src, "..", "tz"), path.join(tmp, "tz"), { recursive: true });
