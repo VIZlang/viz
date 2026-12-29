@@ -9067,7 +9067,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
             clock: () => { if (throwAt && ++reads === throwAt) throw new Error("the host's clock is down"); return tc; }, onError: (e) => { cerrs.push(e); } });
           await post(C3.url, "/v0/e/cli/Go", {}, { "message-id": `ct${at}` });
           throwAt = at;
-          await until(() => cerrs.length > 0, 1000);
+          await until(() => cerrs.length > 0);
           await C3.close({ stop: false });
           f.ok(cerrs.some((e) => e instanceof Error && /clock is down/.test(e.message)), `[${b}] a clock that throws in a timer's callback (read ${at}) is reported to onError (${cerrs.map(String).join("; ")})`);
         }
@@ -9706,12 +9706,12 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // each wait at a processor shared with one other program, is allowed to the timer, and must not hide a fault of 1.2 s)
   for (const how of ["serveHttp", "serveDurable"] as const) for (const what of ["at", "before"] as const) cases.push((async () => {
     const t0 = performance.now();
-    let armed = Infinity, deadline = 0, right = 0, due = 0, low = 0, late = -1, lag = 0, done = false;
+    let armed = Infinity, deadline = 0, right = 0, due = 0, low = 0, lowAt = Infinity, late = -1, lag = 0, done = false;
     const clock = () => {
       const at = performance.now();
       if (!right) {
         if (at - armed < 1300) return 1e9 + Math.floor(at - t0);
-        right = at; due = at + (what === "at" ? 1200 : 1.5 * (at - armed));
+        right = at; due = at + (what === "at" ? 1200 : 1.5 * (at - armed)); lowAt = what === "at" ? due : at + (at - armed);
       } else if (!low) { low = at; return deadline - 5000; }
       return deadline + Math.floor(at - due);
     };
@@ -9720,7 +9720,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       s.rt.receive("e", "cli", "Go", [], { id: "g1" });
       deadline = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!; armed = performance.now();
-      done = await until(() => { if (!low) lag = stood(); return low > 0 && fired(); }, 20_000); late = performance.now() - Math.max(low, due); lag = stood() - lag;
+      // (`lag`: from the last look before the low reading may come, as above)
+      done = await until(() => { if (performance.now() < lowAt) lag = stood(); return low > 0 && fired(); }, 20_000); late = performance.now() - Math.max(low, due); lag = stood() - lag;
     } finally { await s.close(); }
     f.ok(done && late < 300 + lag && !s.h.told.length, `[${b}] ${how}, a clock put right once, ${what === "at" ? "1.2 s before a timer's deadline, and one low reading at it" : "and one low reading between that and a timer's deadline"}: the timer fires ~${Math.round(late)} ms after it, at a pause of 20 ms (300 at most, and the ${Math.round(lag)} that the loop stood still; read right ${Math.round(right - armed)} ms after the arming, low ${Math.round(low - right)} ms later; ${JSON.stringify(s.h.told)})`);
   })());
@@ -9924,6 +9925,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise<void>((r) => taken.listen(0, "127.0.0.1", r));
     // (before any request of this case, whose connections and timers end when they will)
     for (const how of ["serveHttp", "serveDurable"] as const) for (const [port, code] of [[(taken.address() as { port: number }).port, "EADDRINUSE"], [-1, "ERR_SOCKET_BAD_PORT"]] as const) {
+      // (`taken` alone: a server of the case before may still be closing, and would be counted in one of the two counts only)
+      await until(() => running().servers === 1);
       const before = running();
       let got = "no answer";
       open(how, port).then((s) => { got = "it listens"; void s.close(); }, (e: { code?: string }) => { got = String(e.code); });
@@ -11437,16 +11440,22 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
     for (const how of ["deferred", "refused", "unknown, its wait in two parts"] as const) for (let k = 0, within = false; k < 4 && !within; k++) {
       const e = `W${how[0]}${k}`, beS = backendOf(mod, b), LONGEST = 2 ** 31 - 1, parts = how.startsWith("unknown"), realTimeout = globalThis.setTimeout, pause = 200 * 4 ** k;
       fake.by.set(e, (q, res) => { if (q.n === 1 || (parts && q.n === 2)) res.destroy(); else if (q.n === 2) answer(res, how === "deferred" ? 503 : 422, { retry_in: pause }); else answer(res, 200, {}); });
-      // (a part of the longest timer goes off after 20 ms)
-      if (parts) globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => realTimeout(fn, ms === LONGEST ? 20 : ms, ...(a as []))) as typeof setTimeout;
+      // (a part of the longest timer goes off after 20 ms. `before`: the wakes up to the wait that the second attempt's answer asks for; the
+      // first wake may come, and rightly, up to then, also when that attempt is under way)
+      let before: number | undefined, wakes = { n: 0 };
+      globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => {
+        if (ms === (parts ? LONGEST : pause) && reqsOf(e).length === 2) before ??= wakes.n;
+        return realTimeout(fn, parts && ms === LONGEST ? 20 : ms, ...(a as []));
+      }) as typeof setTimeout;
       try {
-        const s = await run(impl, beS, { attempts: 1, retryDelay: parts ? LONGEST + pause : pause }), wakes = wakesOf(s);
+        const s = await run(impl, beS, { attempts: 1, retryDelay: parts ? LONGEST + pause : pause });
+        wakes = wakesOf(s);
         await go(s, e);
         await until(() => reqsOf(e).length === 1);
         await wait(pause / 2);
         await go(s, e);
-        within = await until(() => reqsOf(e).length >= 2) && wakes.n === 0;
         const ok = await until(() => reqsOf(e).length >= 3, 20 * pause);
+        within = before === 0;
         f.ok((ok && wakes.n === 1) || (!within && k < 3), `[${b}] a unit whose outcome is unknown, handed again by a step within its pause, then ${how}: one wake of its queue is to come, not two (${reqsOf(e).length} requests; ${wakes.n} wakes; within: ${within})`);
         await s.close();
       } finally { globalThis.setTimeout = realTimeout; }
@@ -12009,12 +12018,14 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
         ["Sy", june, `Sunday, ${u[1]}-${u[2]}-${u[3]!.slice(2)} 08:49:37 GMT`, 0, 700],
       ] as const) {
         const beS = backendOf(mod, b), s = await run(impl, beS, { retryDelay: 100_000 }), meter = stillMeter();
-        fake.by.set(e, (q, res) => { if (q.n === 1) answer(res, 503, { outcome: "deferred" }, { ...viz, "retry-after": date }); else answer(res, 200, {}); });
+        // (`by`: the time gone by on the adapter's clock as the unit is handed again. The answer may be read late, and the wait is then the shorter)
+        let by = 0;
         const t0 = performance.now();
+        fake.by.set(e, (q, res) => { if (q.n === 1) answer(res, 503, { outcome: "deferred" }, { ...viz, "retry-after": date }); else { by ||= performance.now() - t0; answer(res, 200, {}); } });
         Date.now = () => now + Math.floor(performance.now() - t0);
         try { await go(s, e); await until(() => reqsOf(e).length >= 2, 10_000); } finally { Date.now = realNow; meter.end(); }
         const lag = meter.stood();
-        f.ok(reqsOf(e).length === 2 && gapsOf(e)[0]! >= from - 60 && gapsOf(e)[0]! < to + lag, `[${b}] a Retry-After of ${date} read at ${new Date(now).toISOString()}: handed again after ${from} to ${to} ms, not after retryDelay (100 s) (${JSON.stringify(gapsOf(e))} ms; the loop stood still for ${Math.round(lag)})`);
+        f.ok(reqsOf(e).length === 2 && by >= from - 60 && gapsOf(e)[0]! < to + lag, `[${b}] a Retry-After of ${date} read at ${new Date(now).toISOString()}: handed again after ${from} to ${to} ms, not after retryDelay (100 s) (${JSON.stringify(gapsOf(e))} ms; ${Math.round(by)} on its clock; the loop stood still for ${Math.round(lag)})`);
         await s.close();
       }
     }
@@ -12565,7 +12576,7 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
         },
         stop: async () => { await srv.close({ stop: true }); },
         restart: async () => { await srv.close({ stop: false }); srv = await serve(2); servers.push(srv); },
-        said: (re) => until(() => lines.some((l) => re.test(l)), 1500),
+        said: (re) => until(() => lines.some((l) => re.test(l))),
       };
       let cut = "";
       try { await s.run(h); } catch (e) { cut = String(e); }
@@ -16281,6 +16292,8 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
       setTimeout(() => setImmediate(none), 3 * R).unref();
     };
     let on = false, now = 1000, reads = 0, old: unknown, held: http.ServerResponse | null = null, g = 0;
+    /** what is done, once, as the last attempt under way ends: the units are in their pause then */
+    let paused: (() => void) | undefined;
     const down = (n: string) => on && fault.fails.includes(n);
     const count = (n: string) => { if (on) calls.set(n, (calls.get(n) ?? 0) + 1); };
     const call = (n: string) => { count(n); if (down(n)) throw new Error(`the ${n} is down`); };
@@ -16329,7 +16342,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
           else soon.push(`a unit handed again after ${(performance.now() - last.at).toFixed(0)} ms`);
         },
         onBreach: (_x, _b, _d, id) => { if (id !== undefined) ids.add(id); call("onBreach"); }, onStoreBreach: () => { call("onStoreBreach"); }, onViolation: () => { call("onViolation"); },
-        onUnknown: (_x, h) => { pays++; flying--; ended.set(h.keys.join(), cause()); if (armed) armed.of = h.queue.port; armed = undefined; causeOf(h.queue.port); call("onUnknown"); },
+        onUnknown: (_x, h) => { pays++; flying--; ended.set(h.keys.join(), cause()); if (armed) armed.of = h.queue.port; armed = undefined; causeOf(h.queue.port); if (!flying && paused) { setImmediate(paused); paused = undefined; } call("onUnknown"); },
         onOwed: () => { if (armed) armed.of = "mark"; armed = undefined; if (!causes.has("mark")) causeOf("mark"); call("onOwed"); }, onNotice: () => { call("onNotice"); }, onError: () => {},
         ...(fault.fails.includes("schedule") ? { schedule: (q: RtT.Scheduled) => { call("schedule"); if (!("timer" in q) || q.timer !== "T") return; const h = setTimeout(() => { own.delete(h); try { s.runtime.fire(q.entity, q.timer, q.generation); } catch { /* the host's */ } }, 0); own.add(h); } } : {}),
       });
@@ -16363,6 +16376,9 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     on = begun = true;
     now = 1300; // (T is late: any step commits a breach)
     got.length = 0;
+    // the failures at which the units go on being handed, and the steps too
+    const inPauses = entry === "ten requests" && /^(transport|onNotice|onUnknown)$/.test(fault.name);
+    let more = 0;
     let made = true, want = [fault.fails.includes("clock") ? "owe" : "fire"]; // (T's callback: a clock that throws stops it before its firing)
     const t0 = performance.now();
     if (entry === "a request" || entry === "ten requests") {
@@ -16371,6 +16387,20 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (R === LONG) await until(() => flying === 0); // (each comes when the attempts before it have ended, all in their pause)
         await post(s!.url, `/v0/${e}/cli/Nop`, {}, { "message-id": w.slice(8) }).catch(() => {}); // (a commit that throws gives no answer)
         if (want.length > 1 && R !== LONG) await wait(R / 10);
+      }
+      // (on a slow machine each of the ten may come after a pause, and none in one: more steps are taken, each by the end of the attempts itself, until
+      // one has handed a unit, or five have come in a pause and handed none)
+      for (let chances = 0; inPauses && !bySteps && chances < 5 && more < 100; more++) {
+        const came = await new Promise<boolean>((done) => {
+          const late = setTimeout(() => { done(false); }, 20_000);
+          paused = () => {
+            clearTimeout(late);
+            if ([...ended.values()].every((c) => !since(c))) chances++;
+            try { s!.runtime.receive(e, "cli", "Nop", [], { id: `m${more}` }); } catch { /* the failure's */ }
+            done(true);
+          };
+        });
+        if (!came) break;
       }
     } else if (entry === "a wake") {
       byTest = true;
@@ -16392,7 +16422,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // ---- the failure ends: what the instance owes is given, by this run while it acts on the instance, else by a later one
     const lack = want.filter((w) => !got.includes(w));
     f.ok(!lack.length, `[${b}] ${fault.name} for ever, at ${entry}: the entry is made (not made: ${lack.join(", ") || "none"}; made: ${got.join(", ")})`);
-    const own = entry === "ten requests" ? 10 : 1, wakes = (calls.get("wake") ?? 0) - (entry === "a wake" ? 1 : 0), most = RATE_CAUSES * (Math.floor(gaps / 0.9) + 1);
+    const own = entry === "ten requests" ? 10 + more : 1, wakes = (calls.get("wake") ?? 0) - (entry === "a wake" ? 1 : 0), most = RATE_CAUSES * (Math.floor(gaps / 0.9) + 1);
     f.ok(wakes <= most, `[${b}] ${fault.name} for ever, at ${entry}${how}: at most one wake in each retryDelay for the mark and for each queue (${wakes} wakes in ${gaps.toFixed(1)} retryDelays, ${most} at most)`);
     const seen = new Map(calls), acts = made && !s!.runtime.isStopped && !s!.runtime.quarantined(e);
     on = false;
@@ -16408,7 +16438,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const early = soon.splice(0);
     f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);
     f.ok(never ? fault.fails.every((k) => !seen.has(k)) : fault.fails.every((k) => seen.has(k) || (k !== fault.fails[0] && fault.fails.length > 2)), `[${b}] ${fault.name} at ${entry} ${never ? `is never called (${never[2]})` : "is called, and fails"} (${[...seen].map(([k, n]) => `${k} ${n}`).join(", ")})`);
-    f.ok(entry !== "ten requests" || !/^(transport|onNotice|onUnknown)$/.test(fault.name) || bySteps > 0, `[${b}] ${fault.name} for ever, at ${entry}: a step taken hands a unit in its pause (${bySteps} times)`);
+    f.ok(!inPauses || bySteps > 0, `[${b}] ${fault.name} for ever, at ${entry}: a step taken hands a unit in its pause (${bySteps} times)`);
     const refused = acts && RATE_REFUSED.some(([x, y]) => x.test(fault.name) && y.test(entry));
     const due = () => (s!.runtime.payload(e)?.inst?.due ?? []).filter(([, q]) => q.at <= now).length;
     const left = () => [

@@ -14,6 +14,9 @@ import type { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
+/** The wait for an answer or an end that a fault keeps from ever coming: far more than a slow machine takes, as no check is of how soon */
+const NEVER = 15_000;
+
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
 const t0 = Date.now();
@@ -144,7 +147,7 @@ async function served(h: H, g = shop, o: Options = {}): Promise<Served> {
 }
 async function withServer<T>(h: H, o: Options, f: (s: Served) => Promise<T>, g = shop): Promise<T> {
   const s = await served(h, g, o);
-  try { return await f(s); } finally { let late!: NodeJS.Timeout; try { await Promise.race([s.close(), new Promise((_r, no) => { late = setTimeout(() => { no(new Error("the close does not end in 15 s")); }, 15_000); })]); } finally { clearTimeout(late); } }
+  try { return await f(s); } finally { let late!: NodeJS.Timeout; try { await Promise.race([s.close(), new Promise((_r, no) => { late = setTimeout(() => { no(new Error("the close does not end in 15 s")); }, NEVER); })]); } finally { clearTimeout(late); } }
 }
 const A = { authorization: "A" }, B = { authorization: "B" };
 const replayedOf = (a: Answer) => a.headers["idempotent-replayed"] === "true";
@@ -347,7 +350,7 @@ async function senders(h: H) {
       let give!: (x: unknown) => void;
       answer = () => new Promise((r) => { give = r; });
       s.log.entries.length = 0;
-      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 1 s", body: {} }), 1000); })]);
+      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 15 s", body: {} }), NEVER).unref(); })]);
       give("A");
       await new Promise((r) => real(r, 20));
       must(late.status === 500 && waits > 0 && !s.log.entries.length, `no answer of authenticate gives ${seen(late)}`);
@@ -446,19 +449,21 @@ async function apart(h: H) {
     let loose = 0;
     const note = () => { loose++; };
     process.once("uncaughtException", note);
-    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(1000) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
+    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(NEVER) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
   } finally { console.error = real; }
   must(lines.length === 4 && lines[3].includes("unread") && lines[0].includes("database") && lines[0].includes("%0A") && lines[1].includes("hook") && lines[2].includes("later"), `standard error has ${json(lines)}`);
 }
 
+/** The work of this process till now, in ms: what a cost is measured in, since a machine that stands still does no work */
+const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
 /** Lemma W: a request costs its size, and one refused leaves nothing */
 async function bounded(h: H) {
   const times: Record<string, number> = {};
   await withServer(h, {}, async (s) => {
     const timed = async (what: string, status: number, f: () => Promise<Answer>) => {
-      const t = Date.now(), a = await f();
-      times[what] = Date.now() - t;
-      must(a.status === status && a.text.length < 1000 && times[what] < 3000, `${what}: ${a.status} after ${times[what]} ms, ${a.text.length} bytes: ${a.text.slice(0, 100)}`);
+      const t = worked(), a = await f();
+      times[what] = Math.round(worked() - t);
+      must(a.status === status && a.text.length < 1000 && times[what] < 3000, `${what}: ${a.status} after ${times[what]} ms of work, ${a.text.length} bytes: ${a.text.slice(0, 100)}`);
     };
     const mb = 1_000_000, post = (t: string, b: string, more = {}) => () => s.ask("POST", `/v0/e/cli/${t}`, { ...A, ...more }, b);
     // (first of a size at which quadratic time is seconds, not minutes)
@@ -484,8 +489,10 @@ async function bounded(h: H) {
     for (const [what, head] of [["a refused body without an end", `POST /no HTTP/1.1\r\n${chunked}`], ["a refused body over the cap", `POST /no HTTP/1.1\r\n${long}`], ["a preflight's body without an end", pre + chunked], ["a preflight's body over the cap", pre + long]]) {
      const ends = await new Promise<string>((resolve) => {
       const c = net.connect(Number(new URL(s.url).port), "127.0.0.1", () => { c.write(`${head}Host: x\r\n\r\n`); });
-      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); }, 5), over = setTimeout(() => done("still open"), 800);
-      const done = (x: string) => { clearInterval(more); clearTimeout(over); c.destroy(); resolve(x); };
+      // (200 turns, and not a time: one stall of the machine is one of them)
+      let turns = 0;
+      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); if (++turns > 200) done("still open"); }, 5);
+      const done = (x: string) => { clearInterval(more); c.destroy(); resolve(x); };
       c.on("error", () => done("closed")); c.on("close", () => done("closed")); c.resume();
     });
      must(ends === "closed", `the connection of ${what} is ${ends}`);

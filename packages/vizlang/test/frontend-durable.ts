@@ -17,6 +17,9 @@ import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { another, newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
+/** The wait for an answer or an end that a fault keeps from ever coming: far more than a slow machine takes, as no check is of how soon */
+const NEVER = 15_000;
+
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
 const t0 = Date.now();
@@ -476,7 +479,7 @@ async function faults(h: H) {
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 10_000 ? 30 : ms, ...a)) as never;
   try { for (const fails of [() => { throw no(); }, () => Promise.reject(no()), () => new Promise(() => {})]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
     down = true;
-    const soon = async (a: Promise<Answer>, what: string) => { let t: ReturnType<typeof real>; const r = await Promise.race([a, new Promise<null>((f) => { t = real(() => { f(null); }, 3000); })]); clearTimeout(t!); if (!r) { a.catch(() => { /* cut by the close */ }); throw new Fails(`${what} has no answer in 3 s from a host whose authenticate gives none`); } return r; };
+    const soon = async (a: Promise<Answer>, what: string) => { let t: ReturnType<typeof real>; const r = await Promise.race([a, new Promise<null>((f) => { t = real(() => { f(null); }, NEVER); })]); clearTimeout(t!); if (!r) { a.catch(() => { /* cut by the close */ }); throw new Fails(`${what} has no answer in 15 s from a host whose authenticate gives none`); } return r; };
     const c = await soon(s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), "a client"), p = await soon(s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ), "a VIZ peer");
     must(c.status === 500 && p.status === 503 && p.headers["retry-after"] === "1" && p.headers["viz-signature"] !== undefined && !(c.text + p.text).includes("secret"), `a host that cannot say who sends gives a client ${seen(c)} and a VIZ peer ${seen(p)}`);
     must(s.log.said.length === 2 && s.store.reads === 0, `the host is told ${s.log.said.length} errors, and the store is read ${s.store.reads} times`);
@@ -501,7 +504,7 @@ async function faults(h: H) {
   const store = new Counted();
   let go!: (s: string) => void;
   await withServer(h, shop, { authenticate: () => new Promise((r) => { go = r; }) }, async (s) => {
-    const first = Promise.race([s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)).then(seen, () => "closed"), new Promise((r) => setTimeout(() => r("nothing in 2 s"), 2000))]);
+    const first = Promise.race([s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)).then(seen, () => "closed"), new Promise((r) => { setTimeout(() => r("nothing in 15 s"), NEVER).unref(); })]);
     while (!go) await new Promise((r) => setTimeout(r, 5));
     store.fence(1000 + gens); s.s.runtime.stop();
     go("A");
@@ -708,18 +711,22 @@ async function needs(h: H) {
   } finally { receiver.closeAllConnections(); receiver.close(); }
 }
 
+/** The work of this process till now, in ms: what a cost is measured in, since a machine that stands still does no work */
+const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
 /** Lemma W: the checks of a unit cost its size (its step is the runtime's, and costs more: 6.13) */
 async function bounded(h: H) {
   await withServer(h, open, { authenticate: who }, async (s) => {
     const big = unit(...Array.from({ length: 6000 }, (_, i) => [`id${i}`, 0] as [string, number]));
-    const t = Date.now();
+    const t = worked();
     const a = await s.ask("POST", "/v0/e/cli", {}, big.replace('"n":0', '"n":10'), SQ);
-    must(a.status === 400 && Date.now() - t < 2000 && s.store.reads === 0, `a unit of 6000 messages, the first of another form, is answered ${seen(a)} in ${Date.now() - t} ms`);
+    const ms = Math.round(worked() - t);
+    must(a.status === 400 && ms < 2000 && s.store.reads === 0, `a unit of 6000 messages, the first of another form, is answered ${seen(a)} for ${ms} ms of work`);
   });
   // a unit that passes every check of its body, refused by the next: a cost of the square takes many times as long
   await withServer(h, open, { authenticate: who, maxBody: 2 ** 23 }, async (s) => {
-    const t = Date.now(), b = await s.ask("POST", "/v0/e/cli", { "viz-contract": "0" }, unit(...Array.from({ length: 20_000 }, (_, i) => [`id${i}`, 0] as [string, number])), SQ);
-    must(b.status === 409 && b.body.code === "runtime.contract_mismatch" && Date.now() - t < 2500, `a unit of 20000 messages, well formed, is answered ${seen(b)} in ${Date.now() - t} ms`);
+    const t = worked(), b = await s.ask("POST", "/v0/e/cli", { "viz-contract": "0" }, unit(...Array.from({ length: 20_000 }, (_, i) => [`id${i}`, 0] as [string, number])), SQ);
+    const ms = Math.round(worked() - t);
+    must(b.status === 409 && b.body.code === "runtime.contract_mismatch" && ms < 2500, `a unit of 20000 messages, well formed, is answered ${seen(b)} for ${ms} ms of work`);
   });
 }
 
@@ -898,7 +905,7 @@ async function answers(h: H) {
     await withServer(h, open, { authenticate: who, onBreach: () => { at2.fence(++gens); throw new Error("the breach sink is down"); } } as never, async (s) => {
       // (a copy of a backend's message is answered, then told to onBreach, during which the run ends)
       if (!throws) at2.fence(++gens); else must((await s.ask("POST", "/v0/e/bank/Ok", mid("x"), put(1))).status === 200, "the backend's message is refused");
-      const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
+      const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => { setTimeout(() => f("nothing in 15 s"), NEVER).unref(); })]);
       must(s.s.runtime.isStopped && (throws || r === "closed"), `a run fenced meanwhile answers ${String(r)}`);
       must(s.log.said.length === (throws ? 1 : 0) && (!throws || (/^HookError: onBreach threw the breach sink is down on a breach of 'e': a copy of /.test(String(s.log.said[0])) && String((s.log.said[0] as Error).cause) === "Error: the breach sink is down")), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
     }, at2);
@@ -908,8 +915,8 @@ async function answers(h: H) {
   let ends = false;
   at3.commit = (x, expect, g, T) => { const r = commit(x, expect, g, T); ends = x === "e" && at3.commits === 1; return r; };
   await withServer(h, armed, { authenticate: who, clock: () => { if (ends) { ends = false; at3.fence(++gens); throw new Error("the clock is down"); } return 1000; } } as never, async (s) => {
-    const r = await Promise.race([s.ask("POST", at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
-    must(s.s.runtime.isStopped && r !== "nothing in 2 s", `a run fenced as a timer is armed answers ${String(r)}`);
+    const r = await Promise.race([s.ask("POST", at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => { setTimeout(() => f("nothing in 15 s"), NEVER).unref(); })]);
+    must(s.s.runtime.isStopped && r !== "nothing in 15 s", `a run fenced as a timer is armed answers ${String(r)}`);
     must(json(s.log.said.map(String)) === '["Error: the clock is down"]', `a run fenced as a timer is armed tells the host ${json(s.log.said.map(String))}`);
   }, at3);
 }

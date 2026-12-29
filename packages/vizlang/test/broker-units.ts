@@ -30,7 +30,7 @@ import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
-import { brokerTorn, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, walkTorn } from "./broker-torn.js";
+import { brokerTorn, comes, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, walkTorn } from "./broker-torn.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -469,7 +469,8 @@ async function overHttp(mod: Mod): Promise<string | null> {
       if (res.status !== 200) return `over HTTP, ${how}: the job is answered ${res.status}`;
       // (more refused connections than there are `attempts`: an outage loses nothing)
       if (how === "down") { await new Promise((done) => { setTimeout(done, 250); }); if (left() !== n) return `a broker that is down: ${n - left()} messages left the queue`; await listen(port); }
-      for (const t = Date.now(); left(); await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > (LONG ? 600_000 : 10_000)) return `over HTTP, ${how}: ${left()} messages are left`;
+      if (how !== "long" && !(await comes(() => !left(), () => got.length))) return `over HTTP, ${how}: ${left()} messages are left`;
+      for (const t = Date.now(); left(); await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 600_000) return `over HTTP, ${how}: ${left()} messages are left`;
     } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
     const kinds = told.map((t) => (t.includes("a copy out of place") ? "out of place" : /is settled lost/.test(t) ? "lost" : t.split(":")[0])), want = how === "cut" ? ["out of place"] : how === "refuses" ? ["lost", "lost", "lost", "ack_refused"] : [];
     if (kinds.join() !== want.join()) return `over HTTP, ${how}: the host is told ${told.join(" | ") || "nothing"}`;
@@ -536,13 +537,16 @@ async function unsent(mod: Mod): Promise<string | null> {
     const job = async (id: string) => { const res = await fetch(`${srv.url}/v0/e/jobs/Job`, { method: "POST", headers: { "content-type": "application/json", "message-id": id, "conversation-key": "#k", "delivery-count": "1" }, body: "{}" }); await res.text(); return res.status; };
     try {
       if ((await job("j")) !== 200) return `${at}the job is not taken`;
-      await new Promise((done) => { setTimeout(done, 150); });
-      const status = await job("k");
+      // (one cut has come to the broker by then, and the job waits on; of one that is down, the job comes again, as a broker sends it, until a
+      // try has ended: 12 s at most, since a connection may hang for the 10 of a try)
+      if (how === "cut") { await comes(() => got.length > 0); await new Promise((done) => { setTimeout(done, 150); }); }
+      let status = await job("k");
+      for (const t = performance.now(); how === "down" && status === 503 && performance.now() - t < 12_000; status = await job("k")) await new Promise((done) => { setTimeout(done, 10); });
       if (status !== (how === "down" ? 200 : 503)) return `${at}the next job is answered ${status}`;
       if (how === "cut") continue;
       if (!told.some((x) => x.startsWith("answer_in_time:") && x.includes("not handed over yet"))) return `${at}the host is told ${told.join(" | ") || "nothing"}`;
       await listen(port);
-      for (const t = Date.now(); got.length < 2; await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 10_000) return `${at}of the two Acks the broker got ${got.length}`;
+      if (!(await comes(() => got.length >= 2, () => got.length))) return `${at}of the two Acks the broker got ${got.length}`;
     } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
   }
   return null;

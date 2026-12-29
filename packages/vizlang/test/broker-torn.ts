@@ -554,7 +554,7 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
 /** `serveHttp` with no peer URL, whose settlement throws each time (a getter of the host's `retention`), or once it is done (a hook): no promise is left to end the process, the host is told, and the message is settled once that can be */
 export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(PEERS[0], PEERS[1].replace(" send o!Out send o!Out", "")), tmp, "settle"), loose: unknown[] = [], said: string[] = [], tell = console.error, on = (e: unknown) => { loose.push(e); };
-  const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => Promise.race([p.then(() => true), wait(3_000).then(() => false)]);
+  const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => { let over = false; return Promise.race([p.then(() => (over = true)), comes(() => over)]); };
   process.on("unhandledRejection", on);
   const test = RegExp.prototype.test;
   let runs = 0, broken = false, heard: (() => void) | undefined;
@@ -577,11 +577,15 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
         if (asTold) { heard = () => { down = within = false; inner.call(rt, "f", "a", id, "taken"); }; await wait(100); }
         else if (atOnce) { down = false; inner.call(rt, "f", "a", id, "taken"); }
         else if (!late) {
+          // (200 ms, and up to the third try on a machine that stood still: no more tries than the pauses of 40 ms that have gone by have room for)
+          const from = performance.now();
           await wait(200);
+          if (!how.includes("long")) await comes(() => tries >= 3, () => tries);
+          const most = 3 + Math.ceil((performance.now() - from) / 40);
           // (a timer of 1 ms may take 15)
           for (let k = 0; how.includes("long") && tries < 36 && k < 200; k++) await wait(20);
           // (at once, in the next turn, and then once in each pause; told at the second, and at each 32nd after it)
-          const at2 = 1 + Math.floor((tries - 2) / 32), few = how.includes("long") ? tries < 36 : tries < 3 || tries > 8;
+          const at2 = 1 + Math.floor((tries - 2) / 32), few = how.includes("long") ? tries < 36 : tries < 3 || tries > most;
           if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== (how.includes("cannot be made") ? 0 : at2) || (how.includes("cannot be made") && !said[0]?.includes("an error that could not be written")) || (how.includes("StepError") && !said[0].includes("a breach"))) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
           const why = await s.settleMessage(id, "taken", "it was looked up").then(() => "nothing", String);
           if (!why.includes("its tries are over, and its settlement threw")) return { bad: `${at}settleMessage says ${why}`, runs };
