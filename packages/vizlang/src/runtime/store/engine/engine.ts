@@ -260,22 +260,23 @@ export class Engine implements Store {
     // notice; a whole frame that fails its hash is copied to a side file, which quarantines its instance
     /** where the log of the run of `s` ended, when its stop record says that it ended in `s` */
     const ended = (s: Seg) => {
-      const g = s.n !== created && s.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0, end = g ? this.endOf(g, store) : null;
+      const g = s.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0, end = g ? this.endOf(g, store) : null;
       return end?.n === s.n ? { g, size: end.size } : null;
     };
     for (const s of toSeal.reverse()) {
-      if (s.bad === s.buf.length) continue;
       if (validAfter(s.buf, s.bad)) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails and a valid frame follows it`);
-      const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad);
+      const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad); // (no bytes are a torn append of none)
       if (t.kind === "unreadable") throw new EngineError("unreadable", `${segName(s.n)} at ${s.bad}: the last frame's header is unreadable and its bytes are not all zero`);
-      if (t.kind === "torn") { if (!ended(s)) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
+      // a run that stopped said where its last answered commit ended: a segment that ends before was cut. A whole last frame that fails its hash is there, and is
+      // its instance's affair. Asked before the seal alone: a segment that has one was found right by the fence that made it, and is held against that
+      const end = ended(s);
+      let there = s.bad;
+      if (t.kind === "acked?") there = s.bad + t.end;
+      if (end && there < end.size) throw damage(`${segName(s.n)} ends at ${there}, and STOP-${end.g} says that it had ${end.size} bytes when its run stopped: commits are lost`);
+      if (!tail.length) continue;
+      if (t.kind === "torn") { if (!end) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
       else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);
-    }
-    // a run that stopped said where its log ended, once every commit in it was durable: a segment that ends before was cut
-    for (const s of log.segs) {
-      const end = ended(s);
-      if (end && valid.get(s.n)! < end.size) throw damage(`${segName(s.n)} ends at ${valid.get(s.n)}, and STOP-${end.g} says that it had ${end.size} bytes when its run stopped: commits are lost`);
     }
     // the seals: every segment it read and found unsealed is made durable first, then the seals, in the new segment
     let size = valid.get(created)!;
@@ -615,8 +616,15 @@ export class Engine implements Store {
     if (!Number.isSafeInteger(n) || !Number.isSafeInteger(size)) return null;
     return was?.hash === this.end(store, g, n as number, size as number).hash ? { n: n as number, size: size as number } : null;
   }
+  /** whether another run fenced the store with `g`: two have one generation once a lock was deleted by hand (G0 rests on the locks). The one that was
+   *  refused does not say that the other stopped (Fact S) */
+  private another(g: number): boolean {
+    const n = top(this.fs.list(), SEG_RE), s = n > 0 ? this.segHead(n) : null;
+    return s?.g === g && s.nonce !== this.o.nonce;
+  }
   /** writes the stop record of generation `g`, once */
   stop(g: number, notice: Json): void {
+    if (this.g === 0 && this.another(g)) return;
     const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g && !this.closed;
     this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.acked) } : {}) }), "utf8"));
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }

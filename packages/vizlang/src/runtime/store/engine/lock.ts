@@ -32,6 +32,15 @@ export function unlinkQuiet(fs: EngineFS, name: string): void {
   try { fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM" && !heldUp(e)) throw e; } // EPERM: on Windows, a name already deleted while open
 }
 
+/** the owner that a lock file names. One that is no whole lock is a SyntaxError, whatever it has: nobody can be judged by it */
+export function ownerOf(bytes: Uint8Array): Owner {
+  const o = JSON.parse(Buffer.from(bytes).toString("utf8")) as Partial<Owner> | null;
+  const valid = typeof o === "object" && o !== null && Number.isSafeInteger(o.pid) && o.pid! > 0 && typeof o.nonce === "string" && o.nonce !== ""
+    && (o.proc === undefined || typeof o.proc === "string") && (o.pipe === undefined || o.pipe === true);
+  if (!valid) throw new SyntaxError("a lock file names no owner");
+  return o as Owner;
+}
+
 /** Takes the next generation (section 7, recommendation 1): with no lock file, `LOCK-1`; otherwise, if the highest,
  *  `LOCK-g`, is released or its owner is judged dead, `LOCK-(g+1)`; if its owner is alive, the start is refused. */
 export function acquire(fs: EngineFS, o: LockOptions): Acquired {
@@ -40,7 +49,7 @@ export function acquire(fs: EngineFS, o: LockOptions): Acquired {
     const top = highest(names);
     if (top > 0 && !names.includes(`${lockName(top)}.released`)) {
       let owner: Owner;
-      try { owner = JSON.parse(Buffer.from(fs.read(lockName(top))).toString("utf8")) as Owner; }
+      try { owner = ownerOf(fs.read(lockName(top))); }
       catch (e) { if (codeOf(e) === "ENOENT") continue; throw e; } // deleted by the owner of a higher one: list again
       if (o.alive(owner.pid, owner, top)) return { ok: false, why: `generation ${top} is held by a live process (${owner.pid})` };
     }
@@ -70,8 +79,11 @@ export function acquire(fs: EngineFS, o: LockOptions): Acquired {
   return { ok: false, why: "the lock files kept changing" };
 }
 
-/** A clean stop: the release mark beside the run's lock file. */
-export function release(fs: EngineFS, g: number): void {
+/** A clean stop: the release mark beside the run's lock file. Only beside its own: one that was deleted by hand may be another run's now */
+export function release(fs: EngineFS, g: number, nonce: string): void {
+  let mine = false;
+  try { mine = ownerOf(fs.read(lockName(g))).nonce === nonce; } catch (e) { if (!(e instanceof SyntaxError) && codeOf(e) !== "ENOENT") throw e; }
+  if (!mine) return;
   try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== "EEXIST") throw e; }
   fs.syncDir();
 }

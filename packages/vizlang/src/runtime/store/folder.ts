@@ -11,7 +11,7 @@ import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
 import { sha256, type Json } from "./canonical.js";
 import { newNonce, type CommitResult, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, RealFS, acquire, codeOf, heldUp, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
+import { Engine, EngineError, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6): the folder then holds at most about three times
  *  what is alive, and twice this. A test sets it */
@@ -157,23 +157,28 @@ async function sweep(files: EngineFS, alive: (o: Owner) => Promise<boolean>): Pr
   if (!top) return;
   if (!names.includes(`LOCK-${top}.released`)) {
     let owner: Owner;
-    try { owner = JSON.parse(Buffer.from(files.read(`LOCK-${top}`)).toString("utf8")) as Owner; } catch (e) { if (codeOf(e) === "ENOENT") return; throw e; }
+    try { owner = ownerOf(files.read(`LOCK-${top}`)); } catch (e) { if (codeOf(e) === "ENOENT") return; throw e; }
     if (await alive(owner)) return;
   }
   for (const n of names) { const g = Number(/^tmp-(\d+)-/.exec(n)?.[1] ?? 0); if (g > 0 && g <= top) unlinkQuiet(files, n); }
 }
 
+const NO_LINK = "its file system makes no hard link";
 /** what the store asks of the file system (FS2 of durable-op6.md 4.6, and an exclusive link): tried in names that go. Exported for a test */
 export function probe(files: EngineFS, nonce: string): string | null {
-  // (a run that fences meanwhile deletes the temporary files of those before it, and these are such)
-  for (let k = 0; ; k++) try { return probed(files, `tmp-0-${nonce}-${k}`); } catch (e) { if (codeOf(e) !== "ENOENT" || k === 8) throw e; }
+  // (a run that fences meanwhile deletes the temporary files of those before it, and these are such: on Windows such a name gives EPERM until it is gone)
+  for (let k = 0; ; k++) try {
+    const why = probed(files, `tmp-0-${nonce}-${k}`);
+    if (k < 2 && why?.includes(NO_LINK)) continue;
+    return why;
+  } catch (e) { if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8) throw e; }
 }
 function probed(files: EngineFS, name: string): string | null {
   const a = `${name}-a`, b = `${name}-b`;
   files.create(a, Buffer.from("viz"));
   const fd = files.openAppend(a);
   try {
-    try { files.link(a, b); } catch (e) { if (codeOf(e) === "ENOENT") throw e; files.unlink(a); return `its file system makes no hard link (${codeOf(e)})`; }
+    try { files.link(a, b); } catch (e) { if (codeOf(e) === "ENOENT") throw e; files.unlink(a); return `${NO_LINK} (${codeOf(e)})`; }
     let twice = true;
     try { files.link(a, b); } catch (e) { twice = codeOf(e) !== "EEXIST"; }
     // (one that another program holds up is left, and says nothing of the file system)
@@ -329,7 +334,7 @@ export async function openFolder(given: string, generated: Generated, replaces?:
   // (at once: a host that changes its working folder later has the same store)
   const folder = path.resolve(given), nonce = newNonce(), mine = programOf(generated), notices: string[] = [];
   let pipe: net.Server | undefined, g = 0, held: HeldFolder | undefined;
-  const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g); }];
+  const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g, nonce); }];
   const end = (): unknown[] => { const errors: unknown[] = []; while (closing.length) try { closing.pop()!(); } catch (e) { errors.push(e); } return errors; };
   try {
     const files = held = HeldFolder.open(prepare(folder), () => moved(folder));

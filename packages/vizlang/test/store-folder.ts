@@ -217,10 +217,13 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await add(l.url, "e", "1"); await l.close();
     fs.writeFileSync(path.join(locked, "LOCK-1"), "{");
     fs.rmSync(path.join(locked, "LOCK-1.released"));
-    let text = "";
-    try { await w.serve(locked); } catch (e) { text = String((e as Error).message); }
-    must(text.includes("delete LOCK-1") && !text.includes("copy"), `a lock file that cannot be read gives ${text}`);
-    await w.refused(locked, "runtime.store_damaged");
+    for (const what of ["{", "", "null", "12", "[]", "{}", '{"pid":0,"nonce":"y"}', '{"pid":-1,"nonce":"y"}', '{"pid":"7","nonce":"y"}', `{"pid":${process.pid}}`, `{"pid":${process.pid},"nonce":""}`, `{"pid":${process.pid},"nonce":"y","proc":3}`]) {
+      fs.writeFileSync(path.join(locked, "LOCK-1"), what);
+      let text = "";
+      try { await w.serve(locked); } catch (e) { text = String((e as Error).message); }
+      must(text.includes("delete LOCK-1") && !text.includes("copy"), `a lock file with ${what} gives ${text}`);
+      await w.refused(locked, "runtime.store_damaged");
+    }
     fs.rmSync(path.join(locked, "LOCK-1"));
     same(await add((await w.serve(locked)).url, "e", "1"), got(1, true), "the store without its lock file");
     // (the log is gone, and records of its runs are there; with none, it is as a first start that was killed: told, not refused)
@@ -285,6 +288,35 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     for (const x of fs.readdirSync(dir)) if (/^(RUN|STOP|LOCK)-|^log-00000[23]/.test(x)) fs.rmSync(path.join(dir, x));
     fs.writeFileSync(path.join(dir, `tail-1-${f.start}.viz`), bytes.subarray(f.start));
     must(String((await w.refused(dir, "runtime.store_damaged")).why).includes("side file"), "a side file whose next segment is gone");
+    // the same with a stop record, which says where the log ended: a run whose disk failed, and a clean stop that was killed before its CLOSE frame.
+    // The damaged frame is there, so that one instance is out and the others go on; a log that ends before its end is refused still
+    for (const how of ["failed", "closed"]) {
+      const at = fresh(), s = await w.serve(at), { scan, FT } = w.code.engine;
+      await add(s.url, "other", "1"); await add(s.url, "e", "1"); await s.idle(); await wait(50);
+      if (how === "closed") await s.close(); else await patched("writeSync", (real) => { let failed = false; return ((...a: unknown[]) => { if (failed) return (real as (...a: unknown[]) => number)(...a); failed = true; throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO", syscall: "write" }); }) as typeof fs.writeSync; }, async () => {
+        await add(s.url, "e", "2").catch(() => null);
+        await Promise.race([s.ended, wait(3000)]);
+      });
+      const name = path.join(at, last(at)), log = fs.readFileSync(name), end = scan(log).frames.filter((x) => x.type === FT.COMMIT).at(-1)!, x0 = end.x;
+      must(fs.existsSync(path.join(at, "STOP-1")), `no stop record of a run that ${how}`);
+      const hurt = Buffer.from(log.subarray(0, end.end));
+      hurt[end.end - 40] ^= 1;
+      const cut = fresh();
+      fs.cpSync(at, cut, { recursive: true });
+      fs.writeFileSync(path.join(cut, last(cut)), hurt.subarray(0, -1));
+      await w.refused(cut, "runtime.store_damaged");
+      fs.writeFileSync(name, hurt);
+      const sound = x0 === "e" ? "other" : "e";
+      for (const turn of ["first", "second"]) {
+        const b = await w.serve(at, { onStoreBreach: () => {} });
+        same([(await add(b.url, x0, "9")).status, (await add(b.url, sound, "1")).status], [500, 200], `${how}: a step on the damaged instance and on another, at the ${turn} start`);
+        await b.close();
+      }
+      for (const n of fs.readdirSync(at)) if (n.startsWith("tail-")) fs.rmSync(path.join(at, n));
+      const c = await w.serve(at);
+      same((await add(c.url, x0, "9")).status, 200, `${how}: once the side file is away`);
+      await c.close();
+    }
   },
   /** folders that can hold no store */
   unusable: async (w) => {
@@ -305,6 +337,15 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       let e: unknown;
       try { await w.serve(fresh(), o); } catch (x) { e = x; }
       must(e instanceof TypeError, `${JSON.stringify(o)} gives ${String(e)}`);
+    }
+    // (a run that fences meanwhile deletes the files of the trial: on Windows such a name gives EPERM until it is gone, which says nothing of the folder)
+    for (const name of ["openSync", "linkSync"] as const) {
+      let once = 0;
+      await patched(name, (real) => ((f: string, ...rest: unknown[]) => {
+        if (path.basename(f).startsWith("tmp-0-") && rest[0] !== "wx" && !once++) throw Object.assign(new Error(`EPERM: operation not permitted, '${path.basename(f)}'`), { code: "EPERM", syscall: "open" });
+        return (real as unknown as (...a: unknown[]) => unknown)(f, ...rest);
+      }) as never, async () => { await (await w.serve(fresh())).close(); });
+      same(once > 0, true, `a trial whose ${name} is refused once`);
     }
     // a file system that lacks what the store needs
     const real = () => { const d = fresh(); fs.mkdirSync(d); return new w.code.engine.RealFS(d); };
@@ -536,6 +577,22 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     for (let i = 0; i < 3; i++) await (await w.serve(dir)).close();
     for (const n of fs.readdirSync(dir)) if (n.startsWith("LOCK-")) fs.rmSync(path.join(dir, n));
     same((await w.serve(dir)).runtime.g, 4, "the generation after the lock files are gone");
+    // the lock of a start that has not fenced yet is deleted by hand: another start has the same generation, and serves. What the first one leaves
+    // as it is refused says nothing of that run: no stop record, and no release mark, which would let a third one in
+    const two = fresh(), g = await program();
+    await (await w.serve(two)).close();
+    const A = await w.code.folder.openFolder(two, g);
+    fs.rmSync(path.join(two, "LOCK-2"));
+    const B = await w.serve(two);
+    same([A.generation, B.runtime.g], [2, 2], "the generations of both");
+    let e: unknown;
+    try { await (await w.code.http.serveDurable(g, { store: A.store, generation: 2, peers: {}, onNotice: () => {} })).close(); } catch (x) { e = A.refusal(x); }
+    A.abandon("refused");
+    same([(e as { code?: unknown } | undefined)?.code, fs.readdirSync(two).filter((n) => n === "STOP-2" || n === "LOCK-2.released")], ["runtime.store_in_use", []], "the first start, and what it leaves");
+    await w.refused(two, "runtime.store_in_use");
+    same(await add(B.url, "e", "1"), got(1), "the run that serves");
+    await B.close();
+    must(["STOP-2", "LOCK-2.released"].every((n) => fs.existsSync(path.join(two, n))), "the run that served leaves no stop record, or no release mark");
   },
   /** a run that another one fences (its owner judged dead while it lives) ends by itself: its port and its files are free, and it says so */
   fenced: async (w) => {
@@ -665,9 +722,14 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "this.goesOn = null; this.tell(text);", to: "this.goesOn = null; void text;" }] },
   { name: "a damaged store is fenced at each start", gate: "damaged", edits: [{ from: "    if (this.met) throw this.met;\n", to: "" }] },
   { name: "a store that names no program is taken", gate: "unusable", edits: [{ from: "if (newest !== undefined) readable", to: "if (newest) readable" }] },
-  { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && valid.get", to: "if (!end && end && valid.get" }] },
+  { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && there < end.size)", to: "if (!end && end)" }] },
   { name: "a log that ends within a frame is not told", gate: "damaged", edits: [{ from: "for (const { file, bytes } of this.engine.report.torn)", to: "for (const { file, bytes } of this.engine.report.torn.slice(0, 0))" }] },
-  { name: "a log whose run said where it ended is told as cut", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (!ended(s)) torn.push", to: "torn.push" }] },
+  { name: "a log whose run said where it ended is told as cut", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (!end) torn.push", to: "torn.push" }] },
+  { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
+  { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },
+  { name: "a lock is taken as it is", gate: "damaged", edits: [{ file: "store/engine/lock.ts", from: "if (!valid) throw", to: "if (!valid && !o) throw" }] },
+  { name: "a release mark by one that does not hold the lock", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "if (!mine) return;", to: "" }] },
+  { name: "a stop record for the generation of another run", gate: "locks", edits: [{ file: "store/engine/engine.ts", from: "if (this.g === 0 && this.another(g)) return;", to: "" }] },
   { name: "a run whose disk failed does not say where its log ended", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "ours = g === this.g && this.F === g && !this.closed", to: "ours = g === this.g && this.F === g && !this.closed && !this.broken" }] },
   { name: "a run says that its log ended with what it did not answer", gate: "disk", edits: [{ file: "store/engine/engine.ts", from: "this.end(this.storeId, g, this.n, this.acked)", to: "this.end(this.storeId, g, this.n, this.acked + 1)" }] },
   { name: "a full disk is no cause of a log that is cut", gate: "disk", edits: [{ from: ", or a disk that was full or failed: then", to: ": then" }] },
@@ -680,6 +742,8 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
   { name: "a store of a later version is read", gate: "unusable", edits: [{ from: "if (is.format !== 1)", to: "if (!is.format)" }] },
   { name: "a link that is not exclusive", gate: "unusable", edits: [{ from: "if (twice) return", to: "if (!twice && twice) return" }] },
+  { name: "a trial that another run disturbs says that the folder is no good", gate: "unusable", edits: [{ from: 'if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8)', to: 'if (codeOf(e) !== "ENOENT" || k === 8)' }] },
+  { name: "one link that is refused says that there are none", gate: "unusable", edits: [{ from: "if (k < 2 && why?.includes(NO_LINK)) continue;", to: "" }] },
   { name: "a link count that says nothing", gate: "unusable", edits: [{ from: "nlink === 0 ? null", to: "nlink >= 0 ? null" }] },
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (r === "ok" && this.due', to: 'if (r !== "ok" && this.due' }] },
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },

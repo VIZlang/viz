@@ -418,7 +418,7 @@ function g4workload(E: Eng, emu: Emu, t: Track, die: { armed: boolean }): void {
   if (e2.compact() !== "ok") throw new Error("run 2: compaction fenced");
   cm(e2, "c"); cm(e2, "d", true);
   e2.stop(a1.g, { notice: "operator" });
-  e2.close(); E.release(emu, a2.g);
+  e2.close(); E.release(emu, a2.g, "r2");
 }
 
 interface G4Stats { points: number; images: number; stops: number; quarantines: number; nested: number; crossings: number }
@@ -744,7 +744,7 @@ function gateEdges(E: Eng, f: Fails): void {
     a.close();
     const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5))].map(String);
     f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
-    E.release(emu, 1);
+    E.release(emu, 1, "c1");
     const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });
     f.ok(l.ok && l2.ok && l2.g === 2, `a run that stopped cleanly left its release mark (${l2.ok ? l2.g : l2.why})`);
     const e = again(emu, "c2", 2);
@@ -1287,7 +1287,7 @@ async function gateG5real(E: Eng, f: Fails): Promise<void> {
     const k = XS.reduce((s, x) => s + e.version(x), 0);
     if (!f.ok(ans === "ok" && k >= acked && k <= acked + 1 && dump(e) === refAfter(k), `G5 round ${round}: recovery gives ${k} commits, ${acked} acknowledged, ${dump(e) === refAfter(k) ? "the reference store" : "not the reference store"}`)) return;
     total = k;
-    e.close(); E.release(fsys, (a as { g: number }).g);
+    e.close(); E.release(fsys, (a as { g: number }).g, `g5r${round}`);
   }
   f.notes.push(`${rounds} kills of a writing child; ${total} commits recovered in all`);
 }
