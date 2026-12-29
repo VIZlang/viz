@@ -171,10 +171,11 @@ class Told {
   }
 }
 
-/** what an adapter writes of `err` to standard error: a StepError that only carries breaches gives them `unkeyed` */
+/** what an adapter writes of `err` to standard error: a StepError gives its breaches `unkeyed`, and then its cause, if it has one */
 const written = (err: unknown, room?: Room): string => {
-  const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
-  return say(breach ? new StepError(breach.map(unkeyed)) : err, room);
+  const breach = isA(err, StepError) ? breachOf(err) : undefined, cause = breach && heldBy(err, "cause");
+  if (!breach || (cause !== undefined && !breach.length)) return say(err, room);
+  return `${say(new StepError(breach.map(unkeyed)), room)}${cause === undefined ? "" : `, and the step threw ${say(cause, room)}`}`;
 };
 const aTurn = () => new Promise<void>((r) => { setImmediate(r); });
 /** The calls of the host that come after a step, each in a turn of the event loop of its own (`setImmediate`): one that takes a step there
@@ -427,8 +428,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
-  /** those whose settlement threw, by message id, with the ms after which it is made again */
-  const unmadeSettles = new Map<string, number>();
+  /** those whose settlement threw, by message id, with when it is made again */
+  const unmadeSettles = new Map<string, string>();
   /** the messages not yet settled, by id (a replay's copy: by its `ref`), those that wait behind another included. `left`: the runtime
    *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
    *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
@@ -581,17 +582,20 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is, not at every pause: `onError` is given the timer that its error is of
           // (the runtime may give it with the breaches it found, as the cause; a getter of the host may throw a StepError of its own)
           const cut = [e, causeOf(e)].some((x) => runtime.cutByClock(o.entity, x));
-          if (!cut || (closed && cuts > 1) || cuts % TELL_EVERY === 2) line(`viz runtime: the settlement of message '${o.id}' threw ${say(e)}${!cut ? "" : closed ? ": it stays in flight, since the adapter is closed" : `: it is tried again every ${pause} ms`}`);
-          if (!cut || (closed && cuts > 1)) break;
-          // (the host may settle it itself meanwhile: it knows then, and is told nothing)
+          const ends = !cut || (closed && cuts > 1);
+          // (the host may settle it itself meanwhile, in its `console.error` too: it knows then, and is told nothing)
           flight.left = undefined;
           flights.set(own, flight);
-          if (cuts === 1) await aTurn(); else { unmadeSettles.set(o.id, pause); await pauses.of(pause); unmadeSettles.delete(o.id); }
+          unmadeSettles.set(o.id, cuts === 1 ? "in the next turn of the event loop" : `every ${pause} ms`);
+          if (ends || cuts % TELL_EVERY === 2) line(`viz runtime: the settlement of message '${o.id}' threw ${written(e)}${!cut ? "" : closed ? ": it stays in flight, since the adapter is closed" : `: it is tried again every ${pause} ms`}`);
+          if (!ends) await (cuts === 1 ? aTurn() : pauses.of(pause));
+          unmadeSettles.delete(o.id);
           flights.delete(own);
           // (it did not, where a state that it put back since has it in flight: read before that is forgotten)
           const its = settledBy(flight);
           notAgain(flight);
           if (its) return;
+          if (ends) break;
         }
       }
     } finally { advance(q); }
@@ -667,7 +671,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       const report = (e: unknown) => { reportOf(opts, t, e); };
-      // (an error of the clock, as this step read it, or of the runtime itself as it wrote it, cut the step: it was not taken, and the timer is still due)
+      // (an error of the clock, as this step read it, or of the runtime itself before it was done, cut the step: it was not taken, and the timer is still due)
       const tell = (e: unknown) => { (runtime.cutByClock(t.entity, e) ? later : report)(e); };
       const errors: unknown[] = [];
       try {
@@ -852,7 +856,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
       if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
       const turn = turns.get(id);
-      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${turn || !pending.has(id) ? "" : unmadeSettles.has(id) ? `: its tries are over, and its settlement threw: it is made again every ${unmadeSettles.get(id)} ms` : ": it waits behind another of its queue"}`);
+      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${turn || !pending.has(id) ? "" : unmadeSettles.has(id) ? `: its tries are over, and its settlement threw: it is made again ${unmadeSettles.get(id)}` : ": it waits behind another of its queue"}`);
       turn.word = { as, why: `settled by the operator: ${reason}` };
       notice(`message '${id}' is settled as '${as}' by the operator: ${reason}`);
       turn.cut.abort();
@@ -1376,7 +1380,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
    *  a promise that rejects, is ignored */
   const notice = (text: string, more?: string) => {
     // (`more`, lines of the runtime's own making, as they are)
-    if (!heldBy(opts, "onNotice")) { toStderr(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
+    if (!heldBy(opts, "onNotice")) { toStderr(() => `${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
     giveNotice(opts, more !== undefined ? `${text}\n${more}` : text);
   };
   /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares

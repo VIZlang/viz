@@ -1936,8 +1936,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
   object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
-  closed it.) A timer whose step an error of the runtime itself cuts while it is written (a full stack, say) is tried again in the same
-  way: nothing of that step is kept. Whether an error is the clock's, the
+  closed it.) With `serveHttp`, a timer whose step an error of the runtime itself cuts before it is done (a full stack, say) is tried again in the same
+  way: nothing of that step is kept. One that a function of the host throws is reported, and that timer is not fired again. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -2209,7 +2209,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
   handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
-  meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
+  meanwhile is armed again by that wake, not at once. (A `DurableRuntime` alone wakes no instance itself, also not after `onUnknown`: a host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right

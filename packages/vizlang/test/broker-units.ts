@@ -30,7 +30,7 @@ import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
-import { brokerTorn, httpTorn, leftTorn, settleTorn, stackTorn, stepTorn, walkTorn } from "./broker-torn.js";
+import { brokerTorn, dueTorn, httpTorn, leftTorn, settleTorn, stackTorn, stepTorn, walkTorn } from "./broker-torn.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -202,7 +202,7 @@ const room = async (mod: Mod): Promise<string | null> => { const { bad, runs } =
 /** a step that an error of the runtime cuts, at each call: stored, in process, and with `serveHttp` */
 const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, 1); checks += runs; return bad; };
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
-const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, httpTorn, settleTorn, leftTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
+const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, httpTorn, dueTorn, settleTorn, leftTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
   for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
@@ -766,23 +766,31 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a timer is asked for by nobody where the call that gives it to the host is cut", "      try { this.hand(t, waited, () => { inst.unasked!.delete(name); this", "      inst.unasked!.delete(name);\n      try { this.hand(t, waited, () => { this", "per key: a first"],
   ["an entry has too little of the stack for the undo, which the engine compiles then", "new Array<number>(8192)", "new Array<number>(2048)", "stack", UN],
   ["an entry on another instance ends the log of the step that it came in", "      logsTo(log);\n", "", "beside"],
+  ["a timer that a cut left with nobody to ask for it is not asked for by the next step", "name !== fired && !inst.unasked?.has(name) && ", "name !== fired && ", "per key: a first"],
+  ["a timer of serveHttp whose step was cut before it wrote anything never fires again", "hold.undo ? hold.half || ownError(e) :", "hold.undo ? hold.half :", "due"],
+  ["a timer of serveHttp that was cut before its step began never fires again", " : !hold.begun && !hold.done && ownError(e)) hold.cut", " : false) hold.cut", "due"],
+  ["a timer of serveHttp is fired again after an error of the host", " && !isHosts(e);", ";", "due"],
   ["a settlement of serveHttp that was cut is not made again", "const cut = [e, causeOf(e)].some((x) => runtime.cutByClock(o.entity, x));", "const cut = false as boolean;", "http", HT],
-  ["an error of a settlement of serveHttp is a promise that nobody catches", "if (!cut || (closed && cuts > 1)) break;", "if (!cut || (closed && cuts > 1)) throw e;", "settle", HT],
-  ["a settlement of serveHttp that was cut twice is not made again", "if (!cut || (closed && cuts > 1)) break;", "if (!cut || cuts > 1) break;", "settle", HT],
+  ["an error of a settlement of serveHttp is a promise that nobody catches", "if (ends) break;", "if (ends) throw e;", "settle", HT],
+  ["a settlement of serveHttp that was cut twice is not made again", "if (ends) break;", "if (ends || cuts > 1) break;", "settle", HT],
   ["a StepError of the host that cuts a settlement is taken for an error after it", "[e, causeOf(e)].some(", "[causeOf(e)].some(", "settle", HT],
   ["a StepError of the host that cuts the step of a timer is taken for the step's", "if (isA(e, StepError) && !runtime.cutByClock(t.entity, e)) {", "if (isA(e, StepError)) {", "http", HT],
   ["a message of serveHttp that a state put back has in flight is dropped after its settlement threw", "          const its = settledBy(flight);\n          notAgain(flight);\n", "          notAgain(flight);\n          const its = settledBy(flight);\n", "settle", HT],
-  ["what the host settles before the second settlement is told as lost", "          flights.set(own, flight);\n          if (cuts === 1)", "          if (cuts > 1) flights.set(own, flight);\n          if (cuts === 1)", "settle", HT],
-  ["a line that cannot be written ends what it is about", "try { console.error(text); } catch { /* there is nowhere to tell it */ }", "console.error(text);", "settle", "runtime/hooks.ts"],
+  ["what the host settles before the second settlement is told as lost", "          flights.set(own, flight);\n", "          if (cuts > 1) flights.set(own, flight);\n", "settle", HT],
+  ["a line that cannot be written ends what it is about", "try { console.error(text()); } catch { /* there is nowhere to tell it */ }", "console.error(text());", "settle", "runtime/hooks.ts"],
+  ["a line that cannot be made ends what it is about", "{ toStderr(() => plain(text)); }", "{ const made = plain(text); toStderr(() => made); }", "settle", "runtime/hooks.ts"],
+  ["what the host settles as it is told of the settlement is told as lost", "          flights.set(own, flight);\n          unmade", "          if (!(ends || cuts % TELL_EVERY === 2)) flights.set(own, flight);\n          unmade", "settle", HT],
+  ["the first turn after a settlement that was cut is told as a wait behind another message", "          unmadeSettles.set(", "          if (cuts > 1) unmadeSettles.set(", "settle", HT],
+  ["the breaches of a StepError of the host are in no line", "threw ${written(e)}", "threw ${say(e)}", "settle", HT],
   ["each settlement of serveHttp that throws is told", "cuts % TELL_EVERY === 2", "cuts > 1", "settle", HT],
   ["one that goes on for long is told once", "cuts % TELL_EVERY === 2", "cuts === 2", "settle", HT],
-  ["a settlement of serveHttp that was cut is made again with no pause", "await pauses.of(pause);", "await aTurn();", "settle", HT],
+  ["a settlement of serveHttp that was cut is made again with no pause", " : pauses.of(pause));", " : aTurn());", "settle", HT],
   ["the host is told of a message of serveHttp that it settled itself", "          if (its) return;\n", "", "settle", HT],
   ["the host is not told that a settlement of serveHttp threw", "TELL_EVERY === 2) line(", "TELL_EVERY === 2) String(", "settle", HT],
   ["a settlement of serveHttp that found too little of the stack is not made again", "    try { roomOnStack(); } catch (e) { this.cuts.set(entity, { e }); throw e; }\n", "    roomOnStack();\n", "stack"],
   ["a message is not handed over where what the adapter asks of it is cut", "      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { (hold.own ??= []).push({ hook: \"the runtime\", args: [], e }); }\n", "      if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o);\n", "http"],
   ["of two errors of the runtime in one hand-over, the later one alone is told", "offEarly.add(o); } catch (e) { (hold.own ??= []).push({ hook: \"the runtime\", args: [], e });", "offEarly.add(o); } catch (e) { (hold.own = [] as Met[]).push({ hook: \"the runtime\", args: [], e });", "http"],
-  ["a timer of serveHttp whose step was cut never fires again", "    if (hold.half) hold.cut = { e };\n", "", "http"],
+  ["a timer of serveHttp whose step was cut never fires again", "ownError(e)) hold.cut = { e };\n", "ownError(e)) void e;\n", "http"],
   ["a key that a step wrote again keeps its value", 'how: this.has(k) ? "set" : "new"', 'how: "new"', "per key: a second", UN],
   ["the oldest id comes back as the newest", "x.m.was = new Map([[x.k, x.v], ...at]);", "at.set(x.k, x.v);", "ids kept are full", UN],
   ["what a step writes to a record of the instance stays", "if (open) open.push({ o: x", "if (!open) (open as unknown as Log).push({ o: x", "", UN],
@@ -810,7 +818,7 @@ try {
     if (w) { failures++; console.log(`  FAIL ${w}`); }
   } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from, dir) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
-    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
+    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "due" ? await dueTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

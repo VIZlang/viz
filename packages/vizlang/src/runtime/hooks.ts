@@ -44,9 +44,9 @@ export const plain = (line: string): string => {
   const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
   return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
 };
-export const line = (text: string): void => { toStderr(plain(text)); };
-/** One that cannot be written (a `console.error` of the host that throws, say) is lost, and changes nothing of what it is about */
-export const toStderr = (text: string): void => { try { console.error(text); } catch { /* there is nowhere to tell it */ } };
+export const line = (text: string): void => { toStderr(() => plain(text)); };
+/** One that cannot be made, near the end of the stack say, or written (a `console.error` of the host that throws, say) is lost, and changes nothing of what it is about */
+export const toStderr = (text: () => string): void => { try { console.error(text()); } catch { /* there is nowhere to tell it */ } };
 
 /** a thrown value as text, for a report, which never throws */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
@@ -106,6 +106,10 @@ const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "
 const heard = new WeakSet<object>();
 /** `to`, which calls `from` and gives back what it returns: heard already when `from` is */
 export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
+/** what the functions of a host, and the getters of its options, threw: an error that came by one of them is the host's, not the runtime's own */
+const threw = new WeakSet<object>();
+export const isHosts = (e: unknown): boolean => typeof e === "object" && e !== null && threw.has(e);
+const applied = (f: (...a: never[]) => unknown, on: unknown, args: unknown[]): unknown => { try { return Reflect.apply(f, on, args) as unknown; } catch (e) { if (typeof e === "object" && e !== null) threw.add(e); throw e; } };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
 /** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
@@ -122,10 +126,10 @@ export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
 export function calledSafely<T extends object>(host: T): T {
   const safe: T = new Proxy({} as T, {
     get: (_o, k) => {
-      const its: unknown = Reflect.get(host, k);
+      const its: unknown = applied(Reflect.get, undefined, [host, k]);
       if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
       if (typeof its !== "function" || HOLDERS.has(k)) return its;
-      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!told) hear(r, rejected(String(k), args)); return r; };
+      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = applied(its as () => unknown, this === safe ? host : this, args); if (!told) hear(r, rejected(String(k), args)); return r; };
       if (!OWN.has(k) || heard.has(its)) heard.add(call);
       return call;
     },
@@ -140,10 +144,10 @@ function heldCalls(given: object, option: string): object {
   if (heard.has(given)) return given;
   const held: object = new Proxy(Object.create(null) as object, {
     get: (_o, k) => {
-      const f = Reflect.get(given, k) as unknown;
+      const f = applied(Reflect.get, undefined, [given, k]);
       if (typeof f !== "function") return f;
       // (one read here, and put back, is heard already)
-      const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
+      const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = applied(f as () => unknown, this === held ? given : this, args); if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
       heard.add(call);
       return call;
     },

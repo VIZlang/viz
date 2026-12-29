@@ -22,6 +22,8 @@ breaking changes.
   standard error, at first and then at every 32nd try, and made again after `retryDelay`, until it is made, the host settles it, or the adapter closes. A `StepError` that a
   getter of the host threw while a timer's step was made was told as a breach of that step, and the timer did not fire again. A `console.error` that throws no longer cuts what
   the runtime was doing when it wrote a line.
+  Under `serveHttp`, a timer or a contract timeout whose step an error of the runtime itself cuts before it is done is fired again after `retryDelay`, also where nothing was
+  written yet: it was lost before. The line on standard error for a `StepError` with a cause shows its breaches too, and `settleMessage` says when a settlement that was cut is made again.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the

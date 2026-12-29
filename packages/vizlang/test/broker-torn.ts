@@ -85,7 +85,7 @@ const CLAUSES = ["type Id = opaque contract Desk { key id: Id message Ask messag
 const PLAIN = ["contract D { message Inc(n: int[0..9]) message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract P { key k: Id message Q message R queue 1 protocol { initial I I ? Q -> A A ! R -> E } } type Id = opaque service S { provides a: D dedup provides p: P max 2 time { timer lag 1ms } }",
   "component C for S { var x: int[0..9] = 0 timer T timer U on a?Inc(n) { x = n send a!Done start T after 5ms cancel U } on p[k]?Q { send p[k]!R cancel T start U after 7ms } on T { x = 0 } on U { x = 1 } }"] as const;
 const FRESH = [CLAUSES[0].replace("key id: Id", "key fresh id: Id"), CLAUSES[1]] as const;
-type Host = { rt: Any; sent: Any[]; asked: Map<string, Any>; at: (now: number) => void; ok: (is: boolean) => void; /** the retention, which the host may lower */ keep?: { ids: number; records: number }; /** a message comes to another instance in the entry, and takes ids of its own where it is taken */ beside: boolean; /** the other instance, once its message is taken */ other?: string; notes: string[] };
+type Host = { rt: Any; name: (t: Any) => string; sent: Any[]; asked: Map<string, Any>; at: (now: number) => void; ok: (is: boolean) => void; /** the retention, which the host may lower */ keep?: { ids: number; records: number }; /** a message comes to another instance in the entry, and takes ids of its own where it is taken */ beside: boolean; /** the other instance, once its message is taken */ other?: string; notes: string[] };
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Local { name: string; src: readonly [string, string]; before: (h: Host) => void; cut: (h: Host) => unknown; /** the entry does not say whether its step was made: it is asked for again in any case */ mute?: true; /** while its component asks an external, a message comes to another instance */ beside?: true; /** the step makes a dead letter first, which is one of its own */ letter?: true; keep?: { ids: number; records: number } }
 const get = (h: Host, port: string, msg: string, id: string, o: Any = {}, vals: unknown[] = []) => h.rt.receive("e", port, msg, vals, { id, ...o });
@@ -133,6 +133,12 @@ const LOCAL: Local[] = [
   { name: "a step that drops a timer and arms another", src: PLAIN, before: (h) => { get(h, "a", "Inc", "1", {}, [3]); settled(h); }, cut: (h) => get(h, "p", "Q", "q", { key: "#1" }) },
   { name: "a settlement on a keyed port", src: PLAIN, before: (h) => { get(h, "p", "Q", "q", { key: "#1" }); }, cut: (h) => settle(h), mute: true },
 ];
+/** the messages of which one is taken after any entry of `LOCAL` */
+const nextOf = ({ src }: Local): ((h: Host) => Any)[] => {
+  if (src === PLAIN) return [(h) => get(h, "p", "Q", "next", { key: "#n" }), (h) => get(h, "a", "Inc", "next", {}, [5])];
+  if (src === CLAUSES || src === FRESH) return ["#n", "#1"].map((key) => (h) => ask(h, "next", key));
+  return [1, 2, 3].flatMap((delivery) => ["next", "j", "l"].map((id) => (h: Host) => get(h, "a", "Job", id, { key: src === KEYED_BROKER && id === "next" ? "#n" : "#k", delivery })));
+};
 /** the key of the exchange that a host's last message to the bank opened */
 const KEYS = new WeakMap<Host, string>();
 
@@ -198,7 +204,7 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
       h.other = text(h, h.rt.exportInstance("f"));
       armed = on;
     };
-    const keep = c.keep && { ...c.keep }, h: Host = { keep, notes: [], beside: !!c.beside, sent, asked, at: (x) => { now = x; }, ok: (x) => { ok = x; }, rt: new mod.R.Runtime(gens.get(c.src)!, { externals: { ok: () => { if (c.beside && ok) { ok = false; try { other(); } finally { ok = true; } } return ok; } }, clock: () => now, ...(keep ? { retention: keep } : {}), output: (m: Any) => { if (m.entity !== "e") return; sent.push(m); if (m.port === "bank") KEYS.set(h, m.key); }, onBreach: () => {}, onNotice: (x: string) => { h.notes.push(x); }, onViolation: () => {},
+    const keep = c.keep && { ...c.keep }, h: Host = { keep, name, notes: [], beside: !!c.beside, sent, asked, at: (x) => { now = x; }, ok: (x) => { ok = x; }, rt: new mod.R.Runtime(gens.get(c.src)!, { externals: { ok: () => { if (c.beside && ok) { ok = false; try { other(); } finally { ok = true; } } return ok; } }, clock: () => now, ...(keep ? { retention: keep } : {}), output: (m: Any) => { if (m.entity !== "e") return; sent.push(m); if (m.port === "bank") KEYS.set(h, m.key); }, onBreach: () => {}, onNotice: (x: string) => { h.notes.push(x); }, onViolation: () => {},
       schedule: (t: Any) => { if (t.entity === "e") asked.set(name(t), t); }, unschedule: (t: Any) => { asked.delete(name(t)); } } as never) };
     const again = () => {
       Object.assign(keep ?? {}, c.keep);
@@ -213,7 +219,7 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
   };
   const text = (h: Host, x: unknown) => JSON.stringify(x)?.split(h.rt.run as string).join("RUN").replace(h.beside ? /RUN:\d+/g : /$^/, "RUN") ?? "nothing";
   const full = (h: Host) => text(h, [dump(h.rt.instances.get("e")), h.rt.exportInstance("e"), [...h.rt.waits]]), held = (h: Host) => text(h, [h.sent, [...h.asked]]);
-  let runs = 0;
+  let runs = 0, asksAgain = 0;
   /** what the entry gives that nothing cuts */
   const wholes = new Map<Local, { answer: string; done: string; made: string; sent: string }>();
   const whole = (c: Local) => {
@@ -244,15 +250,24 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
     }
     if (!c.letter && !c.mute && told(text(h, its ?? got)) !== told(answer)) return `${at}the answer is not the same: ${apart(text(h, its ?? got), answer)}`;
     if (text(h, h.sent) !== sent) return `${at}the host has the messages ${text(h, h.sent)}, not ${sent}`;
-    // (a timer that the host was not asked for is asked for by the next step)
-    if (h.rt.instances.get("e").unasked?.size) h.rt.instances.get("e").unasked.clear();
-    else {
-      // (where all that asks for the timers is cut, the host may keep one that was dropped: it is discarded when it fires)
-      if (where === "Runtime.arms") for (const [n, t] of h.asked) if (![...h.rt.instances.get("e").due.values()].some((x: Any) => x.generation === t.generation && x.at === t.at)) h.asked.delete(n);
-      if (held(h) !== made) return `${at}the host has ${held(h)}, not ${made}`;
-    }
+    const inst = h.rt.instances.get("e"), due = [...inst.due.values()] as Any[], unasked = [...inst.unasked ?? []].map((n: Any) => h.name(inst.due.get(n)));
+    // (where all that asks for the timers is cut, the host may keep one that was dropped: it is discarded when it fires)
+    if (where === "Runtime.arms") for (const [n, t] of h.asked) if (!due.some((x) => x.generation === t.generation && x.at === t.at)) h.asked.delete(n);
+    const but = (x: Any) => JSON.stringify([x[0], x[1].filter(([n]: Any) => !unasked.includes(n))]);
+    if (but(JSON.parse(held(h))) !== but(JSON.parse(made))) return `${at}the host has ${held(h)}, not ${made}, and is not asked for ${unasked.join()}`;
+    inst.unasked?.clear();
     const is = full(h);
-    return is === done ? null : `${at}the instance is not as after the step: ${apart(is, done)}`;
+    if (is !== done) return `${at}the instance is not as after the step: ${apart(is, done)}`;
+    if (!unasked.length) return null;
+    // a timer that the host was not asked for is asked for by the next step
+    inst.unasked = new Set([...inst.due].filter(([, t]: Any) => unasked.includes(h.name(t))).map(([n]: Any) => n));
+    settled(h);
+    for (const n of unasked) h.asked.delete(n);
+    const next = nextOf(c).some((f) => { try { return ["received", "replayed"].includes(f(h)?.outcome); } catch { return false; } });
+    if (!next) return `${at}no step follows, so nothing shows that ${unasked.join()} is asked for`;
+    for (const t of h.rt.instances.get("e").due.values()) if (unasked.includes(h.name(t)) && h.asked.get(h.name(t))?.generation !== t.generation) return `${at}the next step does not ask for ${h.name(t)}`;
+    if (unasked.some((n) => h.asked.has(n))) asksAgain++;
+    return null;
   };
   let bad: string | null = null;
   const cases = LOCAL.filter((c) => c.name.includes(only));
@@ -284,6 +299,7 @@ export async function stepTorn(mod: Pick<CrossMod, "R">, tmp: string, only = "")
     }
     if (bad) return { bad, runs };
   }
+  if (!only && !asksAgain) return { bad: "no cut left a timer for the next step to ask for", runs };
   return { bad: null, runs };
 }
 
@@ -526,29 +542,33 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
   const gen = await loadGenerated(load(PEERS[0], PEERS[1].replace(" send o!Out send o!Out", "")), tmp, "settle"), loose: unknown[] = [], said: string[] = [], tell = console.error, on = (e: unknown) => { loose.push(e); };
   const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => Promise.race([p.then(() => true), wait(3_000).then(() => false)]);
   process.on("unhandledRejection", on);
-  let runs = 0, broken = false;
-  console.error = (...a: unknown[]) => { said.push(a.join(" ")); if (broken) throw new Error("no standard error"); };
+  const test = RegExp.prototype.test;
+  let runs = 0, broken = false, heard: (() => void) | undefined;
+  console.error = (...a: unknown[]) => { said.push(a.join(" ")); const f = heard; heard = undefined; f?.(); if (broken) throw new Error("no standard error"); };
   try {
-    for (const how of ["the getter recovers", "it goes on for long", "the getter throws a StepError", "the standard error cannot be written", "the adapter closes", "the host settles it", "the host settles it at once", "the host settles it and puts back a state that has it", "a hook throws after it"]) {
+    for (const how of ["the getter recovers", "it goes on for long", "the getter throws a StepError", "the standard error cannot be written", "the line cannot be made", "the adapter closes", "the host settles it", "the host settles it at once", "the host settles it as it is told", "the host settles it and puts back a state that has it", "a hook throws after it"]) {
       runs++;
       loose.length = said.length = 0;
       let down = true, within = false, tries = 0;
       broken = how.includes("standard error");
+      RegExp.prototype.test = how.includes("cannot be made") ? function (this: RegExp, x: string) { if (String(x).startsWith("viz runtime: the settlement")) throw new Cut(FULL); return test.call(this, x); } : test;
       const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
       const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
       rt.settle = function (...a: unknown[]) { tries++; within = !late; try { inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); };
       const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
       try {
         rt.receive("f", "a", "Inc", [], { id: "1" });
-        const [id] = flying(), atOnce = how.endsWith("at once");
-        if (atOnce) { down = false; inner.call(rt, "f", "a", id, "taken"); }
+        const [id] = flying(), atOnce = how.endsWith("at once"), asTold = how.endsWith("as it is told");
+        if (atOnce) { const why = await s.settleMessage(id, "taken", "it was looked up").then(() => "nothing", String); if (!why.includes("made again in the next turn")) return { bad: `${at}settleMessage says ${why}`, runs }; }
+        if (asTold) { heard = () => { down = within = false; inner.call(rt, "f", "a", id, "taken"); }; await wait(100); }
+        else if (atOnce) { down = false; inner.call(rt, "f", "a", id, "taken"); }
         else if (!late) {
           await wait(200);
           // (a timer of 1 ms may take 15)
           for (let k = 0; how.includes("long") && tries < 36 && k < 200; k++) await wait(20);
           // (at once, in the next turn, and then once in each pause; told at the second, and at each 32nd after it)
           const at2 = 1 + Math.floor((tries - 2) / 32), few = how.includes("long") ? tries < 36 : tries < 3 || tries > 8;
-          if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== at2) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+          if (loose.length || lost.length || flying().join() !== id || few || said.filter((x) => x.includes(id) && x.includes("no retention")).length !== (how.includes("cannot be made") ? 0 : at2) || (how.includes("StepError") && !said[0].includes("a breach"))) return { bad: `${at}after 200 ms ${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
           const why = await s.settleMessage(id, "taken", "it was looked up").then(() => "nothing", String);
           if (!why.includes("its tries are over, and its settlement threw")) return { bad: `${at}settleMessage says ${why}`, runs };
           if (how.startsWith("the host")) { const had = JSON.parse(JSON.stringify(rt.exportInstance("f"))); down = false; inner.call(rt, "f", "a", id, "taken"); if (how.includes("puts back")) rt.importInstance("f", had); }
@@ -556,10 +576,65 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
         }
         if (!(await ends(how.startsWith("the adapter") ? s.close() : s.idle()))) return { bad: `${at}${how.startsWith("the adapter") ? "close" : "idle"} does not end`, runs };
         await wait(1);
-        const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : atOnce ? [0, 0, ""] : how.startsWith("the host") && !how.includes("puts back") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
+        const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : atOnce || how.includes("cannot be made") ? [0, atOnce ? 0 : 1, ""] : how.startsWith("the host") && !how.includes("puts back") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
         if (loose.length || flying().length !== left || lost.length !== losses || !(said.at(-1) ?? "").includes(told as string) || (atOnce && said.length > 0) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
       } finally { down = false; await ends(s.close()); }
     }
-  } finally { console.error = tell; process.off("unhandledRejection", on); }
+  } finally { console.error = tell; RegExp.prototype.test = test; process.off("unhandledRejection", on); }
+  return { bad: null, runs };
+}
+
+const DUE = ["contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D requires o: O external ok(): bool time { timer lag 1h } }",
+  "component C for S { var t: bool = false var l: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { t = ok() } on o?Late { l = true } }"] as const;
+/** `serveHttp`: an error of the runtime itself at each internal call of the entries that it alone makes, a timer's, a contract timeout's and a settlement's, from the moment it has the room it asks for, one instance for each. Each timer has its step in the end, and each message is settled. One of the host's own (`ok` throws) is told once, and the timer is not fired again */
+export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...DUE), tmp, "due"), on = mod.R.Runtime.prototype as Any, back: (() => void)[] = [], errors: string[] = [], tell = console.error;
+  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, now = "", outer: unknown;
+  const wrap = (x: Any, name: string, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+    if (k === "constructor" || typeof f !== "function") return;
+    back.push(() => { Object.defineProperty(x, k, d); });
+    Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
+      if (armed && !inside) { inside = true; if (!entered()) { inside = false; return Reflect.apply(f, this, a) as unknown; } const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      return Reflect.apply(f, this, a) as unknown;
+    } });
+  };
+  // (an entry looks for the room that it needs before it does anything, so what comes before that has the whole stack of a timer's callback)
+  const entered = () => s.runtime.holds.get(now) !== outer;
+  const s = await mod.H.serveHttp(gen, { externals: { ok: () => { asked++; if (throws) throw new RangeError("the host's own"); return true; } }, onNotice: () => {} }, { peers: {}, retryDelay: 5, onError: (e: Any) => { errors.push(String(e?.message)); }, onLost: () => {} });
+  console.error = () => {};
+  let runs = 0;
+  try {
+    const rt = s.runtime, names = new Map<string, { n: number; where?: string; calls?: number; refused?: boolean }>();
+    for (const k of ["fire", "timeout", "settle"]) {
+      const f = rt[k];
+      rt[k] = function (...a: unknown[]) {
+        const mine = names.get(`${k} ${String(a[0])}`);
+        if (!mine || mine.calls !== undefined) return f.apply(rt, a);
+        count = 0; at = mine.n; where = ""; now = a[0] as string; outer = rt.holds.get(now); armed = true;
+        try { const d = f.apply(rt, a); mine.refused = d?.violation?.kind === "runtime_error"; return d; } finally { armed = false; mine.calls = count; mine.where = where; }
+      };
+    }
+    const done = (e: string) => { const i = rt.instances.get(e); return i.state.v.t === true && i.state.v.l === true && [...i.inflight.values()].every((x: Any) => !x.length); };
+    const play = async (es: string[]) => { for (const e of es) rt.receive(e, "a", "Inc", [], { id: e }); for (let k = 0; k < 150 && !es.every(done); k++) await new Promise((go) => { setTimeout(go, 10); }); return es.filter((e) => !done(e)); };
+    await play(["warm"]);
+    for (const k of Object.getOwnPropertyNames(on)) wrap(on, "Runtime", k);
+    for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
+    wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
+    for (const k of ["fire", "timeout", "settle"]) {
+      names.set(`${k} ${k}0`, { n: Infinity });
+      if ((await play([`${k}0`])).length) return { bad: `${k}: with no cut, a timer has no step`, runs };
+      const calls = names.get(`${k} ${k}0`)!.calls!, es = Array.from({ length: calls }, (_x, n) => `${k}${n + 1}`);
+      es.forEach((e, n) => names.set(`${k} ${e}`, { n: n + 1 }));
+      // (one in the code of the component is an answer: the step is refused, and is not made again)
+      const left = (await play(es)).filter((e) => !names.get(`${k} ${e}`)!.refused);
+      runs += calls;
+      if (calls < 20 || left.length) return { bad: `serveHttp, ${k}, cut at each of ${calls} internal calls: ${left.length} are never made, cut at ${left.map((e) => `${names.get(`${k} ${e}`)!.where} (${e})`).join(", ")}`, runs };
+    }
+    throws = true; errors.length = asked = 0;
+    rt.receive("host", "a", "Inc", [], { id: "host" });
+    await new Promise((go) => { setTimeout(go, 150); });
+    if (asked !== 1 || errors.join() !== "the host's own") return { bad: `serveHttp, an external that throws in a timer's step: it is asked ${asked} times, and onError told ${errors.join()}`, runs };
+  } finally { armed = false; console.error = tell; for (const f of back.reverse()) f(); await s.close(); }
   return { bad: null, runs };
 }

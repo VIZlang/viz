@@ -61,9 +61,12 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, toStderr } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, isHosts, line, toStderr } from "./hooks.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
+
+/** an error of the engine, a full stack say, that no function of the host threw */
+const ownError = (e: unknown): boolean => isA(e, RangeError) && !isHosts(e);
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
 export type RType = InModule<LangType>;
@@ -737,7 +740,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
@@ -1315,7 +1318,7 @@ export class Runtime {
   }
 
   /** From here on what the entry writes to `inst` is kept as it was, until `handsOver` */
-  private begins(hold: Hold, inst: Instance): void { hold.undo = undoOf(inst); logsTo(hold.undo.log); }
+  private begins(hold: Hold, inst: Instance): void { hold.begun = true; hold.undo = undoOf(inst); logsTo(hold.undo.log); }
   /** The step is done: called right before the host is given anything that it made. An error before this undoes the step (`undone`), and one after it leaves it done, with what is left of the hand-over made: so all that the
    *  hand-over needs is made before. It asks for no room on the stack, since a check that fails here would undo a step with the little that is left: the entry had enough for both before its first write (`exclusive`), and is back at that depth */
   private handsOver(hold: Hold): void {
@@ -1329,10 +1332,11 @@ export class Runtime {
   /** The entry was cut: the instance is as it was before the step, but for what was observed, unless the step is done. The ids that it gave its messages reached nobody, and are given again,
    *  but for those before one that a step of another instance gave since (one that a getter of the host's options took, say): that step stands */
   private undone(hold: Hold, e: unknown): void {
+    // (nothing of the step is kept, so the entry can be made again where the error is the runtime's own. While the step is written each error is, or one of a getter of the host's options, `retention` and `fresh`:
+    // nothing else of the host is called there. Before that it is the engine's: one of a function of the host ends the step, and one that the runtime throws on purpose would come each time)
+    if (hold.undo ? hold.half || ownError(e) : !hold.begun && !hold.done && ownError(e)) hold.cut = { e };
     if (!hold.undo) return;
     logsTo(null);
-    // (the error is the runtime's own, or of a getter of the host's options, `retention` and `fresh`: nothing else of the host is called while the step is written)
-    if (hold.half) hold.cut = { e };
     undo(hold.undo);
     if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);
     hold.undo = hold.seq = hold.done = undefined;
@@ -1873,7 +1877,7 @@ export class Runtime {
   halfMade(entity: string): boolean { return this.halves.has(entity); }
   private readonly halves = new Set<string>();
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
-   *  ms, or went back; or the runtime's own: it wrote what is undone since, or found too little of the stack and wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
+   *  ms, or went back; or the runtime's own: what the step wrote is undone since, or it wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
   cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
@@ -4120,7 +4124,7 @@ export class Runtime {
     const inst: Instance = { ...this.stored(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
-    if (pair.length && !settling) toStderr(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
+    if (pair.length && !settling) toStderr(() => `viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     this.instances.set(entity, inst);
     this.freeKey(entity, had); // (one that it has no more)
     this.left?.put(entity, new Set([...inst.inflight.values()].flat()));
