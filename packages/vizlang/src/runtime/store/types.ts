@@ -13,12 +13,12 @@ export const commitId = (nonce: string, n: number): CommitId => `${nonce}.${n}`;
 export const newNonce = (): string => crypto.randomBytes(16).toString("hex");
 
 /** The largest instance id, in bytes of UTF-8, so that a frame's header with its hash stays within one 512-byte sector
- *  (6.3: 11 + 256 + 32 bytes). */
+ *  (6.3: 13 bytes, 342 characters of base64url, a point and 43 of the hash). */
 export const MAX_INSTANCE_BYTES = 256;
 /** whether a string with no lone surrogate is too long for an instance id; the adapter refuses a request to such a name */
 export const instanceTooLong = (x: string): boolean => Buffer.byteLength(x, "utf8") > MAX_INSTANCE_BYTES;
 /** Throws unless `x` is an instance id every store carries exactly: a string with no lone surrogate (its UTF-8 bytes,
- *  which a frame's header holds, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
+ *  which a frame's header holds in base64url, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
  *  before anything changes, in the reference model and in the engine alike. */
 export function checkInstance(x: string): void {
   if (typeof x !== "string") throw new TypeError(`an instance id must be a string, not ${typeof x}`);

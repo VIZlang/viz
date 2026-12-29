@@ -63,7 +63,60 @@ async function patched<K extends keyof typeof fs, T>(name: K, by: (real: (typeof
   try { return await f(); } finally { (fs as Record<string, unknown>)[name] = real; }
 }
 
+/** what a start says of the folder of a killed run whose log is `b`: its code, or how many instances are quarantined */
+async function saysOf(w: World, g: Awaited<ReturnType<typeof program>>, name: string, b: Buffer, more: Record<string, string> = {}): Promise<unknown> {
+  const at = fresh();
+  fs.mkdirSync(at);
+  for (const [n, text] of Object.entries({ "RUN-1": "", ...more })) fs.writeFileSync(path.join(at, n), text);
+  fs.writeFileSync(path.join(at, name), b);
+  const was = files(at), h = await w.code.folder.openFolder(at, g);
+  try { h.store.look!(); return [h.store.fence(h.generation), h.store.quarantined!().length]; } catch (e) { same(files(at), was, "a folder that is refused"); return ((x) => (x as { code?: string }).code ?? String(x))(h.refusal(e)); } finally { h.close(); }
+}
+
+/** Names of instances made by a client to stop the service, for a frame that held them as they are (magic, type, two lengths in binary, the name, its
+ *  SHA-256 in binary): the first holds a header whose hash holds, the second a whole frame. A search of a minute or two makes one whose hash is UTF-8 */
+const MADE_NAMES: [string, string][] = [
+  ["a header", "aVIZF\u0002\u0000\u0000\u0000\u0001\u0000\fxa0phkplhdaa\u03c6U(7S:\u0148\u000fN\u001d6/)\f}\\\u0013y\u0012 \u2956YRz\u0019A\u0014H"],
+  ["a whole frame", "aVIZF\u0002\u0000\u0000\u0000\u000e\u0000\fxb0maffckfaa'ZO\u0005c\u00a7c\u0017o\u001bj\ud8d6\udfa91]lpe\u000f\u000fG\u000b~I\u01ccI)X\"xb0boiikncaa\"rW)QR~/&ci.Y\u001c}\u001b\u001e)\u0018\"`XzK\u0017\u000fb>\u0005F/#Z"],
+];
+
 const GATES: Record<string, (w: World) => Promise<void>> = {
+  /** 6.3, 6.5: a client names the instances, and no name makes a file read otherwise: a store killed in the middle of the commit of any is served */
+  names: async (w) => {
+    const { scan, encodeFrame, frameOf, laterAppend, validAfter, FT } = w.code.engine, name = "log-000001.viz", g = await program();
+    // (of the format as it is too: its header, and its whole frame, are text, which needs no search)
+    const inner = encodeFrame(FT.COMMIT, "b", 1).toString("latin1"), head = inner.slice(0, -44);
+    const made: [string, string][] = [...MADE_NAMES, ["this format's header", `a${head}`], ["this format's frame", `a${inner}`], ["the end of a header", "a.b.".repeat(20)], ["bytes of every kind", "\u0000\u0001\u001b[2J\u007f\u009b\u202e\u00e9\ud83d\udca1"], ["the longest", "\u00ff".repeat(128)]];
+    for (const [what, id] of made) {
+      const dir = fresh(), s = await w.serve(dir), e = encodeURIComponent(id);
+      same([await add(s.url, "x", "1"), await add(s.url, e, "1"), await add(s.url, e, "2")], [got(1), got(1), got(2)], `an instance named by ${what}`);
+      await s.idle(); await wait(20);
+      const log = fs.readFileSync(path.join(dir, name)), { frames, bad } = scan(log), k = frames.findIndex((f) => f.type === FT.COMMIT && f.x === id);
+      must(k > 0, `the log has no commit of an instance named by ${what}`);
+      const f = frames[k]!, from = frames[k - 1]!.end;
+      same([bad, frames.filter((x) => x.x === id).length >= 2], [log.length, true], `the log of ${what}`);
+      const step = Math.max(1, Math.floor((f.end - from) / 40));
+      for (let n = 1; from + n < f.end; n += n < 420 ? 7 : step) same(await saysOf(w, g, name, log.subarray(0, from + n)), ["ok", 0], `a kill at ${n} of ${f.end - from} bytes of the commit of ${what}`);
+      const hurt = Buffer.from(log.subarray(0, f.end));
+      hurt[f.end - 50]! ^= 1;
+      same(await saysOf(w, g, name, hurt), ["ok", 1], `the last commit damaged, of ${what}`);
+      // each sector of it lost
+      for (let a = from; a < f.end; a = (Math.floor(a / 512) + 1) * 512) { const b = Buffer.from(log.subarray(0, f.end)); b.fill(0, a, Math.min(f.end, (Math.floor(a / 512) + 1) * 512)); same(((r) => Array.isArray(r) && r[0])(await saysOf(w, g, name, b)), "ok", `the sector at ${a} lost, of ${what}`); }
+      // no byte that a client chose is one that a header begins with: a control character is in the header alone, at its type
+      const odd = [...log.subarray(f.start, f.end).entries()].filter(([, b]) => b < 0x20);
+      same(odd, [[4, FT.COMMIT]], `the control characters of the frame of ${what}`);
+      await s.close();
+      const again = await w.serve(dir);
+      same(await add(again.url, e, "2"), got(2, true), `a second run of ${what}`);
+    }
+    // the second line: whatever is within the length that a header declares is that frame's, also if it reads as a frame
+    const holds = frameOf(FT.COMMIT, "a", [`"${inner}${inner}"`]), cut = holds.subarray(0, holds.length - 3), flip = Buffer.from(holds);
+    flip[holds.length - 50]! ^= 1;
+    same([cut, flip].flatMap((b) => [laterAppend(b), validAfter(b, 0)]), [-1, false, -1, false], "a frame that holds two, cut and damaged");
+    // (behind it, or where its header is lost, it is another's)
+    const lost = Buffer.concat([Buffer.alloc(512), encodeFrame(FT.COMMIT, "b", 1)]), part = lost.subarray(0, lost.length - 3), more = Buffer.concat([flip, encodeFrame(FT.COMMIT, "b", 1)]);
+    same([validAfter(more, 0), laterAppend(more), validAfter(lost, 0), laterAppend(part)], [true, holds.length, true, 512], "a frame behind it");
+  },
   /** closed and opened again: the state, the answers, the generation; and the end in its order, from a working folder that changes */
   reopen: async (w) => {
     const at = process.cwd(), dir = fresh();
@@ -179,7 +232,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     fs.mkdirSync(torn);
     for (const x of fs.readdirSync(live)) if (!/^(tmp|LOCK)-/.test(x)) fs.copyFileSync(path.join(live, x), path.join(torn, x));
     const f = commits(torn)[0]!, bytes = fs.readFileSync(path.join(torn, last(torn))).subarray(0, f.end);
-    bytes[f.end - 40] ^= 1;
+    bytes[f.end - 50] ^= 1;
     fs.writeFileSync(path.join(torn, last(torn)), bytes);
     same((await w.refused(torn, "runtime.store_other_program", {}, old)).stored, id, "a store whose last commit may have been the new program's");
     await (await w.serve(torn, {}, code)).close();
@@ -273,7 +326,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     for (const x of fs.readdirSync(live)) if (!x.startsWith("tmp-")) fs.copyFileSync(path.join(live, x), path.join(dir, x));
     const file = path.join(dir, last(dir)), { frames } = w.code.engine.scan(fs.readFileSync(file)), f = frames.find((x) => x.start >= n && x.type === w.code.engine.FT.COMMIT)!;
     const bytes = fs.readFileSync(file).subarray(0, f.end);
-    bytes[f.end - 40] ^= 1;
+    bytes[f.end - 50] ^= 1;
     fs.writeFileSync(file, bytes);
     fs.rmSync(path.join(dir, "LOCK-1"));
     const told: string[] = [], b = await w.serve(dir, { onStoreBreach: (x: string, r: { failed: string[] }) => { told.push(x, ...r.failed); } });
@@ -300,7 +353,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const name = path.join(at, last(at)), log = fs.readFileSync(name), end = scan(log).frames.filter((x) => x.type === FT.COMMIT).at(-1)!, x0 = end.x;
       must(fs.existsSync(path.join(at, "STOP-1")), `no stop record of a run that ${how}`);
       const hurt = Buffer.from(log.subarray(0, end.end));
-      hurt[end.end - 40] ^= 1;
+      hurt[end.end - 50] ^= 1;
       const cut = fresh();
       fs.cpSync(at, cut, { recursive: true });
       fs.writeFileSync(path.join(cut, last(cut)), hurt.subarray(0, -1));
@@ -330,15 +383,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     }) as typeof fs.writeSync, async () => { for (let i = 0; i < 3; i++) await Promise.all(["a", "b", "c", "d"].map((e) => add(s.url, e, `${i}`))); await s.idle(); }));
     same([writes > 12, early], [true, 0], "the appends to the log, and those made before the last one was durable");
     const log = fs.readFileSync(path.join(dir, name)), { frames } = scan(log), starts = frames.map((f, k) => (k ? frames[k - 1]!.end : 0));
-    /** what a start says of the folder of a killed run with this log: its code, or how many instances are quarantined */
-    const says = async (b: Buffer, more: Record<string, string> = {}): Promise<unknown> => {
-      const at = fresh();
-      fs.mkdirSync(at);
-      for (const [n, text] of Object.entries({ "RUN-1": "", ...more })) fs.writeFileSync(path.join(at, n), text);
-      fs.writeFileSync(path.join(at, name), b);
-      const was = files(at), h = await w.code.folder.openFolder(at, g);
-      try { h.store.look!(); return [h.store.fence(h.generation), h.store.quarantined!().length]; } catch (e) { same(files(at), was, "a folder that is refused"); return ((x) => (x as { code?: string }).code ?? String(x))(h.refusal(e)); } finally { h.close(); }
-    };
+    const says = (b: Buffer, more: Record<string, string> = {}) => saysOf(w, g, name, b, more);
     // a kill, or a loss of power, in the middle of an append: any of its sectors lost, or cut short anywhere
     let honest = 0;
     for (let k = 1; k < frames.length; k++) {
@@ -354,21 +399,21 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(honest > 100, `${honest} folders of killed runs`);
     // a commit damaged after it was durable: alone at the end, its instance is quarantined; with anything behind it, answered steps may be gone with it
     const commits = frames.filter((f) => f.type === FT.COMMIT), f = commits.at(-3)!, next = commits.at(-2)!, hurt = Buffer.from(log);
-    hurt[f.end - 40] ^= 1;
+    hurt[f.end - 50] ^= 1;
     same(await says(hurt.subarray(0, f.end)), ["ok", 1], "the last commit, damaged");
     const zeros = Buffer.from(log), both = Buffer.from(hurt), headless = Buffer.from(hurt);
     zeros.fill(0, (f.start + f.end) >> 1);
-    both[next.end - 40] ^= 1;
-    headless.fill(0, starts[frames.indexOf(f)]!, f.end); headless[next.end - 40] ^= 1;
+    both[next.end - 50] ^= 1;
+    headless.fill(0, starts[frames.indexOf(f)]!, f.end); headless[next.end - 50] ^= 1;
     for (const [what, b] of [["a part of the next append", hurt.subarray(0, (next.start + next.end) >> 1)], ["one byte", hurt.subarray(0, f.end + 1)], ["zeros to the end", zeros], ["another damaged commit", both.subarray(0, next.end)], ["another damaged commit, its own bytes all zero", headless.subarray(0, next.end)]] as const)
       same(await says(b), "runtime.store_damaged", `a damaged commit with ${what} behind it`);
     // (a stop record that says that nothing answered is behind: the end of a clean stop that was cut)
     await s.close();
     const all = fs.readFileSync(path.join(dir, name)), last0 = scan(all).frames.filter((x) => x.type === FT.COMMIT).at(-1)!, end = Buffer.from(all.subarray(0, last0.end + 9));
-    end[last0.end - 40] ^= 1;
+    end[last0.end - 50] ^= 1;
     same(await says(end, { "STOP-1": fs.readFileSync(path.join(dir, "STOP-1"), "utf8") }), ["ok", 1], "the last commit damaged, and a cut CLOSE frame");
     const closed = Buffer.from(all);
-    closed[last0.end - 40] ^= 1;
+    closed[last0.end - 50] ^= 1;
     same(await says(closed, { "STOP-1": fs.readFileSync(path.join(dir, "STOP-1"), "utf8") }), "runtime.store_damaged", "the last commit damaged, and a whole CLOSE frame");
   },
   /** folders that can hold no store */
@@ -778,10 +823,15 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a log that was cut after a clean stop is taken", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (end && there < end.size)", to: "if (!end && end)" }] },
   { name: "a log that ends within a frame is not told", gate: "damaged", edits: [{ from: "for (const { file, bytes } of this.engine.report.torn)", to: "for (const { file, bytes } of this.engine.report.torn.slice(0, 0))" }] },
   { name: "a log whose run said where it ended is told as cut", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "if (!end) torn.push", to: "torn.push" }] },
-  { name: "bytes behind a damaged frame are no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (t.kind === \"acked?\" && t.end < b.length) return t.end;", to: "" }] },
+  { name: "bytes behind a damaged frame are no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (own >= 0) return own < b.length ? own : -1;", to: "if (own >= 0) return -1;" }] },
   { name: "a valid frame behind a damaged one is no matter", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" }] },
-  { name: "a header behind one that is lost is no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== first && [\"frame\", \"cut\", \"bad-hash\"].includes(at(b, i).kind)) return i;", to: "" }] },
-  { name: "the header after a lost filler is another append's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== first && [", to: "if ([" }] },
+  { name: "a header behind one that is lost is no matter", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "for (const { i } of headers(b, 1)) return i;", to: "" }] },
+  { name: "the header after a lost filler is another append's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && headLen(b.subarray(p)) <= p) return p;", to: "if (p > 0) return p;" }] },
+  { name: "a header behind zeros that are no filler is the first one's", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "if (p > 0 && headLen(b.subarray(p)) <= p) return p;", to: "" }] },
+  { name: "the name of an instance stands in a frame as it is", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "Buffer.from(x, \"utf8\").toString(\"base64url\")", to: "x" }, { file: "store/engine/frame.ts", from: "Buffer.from(name.toString(\"latin1\"), \"base64url\").toString(\"utf8\")", to: "name.toString(\"utf8\")" }, { file: "store/engine/frame.ts", from: "${nameOf(x)}.`, \"latin1\")", to: "${nameOf(x)}.`, \"utf8\")" }, { file: "store/engine/frame.ts", from: "(c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x5f", to: "c !== END" }] },
+  { name: "a hash stands in a frame as its 32 bytes", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "Buffer.from(h.digest(\"base64url\"), \"latin1\")", to: "h.digest()" }, { file: "store/engine/frame.ts", from: "const HASH = 43;", to: "const HASH = 32;" }] },
+  { name: "a whole frame is looked for within the first one", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "headers(b, own < 0 ? 1 : own)", to: "headers(b, 1)" }] },
+  { name: "a later header is looked for within the first frame", gate: "names", edits: [{ file: "store/engine/frame.ts", from: "if (own >= 0) return own < b.length ? own : -1;", to: "if (own >= 0 && own < b.length) return own;" }] },
   { name: "a stop record does not say what is behind", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "const after = end ? -1 :", to: "const after =" }] },
   { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
   { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },

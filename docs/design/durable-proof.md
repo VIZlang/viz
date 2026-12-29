@@ -2038,7 +2038,10 @@ directory holds:
 
 Each log record is a **frame**: a header (a magic number, the frame type, the length of the body, and the id of the
 instance for a `COMMIT` or `BASE`) followed by the SHA-256 of the header alone, then the body, then the SHA-256 of
-header and body (decision Q3 weighs CRC-32C). The header's own hash lets recovery read the length and the instance
+header and body (decision Q3 weighs CRC-32C). All of it is text but the type: the length is eight hexadecimal digits, the id is its
+UTF-8 in base64url with a point after it, and each hash is 43 characters of base64url. So the type, 1 to 6, is the one
+byte of a frame below `0x20`, whatever a client chose, and a frame begins where the magic number has a type after it, and
+nowhere else (6.5, Lemma MK). The header's own hash lets recovery read the length and the instance
 of a frame whose body is damaged (6.5). The body is canonical JSON in UTF-8 (keys in
 a fixed order, no spaces, integers only: a state has no float; decision Q4). Frame types:
 - `OPEN`: a run starts: its nonce, its generation, the time, the format version (with fencing, the `SEG` frame that
@@ -2053,17 +2056,16 @@ a fixed order, no spaces, integers only: a state has no float; decision Q4). Fra
 all.
 
 **No header crosses a sector (the owner's decision (b), 2026-12-17).** A header with its hash is shorter than a
-512-byte sector: an instance id is at most 256 bytes of UTF-8 (11 + 256 + 32 = 299 bytes), checked before any byte is
+512-byte sector: an instance id is at most 256 bytes of UTF-8 (13 + 342 + 1 + 43 = 399 bytes), checked before any byte is
 written, by the reference model and the engine alike (an id with a lone surrogate, which UTF-8 cannot carry, is
 refused the same way). In a segment, an append whose header would cross a sector boundary first fills the rest of the
 sector with the byte `0xFF` (no frame begins with it and no UTF-8 holds it), in the same append. A crash keeps or
 loses whole sectors, so it keeps a header whole or loses it whole (a header of zeros), and never cuts it. Recovery
 takes a filler before a frame only up to the boundary and only where that frame's header would not have fit; a run of
 zeros there (the filler's sector lost) is read the same way. The filler is not zeros so that damage to the header of a
-frame after it stays damage: zeros would not tell a filler from a lost sector. The cost, measured in M5: about
-`H²/1024` bytes per frame for a header of `H` bytes; 1.6 bytes per frame with 1-byte ids, about 6 with 36-byte ids,
-about 70 to 77 with 256-byte ids and bodies of a few hundred bytes or more (with 256-byte ids and near-empty bodies,
-up to a fifth of the log). A snapshot is written whole, so it needs no filler.
+frame after it stays damage: zeros would not tell a filler from a lost sector. The cost, measured on frames of random sizes: about
+`H²/1024` bytes per frame for a header of `H` bytes; about 3 bytes per frame with 1-byte ids, 11 with 36-byte ids, and
+155 to 165 with 256-byte ids and bodies of a few hundred bytes or more (a seventh of the log at the most measured). A snapshot is written whole, so it needs no filler.
 
 ### 6.4 The commit path
 
@@ -2112,7 +2114,11 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
      acknowledged commits, damaged too, of instances that nothing names (zeros, say): these cannot be told apart, so
      recovery stops and reports. No crash meets this rule: it leaves at most the last append torn, with nothing behind it.
      A stop record that says where the log ended (durable-op6.md 4.1) tells them apart: nothing behind that end was
-     acknowledged, and the frame is the last one, as below;
+     acknowledged, and the frame is the last one, as below.
+     What lies within the length that the first frame's header declares, when that header holds, is that frame's own, and
+     is not searched: a later frame is looked for behind it, and from the first byte on only where the first header is
+     lost. There the search rests on Lemma MK (below), and where a header follows zeros that it had room in, those are no
+     filler of its own (6.3): an append was lost before it;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
      `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
@@ -2135,15 +2141,26 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
        breach is reported naming it and the side file: its commit may have been acknowledged, and its effects may
        have been sent. With an unreadable header (damage only, never a crash), no instance can be named: recovery
        stops and reports.
-   The length of the instance is itself in the header, so damage to it can make a whole header look longer than the
-   bytes there are. Recovery therefore tells the two apart before it calls a header cut: a length above 256, which no
-   writer writes, is damage, and so is a header whose own hash holds with another length of the instance (at most 257
-   are tried, in recovery only). A header that was cut lacks a part of its hash, so no length makes it hold, but for
-   one case: an id made to hold, within its own bytes, the hash of a header with a shorter id (a prefix of the id,
-   then that header's SHA-256, which must be valid UTF-8: about one prefix in 10^8, found by a search of seconds). A
-   frame of such an id cut inside its header, by a short write that an error follows (6.3's crashes never cut a
-   header), is taken for damage, and recovery stops where it could drop the tail: the safe side, at a cost in
-   availability (OP-9).
+   A header that is cut (by a short write that an error follows; 6.3's crashes never cut one) is told from a damaged one by
+   what is there of it: the magic number, a type, eight digits, characters of base64url (342 at most, for the id) and, once the
+   point is there, the first characters of the hash of what is before it. Bytes that a writer did not begin so are damage (fewer
+   than those thirteen hold no name, and are no whole frame: torn).
+   A whole frame with its point damaged is never taken for a cut one: a body follows, whose first character is not of
+   base64url, or the id is longer than any.
+
+   **Lemma MK (a frame begins where its mark is).** Call *mark* the magic number with a byte from 1 to 6 after it. In the bytes
+   that one append leaves, whole, cut short, or with any of its sectors zero, there is no mark but where its frame begins.
+   *Proof.* An append is a filler of `0xFF`, or none, and one frame. In the frame, by 6.3: the magic number, the digits, the
+   id in base64url, the point and both hashes have no byte below `0x20`. Neither has the body: canonical JSON puts no space or
+   line end between its tokens, writes each character below U+0020 within a string as an escape, and UTF-8 has no byte below
+   `0x20` for any other character. (The program's name and the store's id are in bodies; so are the messages.) So the type is
+   the one byte of the frame below `0x20`. A sector that is lost gives zeros, and a cut gives nothing: neither is a byte
+   from 1 to 6. A mark ends with such a byte, so it ends at the frame's type, and begins where the frame does. ∎
+
+   So a header found anywhere else is of another append, whatever names and messages the clients chose. Before, the id stood in
+   the header as it is, with the lengths and the hashes in binary: a client that searched for a minute or two had an id that held
+   a header, or a whole frame, whose hash holds, and a kill or a full disk in the middle of its commit had the store
+   refused at every start (gate `names` has two such ids).
 
    An acknowledged commit is therefore never dropped in silence when its frame is whole and one field of its header
    is damaged, or its body; what remains is damage that
@@ -2293,7 +2310,7 @@ unacknowledged `COMMIT` frame with a sector of it zero: its hash fails and its i
 only false alarm EO admits: no acknowledged commit is lost and no wrong store is given. G4 fails on any stop of a
 recovery of a crash image, and accepts a quarantine only when the side file holds the last frame, a `COMMIT` of an
 instance with a commit not acknowledged, and the crash tore a frame; it counts them (in the full run, 0 stops and
-159 quarantines out of 2,869 recoveries). Telling the remaining case apart needs the second `fsync` per commit that
+162 quarantines out of 2,960 recoveries). Telling the remaining case apart needs the second `fsync` per commit that
 OP-7 declines. Before (b), the 212 stops of a G4 run were all a header of zeros (its sector lost) over later bytes kept,
 which (b) reads as a torn append; the mutation that lets a header cross a sector boundary makes G4 fail on a stop.
 
@@ -2604,14 +2621,10 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   memory bounded by the queue, and the other senders stay assumed; (c) nothing in the runtime, and the exact check
   offline: the checker of traces of item 2 already keeps the set of explanations of (a). Recommended: (b), with the
   brokers' work, and (c) until then.
-- **OP-9, a cut frame of an id made to hold a header's hash stops recovery** (6.5). Nothing is lost and nothing wrong
-  is recovered; a client that chooses its instance's id, and an error of the disk in the middle of that instance's
-  append, make every later start stop until the operator removes the tail. Solutions: (a) at the tried length, require
-  also that the frame it declares lies whole within the file: this takes a frame both damaged in its length and cut
-  short for a torn append, which is reported as damage today, so it narrows a check; (b) a frame format whose header's
-  hash comes before the id, so that no byte of an id is ever read as a hash: it closes the case and narrows nothing,
-  at a new segment version; (c) the hash keyed by the store's id, which a client does not know. Recommended: (b), with
-  the next change of the format.
+- **OP-9, a cut frame of an id made to hold a header's hash stopped recovery** (6.5). Closed by the format: no byte that a
+  client chose can be read as a frame's header, its length or its hash (6.3; Lemma MK of 6.5), and nothing is narrowed.
+  It was also worse than was written here: with a whole header in the id, a later append was seen in it; with a whole
+  frame, damage inside the log. Gate `names` of `test/store-folder.ts`.
 - **OP-10, a response owed past its bound was reported again by each retry of a refused unit.** Closed by solution (a);
   the statement and its proof are in po11-proof.md, section 9 ("The responses reported late"), and its gate is `f3`. A timed property
   (`respond … within`) whose response is late is a violation the runtime reports through `onViolation` when time passes

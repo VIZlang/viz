@@ -3984,7 +3984,7 @@ export class Runtime {
     const inst: Instance = { ...this.stored(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
-    if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
+    if (pair.length && !settling) line(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     this.instances.set(entity, inst);
     this.freeKey(entity, had); // (one that it has no more)
     this.left?.put(entity, new Set([...inst.inflight.values()].flat()));

@@ -30,7 +30,10 @@ const top = (names: string[], re: RegExp): number => { const ns = nums(names, re
 
 /** recovery stops and reports (6.5): damage inside the log, a second writer, or a last frame with an unreadable header */
 export class EngineError extends Error {
-  constructor(readonly kind: "damage" | "second-writer" | "unreadable", message: string) { super(`${kind}: ${message}`); }
+  /** (a client names the instances: a control character of a name, or an invisible one that orders the text, is written escaped, since a host writes this to its terminal) */
+  constructor(readonly kind: "damage" | "second-writer" | "unreadable", message: string) {
+    super(`${kind}: ${message.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}`);
+  }
 }
 const damage = (m: string) => new EngineError("damage", m);
 
@@ -275,7 +278,7 @@ export class Engine implements Store {
       if (end && there < end.size) throw damage(`${segName(s.n)} ends at ${there}, and STOP-${end.g} says that it had ${end.size} bytes when its run stopped: commits are lost`);
       if (!tail.length) continue;
       // (with a stop record, nothing that was answered is behind its end)
-      const after = end ? -1 : laterAppend(tail, t, s.bad);
+      const after = end ? -1 : laterAppend(tail, s.bad);
       if (after >= 0) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails, and at ${s.bad + after} are bytes that were written after it was on the disk. No kill and no loss of power leaves that; steps that were answered may be among them, of other instances too`);
       if (t.kind === "torn") { if (!end) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
