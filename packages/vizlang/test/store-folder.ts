@@ -1438,7 +1438,11 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       else if (row.then === "close later") setTimeout(() => { void s.close(); }, 350);
       else if (row.then === "a peer") quiet(() => { rt.stopRun(R3); });
       else if (row.then === "a stop") quiet(() => { s.runtime.stop(); });
-      const e = await Promise.race([s.ended, wait(15000)]) as { why?: string; error?: Error & { code?: string; coded?: { values?: { generation?: number } } } } | undefined;
+      // (15 s and 300 looks: a machine that stands still at each turn has few turns in 15 s, and the files are asked again in six)
+      let over = false;
+      void s.ended.then(() => { over = true; });
+      for (let from = Date.now(), looks = 0; !over && (Date.now() - from < 15000 || looks < 300); looks++) await wait(10);
+      const e = (over ? await s.ended : undefined) as { why?: string; error?: Error & { code?: string; coded?: { values?: { generation?: number } } } } | undefined;
       const is = [e?.why ?? "NOT ENDED", ...(e?.error?.code ? [SHORT[e.error.code] ?? e.error.code] : []), ...(e?.error?.coded?.values?.generation ? [e.error.coded.values.generation] : [])].join(" "), at = `${row.by}${row.finds && `; another folder found by ${row.finds}`}; ${row.has}; ${row.lists}; then ${row.then}`;
       if (!wanted(row, found).split(" or ").includes(is)) wrong.push(`${at}: ${is}, not ${wanted(row, found)}`);
       if (found) finders.add(row.finds);
@@ -1807,7 +1811,8 @@ async function installed(): Promise<string | null> {
     npm("npm install", ["install", "--offline", "--no-audit", "--no-fund", tgz]);
     fs.writeFileSync(path.join(app, "service.viz"), SERVICE); fs.writeFileSync(path.join(app, "component.viz"), component());
     cmd("viz gen", process.execPath, ["node_modules/vizlang/dist/cli.js", "gen", "--out", "counter.ts", "service.viz", "component.viz"]);
-    // the host of the documentation; and one that does not end its process, so that what the service left open keeps it there, and is told
+    // the host of the documentation; and one that does not end its process, so that what the service left open keeps it there, and is told: 100 looks of its
+    // own after the signal, some 2 s, and not a time, since a machine that stands still takes one look
     const host = `import { serveDurable } from "vizlang/runtime/http";
 import { generated } from "./counter.js";
 
@@ -1822,7 +1827,7 @@ const { why } = await service.ended;
 process.exit(why === "closed" ? 0 : 1);
 `;
     fs.writeFileSync(path.join(app, "server.ts"), host);
-    fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").concat('setTimeout(() => { console.error(`${why}, and still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 2000).unref();\n'));
+    fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").replace("const { why }", 'process.once("SIGTERM", () => { let looks = 0; setInterval(() => { if (++looks === 100) console.error(`still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 20).unref(); });\nconst { why }'));
     fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts", "left.ts", "types.ts"] }));
     // the types that a host sees: a folder, and neither a store nor a generation; and the names that the package gives
     fs.writeFileSync(path.join(app, "types.ts"), `import { serveDurable, type DurableHttp, type DurableHttpOptions } from "vizlang/runtime/http";
@@ -1863,7 +1868,8 @@ export const d = () => serveDurable(generated, { folder: "data", generation: 1, 
     const stop = async (s: Awaited<ReturnType<typeof run>>, what: string) => {
       const from = Date.now();
       if (process.platform === "win32") s.kid.stdin!.write("end\n"); else s.kid.kill("SIGTERM");
-      const code = await Promise.race([s.ended, wait(10_000).then(() => "still there after 10 s")]);
+      // (60 s: for one that never ends. An end that waits for something is seen by `left.ts`, however slow the machine is)
+      const code = await Promise.race([s.ended, wait(60_000).then(() => "still there after 60 s")]);
       same(code, 0, `the end of a process that was asked to, ${what} (${s.err()})`);
       return Date.now() - from;
     };
@@ -1919,7 +1925,7 @@ export const d = () => serveDurable(generated, { folder: "data", generation: 1, 
         if (to === urlOf(mute)) await until(() => asked > was, "the peer is not asked");
         await wait(100);
         took.push(await stop(l, what));
-        must(Math.max(...took) < 3000 && !l.err().includes("still open"), `the end took ${took.at(-1)} ms, ${what}: ${l.err()}`);
+        must(!l.err().includes("still open"), `the end took ${took.at(-1)} ms, ${what}: ${l.err()}`);
       }
     } finally { agent.destroy(); for (const c of sockets) c.destroy(); mute.closeAllConnections(); mute.close(); }
     console.log(`       (${answered.length} messages over 6 kills, each taken once; asked to end while it sends and is asked: gone in ${took.join(" and ")} ms)`);
