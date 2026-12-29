@@ -2229,7 +2229,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
   `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
   as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
-  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  counts it (`monitors().operatorUnits`; a message that an earlier version left in flight with no outbox entry, which a notice names, is settled so by its id, as `"lost"` only), and refuses `"lost"` while an earlier run with no stop record may still hand
   the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
   wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
   known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point

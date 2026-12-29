@@ -220,10 +220,10 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
  * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given (each
  * `written`: it may throw what it was given), and not called again for it. `room`: what the texts of the errors reported
- * together may take (rule H)
+ * together may take (rule H). `comes`: the timer is fired again whatever `e` is, for an error of the runtime itself came with it, so it is counted as that one
  */
-function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor()): void {
-  if (ownError(e) && !tellsCut(opts, t, e)) return;
+function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor(), comes = false): void {
+  if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;
   const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
@@ -1581,6 +1581,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)
     if (closed) return;
     turnOf.set(h, ++turns);
+    // (of a unit that is over: the operator settled it, say)
+    if (threw.get(queueOf(h))?.unit !== h.unit) threw.delete(queueOf(h));
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) h.words = "the port has no peer URL";
@@ -1591,7 +1593,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     // (an error here is the settlement's, told as it is thrown: another entry may take its object as its own, `isArmingError`)
-    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
+    // (the count may be of the next unit: the operator may have settled this one while its request was under way)
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { if (how !== "unknown" && threw.get(queueOf(h))?.unit === h.unit) threw.delete(queueOf(h)); try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
     const failed = (e: unknown) => { tell(where, e); };
     // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
     // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
@@ -1675,7 +1678,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (how === "taken") { h.words = undefined; rejections(r, h); }
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
-        if (how) { threw.delete(queueOf(h)); done(how === "taken" && h.messages.some((o) => o.answers) && isAbsent(r.status, textOf(r)) ? "absent" : how, r.from, undefined, !r.from); return; }
+        if (how) { done(how === "taken" && h.messages.some((o) => o.answers) && isAbsent(r.status, textOf(r)) ? "absent" : how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 307, 308 or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
@@ -1701,7 +1704,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     })().catch((e) => {
       // (the unit is handed again after `retryDelay`, and may throw so each time)
       const q = queueOf(h);
-      if (threw.get(q)?.unit !== h.unit) threw.set(q, { unit: h.unit, n: new Map() });
+      if (!threw.has(q)) threw.set(q, { unit: h.unit, n: new Map() });
       if (tellsNth(threw.get(q)!.n, e)) failed(e);
       if (!closed) done("unknown");
     }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
@@ -1726,8 +1729,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
   const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
   // timers on the runtime's clock, as the 0.1 adapter arms them
-  const report = (e: unknown, t: Scheduled, room?: Room) => {
-    if (!isA(e, RunStopped)) reportOf(opts, t, e, room);
+  const report = (e: unknown, t: Scheduled, room?: Room, comes = false) => {
+    if (!isA(e, RunStopped)) reportOf(opts, t, e, room, comes);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -1753,7 +1756,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { now = runtime.now(); } catch (e) { if (closed) return; report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
-      const errors: unknown[] = [], hooks = () => { for (const e of errors) report(e, t); };
+      const errors: unknown[] = [], hooks = (comes = false) => { for (const e of errors) report(e, t, undefined, comes); };
       const refusal = (d: Delivery | undefined) => { if (d?.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t); };
       unreturned.delete(runtime);
       try {
@@ -1766,10 +1769,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        const room = roomFor();
-        hooks();
+        const room = roomFor(), all = errorsOf(e), comes = all.some(ownError);
+        hooks(comes);
         cutBefore(t.entity, e);
-        errorsOf(e).forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
+        all.forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room, comes); });
         refusal(unreturned.get(runtime) as Delivery | undefined);
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
