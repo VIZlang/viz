@@ -401,6 +401,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
+      "sendConv: late && !c.gu -> true",
+      "sendConv: late -> true",
       "passesLate: !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g -> true",
       "passesLate: !!c.rd?.l && !c.rd.g -> true",
       "enabledConv: c.co.forEach((_m, index) => { if (this.timeEnds(i, c.co, index)) out.push({ type: \"lose... -> gone",
@@ -438,7 +440,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "awaits: !!c.rd -> true",
       "awaits: !c.rd -> false",
-      "deliver: bk -> true",
+      "deliver: bk -> true (2)",
       "deliver: conv && this.brokerOf(p.name) -> true",
       "deliver: conv -> true (3)",
       "deliver: conv -> true (9)",
@@ -464,6 +466,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    open: "a state without records gets a key `dd` with no value, which no print of a state shows: test/share.ts catches it (\"a step without records writes them all the same\")",
+    names: [
+      "sendConv: kept !== done.dd -> true (2)",
+    ],
+  },
+  {
     open: "only the runtime gives `passed`: test/peer-worlds.ts catches it (\"keyed, required, 2 1 1, the runtime itself\")",
     names: [
       "step: this.passed = opts.passed; -> gone",
@@ -476,15 +484,22 @@ export type Class = "no effect" | "cost" | "loss" | "other";
 /** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
 export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** no proof covers it whole */ proof?: "tested, not proved" }[] = [
   {
-    class: "no effect", why: "a job with the mark of a late `Ack` was taken by a step before the one of that `Ack`, and on a port with `dedup` that step left a record of it, which stays while the broker keeps the job: so where the port has a record at all, the job has its own (`r.p === i` is still asked)",
+    class: "no effect", why: "a record of the id of a job is a record of that job, and so of its key: a new id is one that no message and no record of any port has (`freshId`)",
     names: [
-      "againDoes: r.id === m.id -> true",
+      "withAck: r.k === k -> true",
+      "withAck: r.p === p && r.k === k -> true",
     ],
   },
   {
-    class: "no effect", why: "a record of the id of a job is a record of that job: a new id is one that no message and no record of any port has (`freshId`)",
+    class: "no effect", why: "a state without records gets a key `dd` with no value, which no print of a state shows; test/share.ts catches it (\"a step without records writes them all the same\")",
     names: [
-      "againDoes: r.p === i -> true",
+      "sendConv: kept !== done.dd -> true (2)",
+    ],
+  },
+  {
+    class: "no effect", why: "an answer that has no `id` is copied once more, and is the same",
+    names: [
+      "gone: m.id !== undefined -> true",
     ],
   },
   {
@@ -511,7 +526,7 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
       "deliver: conv -> true (3)",
       "deliver: this.brokerOf(p.name) -> true",
       "deliver: conv -> true (9)",
-      "deliver: bk -> true",
+      "deliver: bk -> true (2)",
       "enabledConv: this.brokerOf(port) -> true",
       "tidy: !!bk -> true",
       "tidy: !bk -> false",

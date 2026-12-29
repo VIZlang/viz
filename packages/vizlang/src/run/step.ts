@@ -822,7 +822,7 @@ export class Semantics {
   /** The most conversations of port `i` at once, counting those the peer opened and the component has not seen yet:
    *  one beyond `max`, so that an opening the runtime refuses can be in flight. */
   cap(i: number): number { return this.kind[i] === "keyed" ? this.ports[i].max! + 1 : 1; }
-  /** The most conversations of port `i` in a state of the search, those that wait at a broker not counted. On a port with a broker, `max`
+  /** The most conversations of port `i` in the search after the client opened one, or a forgotten message came back, those that wait at a broker not counted. (Where the component may speak first its own openings can make more.) On a port with a broker, `max`
    *  and one more for each `dup`: any other answer may as well be taken where the component gives it (f9-redelivery-proof.md, Lemma C); and
    *  one for answers that may find the queue full, which those of `Deliver` cannot. Where
    *  a message of the broker may cross the last answers of a conversation, that is not shown, and there is no bound. */

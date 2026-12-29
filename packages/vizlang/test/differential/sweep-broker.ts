@@ -72,7 +72,7 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...upTo(count, (n) => ({ gate: "records", name: `program ${n}`, f: () => G.keptAcks(n) })),
-    ...upTo(count, (n) => ({ gate: "settled", name: `run ${n}`, f: () => G.settled(n) })),
+    ...upTo(count, (n) => ({ gate: "settled", name: `run ${n}`, f: () => G.settled(n) })), { gate: "settled", name: "the component speaks first", f: () => G.speaksFirst() },
     ...upTo(count, (n) => ({ gate: "saved", name: `program ${n}`, f: () => G.saved(n) })), { gate: "saved", name: "two ports", f: () => G.savedTwice() },
     ...upTo(count, (n) => ({ gate: "rests", name: `program ${n}`, f: () => G.rests(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
