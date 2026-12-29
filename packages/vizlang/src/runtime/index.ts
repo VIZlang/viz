@@ -737,7 +737,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** an error of the runtime itself once the step was done */ own?: Met; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
@@ -1599,10 +1599,10 @@ export class Runtime {
       }
       // (an error of the runtime once the step was done: it is thrown as one of the host's own functions is, and the step stands)
       r = hold.done as T;
-      hold.own ??= { hook: "the runtime", args: [], e };
+      (hold.own ??= []).push({ hook: "the runtime", args: [], e });
     }
     const met = hold.met ?? [], { own } = hold, d = "outcome" in r ? (r as unknown as Delivery) : undefined;
-    if (own) met.push(own);
+    if (own) met.push(...own);
     // the first error is of the step's own work after its commit (a timer to schedule, a message to hand out)
     const work = met.length > 0;
     let hook: Met | undefined;
@@ -2250,14 +2250,14 @@ export class Runtime {
     if (att) att.committed = true;
     hold.done = d;
     if (gone.length) try { this.left?.off(entity, gone, false); } catch (e) { met.push({ hook: "the adapter", args: [], e }); }
-    try { this.arms(entity, inst, armed, met); } catch (e) { hold.own = { hook: "the runtime", args: [], e }; }
+    try { this.arms(entity, inst, armed, met); } catch (e) { (hold.own ??= []).push({ hook: "the runtime", args: [], e }); }
     // from here on, only `settle` and `tick` are taken on this instance until the messages are handed to the transport, in
     // order (`exclusive`)
     hold.p = "out";
     for (const [x, o] of sent.entries()) {
       // (the host may have settled it while an earlier one was handed over)
       // (where this throws, the message is handed over all the same: it is then sent though it was settled)
-      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { hold.own = { hook: "the runtime", args: [], e }; }
+      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { (hold.own ??= []).push({ hook: "the runtime", args: [], e }); }
       try { this.opts.output?.(o); } catch (e) { met.push({ hook: "output", args: [o], e }); }
     }
     hold.p = null;

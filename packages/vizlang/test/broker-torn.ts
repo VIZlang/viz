@@ -448,6 +448,15 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
     try { rt.receive("e", "a", "Inc", [3], { id: "2" }); } catch (x) { e = x; taken = rt.takenDespite("e", x)?.outcome; }
     await s.idle();
     if (did.at(-1) !== "get" || taken !== "received" || lost.join() !== "Done" || [...inst().inflight.values()].some((x: string[]) => x.length)) return { bad: `serveHttp: after a cut between two messages (${did.join()}: ${String(e)}, ${String(taken)}), onLost was told ${lost.join()}, and ${JSON.stringify([...inst().inflight])} is in flight`, runs: 3 };
+    // the same, where all that asks for the timers threw before it: the first error is thrown, and the other one is told
+    const said: string[] = [], tell = console.error, arms = on.arms;
+    on.handsOver = function (...a: unknown[]) { on.handsOver = over; over.apply(this, a); const q = inst().inflight; q.get = () => { delete q.get; throw new Cut("the second"); }; };
+    on.arms = () => { on.arms = arms; throw new Cut("the first"); };
+    e = undefined; lost.length = 0;
+    console.error = (...a: unknown[]) => { said.push(a.join(" ")); };
+    try { rt.receive("e", "a", "Inc", [3], { id: "3" }); } catch (x) { e = x; } finally { console.error = tell; }
+    await s.idle();
+    if ((e as Error)?.message !== "the first" || said.filter((x) => x.includes("the second")).length !== 1 || lost.join() !== "Done") return { bad: `serveHttp: of two errors of the runtime in one hand-over, ${String(e)} is thrown, and "${said.join()}" told; onLost was told ${lost.join()}`, runs: 4 };
   } finally { await s.close(); }
-  return { bad: null, runs: 3 };
+  return { bad: null, runs: 4 };
 }
