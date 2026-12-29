@@ -753,17 +753,44 @@ export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp
     if (whole.told !== 1 || whole.a !== 1 || whole.calls < 300) return { bad: `a late timer, with no cut: ${JSON.stringify(whole)}`, runs };
     for (let n = 1; n <= whole.calls; n++) { runs++; const { told, a } = late(n, throws); if (told !== 1 || a !== 1) return { bad: `a late timer whose step ${throws ? "throws" : "is taken"}, cut at call ${n} of ${whole.calls}, ${where}: its breach is told ${told} times, and it has ${a} steps`, runs }; }
     }
+    // (and so is the error of a hook of the host, `onViolation`, which each firing calls for a response that is late)
     // a late timer whose step throws by the host each time, and whose breach an error of the engine keeps from being told each time: it is fired again for the second, and both are told at the first and at every 32nd
     {
       runs++;
       let off = 0, fires = 0;
-      const told: string[] = [], s = await mod.H.serveDurable(gen, { store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none", peers: {}, retryDelay: 1, clock: () => Date.now() + off, externals: { ok: () => { fires++; throw new Error("the host's own"); } }, onNotice: () => {}, onBreach: () => {}, onError: (e: Error) => { told.push(e.message); } }), { inner } = s.runtime;
+      const owes = await loadGenerated(load(STRAY[0].replace("timer lag 1ms }", "timer lag 1ms } property p: after i?Go respond ev!Did within 1ms"), STRAY[1].replace("after 5ms send ev!Did", "after 5ms")), tmp, "stray3");
+      const told: string[] = [], s = await mod.H.serveDurable(owes, { store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none", peers: {}, retryDelay: 1, onViolation: () => { throw new Error("the hook's own"); }, clock: () => Date.now() + off, externals: { ok: () => { fires++; throw new Error("the host's own"); } }, onNotice: () => {}, onBreach: () => {}, onError: (e: Error) => { told.push(e.message); } }), { inner } = s.runtime;
       inner.identify = () => { throw new Cut(FULL); };
       s.runtime.receive("e", "i", "Go", [], { id: "1" }); off = 1_000;
       for (let k = 0; k < 1000 && fires < 40; k++) await new Promise((go) => { setTimeout(go, 5); });
       await s.close();
-      const host = told.filter((m) => m.includes("the host's own")).length;
-      if (fires < 40 || host < 2 || host > Math.ceil(fires / 32)) return { bad: `a late timer whose step throws by the host, and whose report is cut: ${fires} firings, and the host's error is told ${host} times`, runs };
+      for (const its of ["the host's own", "the hook's own"]) {
+        const n = told.filter((m) => m.includes(its)).length;
+        if (fires < 40 || n < 2 || n > Math.ceil(fires / 32)) return { bad: `a late timer whose step throws by the host, and whose report is cut: ${fires} firings, and the error '${its}' is told ${n} times`, runs };
+      }
+    }
+    // a hand-off under way whose unit the operator settles, and whose answer comes while each try of the next unit throws: that error is told once in the tries before the 33rd
+    {
+      runs++;
+      let answer: (() => void) | undefined, tries = 0;
+      const peer = http.createServer((q, r) => { q.resume(); answer = () => { r.end("{}"); }; });
+      await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+      const to = http.ClientRequest.prototype as Any, { getHeaders: heads } = to, until = async (is: () => boolean) => { for (let k = 0; k < 1000 && !is(); k++) await new Promise((go) => { setTimeout(go, 5); }); };
+      back.push(() => { to.getHeaders = heads; peer.closeAllConnections(); peer.close(); });
+      const s = await mod.H.serveDurable(gen, { store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none", peers: { ev: `http://127.0.0.1:${(peer.address() as Any).port}/after` }, retryDelay: 5, externals: { ok: () => true }, onNotice: () => {}, onError: () => {}, onBreach: () => {} }), rt = s.runtime;
+      const lines = () => said.filter((l) => l.includes("the next unit's")).length, settle = (unit: string) => { rt.settleUnit("e", { unit, as: "taken", reason: "r", log: () => {} }); };
+      rt.receive("e", "i", "Go", [], { id: "1" });
+      await until(() => answer !== undefined);
+      rt.receive("e", "i", "Go", [], { id: "2" });
+      to.getHeaders = function () { if (this.path.includes("/after/")) { tries++; throw new Error("the next unit's"); } return heads.call(this); };
+      try { settle("?"); } catch (e) { settle(/U:\S+/.exec((e as Error).message)![0]); }
+      await until(() => lines() > 0);
+      const first = tries;
+      answer?.();
+      await until(() => tries >= first + 6);
+      await s.close();
+      to.getHeaders = heads;
+      if (!answer || !first || tries < first + 6 || tries > 32 || lines() !== 1) return { bad: `a hand-off that ends after its unit was settled: the next unit's ${tries} tries throw, and it is told ${lines()} times`, runs };
     }
     // a hand-off whose every try throws one of two long errors, which differ at their end alone
     const P = http.ClientRequest.prototype as Any, { getHeaders } = P, { set } = Map.prototype, LONG = "x".repeat(100_000);
