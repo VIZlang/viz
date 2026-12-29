@@ -175,7 +175,6 @@ const service = await serveDurable(generated, {
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 
 const { why, error } = await service.ended; // "closed", or it ended by itself: "failed" or "fenced"
-if (error) console.error(error);
 const free = why === "failed" || (error as { code?: string } | undefined)?.code === "runtime.store_taken_ended";
 process.exit(why === "closed" ? 0 : free ? 1 : 2); // 1: start it again. 2: do not, another process may have the folder
 ```
