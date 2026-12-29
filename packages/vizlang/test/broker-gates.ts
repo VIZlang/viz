@@ -851,8 +851,8 @@ export function model(n: number, Sem: typeof Semantics = Semantics, hooks = sear
  *  another message of the client, and refuses the job when it comes again; in others it handles it. The model plays the broker that never takes the `Ack`, and looks whether anything happens. */
 export const RESTS = { "then More": "Working ! Ack After, Working ! Nack Ready, After ? More Done", "then Job": "Working ! Ack After, Working ! Nack Ready, After ? Job Working", "then either": "Working ! Ack After, Working ! Nack Ready, After ? More Done, After ? Job Working", "then its own": "Working ! Ack After, Working ! Nack Ready, After ! Nack Done", Deliver: CONTRACTS.Deliver };
 export function rest(n: number): { p: Setup; contract: string } {
-  const { rnd, pick } = random(n + 555), contract = pick(Object.keys(RESTS) as (keyof typeof RESTS)[]), says = (): Setup["table"][number]["says"] => { const k = rnd(8); return k < 5 ? [] : k < 7 ? ["Nack"] : ["Ack"]; };
-  return { contract, p: { contract: contractOf(RESTS[contract]), ...(rnd(3) ? {} : { limit: 2 + rnd(2) }), loss: 0, dup: rnd(4) ? 0 : 1, orderNone: rnd(5) === 0, dedup: rnd(4) === 0, queue: 1 + rnd(2), max: rnd(3) ? 2 : 1, keys: 2, bodies: 1, table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: ["Ack"], once: true, bell: false } };
+  const { rnd, pick } = random(n + 555), bell = n % 5 === 0, contract = pick(Object.keys(RESTS) as (keyof typeof RESTS)[]), says = (): Setup["table"][number]["says"] => { const k = rnd(8); return k < 5 ? [] : k < 7 ? ["Nack"] : ["Ack"]; };
+  return { contract, p: { contract: contractOf(RESTS[contract]), ...(rnd(3) ? {} : { limit: 2 + rnd(2) }), loss: bell ? 1 : 0, dup: rnd(4) ? 0 : 1, orderNone: rnd(5) === 0, dedup: rnd(4) === 0, queue: 1 + rnd(2), max: rnd(3) && !bell ? 2 : 1, keys: 2, bodies: 1, table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: ["Ack"], once: true, bell } }; // (nobody rings that bell, and only the component can send there, so to come to rest beside it is a deadlock, also where the component waits for the broker)
 }
 export function rests(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
   const { p, contract } = rest(n), s = source(p), was = hooks.forget;
@@ -894,7 +894,7 @@ export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n:
 /** A setup of `keptAcks` */
 export function keptSetup(n: number): { p: Setup; contract: string; all: boolean } {
   const { rnd, pick } = random(n + 30_000), all = n % 4 === 3, contracts = { Deliver: CONTRACTS.Deliver, loop: CONTRACTS.loop, "Ack twice": "Working ! Ack After, Working ! Nack Ready, After ! Ack Done", "then More": RESTS["then More"], "then its own": RESTS["then its own"] };
-  const contract = all ? "Ack twice" : pick(Object.keys(contracts) as (keyof typeof contracts)[]), orderNone = rnd(4) === 0, bell = rnd(4) === 0 && !contract.startsWith("then"); // (with a bell the step function says a deadlock also where the component waits for the broker alone, and the model does not)
+  const contract = all ? "Ack twice" : pick(Object.keys(contracts) as (keyof typeof contracts)[]), orderNone = rnd(4) === 0, bell = rnd(4) === 0;
   const says = (first: boolean): Setup["table"][number]["says"] => (first ? (all ? ["Ack"] : []) : pick<Setup["table"][number]["says"]>([[], all ? ["Ack"] : [], ["Nack"], bell ? ["Bell"] : []]));
   const p: Setup = { contract: contractOf(contracts[contract]), ...(rnd(2) ? { limit: 2 + rnd(2) } : {}), loss: rnd(2), dup: rnd(4) ? 0 : 1, orderNone, ...(!orderNone && rnd(4) === 0 ? { reorder: 1 } : {}), dedup: true, queue: 1 + rnd(2), max: 1 + rnd(2), keys: 1 + rnd(2), bodies: 1,
     table: [0, 1, 2].map((k) => ({ says: says(k === 0), next: rnd(3) })), go: ["Ack"], ...(rnd(2) ? { once: true as const } : {}), bell, ...(all ? { all } : {}) };
@@ -902,7 +902,7 @@ export function keptSetup(n: number): { p: Setup; contract: string; all: boolean
 }
 /** The same on ports with `dedup`, whose component answers in a later step (rule 12), and in one setup of four in the first step and in a later one too. A record that answers a delivery gives no event, and what follows is mostly what follows without it: so an answer
  *  with an `Ack` is an event here, with how many it has, on both sides. `met`: the setups in which an `Ack` that only a later step sent is given again, and those in which a delivery comes after a second `Ack`, sent while the broker had the message and the record had the first */
-export function keptAcks(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks, met = { again: 0, second: 0 }): string | null {
+export function keptAcks(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks, met = { again: 0, second: [] as number[] }): string | null {
   const { p, contract, all } = keptSetup(n);
   const s = source(p), was = hooks.forget, x = new Explorer(load("a setup", s.svc, s.comp), Sem), a = new Broker(p), b = new Steps(p, x);
   let again = false, second = false;
@@ -919,7 +919,7 @@ export function keptAcks(n: number, Sem: typeof Semantics = Semantics, hooks = s
   try {
     const d = compare(seen(a, (w) => w.keys.map((c) => c.jobs.length), (w) => w.keys.map((c) => c.replies.filter((m) => m.says === "Ack").length), () => {}), seen(b, by((c) => c.ci.length), by((c) => c.co.filter((m) => m.m === "Ack").length), (s, k) => { again = true; const c = s.cv![0].find((y) => y.k === `#${k + 1}`)!; if (all && c.rd && c.o === 0) second = true; }), 8, 120, 3_000);
     if (again && !p.table.some((t) => t.says.includes("Ack"))) met.again++;
-    if (second) met.second++; // (only the second `Ack` ends the component's part there)
+    if (second) met.second.push(n); // (only the second `Ack` ends the component's part there)
     return d === null || d === "a limit" ? null : `${contract}, a record ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
   } finally { hooks.forget = was; }
 }

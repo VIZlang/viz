@@ -23,7 +23,7 @@ const line = (ok: boolean, what: string): void => { if (ok) passes++; else failu
 // ------------------------------------------------------------------ the parts
 // What the default runs. test/differential/sweep-broker.ts says which case catches each mutant of the step function: the default has each random program that
 // caught one first (KNOWN), and every program written by hand but SLOW. More random programs are more of the same cases, so they are under --long.
-const KNOWN = { rests: [4, 32, 37], named: [21, 32], dated: [11], made: [13, 14, 20, 23, 29, 32, 39, 47, 49, 53, 55, 59, 60], wide: [7, 47, 56, 91, 105, 148, 3091], model: [16, 17, 19, 21, 22, 26, 28, 29], records: [35, 51, 55] }; // (3091: a copy left on its way, taken out of order while its job waits)
+const KNOWN = { rests: [4, 32, 37], named: [21, 32], dated: [11], made: [13, 14, 20, 23, 29, 32, 39, 47, 49, 53, 55, 59, 60], wide: [7, 47, 56, 91, 105, 148, 3091], model: [16, 17, 19, 21, 22, 26, 28, 29], records: [35, 51, 52, 55] }; // (3091: a copy left on its way, taken out of order while its job waits)
 /** A search of 10 s in both modes: `alike` has what it shows (rule 3, of messages alike that wait), and the walks still run it */
 const SLOW = new Set(["four messages alike wait at once"]);
 /** Runs with several answers on their way, whose sets of states take seconds for each: the runs of the other parts have these programs */
@@ -44,8 +44,8 @@ if (!args.find) {
   console.log("[the model written apart, and the step function]");
   { const w = timed("rests", () => first(upTo(count, KNOWN.rests), (n) => rests(n))); line(!w, `${upTo(count, KNOWN.rests).length} random programs that can come to rest beside a late Ack: the same deadlocks${w ? `; ${w}` : ""}`); }
   { const w = timed("model", () => first(upTo(count, KNOWN.model), (n) => model(n))); line(!w, `${upTo(count, KNOWN.model).length} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
-  { const met = { again: 0, second: 0 }, ns = upTo(count, KNOWN.records), w = timed("records", () => first(ns, (n) => keptAcks(n, Semantics, searchHooks, met)));
-    line(!w && met.again >= ns.length / 3 && met.second >= KNOWN.records.length, `${ns.length} random programs whose records take the Ack of a later step (rule 12): the same sequences of events and of answers given again; ${met.again} give such an Ack again, and ${met.second} the Ack of the first step after a second one${w ? `; ${w}` : ""}`); }
+  { const met = { again: 0, second: [] as number[] }, ns = upTo(count, KNOWN.records), w = timed("records", () => first(ns, (n) => keptAcks(n, Semantics, searchHooks, met)));
+    line(!w && met.again >= ns.length / 3 && [35, 51, 55].every((n) => met.second.includes(n)), `${ns.length} random programs whose records take the Ack of a later step (rule 12): the same sequences of events and of answers given again; ${met.again} give such an Ack again, and ${met.second.length} the Ack of the first step after a second one${w ? `; ${w}` : ""}`); }
   console.log("[what is still to come: checkState, and the actions enabled]");
   for (const [what, ps, least] of [
     ["the examples, the cases and the programs of the proof", [...corpus(), ...ledgerPrograms], 100],
@@ -208,6 +208,7 @@ if (!args.find) {
     { name: "rule 9: only with a dead letter", file: S, from: "!!c.rd && !(by", to: "c.nk !== undefined && !(by", gate: "answers", by: "late Ack: no dead letter" },
     { name: "a job goes on with the count of the one before it", file: S, from: "deadLetter !== undefined) c.nk = 1; }", to: "deadLetter !== undefined) c.nk = (c.nk ?? 0) + 1; }", also: [["delete c.rd; delete c.nk;", "delete c.rd;"]], by: "each message has its own count: the first Nack of a job, after another job of the key had a Nack, is not its last" },
     { name: "rule 12: no record has the Ack of a later step", file: S, from: "late && !c.gu && pj.dedup ? withAck(", to: "late && !c.gu && pj.dedup && !this ? withAck(", by: "rule 12: the Ack comes behind a message that was sent after it" },
+    { name: "to come: a port where only the component can send is no deadlock at rest", file: S, from: "(this.kind[i] === \"plain\" ? owes(p, s.mv[i]) :", to: "(this.kind[i] === \"plain\" ? false :", gate: "rests", by: 25 },
     { name: "rule 12: no record has the Ack of a later step (random programs)", file: S, from: "late && !c.gu && pj.dedup ? withAck(", to: "late && !c.gu && pj.dedup && !this ? withAck(", gate: "records", by: 0 },
     { name: "rule 12: a second Ack goes into the record too", file: S, from: " && !r.r.some((m) => m.m === \"Ack\"));", to: ");", gate: "records", by: 51 },
     { name: "rule 12: sending the job again does nothing where the record has the Ack", file: S, from: "this.brokerOf(p.name)!.deadLetter !== undefined || p.dedup) return true;", to: "this.brokerOf(p.name)!.deadLetter !== undefined) return true;", by: "rule 12: a client is answered once the next message of the key came" },

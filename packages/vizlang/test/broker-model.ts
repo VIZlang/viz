@@ -78,11 +78,11 @@ export class Broker implements Model<World> {
     if (c.open && (this.final(c.at) || c.at === "Ready")) { c.open = false; c.at = "Ready"; }
     return { to: s, events };
   }
-  /** Whether the component owes an answer, and nothing but a fault can happen: a client may send at any time where the component has a place, with a key
+  /** Whether the component owes an answer, or has a port where only it can send (the bell's, always), and nothing but a fault can happen (docs/spec.md, "Checks on a state"): a client may send at any time where the component has a place, with a key
    *  that is new; the broker need not send again a message whose time is not over; the end of the last delivery comes. */
   private stuck(s: World): boolean {
     const { p } = this, owes = (at: string) => { const x = p.contract.filter((t) => t[0] === at); return x.length > 0 && x.every((t) => t[1] === "!"); };
-    if (!s.keys.some((c) => c.open && owes(c.at)) || s.keys.some((c) => c.jobs.length || c.replies.length)) return false;
+    if (!(p.bell || s.keys.some((c) => c.open && owes(c.at))) || s.keys.some((c) => c.jobs.length || c.replies.length)) return false;
     return this.dies(s, s.keys.flatMap((c, k) => (c.after ? [k] : [])));
   }
   /** Plays a broker that never takes the late `Ack`s of the keys `never`, whose time was over, and sends their messages again and again, from the state `s`: whether the same state comes again
