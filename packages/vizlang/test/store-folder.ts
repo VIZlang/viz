@@ -623,6 +623,19 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const disk = folder({ ".keep": "" });
     fs.mkdirSync(path.join(disk, "lost+found"));
     await both("a new disk", disk, "runtime.store_missing", "serves");
+    // the root of a volume: the system refuses to make it with an error of its own (EPERM, on Windows), whether a store is there or not; and it has folders there
+    const root = folder({ ".keep": "" }), denied = async (d: string, how: (made: typeof fs.mkdirSync) => void = () => {}): Promise<unknown> => patched("mkdirSync", (real) => (() => { how(real); throw Object.assign(new Error("EPERM: operation not permitted, mkdir"), { code: "EPERM", syscall: "mkdir" }); }) as unknown as typeof fs.mkdirSync, () => start(d, { create: true }));
+    for (const n of ["System Volume Information", "$RECYCLE.BIN"]) fs.mkdirSync(path.join(root, n));
+    same(await start(root), "runtime.store_missing", "the root of a volume, without create");
+    for (const what of ["no store", "a store"]) same(await denied(root), "serves", `the root of a volume, with ${what}`);
+    same(await start(root), "serves", "the root of a volume, its store without create");
+    const no = fresh();
+    same([await denied(no), fs.existsSync(no)], ["runtime.store_unusable", false], "a folder that cannot be made");
+    // another start makes the folder between the look and the making: it is there, by whatever error (EEXIST is the system's own)
+    const by = fresh(), by2 = fresh();
+    same(await denied(by, (real) => { real(by); }), "serves", "a folder that another start has made, and EPERM");
+    let made1 = 0;
+    same([await patched("mkdirSync", (real) => ((d: string) => { made1++; real(d); real(d); }) as typeof fs.mkdirSync, () => start(by2, { create: true })), made1], ["serves", 1], "a folder that another start has made, and EEXIST");
     // what a first start leaves that ended before it had its store; and one that lives, and has none yet
     const dead = spawnSync(process.execPath, ["-e", ""]).pid, lock = JSON.stringify({ pid: dead, nonce: "n", start: 1 });
     for (const names of [{ "tmp-0-n-0-a": "viz" }, { "LOCK-1.n.tmp": lock }, { "LOCK-1": lock, "tmp-1-n-log-000001.viz": "VI" }, { "LOCK-3": lock, "LOCK-3.released": "" }] as Record<string, string>[]) {
@@ -1124,7 +1137,10 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a mark of an earlier run is one of a lost file", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "if (top(names, re) > last) return", to: "if (top(names, re) >= 2) return" }] },
   { name: "a date that is none is shown as it is", gate: "said", edits: [{ file: "../lang/dates.ts", from: "`${shownValue(text)} is not a date: write", to: "`'${text}' is not a date: write" }] },
   { name: "the names of a malformed request are as they are", gate: "said", edits: [{ file: "wire.ts", from: "{ constructor(message: string) { super(plain(message)); } }", to: "{}" }] },
-  { name: "a missing folder is made without create", gate: "first", edits: [{ file: "store/folder.ts", from: "if (create) fs.mkdirSync(folder);", to: "fs.mkdirSync(folder);" }] },
+  { name: "a missing folder is made without create", gate: "first", edits: [{ file: "store/folder.ts", from: "if (!create) throw missing(folder);", to: "" }] },
+  { name: "a folder that is there is made all the same", gate: "first", edits: [{ from: "if (!its) {", to: "if (!its || create) {" }, { from: "its = there();\n      if (!its) throw", to: "throw" }] },
+  { name: "a folder that another start has just made is not found", gate: "first", edits: [{ from: "its = there();\n      if (!its) throw", to: "throw" }] },
+  { name: "the folders of the system at the root of a volume are files of others", gate: "first", edits: [{ from: "!SYSTEMS.has(x)", to: 'x !== "lost+found"' }] },
   { name: "a folder that holds no store begins one without create", gate: "first", edits: [{ file: "store/folder.ts", from: "if (!had && !create) {", to: "if (false) {" }] },
   { name: "a first start that lives is told as no store", gate: "first", edits: [{ file: "store/folder.ts", from: "if (owner) throw inUse(", to: "if (false) throw inUse(" }] },
   { name: "a store whose files went before the lock begins anew", gate: "first", edits: [{ file: "store/folder.ts", from: "if (!hasLog(files) && (had || !create)) throw", to: "if (false) throw" }] },

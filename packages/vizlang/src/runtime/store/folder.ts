@@ -158,12 +158,17 @@ const REMOTE = new Set([0x6969, 0x517b, 0xfe534d42, 0xff534d42, 0x5346414f, 0x00
 
 /** the path of the folder without links, so that a link that is pointed elsewhere later changes nothing for this run. `create`: makes it if it is not there */
 function prepare(folder: string, create: boolean): string {
-  try { if (create) fs.mkdirSync(folder); } catch (e) {
-    if (codeOf(e) === "ENOENT") throw unusable(folder, "the folder that it would be in does not exist, or a volume is not mounted: only the last folder of the path is made");
-    if (codeOf(e) !== "EEXIST") throw e;
+  const there = (): fs.Stats | undefined => { try { return fs.statSync(folder); } catch (e) { if (codeOf(e) === "ENOENT") return undefined; throw e; } };
+  let its = there();
+  if (!its) {
+    if (!create) throw missing(folder);
+    // (the look says whether it is there, not the error: that of the root of a volume is EPERM on Windows; and another start may make it meanwhile)
+    try { fs.mkdirSync(folder); } catch (e) {
+      its = there();
+      if (!its) throw codeOf(e) === "ENOENT" ? unusable(folder, "the folder that it would be in does not exist, or a volume is not mounted: only the last folder of the path is made") : e;
+    }
+    its ??= fs.statSync(folder);
   }
-  let its: fs.Stats;
-  try { its = fs.statSync(folder); } catch (e) { if (codeOf(e) === "ENOENT" && !create) throw missing(folder); throw e; }
   if (!its.isDirectory()) throw unusable(folder, "it is a file");
   const real = fs.realpathSync.native(folder);
   if (process.platform === "win32" ? /^\\\\(?![?.]\\)/.test(real) : process.platform === "linux" && REMOTE.has(fs.statfsSync(folder).type >>> 0))
@@ -229,11 +234,13 @@ export function programOf(g: Generated): Program {
   return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16) };
 }
 
+/** the folders that a system has at the root of a volume (Linux; Windows) */
+const SYSTEMS = new Set(["lost+found", "System Volume Information", "$RECYCLE.BIN"]);
 /** whether these are the names of a store, or of a folder that may hold one; refused: files of others */
 function stored(folder: string, names: string[]): boolean {
   if (names.some((x) => MADE.test(x))) return true;
   // (what a new disk or an editor leaves there is no one's data)
-  const other = names.find((x) => !OURS.test(x) && !x.startsWith(".") && x !== "lost+found");
+  const other = names.find((x) => !OURS.test(x) && !x.startsWith(".") && !SYSTEMS.has(x));
   if (other !== undefined) throw unusable(folder, `it holds files that are not of a store (${JSON.stringify(other)}): give another folder, one that is empty or that does not exist`);
   return false;
 }
