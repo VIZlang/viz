@@ -209,10 +209,10 @@ ${late ? `  on cli${K}?Late { ${body("timeout", undefined, set(OFF))} }` : ""} }
 }
 
 /** Checks the two components of `x`, a warning on the contract `cli`, and plays them on the runtime: null when both are proved and both wait */
-async function real(cli: string, queue: number, x: TwoLoops, tmp: string, name: string, rest = "", dedup = false, prove = true): Promise<string | null> {
+async function real(cli: string, queue: number, x: TwoLoops, tmp: string, name: string, rest = "", dedup = false, prove = true, comps?: [string, string][]): Promise<string | null> {
   const { before, loop } = x.run, gens: unknown[] = [];
   for (const e of [0, 1] as const) {
-    const p = written(cli, x.run, e, rest, dedup), r = !prove ? { result: "proved" } : check(p[0], p[1], { maxStates: 300_000 }) as { result: string; kind?: string; message?: string };
+    const p = comps?.[e] ?? written(cli, x.run, e, rest, dedup), r = !prove ? { result: "proved" } : check(p[0], p[1], { maxStates: 300_000 }) as { result: string; kind?: string; message?: string };
     if (r.result !== "proved") return `the component of the end that ${e ? "requires" : "provides"} is not proved: ${r.kind ?? r.message ?? r.result}`;
     gens.push(await loadGenerated(load(...p), tmp, `${name}-${e}`));
   }
@@ -271,6 +271,71 @@ const LONG = (() => {
 })();
 /** a random contract whose loops wait in several places, with a timeout in one */
 const PLACE = text(random(13882)!).replace("  queue", "  message Gone  queue").replace(/ } }$/, "  U1 after 9ms ! Gone -> E } }");
+/** a wait of two ends that count on no lost message: with a `loss` budget, the peer of one of them can have moved on, and that end is not proved */
+const LOST = `contract Cli { key k: K  message P  message O  message Q  message R  message Late  queue 3
+  protocol { initial I  I ! P -> S3  S1 ! P -> S2  S1 ! O -> I  S2 ? Q -> S2  S2 ? R -> I  S3 ? R -> S1  S3 ? Q -> E  S2 after 5ms ? Late -> E } }`, LOSS = "faults { loss 1 on cli }";
+/** `LOST` with moves left out, added or changed */
+function lossy(seed: number): string {
+  const r = rng(seed), int = (n: number) => Math.floor(r() * n), N = ["I", "S1", "S2", "S3"], mv = [...LOST.matchAll(/(\w+) ([!?]) ([POQR]) -> (\w+)/g)].map((m) => m.slice(1, 5)).filter(() => int(8) > 0);
+  for (let k = int(4); k > 0; k--) {
+    const d = int(2) ? "!" : "?", a = N[int(4)], m = (d === "!" ? ["P", "O"] : ["Q", "R"])[int(2)], i = mv.findIndex((x) => x[0] === a && x[2] === m);
+    if (i >= 0) mv.splice(i, 1);
+    mv.push([a, d, m, [...N, "E"][int(5)]]);
+  }
+  return `${LOST.slice(0, LOST.indexOf("queue"))}queue ${1 + int(3)}\n  protocol { initial I  ${mv.map(([a, d, m, to]) => `${a} ${d} ${m} -> ${to}`).join("  ")}  ${N[1 + int(3)]} after 5ms ${int(2) ? "?" : "!"} Late -> E } }`;
+}
+/** contracts of `n` states with `ms` messages in each, at random: the search has no end on them but its count */
+function dense(seed: number, n: number, ms: number, queue = 2): string {
+  const r = rng(seed), int = (k: number) => Math.floor(r() * k), name = (s: number) => (s ? `S${s}` : "I");
+  return text({ initial: "I", queue, moves: Array.from({ length: n }, (_x, s) => Array.from({ length: ms }, (_y, m): C["moves"][number] => [name(s), m % 2 ? "!" : "?", `M${m}`, name(m || s === n - 1 ? int(n) : s + 1)])).flat(), timeouts: Array.from({ length: n - 1 }, (_x, s) => [name(s + 1), "?", "Late"]) });
+}
+/** the steps that all the contracts of a service may take: the count, and what each may go past it in its last play */
+const STEPS = 510_000;
+/** What is wrong with the count of the steps: one for all the contracts of a service, the same to each, whatever their order; and each message looked at is in it */
+function countOf(by: typeof loopWarnings, G: typeof Graph): string | null {
+  const five = [dense(1, 5, 14), dense(2, 5, 14), text(random(19589)!), dense(3, 5, 14), dense(4, 5, 14)].map((cli, i) => cli.replace("contract Cli", `contract Cli${i}`));
+  const service = (order: number[], ports = order) => buildModel(parse(`type K = opaque\n${order.map((i) => five[i]).join("\n")}\nservice V { ${ports.map((i, n) => `provides p${n}: Cli${i}`).join("  ")}  time { timer lag 1ms } }`), null).service;
+  const steps = (order: number[], ports?: number[]) => { const m = { work: 0 }, on = by(service(order, ports), m).map((w) => w.values.contract).join(); return { on, work: m.work }; };
+  const was = steps([0, 1, 2, 3, 4]);
+  if (was.work > STEPS || was.work < 490_000) return `${was.work} steps for five contracts`;
+  for (const order of [[4, 3, 2, 1, 0], [2, 0, 1, 3, 4], [0, 1, 3, 4, 2]]) { const x = steps(order); if (x.on !== "Cli2" || x.work !== was.work) return `in the order ${order}: warned of ${x.on || "none"}, ${x.work} steps, and ${was.work} in the other`; }
+  const one = steps([2]), two = steps([2], [2, 2, 2]);
+  if (two.work !== one.work || two.on !== "Cli2,Cli2,Cli2") return `one contract on three ports: ${two.work} steps, and ${one.work} on one; warned of ${two.on}`;
+  const g = new G(contractOf(dense(5, 3, 400)), false), before = g.work;
+  let looked = 0;
+  for (const xs of g.sends.flat()) { const all = [...xs]; xs[Symbol.iterator] = function* () { for (const x of all) { looked++; yield x; } } as never; }
+  g.start();
+  return looked >= 800 && g.work - before >= looked ? null : `${looked} messages looked at, in ${g.work - before} steps`;
+}
+/** Every loop of the contract has one proportion of messages, 8 of one end for each of the other, in at most 33 states; and one end is timed out 88 times, each time before it takes
+ *  what the other sent: the two proved ends wait. So that advice is for one timeout */
+const MANY = (() => {
+  const u = 8, chain = 12, queue = 12, C = queue + 64, s = (i: number) => (i ? `S${i}` : "I"), y = (i: number) => (i ? `Y${i}` : `X${chain}`), up = Array.from({ length: u }, (_x, i) => i);
+  const cli = `contract Cli { key exchange  message P  message R  message X  message Late  queue ${queue}
+  protocol { initial I  ${[...up.map((i) => `${s(i)} ! P -> ${s(i + 1)}`), `${s(u)} ? R -> I`, ...Array.from({ length: chain }, (_x, i) => `${i ? `X${i}` : s(u)} ? X -> X${i + 1}`), ...up.map((i) => `${y(i)} ! P -> ${y(i + 1)}`), `${y(u)} ? R -> ${y(0)}`].join("  ")}  ${s(u - 1)} after 5ms ? Late -> E } }`;
+  const move = (e: 0 | 1, k: "send" | "have", m: string): Step => ({ e, k, m, on: true }), before: Step[] = [];
+  let got = 0, out = 0, times = 0;
+  for (let done = false; !done; ) {
+    for (let i = 0; i < u - 1 && !done; i++) {
+      before.push(move(0, "send", "P"), move(1, "have", "P"));
+      if (++got % u) continue;
+      if (out === C) done = true; else { before.push(move(1, "send", "R")); out++; }
+    }
+    times++;
+    before.push({ e: 0, k: "timeout" });
+  }
+  for (let i = 0; i < chain; i++) before.push(move(1, "send", "X"));
+  const loop = [...up.map(() => move(0, "send", "P")), move(0, "have", "R"), ...up.map(() => move(1, "have", "P")), move(1, "send", "R")];
+  const svc = (e: number) => `type K = opaque\ncontract Adm { message Go  queue 1  protocol { initial I  I ? Go -> J  J ? Go -> J } }\n${cli}\nservice V { ${e ? "requires" : "provides"} cli: Cli  provides adm: Adm  time { timer lag 1ms } }`;
+  const comps: [string, string][] = [[svc(0), `component C for V { var r: int[0..${times}] = 0  var p: int[0..8] = 0  var off: bool = false
+  on adm?Go { if off { } else { if r < ${times} { if p < 7 { p = p + 1  send cli!P } } else { if p < 8 { p = p + 1  send cli!P } } } }
+  on cli?R { if r == ${times} and p == 8 { p = 0 } else { off = true } }
+  on cli?X { off = true }
+  on cli?Late { if r < ${times} { r = r + 1  p = 0 } else { off = true } } }`], [svc(1), `component C for V { var g: int[0..8] = 0  var n: int[0..${out}] = 0  var x: int[0..${chain}] = 0  var off: bool = false
+  on adm?Go { if off { } else { if x == ${chain} { if g == 8 { g = 0  send cli!R } } else { if g == 8 { if n < ${out} { n = n + 1  g = 0  send cli!R } else { if x < ${chain} { x = x + 1  if x == ${chain} { g = 0 }  send cli!X } } } } } }
+  on cli?P { if g < 8 { g = g + 1 } else { off = true } } }`]];
+  return { cli, queue, times, run: { before, loop }, comps };
+})();
 /** contracts with their budgets, and whether they are warned of */
 const DIRECTED: [string, string, string, boolean][] = [
   ["the end that timed out opens the key again", ONE(), "", true],
@@ -339,6 +404,8 @@ async function main() {
       if (s?.way.some((x) => x.length <= bound)) s = null;
       const w = s ? await real(LONG.cli, LONG.queue, LONG as unknown as TwoLoops, tmp, "long", "", false, false) : "it is no run of the product";
       line(!w, `a contract of ${contractOf(LONG.cli).trans.size} states with one proportion: two proved ends wait, so the bound is needed${w ? `: ${w}` : ""}`);
+      const many = await real(MANY.cli, MANY.queue, MANY as unknown as TwoLoops, tmp, "many", "", false, true, MANY.comps), { size } = contractOf(MANY.cli).trans;
+      line(!many && size <= 33 && MANY.times === 88 && !says(MANY.cli) && [BOTH, ONE()].every((x) => advice(x).includes("after one timeout") === (x === BOTH)), `${size} states with one proportion, and ${MANY.times} timeouts: two proved ends wait, so the text says that it is for one${many ? `: ${many}` : ""}`);
     }
 
     console.log("[what it costs, in steps]");
@@ -347,15 +414,12 @@ async function main() {
       const STREAM = `contract Cli { key k: K  message Go  message P  message Ping  message End  message Late  queue 2
   protocol { initial I  I ? Go -> S  S ! P -> S  S ? Ping -> S  S after 5s ? Late -> E  S ! End -> E } }`;
       const usual: [string, string][] = [["a stream", STREAM], ...DIRECTED.filter((d) => !d[2] && d[1] !== PLACE).map((d): [string, string] => [d[0], d[1]])], most = Math.max(...usual.flatMap(([, cli]) => [2, 8, 1000].map((q) => steps(cli, q))));
-      line(most <= 40_000, `${usual.length} usual contracts with a queue of 2, 8 and 1,000: ${most} at most`);
+      line(most <= 60_000, `${usual.length} usual contracts with a queue of 2, 8 and 1,000: ${most} at most`);
       line(usual.every(([, cli]) => steps(cli, 8) === steps(cli, 20_000)), "the same for a queue of 8 and of 20,000");
-      let top = 0;
-      const r = rng(7), int = (n: number) => Math.floor(r() * n);
-      for (let k = 0; k < 30; k++) {
-        const n = 4 + int(20), ms = 3 + int(12), name = (s: number) => (s ? `S${s}` : "I");
-        top = Math.max(top, steps(text({ initial: "I", queue: 2, moves: Array.from({ length: n }, (_x, s) => Array.from({ length: ms }, (_y, m): C["moves"][number] => [name(s), m % 2 ? "!" : "?", `M${m}`, name(m || s === n - 1 ? int(n) : s + 1)])).flat(), timeouts: Array.from({ length: n - 1 }, (_x, s) => [name(s + 1), "?", "Late"]) }), [2, 8, 64][int(3)]));
-      }
-      line(top > 100_000 && top <= 322_000, `30 dense contracts of up to 23 states and 14 messages: ${top} at most`);
+      const r = rng(7), int = (n: number) => Math.floor(r() * n), top = Math.max(...Array.from({ length: 30 }, (_x, k) => dense(100 + k, 4 + int(20), 3 + int(12), [2, 8, 64][int(3)])).concat(dense(5, 2, 400), dense(6, 5, 400)).map((cli) => { const m = { work: 0 }; twoLoops(contractOf(cli), false, m); return m.work; }));
+      line(top > 490_000 && top <= STEPS, `32 dense contracts of up to 23 states and 400 messages: ${top} at most`);
+      const w = countOf(loopWarnings, Graph);
+      line(!w, `five contracts on one service: one count, the same to each, in any order; a contract on three ports is searched once; each message looked at is counted${w ? `: ${w}` : ""}`);
     }
 
     console.log("[the contracts of std, the examples and the conformance cases]");
@@ -398,14 +462,16 @@ async function main() {
     const SEEN = [1294, 10667, 11421, 12589, 13146, 14899, 15698, 33348, 33925, 35293, 47687, 52290, 83538];
     line(SEEN.every((s) => twoLoops(contractOf(text(random(s)!)))), `${SEEN.length} more, of those that take the longest search`);
     {
-      const bad: string[] = [], told = { timeouts: 0, even: 0, neither: 0 };
+      const bad: string[] = [], told = { timeouts: 0, even: 0, given: 0, neither: 0 };
       for (const seed of [...warned, ...SEEN]) {
-        const cli = text(random(seed)!), f = followed(cli, says(cli));
-        if (!f.timeouts && !f.even) told.neither++;
+        const cli = text(random(seed)!), f = followed(cli, says(cli)), given = !!f.even;
+        // (the proportion is tried on each, given or not)
+        f.even ??= followed(cli, "at most 33 states").even;
+        if (!f.timeouts && !given) told.neither++;
         if (f.timeouts) { told.timeouts++; if (says(f.timeouts)) bad.push(`seed ${seed}: warned with the timeouts`); const j = judge(readBack(f.timeouts), 5, 1, 6000); if (j === "waits") bad.push(`seed ${seed}: the judge has the wait with the timeouts`); }
-        if (f.even) { told.even++; if (contractOf(f.even).trans.size > 33) bad.push(`seed ${seed}: too many states`); if (says(f.even)) bad.push(`seed ${seed}: warned with one proportion`); }
+        if (f.even && contractOf(f.even).trans.size > 33) { if (given) bad.push(`seed ${seed}: too many states`); } else if (f.even) { told.even++; if (given) told.given++; if (says(f.even)) bad.push(`seed ${seed}: warned with one proportion`); }
       }
-      line(!bad.length && told.timeouts > 3 && told.even > 10, `the advice followed on ${warned.length + SEEN.length}: ${told.timeouts} with timeouts, ${told.even} with one proportion, ${told.neither} with neither: no warning after it, and the judge has no wait with the timeouts${bad.map((x) => `\n    ${x}`).join("")}`);
+      line(!bad.length && told.timeouts > 10 && told.even > 10 && told.given > 1, `the advice followed on ${warned.length + SEEN.length}: ${told.timeouts} with timeouts, ${told.even} with one proportion (${told.given} are told so), ${told.neither} with neither: no warning after it, and the judge has no wait with the timeouts${bad.map((x) => `\n    ${x}`).join("")}`);
     }
     let n = 0;
     for (const seed of warned) for (const how of ["key k: K", "key exchange"]) {
@@ -413,19 +479,40 @@ async function main() {
       if (w) line(false, `seed ${seed}, ${how}: ${w}`); else if (x) n++;
     }
     line(n > warned.length, `${n} of the runs found, keyed and with 'key exchange': two proved components, played on the runtime to the wait`);
+    // (the view of an end has a message of its peer that was lost)
+    line(!twoLoops(contractOf(LOST), true) && !!twoLoops(contractOf(LOST)), "a wait that a lost message would keep from one of the ends: warned of without a 'loss' budget, and not with it");
+    const lost: string[] = [];
+    let drawn = 0, wrongs = 0;
+    for (const cli of [...[...warned, ...SEEN].map((s) => text(random(s)!)), ...Array.from({ length: 3000 }, (_x, k) => lossy(k + 1))]) {
+      let ct: RContract;
+      try { ct = contractOf(cli); } catch { continue; }
+      drawn++;
+      const x = twoLoops(ct, true);
+      if (!x) continue;
+      lost.push(cli);
+      const w = await real(cli, readBack(cli).queue, x, tmp, `b${drawn}`, LOSS);
+      if (w) { wrongs++; line(false, `with a 'loss' budget, ${cli}: ${w}`); }
+    }
+    line(!wrongs && lost.length > 20, `with a 'loss' budget, ${lost.length} of ${drawn} contracts are warned of: each of the two components is proved with the budget, and they are played to the wait`);
 
     console.log("[mutations]");
     const T = "check/two-loops.ts" as const, X = "check/explore.ts" as const;
     const SHORT = "if (spots.every((xs) => xs.every((x) => !x.takes || x.stays))) return true;";
     const MUTATIONS: Mutation[] = [
-      { name: "a third of the steps", file: T, from: "WORK = 320_000", to: "WORK = 100_000" },
+      { name: "a fifth of the steps", file: T, from: "WORK = 500_000", to: "WORK = 100_000" },
       { name: "queues of up to 2 only", file: T, from: "ROOM = 3, MOST = 8", to: "ROOM = 2, MOST = 2" },
       { name: "the end with the longer word moves", file: T, from: "s.way[e].length > s.way[1 - e].length) continue", to: "s.way[e].length < s.way[1 - e].length) continue" },
       { name: "words that agree in the first turn only", file: T, from: "!== had[i % had.length]) return false;", to: "!== had[i % had.length]) { if (i < had.length) return false; break; }" },
       { name: "a timeout asked of an end that waits with no conversation", file: T, from: "return takes(g.init) ? null : g", to: "return g" },
       { name: "one proportion advised for any number of states", file: T, from: "EVEN = 33", to: "EVEN = 1000" },
       { name: "a queue with one place more", file: T, from: "this.Q = queue;", to: "this.Q = queue + 1;" },
-      { name: "a message turned away that the component is taken to know of", file: T, from: "(!mine.has(m) || (this.refuses && e === 1 && p === CLOSED))", to: "(this.refuses && e === 1 && p === CLOSED)" },
+      { name: "a message turned away that the component is taken to know of", file: T, from: "(this.loss || !mine.has(m) || (this.refuses && e === 1 && p === CLOSED))", to: "(this.loss || (this.refuses && e === 1 && p === CLOSED))" },
+      { name: "a lost message of the peer that the component is taken to know of", file: T, from: "(this.loss || !mine.has(m)", to: "(!mine.has(m)" },
+      { name: "a count for each contract", file: T, from: "const to = Math.floor(left / open.length);", to: "const to = WORK;" },
+      { name: "all the steps to the first contract", file: T, from: "work[i] < until; )", to: "work.reduce((a, b) => a + b, 0) < WORK; )" },
+      { name: "messages looked at that are not counted", file: T, from: "this.work += this.sends[1 - e][s].length; ", to: "" },
+      { name: "a search for each port", file: X, from: "ids = [...new Set(ports.map((p) => p.id))]", to: "ids = ports.map((p) => p.id)" },
+      { name: "the proportion advised with no word on one timeout", file: X, from: " after one timeout,", to: "," },
       { name: "an opening refused at max that the component is taken to know of", file: T, from: "(this.refuses && e === 1 && p === CLOSED)", to: "false" },
       { name: "a peer that sends from the middle of a conversation that is over", file: T, from: "if (sure && x.p === CLOSED && !left && s !== this.init) return;", to: "" },
       { name: "a timeout's end keeps what it knew", file: T, from: "to = this.end(e, CLOSED, [this.init * (this.Q + 1)], \"\");", to: "to = this.end(e, CLOSED, x.view, x.tail);" },
@@ -442,9 +529,11 @@ async function main() {
     await eachMutant(MUTATIONS, async (m, _check, load) => {
       const M = (await load(T)) as { twoLoops: typeof twoLoops; Graph: typeof Graph; stand: typeof stand }, E = (await load(X)) as { loopWarnings: typeof loopWarnings };
       let why: string | undefined = DIRECTED.filter(([, cli, rest, w]) => (E.loopWarnings(model(cli, rest)).length > 0) !== w).map(([what]) => what)[0];
-      for (const cli of [SHUT, longer(ONE(), 40), longer(BOTH, 40)]) if (!why && says(cli, E.loopWarnings) .split("To prevent it, ")[1] !== says(cli).split("To prevent it, ")[1]) why = `the advice: ${says(cli, E.loopWarnings).split("To prevent it, ")[1]}`;
+      for (const cli of [SHUT, BOTH, longer(ONE(), 40), longer(BOTH, 40)]) if (!why && says(cli, E.loopWarnings) .split("To prevent it, ")[1] !== says(cli).split("To prevent it, ")[1]) why = `the advice: ${says(cli, E.loopWarnings).split("To prevent it, ")[1]}`;
       for (let k = 1; !why && k <= 4000; k++) { const w = standOf(M.stand, k); if (w) why = `loops ${k}: ${w}`; }
       for (let k = 1; !why && k <= 1500; k++) { const w = viewsOf(M.Graph, k); if (w) why = `walk ${k}: ${w}`; }
+      why ??= countOf(E.loopWarnings, M.Graph) ?? undefined;
+      for (const cli of why ? [] : [LOST, ...lost]) { const x = M.twoLoops(contractOf(cli), true), w = x ? await real(cli, readBack(cli).queue, x, tmp, `n${MUTATIONS.indexOf(m)}-${lost.indexOf(cli)}`, LOSS) : null; if (w) { why = `with a loss budget: ${w}`; break; } }
       for (const [seed, w] of why ? [] : [...found, ...SEEN.map((s) => [s, true] as const)]) {
         const c = random(seed)!, cli = text(c);
         let x: TwoLoops | null;
@@ -455,10 +544,10 @@ async function main() {
       line(!!why, `${m.name}: ${why ?? "nothing fails"}`);
     });
     // what is left out before the search has no warning with it either
-    await eachMutant([{ name: "no contract left out", file: T, from: "if (rest.some((x) => x && !x.length) || (few && even(g))) return null;", to: "" }], async (_m, _check, load) => {
+    await eachMutant([{ name: "no contract left out", file: T, from: "if (rest.some((x) => x && !x.length) || (few && even(g))) return [null, g.work];", to: "" }], async (_m, _check, load) => {
       const M = (await load(T)) as { twoLoops: typeof twoLoops }, bad: string[] = [];
       let left = 0, n = 0;
-      const same = (cli: string) => { const m = { work: 0 }, ct = contractOf(cli), a = !!twoLoops(ct, false, m); n++; if (!m.work) left++; if (!!M.twoLoops(ct) !== a) bad.push(cli); };
+      const same = (cli: string) => { const m = { work: 0 }, all = { work: 0 }, ct = contractOf(cli), a = !!twoLoops(ct, false, m); n++; if (!!M.twoLoops(ct, false, all) !== a) bad.push(cli); if (m.work < all.work) left++; };
       for (const [, cli] of contracts.values()) same(cli);
       for (const seed of [...warned, ...SEEN]) { const cli = text(random(seed)!), f = followed(cli, says(cli)); for (const x of [f.timeouts, f.even]) if (x) same(x); }
       line(!bad.length && left > 30, `${left} of ${n} contracts are left out before the search, and it finds nothing on them${bad.map((x) => `\n    ${x}`).join("")}`);

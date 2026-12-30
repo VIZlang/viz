@@ -5,10 +5,10 @@ import type { RContract } from "../lang/typecheck.js";
 
 /** the messages in flight on a queue past which a service holds its peer's next one back, over `queue` (`peerFull` of runtime/index.ts) */
 const ahead = (queue: number) => queue + Math.max(queue, 64);
-/** what one contract may cost, in steps of the search and of its plays (a count, not a time: the same contract always gets the same answer); the longest queue
- *  that the search gives the ends in any case, in place of a longer one, and the longest it gives to a contract with as many sends in a row; the configurations of a view; the timeouts of a run; and the states up to which the same
- *  proportion of messages each way in every loop leaves no wait */
-const WORK = 320_000, ROOM = 3, MOST = 8, VIEW = 256, TIMEOUTS = 1;
+/** what all the contracts of a service may cost, in steps of the searches and of their plays (a count, not a time: the same service always gets the same answer), and
+ *  one play; the longest queue that the search gives the ends in any case, in place of a longer one, and the longest it gives to a contract with as many sends in a
+ *  row; the configurations of a view; the timeouts of a run; and the states up to which the same proportion of messages each way in every loop leaves no wait after one timeout */
+const WORK = 500_000, PLAY = 5_000, ROOM = 3, MOST = 8, VIEW = 256, TIMEOUTS = 1;
 export const EVEN = 33;
 const CLOSED = -1;
 
@@ -33,6 +33,8 @@ export class Graph {
   readonly moves: Map<string, number>[];
   readonly init: number;
   readonly by: [Set<string>, Set<string>] = [new Set(), new Set()];
+  /** what end `e` sends in each state, and the state it leads to */
+  readonly sends: [[string, number][][], [string, number][][]];
   /** the timeouts of each state at each end: at the end that receives the message */
   readonly timeouts: [string[], string[]][];
   readonly text = new Map<string, string>();
@@ -52,6 +54,8 @@ export class Graph {
       if (!chars.has(dm)) { const c = String.fromCharCode(0x100 + chars.size); chars.set(dm, c); this.text.set(c, `${dm[0]} ${dm.slice(1)}`); this.by[dm[0] === "!" ? 0 : 1].add(c); }
       return [chars.get(dm)!, at.get(to)!];
     })));
+    this.sends = [0, 1].map((e) => this.moves.map((ms) => [...ms].filter(([m]) => this.by[e].has(m)))) as [[string, number][][], [string, number][][]];
+    for (const ms of this.moves) this.work += 2 + 2 * ms.size;
     this.init = at.get(ct.initial)!;
     this.timeouts = this.names.map((s) => { const of = (d: string) => (ct.timeouts?.get(s) ?? []).filter((x) => x.dm[0] === d).map((x) => `${s} after ${x.d}ms ${x.dm[0]} ${x.dm.slice(1)} -> ${x.to}`); return [of("?"), of("!")]; });
   }
@@ -82,13 +86,14 @@ export class Graph {
     for (const c of x.view) this.passes(c, x.tail, (s, left) => { if (sure && x.p === CLOSED && !left && s !== this.init) return; const to = this.moves[s].get(m); if (to !== undefined) out.add(this.back(to) * (this.Q + 1) + left); });
     return [...out];
   }
-  /** `x` with what its component is not told of: a message that its state turns away; an opening refused at `max`, for a conversation of another key. (In the model the peer of a
+  /** `x` with what its component is not told of: a message that its state turns away; an opening refused at `max`, for a conversation of another key; any message, where
+   *  there is a `loss` budget. (In the model the peer of a
    *  closed conversation starts again once nothing is on its way: the view has that peer, as it has the one that passes each message before it sends.) Null: too many */
   end(e: 0 | 1, p: number, view: number[], tail: string): End | null {
     const all = new Set(view), mine = this.at(p);
     for (const c of all) {
       if (all.size > VIEW) return null;
-      this.passes(c, tail, (s, left) => { for (const [m, to] of this.moves[s]) if (this.by[1 - e].has(m) && (!mine.has(m) || (this.refuses && e === 1 && p === CLOSED))) all.add(this.back(to) * (this.Q + 1) + left); });
+      this.passes(c, tail, (s, left) => { this.work += this.sends[1 - e][s].length; for (const [m, to] of this.sends[1 - e][s]) if (this.loss || !mine.has(m) || (this.refuses && e === 1 && p === CLOSED)) all.add(this.back(to) * (this.Q + 1) + left); });
     }
     const sorted = [...all].sort((a, b) => a - b), most = Math.max(...sorted.map((c) => c % (this.Q + 1)));
     return { p, view: sorted, tail: most ? tail.slice(-most) : "" };
@@ -101,7 +106,7 @@ export class Graph {
    *  model has no peer that sends what comes */
   step(s: Pair, v: Move): Pair | null {
     const { e } = v, x = s.ends[e], ends: [End, End] = [...s.ends], way: [string, string] = [...s.way];
-    this.work++;
+    this.work += 1 + x.view.length;
     let to: End | null = x, { timeouts } = s;
     if (v.k === "send") {
       const at = this.at(x.p).get(v.m), w = this.Q + 1;
@@ -145,7 +150,7 @@ export class Graph {
       if (s.timeouts && s.way[e].length > s.way[1 - e].length) continue;
       const { p } = s.ends[e], next = s.way[1 - e][0];
       if (next !== undefined) out.push({ e, k: "have", m: next });
-      if (s.way[e].length < cap) for (const m of this.at(p).keys()) if (this.by[e].has(m)) out.push({ e, k: "send", m });
+      if (s.way[e].length < cap) for (const [m] of this.sends[e][p === CLOSED ? this.init : p]) out.push({ e, k: "send", m });
       if (p !== CLOSED && s.timeouts < TIMEOUTS) this.timeouts[p][e].forEach((_t, n) => out.push({ e, k: "timeout", n }));
     }
     return out;
@@ -218,41 +223,61 @@ function even(g: Graph): boolean {
 }
 
 interface Node { s: Pair; at: number; by: Move | null; from: Node | null }
-/** The two loops of the contract `ct`, or null where none is found. `loss`: the port has a `loss` budget, which the component has to count on. */
-export function twoLoops(ct: RContract, loss = false, meter?: { work: number }): TwoLoops | null {
-  if (!ct.timeouts?.size) return null;
+/** The two loops of each contract of `list`, or null where none is found. `loss`: its port has a `loss` budget, which the component has to count on. All have one count,
+ *  `WORK`: each contract gets the same, and what one leaves goes to the others, again by the same to each. So what is found on one does not depend on the order */
+export function twoLoopsOf(list: { ct: RContract; loss: boolean }[], meter?: { work: number }): (TwoLoops | null)[] {
+  const found: (TwoLoops | null)[] = list.map(() => null), work = list.map(() => 0);
+  let open = list.map(({ ct, loss }, i) => ({ i, run: searches(ct, loss) }));
+  for (let left = WORK; open.length && left >= open.length; left = WORK - work.reduce((a, b) => a + b)) {
+    const to = Math.floor(left / open.length);
+    open = open.filter(({ i, run }) => {
+      for (const until = work[i] + to; work[i] < until; ) {
+        const x = run.next();
+        if (x.done) { [found[i], work[i]] = x.value; return false; }
+        work[i] = x.value;
+      }
+      return true;
+    });
+  }
+  if (meter) meter.work = work.reduce((a, b) => a + b, 0);
+  return found;
+}
+/** the same of one contract */
+export const twoLoops = (ct: RContract, loss = false, meter?: { work: number }): TwoLoops | null => twoLoopsOf([{ ct, loss }], meter)[0];
+
+/** The searches of one contract: gives the steps made so far each time it can be left, and at the end what is found, and the steps */
+function* searches(ct: RContract, loss: boolean): Generator<number, [TwoLoops | null, number]> {
+  if (!ct.timeouts?.size) return [null, 0];
   let g = new Graph(ct, loss, 1);
   const rest = [waitsIn(g, 0), waitsIn(g, 1)], few = ct.trans.size <= EVEN;
   // an end that can wait nowhere for ever; or no two loops of which each sends more than the other takes
-  if (rest.some((x) => x && !x.length) || (few && even(g))) return null;
+  if (rest.some((x) => x && !x.length) || (few && even(g))) return [null, g.work];
   const room = Math.max(ROOM, inRow(g));
   // a run of two ends with a short queue is one with a long one: so the short ones first, up to where a longer one gives no more
-  for (let queue = 1, work = 0; queue <= Math.min(ct.queue, room); queue++) {
-    if (queue > 1) g = new Graph(ct, loss, queue);
-    g.work = work;
-    const x = search(g, ahead(ct.queue));
-    work = g.work;
-    if (meter) meter.work = work;
+  for (let queue = 1; queue <= Math.min(ct.queue, room); queue++) {
+    if (queue > 1) { const { work } = g; g = new Graph(ct, loss, queue); g.work += work; }
+    const x = yield* search(g, ahead(ct.queue));
     if (x) {
       const e = rest.findIndex((r) => r);
-      return { ...x, ends: e < 0 ? null : { at: e ? "requires" : "provides", states: rest[e]!.map((s) => g.names[s]) }, even: few };
+      return [{ ...x, ends: e < 0 ? null : { at: e ? "requires" : "provides", states: rest[e]!.map((s) => g.names[s]) }, even: few }, g.work];
     }
-    if (work >= WORK || !g.short) return null;
+    if (!g.short) break;
   }
-  return null;
+  return [null, g.work];
 }
 
 /** The search of one queue: over the pairs, in the order of their length, with words up to `2 * queue + 4`; `bound`: that of the runtime, for the real queue */
-function search(g: Graph, bound: number): Omit<TwoLoops, "ends" | "even"> | null {
+function* search(g: Graph, bound: number): Generator<number, Omit<TwoLoops, "ends" | "even"> | null> {
   const cap = 2 * g.Q + 4, places = new Map<string, number>();
   /** the two ends of `s`, without what is on its way, as a number */
-  const place = (s: Pair) => { const k = s.ends.map((x) => `${x.p}:${x.view.join()}:${x.tail}`).join("|"); let n = places.get(k); if (n === undefined) places.set(k, (n = places.size)); g.work += 4; return n; };
+  const place = (s: Pair) => { const k = s.ends.map((x) => `${x.p}:${x.view.join()}:${x.tail}`).join("|"); let n = places.get(k); if (n === undefined) places.set(k, (n = places.size)); g.work += 4 + s.ends[0].view.length + s.ends[1].view.length; return n; };
   const first: Node = { s: g.start(), at: 0, by: null, from: null };
   first.at = place(first.s);
   const seen = new Set([`${first.at}||0`]), todo = [first];
-  for (let i = 0; i < todo.length && g.work < WORK; i++) {
+  for (let i = 0; i < todo.length; i++) {
     const n = todo[i];
     for (const by of g.moveList(n.s, cap)) {
+      yield g.work;
       const s = g.step(n.s, by);
       if (!s) continue;
       const at = place(s), id = `${at}|${s.way.join("|")}|${s.timeouts}`;
@@ -288,7 +313,7 @@ export type Spot = { move: 1 | -1; takes: boolean; stays: boolean };
  *  no timeout of its own ends. The moves of one end depend on nothing of the other but the words, and `run` brings both ends back. So the words are read once, up to where two
  *  words that go round agree for ever; an end is followed until what its runtime knows comes back; and the rest is a count of messages. */
 function waits(g: Graph, before: Node[], run: Move[], bound: number): boolean {
-  const s = before[before.length - 1].s, told: [End, End] = [g.none(), g.none()], turn = [0, 1].map((e) => run.filter((v) => v.e === e) as Exclude<Move, { k: "timeout" }>[]);
+  const until = g.work + PLAY, s = before[before.length - 1].s, told: [End, End] = [g.none(), g.none()], turn = [0, 1].map((e) => run.filter((v) => v.e === e) as Exclude<Move, { k: "timeout" }>[]);
   const word = (e: number, k: "send" | "have") => turn[e].filter((v) => v.k === k).map((v) => v.m).join("");
   for (const e of [0, 1]) {
     const sent = word(1 - e, "send"), had = word(e, "have"), way = s.way[1 - e];
@@ -311,7 +336,7 @@ function waits(g: Graph, before: Node[], run: Move[], bound: number): boolean {
       const k = `${[...told[e].view].sort((a, b) => a - b).join()}:${told[e].tail}`, was = known.get(k);
       if (was !== undefined) { again[e] = was; break; }
       known.set(k, spots[e].length);
-      if (g.work >= WORK) return false;
+      if (g.work >= until) return false;
       for (const v of turn[e]) {
         const to = g.at(x.p).get(v.m), takes = v.k === "have" && to !== undefined;
         spots[e].push({ move: v.k === "send" ? 1 : -1, takes, stays: takes && g.sent(e, told[e], v.m, true).length > 0 && (x.p === CLOSED || !g.timeouts[x.p][e].length) });
@@ -331,7 +356,7 @@ function waits(g: Graph, before: Node[], run: Move[], bound: number): boolean {
  *  places at which they were before, and every answer that a count gave between would be the same again, the moves between are made as many times at once: so it
  *  takes no longer for a long queue */
 export function stand(g: { work: number }, spots: [Spot[], Spot[]], again: number[], way: [number, number], bound: number): boolean {
-  const at = [0, 0];
+  const at = [0, 0], until = g.work + PLAY;
   let was = { at: [-1, -1], way: [0, 0] }, left = 1, long = 1;
   // since `was`: how far each count was from giving another answer, if it goes up, and if it goes down
   let up = [Infinity, Infinity], down = [Infinity, Infinity];
@@ -350,7 +375,7 @@ export function stand(g: { work: number }, spots: [Spot[], Spot[]], again: numbe
       } else way[e]++;
       if (++at[e] === spots[e].length) at[e] = again[e];
       moved = true;
-      if (++g.work >= WORK) return false;
+      if (++g.work >= until) return false;
     }
     if (!moved) return [0, 1].every((e) => way[e] > bound && spots[e][at[e]].stays);
     let times = 0;

@@ -1,7 +1,7 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
-import { EVEN, twoLoops, type TwoLoops } from "./two-loops.js";
+import { EVEN, twoLoopsOf } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RContract, RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
+import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
@@ -287,22 +287,19 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
 /** L0-F15 (docs/design/durable-l0.md): the ports on which this service and its peer can come to wait for each other for ever, once a timeout of the contract
  *  parted them. Only where the runtime holds back a message of its peer: on a queue kept in order, with no `dup` budget; and not on the port of a broker,
  *  which a timeout does not part from its component. */
-export function loopWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+export function loopWarnings(service: RService, meter?: { work: number }): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
   const has = (kind: "loss" | "dup" | "reorder", port: string) => service.faults.list.some((f) => f.kind === kind && f.n !== 0 && f.ports.includes(port));
   // (one search for a contract, on however many ports)
-  const known = new Map<RContract, Map<boolean, TwoLoops | null>>();
-  return service.ports.flatMap(({ name, contract: ct }) => {
-    if (ct.orderNone || has("reorder", name) || has("dup", name) || (service.broker && Object.hasOwn(service.broker, name))) return [];
-    const loss = has("loss", name), of = known.get(ct) ?? new Map<boolean, TwoLoops | null>();
-    if (!of.has(loss)) known.set(ct, of.set(loss, twoLoops(ct, loss)));
-    const x = of.get(loss);
+  const ports = service.ports.filter(({ name, contract: ct }) => !(ct.orderNone || has("reorder", name) || has("dup", name) || (service.broker && Object.hasOwn(service.broker, name)))).map((p) => ({ ...p, id: `${p.contract.name}|${has("loss", p.name)}` }));
+  const ids = [...new Set(ports.map((p) => p.id))], found = twoLoopsOf(ids.map((id) => { const p = ports.find((x) => x.id === id)!; return { ct: p.contract, loss: has("loss", p.name) }; }), meter);
+  return ports.flatMap(({ name, contract: ct, id }) => {
+    const x = found[ids.indexOf(id)];
     if (!x) return [];
     const [provides, requires] = x.loops, states = x.ends?.states.map((s) => `'${s}'`) ?? [];
-    // (each only where it is so: durable-l0.md, "What the author can do")
-    const advice = [
-      ...(x.ends ? [`give the end that ${x.ends.at} it a contract timeout in ${states.length > 1 ? `each of the states ${states.join(", ")}` : `the state ${states[0]}`}, where it can wait and has none`] : []),
-      ...(x.even ? [`give every loop of the contract, a conversation that ends and opens again among them, the same proportion of messages each way (enough for a contract of at most ${EVEN} states)`] : []),
-    ].join(", or ") || "do without the timeouts of the contract, for it is one of them that parts the two";
+    // (each only where it is so, and the one that holds after any number of timeouts where it can be given: durable-l0.md, "What the author can do")
+    const advice = x.ends ? `give the end that ${x.ends.at} it a contract timeout in ${states.length > 1 ? `each of the states ${states.join(", ")}` : `the state ${states[0]}`}, where it can wait and has none`
+      : x.even ? `give every loop of the contract, a conversation that ends and opens again among them, the same proportion of messages each way: no such wait then comes after one timeout, for a contract of at most ${EVEN} states`
+        : "do without the timeouts of the contract, for it is one of them that parts the two";
     return [{ code: "warning.two_loops" as const, values: { port: name, contract: ct.name, timeout: x.timeout, at: x.at, provides, requires, add_timeouts: x.ends },
       text: `port '${name}': two VIZ services on contract '${ct.name}' can come to wait for each other for ever, each proved. After '${x.timeout}' at the end that ${x.at} the port, the one that provides it can go on in the loop '${provides.join(", ")}', and the one that requires it in '${requires.join(", ")}': each sends more than the other takes, until each holds back the other's next message. To prevent it, ${advice}` }];
   });
