@@ -22,14 +22,21 @@ same([1, -2, 0, 1e21, true, false, null, "<", [">", ["/"]]], "an array");
 same({ "<key>": "v", "a/b": { "\u2028": 1 } }, "unsafe keys");
 
 // a deterministic sample of strings over a pool rich in the escaped characters
+// (`Math.imul`: the product is past 2^53, where a number is rounded, and the rounded generator soon repeats some 10,000 values for ever)
+// (the low bits of such a generator repeat soon: they are left out)
 let seed = 7;
-const rnd = (k: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+const rnd = (k: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % k; };
 const pool = ["<", ">", "/", "\u2028", "\u2029", "\\", "\"", "a", " ", "\n", "é", "😀", "u", "0"];
-for (let i = 0; i < 2000; i++) {
+const STRINGS = 2000, seen = new Set<string>();
+let draws = 0;
+while (seen.size < STRINGS) {
+  assert.ok(++draws <= 4 * STRINGS, `${draws - 1} draws gave ${seen.size} different strings`);
   let s = "";
   const len = rnd(12);
   for (let j = 0; j < len; j++) s += pool[rnd(pool.length)];
-  same(s, `sample ${i}`);
-  same({ [s]: [s, { s }] }, `sample ${i} as a key`);
+  if (seen.has(s)) continue;
+  seen.add(s);
+  same(s, `sample ${draws}`);
+  same({ [s]: [s, { s }] }, `sample ${draws} as a key`);
 }
-console.log(`gen literals: ${n} values read back the same, none with a raw unsafe character`);
+console.log(`gen literals: ${n} values read back the same (${seen.size} different strings of ${draws} drawn, each also as a key), none with a raw unsafe character`);

@@ -75,8 +75,8 @@ console.log("[L1: the generator's printing, read back by the subset parser]");
   for (let k = 0; k <= 53; k++) nums.push(2 ** k, 2 ** k - 1, 2 ** k + 1);
   for (let k = 0; k <= 22; k++) nums.push(10 ** k);
   nums.push(Number(MAX), 94906265, 94906266, 86_400_000, 1e21, 5e-7, 0.5);
-  let seed = 7;
-  for (let i = 0; i < 5000; i++) { seed = (seed * 1103515245 + 12345) % 2 ** 31; nums.push(Math.floor((seed / 2 ** 31) * Number(MAX))); }
+  let seed = 7; // (`Math.imul`: the product is past 2^53, where a number is rounded, and the rounded generator soon repeats some 10,000 values for ever)
+  for (let i = 0; i < 5000; i++) { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; nums.push(Math.floor((seed / 2 ** 31) * Number(MAX))); }
   let nb = 0;
   for (const v of nums) {
     const p = parseExpr(String(v)), m = parseExpr(String(-v));
