@@ -201,7 +201,8 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
   const opened = async () => (kind === "http" ? await U.serveHttp(gen, hooks as never, { ...auth, peers, retryDelay: 20, onLost: () => {} } as never)
     : await U.serveDurable(gen, { ...hooks, ...auth, store, generation: ++generation, peerAuth: "none", peers, attempts: 1000, retryDelay: 20, timeout: 30_000 } as never)) as { url: string; close(o?: { stop?: boolean }): Promise<void> };
   let rt = await open();
-  async function wait(f: () => boolean | Promise<boolean>, what: string): Promise<void> { for (const t = Date.now(); !(await f()); await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000) throw new Error(`waited 5 s for ${what}`); }
+  /** gives up after 5 s and 500 turns: a machine that stood still for the 5 s has given its answers few turns to come in */
+  async function wait(f: () => boolean | Promise<boolean>, what: string): Promise<void> { for (let t = Date.now(), turns = 0; !(await f()); turns++, await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000 && turns > 500) throw new Error(`waited 5 s for ${what}`); }
   const again = async () => {
     if (kind !== "restarted") return;
     await rt.close({ stop: false });
@@ -1983,7 +1984,7 @@ service S { provides jobs: Deliver max 2  external ack(m: K): bool  ${field[0] =
       const told: string[] = [], answers: { of?: string; stale?: string; nth?: string; done: (how: How) => void | Promise<void> }[] = [];
       const hooks = { clock: () => at, ...(field[0] === "t" ? {} : { counters: { Height: () => at } }), externals, onBreach: (_e: string, b: string[]) => { told.push(...b); }, onNotice: (x: string) => { if (ABOUT.test(x)) told.push(x); } };
       let send: (id: string, h: number, n?: number, report?: boolean) => Promise<string>, close = async (): Promise<void> => {};
-      const wait = async (f: () => boolean) => { for (const t = Date.now(); !f(); await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000) throw new Error("waited 5 s for the broker"); };
+      const wait = async (f: () => boolean) => { for (let t = Date.now(), turns = 0; !f(); turns++, await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000 && turns > 500) throw new Error("waited 5 s for the broker"); };
       if (way === "in process" || way === "stored") {
         const opts = { ...hooks, schedule: () => {}, output: (o: Outbound) => { answers.push({ of: o.answers?.id, stale: String(o.answers?.stale), nth: String(o.answers?.delivery), done: (how) => { rt.settle("e", "jobs", o.ref ?? o.id, how as never); } }); } };
         let rt = new U.Runtime(gen, opts as never);
