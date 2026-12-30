@@ -2,13 +2,14 @@
 // (test/differential/sweep-broker.ts). Each gate takes one program: null, or what is wrong.
 import type { CheckOptions } from "../src/check/explore.js";
 import { DslComponent } from "../src/check/impl.js";
-import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
+import { runComponent, type OracleResult } from "../src/check/oracle.js";
+import { check } from "./search-alone.js";
 import { parStats } from "../src/check/par.js";
 import { orderedIn } from "../src/lang/ordered.js";
 import { comesBack } from "../src/check/waiting.js";
 import { Renderer } from "../src/run/render.js";
 import type { RService, RType, Value } from "../src/lang/typecheck.js";
-import { type Action, isFault, opaqueIn, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
+import { type Action, type Conv, isFault, opaqueIn, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
 import { load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
@@ -124,7 +125,8 @@ export function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp
       const sent = this.step(t, again);
       if (sent.k !== "ok" || sent.events.length) { free = true; break; }
       const got = this.step(sent.state, { type: "deliver", port, ...(this.kind[i] === "keyed" ? { key: c.k } : {}) });
-      if (got.k !== "ok" || got.events.length) { free = true; break; }
+      // (a record that has the Ack gives it again, and the broker takes it: rule 12)
+      if (got.k !== "ok" || got.events.length || got.state.cv![i].some((x) => x.k === c.k && x.co.some((m) => m.m === "Ack" && !m.g))) { free = true; break; }
       t = got.state;
     }
     // the one difference: a message with no place is not delivered, and `checkState` counts it as to come (f9-redelivery-proof.md, "What is still to come" has why)
@@ -476,7 +478,7 @@ export const ANSWERS: readonly { by: string; run: string; lost: string; comes: s
   ["it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"],
   ["it handles the job again, beside a port with records", "env_send other #1, deliver other #1, send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (a record of another port's job)
   ["the component may speak first", "send #1, deliver #1, go, lose #1", "", "waits #1"],
-  ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
+  ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (the record has the Ack)
   ["refused, and it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1, env_receive #1", "", "refused #1"],
   ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away
   ["the record of dedup answers", "send #1, deliver #1, lose #1, redeliver #1, deliver #1", ""],
@@ -543,6 +545,13 @@ export const WORDS: readonly { by: string; run: string; words: string; left: str
   { by: "a note at the last delivery, then the Nack: the dead letter is owed", run: "send #1, deliver #1, env_receive #1, env_receive #1", words: "- received received received", left: "" },
   { by: "R0: a timeline value, outside its window at its one delivery", run: "send #1, deliver #1 late", words: "- rejected", left: "" },
   { by: "dedup: a record has the answers of its port, and not those of another port with the same key", run: "send #1, deliver #1, lose #1, redeliver #1, deliver #1", words: "- received - - replayed", left: "Ack copy" },
+  { by: "rule 12: a record has a note, and the Ack of a later step behind it", run: "send #1, deliver #1, env_receive #1, redeliver #1, go, deliver #1, lose #1", words: "- received received - - received replayed -", left: "Note copy, Ack1 copy" }, // (the Ack given again has the name of the one that is lost, and the note has none)
+  { by: "rule 12: a record has a note, and the Ack of a later step behind it", run: "send #1, deliver #1, env_receive #1, redeliver #1, go, deliver #1, env_receive #1", words: "- received received - - received replayed received", left: "Note copy stale, Ack copy stale" }, // (the job is over, so no answer of it needs the name)
+  { by: "rule 12: a record has a note, and the Ack of a later step behind it", run: "send #1, deliver #1, env_receive #1, go, lose #1, redeliver #1, deliver #1", words: "- received received - received - - replayed", left: "Note copy, Ack copy" }, // (the Ack is not on its way any more: the one given again has no name to share)
+  { by: "rule 12: a second Ack of a later step", run: "send #1, deliver #1, go, go", words: "- received - received - received", left: "Ack1 late, Ack late" }, // (the record has the first one alone, and the second is no copy of it)
+  { by: "rule 12: the next job of a key, while a copy of the one before is on its way", run: "send #1, dup #1, deliver #1, env_receive #1, redeliver #1, send #1, dup #1 at 1, deliver #1 at 1, go, deliver #1 at 1", words: "- - received received - - - received - received replayed", left: "Job1 copy stale, Ack2 late, Ack2 copy" }, // (two records of the key: the Ack is of the job that was sent later)
+  { by: "rule 12: a copy of the Ack that the network makes", run: "send #1, deliver #1, go, dup #1", words: "- received - received -", left: "Ack1 late, Ack copy" }, // (nothing tells the broker that copy from the Ack: it has no id)
+  { by: "rule 12: the component speaks first, while the broker keeps a job that it refused", run: "send #1, deliver #1, env_receive #1, redeliver #1, go, deliver #1", words: "- received received - - received replayed", left: "Hello stale, Ack stale, Nack copy" }, // (that Ack is of no job, so the record of the job does not take it)
   { by: "the peer's side is where no Ack is taken: with the Ack the message is settled, and it is back at the start", run: "send #1, deliver #1, env_receive #1, lose #1, redeliver #1, deliver #1, env_receive #1", words: "- received received - - received ignored", left: "Ready", search: true },
   { by: "the component speaks first, and a dup is left: the client has nothing to send again", run: "go", words: "- received", left: "Hello stale, Ack stale" },
   // the message is not forgotten there: one that is new would find the peer's side elsewhere
@@ -850,8 +859,8 @@ export function model(n: number, Sem: typeof Semantics = Semantics, hooks = sear
  *  another message of the client, and refuses the job when it comes again; in others it handles it. The model plays the broker that never takes the `Ack`, and looks whether anything happens. */
 export const RESTS = { "then More": "Working ! Ack After, Working ! Nack Ready, After ? More Done", "then Job": "Working ! Ack After, Working ! Nack Ready, After ? Job Working", "then either": "Working ! Ack After, Working ! Nack Ready, After ? More Done, After ? Job Working", "then its own": "Working ! Ack After, Working ! Nack Ready, After ! Nack Done", Deliver: CONTRACTS.Deliver };
 export function rest(n: number): { p: Setup; contract: string } {
-  const { rnd, pick } = random(n + 555), contract = pick(Object.keys(RESTS) as (keyof typeof RESTS)[]), says = (): Setup["table"][number]["says"] => { const k = rnd(8); return k < 5 ? [] : k < 7 ? ["Nack"] : ["Ack"]; };
-  return { contract, p: { contract: contractOf(RESTS[contract]), ...(rnd(3) ? {} : { limit: 2 + rnd(2) }), loss: 0, dup: rnd(4) ? 0 : 1, orderNone: rnd(5) === 0, dedup: rnd(4) === 0, queue: 1 + rnd(2), max: rnd(3) ? 2 : 1, keys: 2, bodies: 1, table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: ["Ack"], once: true, bell: false } };
+  const { rnd, pick } = random(n + 555), bell = n % 5 === 0, contract = pick(Object.keys(RESTS) as (keyof typeof RESTS)[]), says = (): Setup["table"][number]["says"] => { const k = rnd(8); return k < 5 ? [] : k < 7 ? ["Nack"] : ["Ack"]; };
+  return { contract, p: { contract: contractOf(RESTS[contract]), ...(rnd(3) ? {} : { limit: 2 + rnd(2) }), loss: bell ? 1 : 0, dup: rnd(4) ? 0 : 1, orderNone: rnd(5) === 0, dedup: rnd(4) === 0, queue: 1 + rnd(2), max: rnd(3) && !bell ? 2 : 1, keys: 2, bodies: 1, table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: ["Ack"], once: true, bell } }; // (nobody rings that bell, and only the component can send there, so to come to rest beside it is a deadlock, also where the component waits for the broker)
 }
 export function rests(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
   const { p, contract } = rest(n), s = source(p), was = hooks.forget;
@@ -890,6 +899,38 @@ export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n:
   }
   return null;
 }
+/** A setup of `keptAcks` */
+export function keptSetup(n: number): { p: Setup; contract: string; all: boolean } {
+  const { rnd, pick } = random(n + 30_000), all = n % 4 === 3, contracts = { Deliver: CONTRACTS.Deliver, loop: CONTRACTS.loop, "Ack twice": "Working ! Ack After, Working ! Nack Ready, After ! Ack Done", "then More": RESTS["then More"], "then its own": RESTS["then its own"] };
+  const contract = all ? "Ack twice" : pick(Object.keys(contracts) as (keyof typeof contracts)[]), orderNone = rnd(4) === 0, bell = rnd(4) === 0;
+  const says = (first: boolean): Setup["table"][number]["says"] => (first ? (all ? ["Ack"] : []) : pick<Setup["table"][number]["says"]>([[], all ? ["Ack"] : [], ["Nack"], bell ? ["Bell"] : []]));
+  const p: Setup = { contract: contractOf(contracts[contract]), ...(rnd(2) ? { limit: 2 + rnd(2) } : {}), loss: rnd(2), dup: rnd(4) ? 0 : 1, orderNone, ...(!orderNone && rnd(4) === 0 ? { reorder: 1 } : {}), dedup: true, queue: 1 + rnd(2), max: 1 + rnd(2), keys: 1 + rnd(2), bodies: 1,
+    table: [0, 1, 2].map((k) => ({ says: says(k === 0), next: rnd(3) })), go: ["Ack"], ...(rnd(2) ? { once: true as const } : {}), bell, ...(all ? { all } : {}) };
+  return { p, contract, all };
+}
+/** The same on ports with `dedup`, whose component answers in a later step (rule 12), and in one setup of four in the first step and in a later one too. A record that answers a delivery gives no event, and what follows is mostly what follows without it: so an answer
+ *  with an `Ack` is an event here, with how many it has, on both sides. `met`: the setups in which an `Ack` that only a later step sent is given again, and those in which a delivery comes after a second `Ack`, sent while the broker had the message and the record had the first */
+export function keptAcks(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks, met = { again: 0, second: [] as number[] }): string | null {
+  const { p, contract, all } = keptSetup(n);
+  const s = source(p), was = hooks.forget, x = new Explorer(load("a setup", s.svc, s.comp), Sem), a = new Broker(p), b = new Steps(p, x);
+  let again = false, second = false;
+  /** the steps of a side, whose conversations have `jobs` on their way and `acks` among the answers */
+  const seen = <S>(m: { initial(): S; key(s: S): string; steps(s: S): { to: S | null; events: string[] }[] }, jobs: (s: S) => number[], acks: (s: S) => number[], told: (s: S, k: number) => void) => ({ initial: () => m.initial(), key: (s: S) => m.key(s), steps: (s: S) => m.steps(s).map((y) => {
+    if (!y.to || y.events.length) return y;
+    const [j0, j1, a0, a1] = [jobs(s), jobs(y.to), acks(s), acks(y.to)], k = j0.findIndex((v, i) => j1[i] === v - 1 && a1[i] > a0[i]);
+    if (k < 0) return y;
+    told(s, k);
+    return { ...y, events: [`${a1[k] - a0[k]} again ${k}`] };
+  }) });
+  const by = (f: (c: Conv) => number) => (s: State) => Array.from({ length: p.keys }, (_x, k) => { const c = s.cv![0].find((y) => y.k === `#${k + 1}`); return c ? f(c) : 0; });
+  hooks.forget = false; // (a message that comes back has another name)
+  try {
+    const d = compare(seen(a, (w) => w.keys.map((c) => c.jobs.length), (w) => w.keys.map((c) => c.replies.filter((m) => m.says === "Ack").length), () => {}), seen(b, by((c) => c.ci.length), by((c) => c.co.filter((m) => m.m === "Ack").length), (s, k) => { again = true; const c = s.cv![0].find((y) => y.k === `#${k + 1}`)!; if (all && c.rd && c.o === 0) second = true; }), 8, 120, 3_000);
+    if (again && !p.table.some((t) => t.says.includes("Ack"))) met.again++;
+    if (second) met.second.push(n); // (only the second `Ack` ends the component's part there)
+    return d === null || d === "a limit" ? null : `${contract}, a record ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
+  } finally { hooks.forget = was; }
+}
 function traces(p: Setup, name: string, Sem: typeof Semantics, hooks: typeof searchHooks): string | null {
   const s = source(p), was = hooks.forget;
   hooks.forget = false;
@@ -898,4 +939,202 @@ function traces(p: Setup, name: string, Sem: typeof Semantics, hooks: typeof sea
     const d = compare({ initial: () => a.initial(), key: (x) => a.key(x), steps: (x) => quiet(a.steps(x)) }, { initial: () => b.initial(), key: (x) => b.key(x), steps: (x) => quiet(b.steps(x)) }, 9, 250, 8_000);
     return d === null || d === "a limit" ? null : `${name}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
   } finally { hooks.forget = was; }
+}
+
+// ------------------------------------------------------------------ Lemma C, played
+const initially = (sem: Semantics): State => (sem.initial() as { state: State }).state;
+const MOVES = { ...CONTRACTS, "then More": RESTS["then More"], "Ack twice": "Working ! Ack After, Working ! Nack Ready, After ! Ack Done", "Ack thrice": "Working ! Ack A, Working ! Nack Ready, A ! Ack B, B ! Ack Done" };
+/** What the runs of `settled` met. `later`: a later answer taken first; `many`: three answers or more that move to one step; `dups`: a `dup` spent, and an end that moves; `above`: more conversations in progress than the bound, before the ends
+ *  move; `held`: a later answer taken first, which the component gave after it handled the redelivery and held it; `never`: the redelivery that was on its way beside an answer is lost; `marks`: a `loss` saved, and a mark on the message at the end; `first`: an opening by the client on a port whose component may speak first; `more`: more
+ *  conversations in progress than the bound there, after the ends moved; `full`: a `queue_full` that needs the conversation whose queue is full to stay as it is */
+export interface Moved { runs: number; later: number; many: number; dups: number; above: number; held: number; never: number; marks: number; first: number; more: number; full: number }
+export const moved = (): Moved => ({ runs: 0, later: 0, many: 0, dups: 0, above: 0, held: 0, never: 0, marks: 0, first: 0, more: 0, full: 0 });
+/** Random runs of the broker of the proof, with nothing that the search leaves out, and each run again as Lemma C makes it: as soon as a conversation holds no place (the component is out of it, and nothing is on its way to it), all its answers still on their way are settled (taken, lost, or their time ends), in the order
+ *  in which the run settles them, and those that it never settles are taken last. Only a conversation for which a `dup` is spent before it waits again stays as it is. Each step must be possible there, with the same events and the same end, and no more conversations be in progress than the
+ *  bound; on a port whose component may speak first (one setup in eight), right after each opening by the client. Where the end is a `queue_full`, one conversation may stay as it is (the `+ 1`). Two things may differ: a budget may have more left, and with a `loss` saved a message may have a mark. `wrong` plays other readings, and each must fail: "at every moment", the bound where the component may speak first; "before the arrival", the end
+ *  moves also over a message on its way to the component; "from the dup", a conversation is excepted only from the step that spends the `dup` */
+export function settled(n: number, Sem: typeof Semantics = Semantics, met: Moved = moved(), wrong: "" | "before the arrival" | "from the dup" | "at every moment" = "", walks = 25): string | null {
+  const { rnd, pick } = random(n + 500_000), speaks = n % 8 === 0, drawn = pick(Object.keys(MOVES) as (keyof typeof MOVES)[]), contract = speaks ? "speaks first" : drawn, thrice = contract === "Ack thrice", orderNone = rnd(3) === 0, says = () => pick([[], [], ["Ack"], ["Nack"]]) as Setup["table"][number]["says"];
+  const p: Setup = { contract: contractOf(speaks ? "Working ! Ack Done, Working ! Nack Ready, Ready ! Hi Said, Said ? Job Working" : MOVES[drawn]), ...(rnd(4) ? { limit: 2 + rnd(2) } : {}), loss: rnd(3), dup: rnd(3), orderNone, ...(orderNone || rnd(3) === 0 ? {} : { reorder: 1 + rnd(2) }), dedup: rnd(3) === 0, queue: thrice || speaks ? 3 : 1 + rnd(3), max: 1 + rnd(2) + (speaks ? 1 : 0), keys: 5, bodies: 1,
+    table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: thrice ? pick([["Ack"], ["Ack", "Ack"], ["Ack", "Ack", "Ack"]]) as Setup["go"] : [pick(["Ack", "Nack"] as const)], bell: false };
+  // (there a `Go` of a key that is not held opens its conversation and another one)
+  const s = source(p), hi = (x: string, from: string, to: string) => { if (speaks && !x.includes(from)) throw new Error(from); return speaks ? x.replace(from, to) : x; };
+  const { service: sv, component: c } = load("a setup", hi(hi(s.svc, "message Nack", "message Nack  message Hi"), "Go(k: K)", "Go(k: K, j: K)"), hi(hi(s.comp, "Go(k)", "Go(k, j)"), "} } }", "} else { send jobs[k]!Hi  if j != k { send jobs[j]!Hi } } } }")), sem = new Sem(sv, new DslComponent(c, sv), {}), keys = ["#1", "#2", "#3", "#4", "#5"];
+  const bound = (new Sem(sv, new DslComponent(c, sv), { brokerSearch: true }) as unknown as { room(i: number): number }).room(0), budgets = (sem as unknown as { faults: { kind: string }[] }).faults, dup = budgets.findIndex((f) => f.kind === "dup"), loss = budgets.findIndex((f) => f.kind === "loss");
+  type Key = { key: string; index?: number; late_ack?: string; queue?: string };
+  interface Step { a: Action; ev: string; at: number; bad?: string; x?: number; late?: boolean; moved?: boolean }
+  const conv = (st: State, k: string) => st.cv![0].find((y) => y.k === k), waits = (y: Conv | undefined) => !y || (y.o === 0 && !!y.rd && !y.ci.length && !y.co.length), over = (y: Conv | undefined) => !y || (y.o === 0 && !y.ci.length);
+  const busy = (st: State) => st.cv![0].filter((y) => !waits(y)).length, lengths = (st: State) => new Map(keys.map((k) => [k, conv(st, k)?.co.length ?? 0]));
+  const settles = (a: Action): a is Action & Key => "port" in a && a.port === "jobs" && ((a.type === "env_receive" && (a as Key).late_ack !== "taken") || (a.type === "lose" && a.queue === "from_component"));
+  const step = (st: State, a: Action): StepResult => sem.step(st, { ...a, watch: [], order: [] } as Action, []), events = (r: StepResult) => JSON.stringify("events" in r ? r.events : []);
+  for (let walk = 0; walk < walks; walk++) {
+    // 1. a run. `info`: of each answer, in the order they are sent, the key, the stretch from one wait of its conversation to the next, the step after which it may be settled, and the step that did
+    let st = initially(sem), ids = 0, ended = false, most = 0;
+    const steps: Step[] = [], queue = new Map<string, number[]>(keys.map((k) => [k, []])), stretch = new Map(keys.map((k) => [k, 0])), excepted = new Set<string>(), held = new Set<string>(), never = new Set<string>(), info = new Map<number, { k: string; in: string; free: number | null; end?: Step }>();
+    for (let at = 0; at < 45 && !ended; at++) {
+      let as = sem.enabled(st, (t) => ((t as { name?: string }).name === "Body" ? ["#8"] : keys));
+      if (!as.length) break;
+      const slow = as.filter((a) => !settles(a)); if (slow.length && rnd(5)) as = slow;
+      const again = as.filter((a) => a.type === "redeliver"), go = as.filter((a) => "port" in a && a.port === "adm"), rest = as.filter((a) => !go.includes(a));
+      if (again.length && rnd(2)) as = again; else if (go.length && rest.length) as = rnd(3) ? rest : go;
+      // (one walk in four keeps the `loss` for a late answer behind a stale one)
+      if (walk % 4 === 3) { const kept = as.filter((a) => a.type !== "lose"), late = as.filter((a) => a.type === "lose" && a.queue === "from_component" && a.index > 0 && !!conv(st, a.key as string)?.co[a.index].l && !!conv(st, a.key as string)?.co[0].g); if (late.length) as = late; else if (kept.length) as = kept; }
+      const a = as[rnd(as.length)], before = lengths(st), r = step(st, a), one: Step = { a, ev: events(r), at };
+      if (r.k !== "ok" && r.k !== "violation") return `${contract}, settled ${n}: ${r.k}`;
+      if (settles(a)) { [one.x] = queue.get(a.key)!.splice(a.index ?? 0, 1); before.set(a.key, before.get(a.key)! - 1); info.get(one.x)!.end = one; if (a.type === "lose" && r.k === "ok" && conv(r.state, a.key)?.rd?.l && conv(st, a.key)!.co[a.index!].l) one.late = true; }
+      if (dup >= 0 && r.state.fb[dup] !== st.fb[dup]) { const k = (a as Key).key, id = `${k} ${stretch.get(k)}`; if (wrong !== "from the dup" || ![...info.values()].some((i) => i.in === id && i.free !== null)) excepted.add(id); }
+      if ("key" in a && a.port === "jobs" && r.k === "ok") {
+        const k = a.key as string, was = conv(st, k), id = `${k} ${stretch.get(k)}`;
+        if (was && was.o === 0 && was.co.length && was.ci.length) { if (a.type === "deliver" && conv(r.state, k)?.o === 1) held.add(id); if (a.type === "lose" && a.queue === "to_component") never.add(id); }
+      }
+      steps.push(one);
+      if (r.k === "violation") { ended = true; one.bad = r.kind; break; }
+      st = r.state; most = Math.max(most, busy(st));
+      for (const k of keys) {
+        const y = conv(st, k), q = queue.get(k)!;
+        for (let j = before.get(k)!; j < (y?.co.length ?? 0); j++) { q.push(++ids); info.set(ids, { k, in: `${k} ${stretch.get(k)}`, free: null }); }
+        if (q.length !== (y?.co.length ?? 0)) return `${contract}, settled ${n}: the answers of ${k} are not followed`;
+        if (over(y) || (wrong === "before the arrival" && y!.o === 0)) for (const x of q) info.get(x)!.free ??= at;
+        if (waits(y)) stretch.set(k, stretch.get(k)! + 1);
+      }
+    }
+    // 2. the ends moved, in their order. An answer that the run leaves on its way is taken. `stays`: the conversation whose queue is full at the end, which stays as it is (the `+ 1`)
+    const play = (stays: string | null): string | null => {
+    const to = new Map<number, number[]>(), gone = new Set<Step>(), open = new Set<string>(), end = (x: number) => info.get(x)!.end?.at ?? 1e6 + x;
+    for (const [x, i] of info) { if (!i.end) open.add(i.k); if (i.free !== null && !excepted.has(i.in) && i.k !== stays && !(ended && i.free === steps.length - 1)) { if (i.end) gone.add(i.end); to.set(i.free, [...(to.get(i.free) ?? []), x]); } }
+    for (const xs of to.values()) xs.sort((x, y) => end(x) - end(y));
+    // (point 4: a late `Ack` that comes after all, while such an answer is on its way, comes before the step that this answer waited for; or the broker takes it from the queue in the place of ending its time, where that is moved too)
+    const sooner = new Map<number, Step[]>(), taken = new Set<number>();
+    for (const one of steps) if ((one.a as Key).late_ack === "taken") {
+      const k = (one.a as Key).key, marked = steps.filter((x) => x.late && (x.a as Key).key === k && x.at < one.at).at(-1)!, at = Math.min(...[...to].filter(([f, xs]) => f < one.at && xs.some((x) => info.get(x)!.k === k && x !== marked.x && end(x) > one.at)).map(([f]) => f));
+      if (at === Infinity) continue;
+      gone.add(one); if ((gone.has(marked) ? info.get(marked.x!)!.free! : marked.at) >= at) taken.add(marked.x!); else sooner.set(at, [...(sooner.get(at) ?? []), one]);
+    }
+    const list = steps.flatMap((x, at): Step[] => [...(sooner.get(at) ?? []), ...(gone.has(x) ? [] : [x.x !== undefined && taken.has(x.x) ? { ...x, a: { type: "env_receive", port: "jobs", key: info.get(x.x)!.k } as Action } : x]), ...(to.get(at) ?? []).map((y) => ({ ...((!taken.has(y) && info.get(y)!.end) || { a: { type: "env_receive", port: "jobs", key: info.get(y)!.k } as Action, ev: "[]", at }), x: y, bad: undefined, moved: true }))]);
+    const all = [...to.values()], moves = all.flat().some((x) => { const i = info.get(x)!; return i.end && i.free! < i.end.at; });
+    if (stays === null) { met.runs++; if (all.some((xs) => xs.some((x, j) => j && x < xs[j - 1]))) met.later++; if (all.some((xs) => xs.length > 2)) met.many++; if (all.some((xs) => xs.some((x, j) => j && x < xs[j - 1] && held.has(info.get(x)!.in)))) met.held++; if (all.flat().some((x) => never.has(info.get(x)!.in))) met.never++; if (excepted.size && moves) met.dups++; if (most > bound) met.above++; }
+    // 3. the new run
+    let u = initially(sem), bad: string | null = null, done = false; ids = 0; const q2 = new Map<string, number[]>(keys.map((k) => [k, []]));
+    for (const [j, x] of list.entries()) {
+      const a = { ...x.a } as Action & Key, before = lengths(u);
+      if (settles(a)) {
+        const q = q2.get(a.key)!, at = q.indexOf(x.x!);
+        if (at < 0) { bad = "an answer that is not there"; break; }
+        if (at || a.type === "lose") a.index = at; else delete a.index;
+        if (!at && a.late_ack === "passed" && !conv(u, a.key)?.rd?.l) delete a.late_ack;
+        q.splice(at, 1); before.set(a.key, before.get(a.key)! - 1);
+      }
+      const opens = a.type === "env_send" && a.port === "jobs" && !conv(u, a.key); // (a message into a conversation that is there opens none, and the search does not limit it)
+      let r: StepResult; try { r = step(u, a); } catch (e) { bad = (e as Error).message; break; }
+      if (r.k !== "ok" && r.k !== "violation") { bad = r.k; break; }
+      if (events(r) !== x.ev || (r.k === "violation" ? r.kind : undefined) !== x.bad) { bad = `${events(r)} ${r.k === "violation" ? r.kind : ""}, not ${x.ev} ${x.bad ?? ""}`; break; }
+      if (r.k === "violation") { done = true; break; }
+      u = r.state;
+      for (const k of keys) for (let y = before.get(k)!; y < (conv(u, k)?.co.length ?? 0); y++) q2.get(k)!.push(++ids);
+      const looks = !speaks || opens || wrong === "at every moment";
+      if (speaks && opens) met.first++; if (speaks && busy(u) > bound) met.more++;
+      if (looks && !list[j + 1]?.moved && busy(u) > bound) { bad = `${busy(u)} conversations in progress, the bound is ${bound}`; break; }
+    }
+    if (!bad && !done && !ended) {
+      const less = u.fb.some((b, i) => b < st.fb[i]), text = (y: State, marks: boolean) => JSON.stringify([y.v, y.mv, y.ev, y.ci, y.co, y.cv![0].filter((z) => !open.has(z.k as string) && (z.rd || z.o || z.ci.length)).map((z) => [z.k, z.o, z.mv, z.ci.length, z.nk, z.rd && [z.rd.m, z.rd.a, marks ? z.rd.l ?? 0 : 0]]).sort()]);
+      if (text(u, false) !== text(st, false) || less) bad = `another end: ${text(u, true)} ${u.fb}, not ${text(st, true)} ${st.fb}`;
+      else if (text(u, true) !== text(st, true)) { if (u.fb[loss] > st.fb[loss]) met.marks++; else bad = "a mark, and no loss saved"; }
+    }
+    return bad;
+    };
+    const full = steps.at(-1)?.bad === "queue_full", tries = full ? keys.filter((k) => conv(st, k)?.co.length) : [];
+    let bad = play(null); for (const k of tries) if (bad) { bad = play(k); if (!bad) met.full++; }
+    if (bad) return `${contract}, settled ${n}, run ${walk}: ${bad}`;
+  }
+  return null;
+}
+
+const SAVES = { "then Job": "Working ! Ack -> After  After ? Job -> Working", "then either": "Working ! Ack -> After  After ? Job -> Working  After ? More -> Done", "then More": "Working ! Ack -> After  After ? More -> Done", "then its own": "Working ! Ack -> After  After ! Nack -> Done", "More, then Job": "Working ! Ack -> After  After ? More -> Late  Late ! Ack -> B  B ? Job -> Working", "from the start": "Working ! Ack -> Ready", Deliver: "Working ! Ack -> Done" };
+/** "One `loss` less" (Lemma C): programs in order whose every `Ack` comes in a later step. `sem.enabled` gives all the steps of the broker of the proof, for one key (in one program of eight for two), and each state is looked at: whether a run has a violation must be what
+ *  the search `run` says, that has these runs in another form. `met.lost`: the programs in which a late `Ack` is lost behind a stale answer; `met.dead`: those with a deadlock once the broker took what was before it; `met.other`: those where the message that then waits is not one that the client may send there; `met.per`: those of `met.lost` whose component is `per` key */
+export function saved(n: number, run: Check = check, met = { lost: [] as number[], dead: [] as number[], other: [] as number[], per: [] as number[], limit: 0 }, limit = 30_000, maxStates = 300_000): string | null {
+  const { rnd, pick } = random(n + 900_000), name = pick(Object.keys(SAVES) as (keyof typeof SAVES)[]), gos = 2 + rnd(2), limitN = pick([0, 0, 2, 3]), two = n % 8 === 7, inst = !two && rnd(3) === 0, bell = !inst && rnd(4) > 0, dedup = rnd(4) === 0, reorder = rnd(3) === 0, dup = !two && rnd(3) === 0, more = SAVES[name].includes("More"), keeps = SAVES[name].includes("Late");
+  const svc = `type K = opaque
+contract Adm { ${inst ? "key m: K  message Go" : "message Go(k: K)"}  queue 1  protocol { initial G0  ${Array.from({ length: gos }, (_x, i) => `G${i} ? Go -> G${i + 1}`).join("  ")} } }
+contract Bell { message Gone  queue 1  protocol { initial I  I ! Gone -> I } }
+contract D { key m: K  message Job  ${more ? "message More  " : ""}message Ack  message Nack  queue 3  protocol { initial Ready  Ready ? Job -> Working  Working ! Nack -> Ready  ${SAVES[name]} } }
+service W { provides jobs: D${inst ? "" : ` max ${two ? 1 + rnd(2) : 1}`}${dedup ? " dedup" : ""}  provides adm: Adm${bell ? "  provides bell: Bell" : ""}  faults { redeliver on jobs, loss 1 on jobs${limitN ? `, dead_letter ${limitN} on jobs` : ""}${reorder ? ", reorder 1 on jobs" : ""}${dup ? ", dup 1 on jobs" : ""} } }`;
+  const comp = inst ? `component C for W per k: K { var w: bool = false  on jobs?Job { w = true }${more ? `  on jobs?More { ${keeps ? "w = true" : ""} }` : ""}  on adm?Go { if w { w = false  send jobs!Ack } } }`
+    : `component C for W { var w: set K max 2  on jobs[m]?Job { add m to w }${more ? `  on jobs[m]?More { ${keeps ? "add m to w" : ""} }` : ""}  on adm?Go(k) { if k in w { remove k from w  send jobs[k]!Ack } } }`;
+  const { service: sv, component: c } = load("a setup", svc, comp), sem = new Semantics(sv, new DslComponent(c, sv), c.per ? { per: c.per.type } : {}), first = initially(sem), seen = new Set([JSON.stringify(first)]), found = new Set<string>(), keys = two ? ["#1", "#2"] : ["#1"];
+  // (an action of a component `per` key names no key: it is the instance's)
+  const of = (s: State, a: Action) => s.cv![0].find((y) => y.k === ("key" in a && a.key !== undefined ? a.key : s.ik))!;
+  let next: State[] = [first], lost = false, dead = false, other = false, full = false;
+  while (next.length && !full) {
+    const now = next; next = [];
+    for (const s of now) {
+      const v = sem.checkState(s); if (v) found.add(v.kind);
+      if (seen.size > limit) { full = true; break; }
+      for (const a of sem.enabled(s, () => keys)) {
+        const r = sem.step(s, { ...a, watch: [], order: [] } as Action, []);
+        if (r.k === "violation") found.add(r.kind); if (r.k !== "ok") continue;
+        const q = a.type === "lose" && a.queue === "from_component" && a.index > 0 ? of(s, a).co : null;
+        if (q?.[(a as { index: number }).index].l && q[0].g) {
+          lost = true; let u = r.state;
+          for (let j = 0; j < 4; j++) { if (sem.checkState(u)?.kind === "deadlock") { dead = true; const y = of(u, a); if (y.rd?.m === "More" && y.mv === "B") other = true; } const take = sem.enabled(u, () => keys).find((y) => y.type === "env_receive" && y.port === "jobs" && !y.index && !y.late_ack); if (!take) break; const t = sem.step(u, { ...take, watch: [], order: [] } as Action, []); if (t.k !== "ok") break; u = t.state; }
+        }
+        const text = JSON.stringify(r.state); if (!seen.has(text)) { seen.add(text); next.push(r.state); }
+      }
+    }
+  }
+  if (lost) met.lost.push(n); if (lost && inst) met.per.push(n); if (dead) met.dead.push(n); if (other) met.other.push(n); if (full) met.limit++;
+  const w = kind(run(svc, comp, { brokers: "native", maxStates }) as OracleResult);
+  if (full ? (w === "proved" && found.size) : w === "proved" ? found.size : !found.has(w)) return `${name}, saved ${n}: ${w} by the search, ${[...found].join(" or ") || "no violation"} in the states`;
+  return dead && w === "proved" ? `${name}, saved ${n}: proved, and a deadlock after the loss` : null;
+}
+
+/** The same on two ports, each with a message that waits: a `loss` for each, of two that the ports share or of one for each port. The run with two losses that leave no mark ends in a deadlock; so does the run of the proof, in which the broker
+ *  takes both answers and the two losses are of the client's next messages, in the same place of the protocol; and the search finds a deadlock */
+export function savedTwice(run: Check = check): string | null {
+  for (const losses of ["loss 2 on jobs, others", "loss 1 on jobs, loss 1 on others"]) {
+    const svc = `type K = opaque
+contract Adm { message Go(k: K)  queue 1  protocol { initial G0  G0 ? Go -> G1  G1 ? Go -> G2 } }
+contract Bell { message Gone  queue 1  protocol { initial I  I ! Gone -> I } }
+contract D { key m: K  message Job  message Ack  message Nack  queue 3  protocol { initial Ready  Ready ? Job -> Working  Working ! Nack -> Ready  ${SAVES["then Job"]} } }
+service W { provides jobs: D max 1  provides others: D max 1  provides adm: Adm  provides bell: Bell  faults { redeliver on jobs, others, dead_letter 2 on jobs, others, ${losses} } }`;
+    const comp = `component C for W { var a: set K max 1  var b: set K max 1  on jobs[m]?Job { add m to a }  on others[m]?Job { add m to b }
+  on adm?Go(k) { if k in a { remove k from a  send jobs[k]!Ack }  if k in b { remove k from b  send others[k]!Ack } } }`;
+    const { service: sv, component: c } = load("two ports", svc, comp), sem = new Semantics(sv, new DslComponent(c, sv), {}), both = (type: string, x: object = {}) => ["jobs", "others"].map((port) => ({ type, port, key: "#1", ...x })), go = [{ type: "env_send", port: "adm" }, { type: "deliver", port: "adm" }];
+    // (the first message of each port is given up while the component has it, so its `Ack` is stale; the second is answered behind it)
+    const start = [...both("env_send"), ...both("deliver"), ...both("redeliver"), ...both("deliver"), ...both("redeliver"), ...go, ...both("env_send"), ...both("deliver"), ...go];
+    const ends = [[...both("lose", { queue: "from_component", index: 1 }), ...both("env_receive")], [...both("env_receive"), ...both("env_receive"), ...both("env_send"), ...both("lose", { queue: "to_component", index: 0 })]].map((end) => {
+      let s = initially(sem);
+      for (const want of [...start, ...end]) {
+        const a = sem.enabled(s, () => ["#1"]).find((x) => Object.entries(want).every(([k, v]) => (x as unknown as Record<string, unknown>)[k] === v)); if (!a) return `${JSON.stringify(want)} is not possible`;
+        const r = sem.step(s, { ...a, watch: [], order: [] } as Action, []); if (r.k !== "ok") return r.k; s = r.state;
+      }
+      return `${sem.checkState(s)?.kind} ${JSON.stringify([s.v, s.mv, s.fb, s.cv!.map((x) => x.map((y) => [y.k, y.o, y.mv, y.ev, y.rd]))])}`;
+    });
+    if (!ends[0].startsWith("deadlock") || ends[0].replace(/"id":\d+/g, "") !== ends[1].replace(/"id":\d+/g, "")) return `${losses}: ${ends.join(", and ")}`;
+    const w = kind(run(svc, comp, { brokers: "native" }) as OracleResult); if (w !== "deadlock") return `${losses}: ${w} by the search`;
+  }
+  return null;
+}
+
+/** Lemma C, where the component may speak first: of four jobs one is lost and waits, the component opens three conversations, and a late copy of the lost job comes for a `dup`: the seventh in progress, where the bound is six. The search has that step
+ *  as the broker of the proof does, and neither lets the client open one more, before the copy or after it */
+export function speaksFirst(Sem: typeof Semantics = Semantics): string | null {
+  const svc = `type K = opaque
+contract D { key k: K  message Job  message Ack  message Nack  message Hi  queue 3  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R  R ! Hi -> S  S ? Job -> W } }
+contract Say { message A(a: K, b: K, c: K)  queue 1  protocol { initial S  S ? A -> T } }
+service S { provides jobs: D max 4  provides say: Say  faults { redeliver on jobs, dead_letter 2 on jobs, dup 1 on jobs, loss 1 on jobs } }`;
+  const { service: sv, component: c } = load("speaks first", svc, "component C for S { on jobs[k]?Job { } on say?A(a, b, c) { send jobs[a]!Hi  send jobs[b]!Hi  send jobs[c]!Hi } }"), keys = Array.from({ length: 8 }, (_x, i) => `#${i + 1}`);
+  for (const brokerSearch of [false, true]) {
+    const sem = new Sem(sv, new DslComponent(c, sv), { brokerSearch }), counts: number[] = [];
+    let s = initially(sem as Semantics);
+    const opens = () => sem.enabled(s, () => keys).some((a) => a.type === "env_send" && a.port === "jobs" && !s.cv![0].some((y) => y.k === a.key));
+    for (const want of [...keys.slice(0, 4).map((key) => ({ type: "env_send", port: "jobs", key })), { type: "lose", port: "jobs", key: "#4" }, { type: "env_send", port: "say", values: ["#5", "#6", "#7"] }, { type: "deliver", port: "say" }, { type: "resend", port: "jobs", key: "#4" }]) {
+      if (want.type === "resend" && opens()) return "the client opens a conversation above the bound";
+      const a = sem.enabled(s, () => keys).find((x) => Object.entries(want).every(([k, v]) => JSON.stringify((x as unknown as Record<string, unknown>)[k]) === JSON.stringify(v))); if (!a) return `${brokerSearch ? "the search" : "the broker"} has no ${want.type} of ${want.port}`;
+      const r = sem.step(s, { ...a, watch: [], order: [] } as Action, []); if (r.k !== "ok") return r.k; s = r.state; counts.push(s.cv![0].filter((y) => y.o === 1 || y.ci.length || y.co.length).length);
+    }
+    const got = `${counts.join()} ${opens()}`, bound = (new Sem(sv, new DslComponent(c, sv), { brokerSearch: true }) as unknown as { room(i: number): number }).room(0);
+    if (got !== "1,2,3,4,3,3,6,7 false" || bound !== 6) return `in progress ${got}, the bound is ${bound}`;
+  }
+  return null;
 }

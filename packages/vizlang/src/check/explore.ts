@@ -1,6 +1,6 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
+import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
@@ -9,7 +9,7 @@ import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
-import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
+import { MAX_EXTERNAL_CALLS, searchHooks, type Action } from "../run/step.js";
 
 const used = (ch: Msg[]) => {
   let n = 0;
@@ -80,7 +80,7 @@ export interface Assumption { assumption: "broker_places" | "one_state_per_key" 
 export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
-  const timely = ports.filter((p) => answersInStep(impl, p));
+  const timely = service.ports.filter((p) => has(p.name) && answersInStep(impl, p.name, !!p.dedup)).map((p) => p.name);
   return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
     { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
@@ -89,6 +89,34 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
     { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
     ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
+}
+
+/** Why nothing is proved on port `p` with a broker, or null (docs/design/f9-redelivery-proof.md, 4.3): the step function follows the client's side of a
+ *  conversation only where its place is the start whenever the broker keeps no message. That is so when the client speaks at the start alone, the component
+ *  never does, and each `Ack` leads to the start or to an end, which nothing leaves: no transition, and no timeout (`isFinal`; `trans` has no timeouts) */
+export function clientGoesOn(p: RPort): string | null {
+  const { trans, timeouts, initial } = p.contract;
+  for (const [st, m] of trans) for (const [dm, to] of m) {
+    const t = `'${st} ${dm[0]} ${dm.slice(1)} -> ${to}'`;
+    if (dm[0] === "?" && st !== initial) return `the client can send in the state '${st}' (${t})`;
+    if (dm[0] === "!" && st === initial) return `the component can send first (${t})`;
+    if (dm === "!Ack" && to !== initial && !isFinal(p.contract, to)) {
+      const x = trans.get(to)!.size ? undefined : timeouts!.get(to)![0];
+      return `the conversation goes on after the Ack (${t})${x ? `, until a timeout ends it ('${to} after ${x.d}ms ${x.dm[0]} ${x.dm.slice(1)} -> ${x.to}')` : ""}`;
+    }
+  }
+  return null;
+}
+
+/** A search that found no failure on a program with such a port: no proof, and no violation either */
+function withoutProof(service: RService, r: CheckResult, maxStates: number): CheckResult {
+  if (r.result !== "proved" || !searchHooks.closed) return r;
+  const at = service.ports.filter((p) => service.broker && Object.hasOwn(service.broker, p.name)).flatMap((p) => { const why = clientGoesOn(p); return why ? [`port '${p.name}', contract '${p.contract.name}': ${why}`] : []; });
+  if (!at.length) return r;
+  return {
+    result: "inconclusive", states: r.states, max_states: maxStates, ...(r.ms !== undefined ? { ms: r.ms } : {}), code: "limit.broker_client_side", ...(r.acceleration ? { acceleration: r.acceleration } : {}),
+    reason: `no failure was found, and nothing is proved: with 'redeliver', what a client may still send in a conversation after the broker is done with its message is not followed whole (${at.join("; ")}). A larger budget does not help. For a proof, let the client send only in the initial state, let the component send only after it, and end the conversation with the Ack, sent when the work is done`,
+  };
 }
 
 /** Item 7: what `accelerate` did, when the search met a periodic timer:
@@ -226,6 +254,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
     // (the check took both searches)
     if (r.ms !== undefined) r.ms = Date.now() - t0;
   }
+  r = withoutProof(service, r, opts.maxStates ?? DEFAULT_MAX_STATES);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;

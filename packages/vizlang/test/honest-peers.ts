@@ -199,7 +199,7 @@ ${sends.map((m) => `  on adm?T${m}${keyField && "(k)"} { ${body(m, true)} }`).jo
 }
 
 interface Way { m: string; id: string; value: unknown[]; state: number; took: Set<string>; again?: true; /** the broker's count of its sends of it */ nth?: number }
-interface Peer { state: number; coming: { id: string; m: string; old?: true }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way; /** `dead_letter`: how often the broker sent `unacked` */ sent: number; /** the messages that it gave up */ over: Set<string>; /** the message that each answer is for */ of: Map<string, Way | undefined> }
+interface Peer { state: number; coming: { id: string; m: string; old?: true }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way; /** the message whose `Ack` the component sent */ answered?: string; /** the message whose redelivery was answered with that `Ack` */ again?: string; /** `dead_letter`: how often the broker sent `unacked` */ sent: number; /** the messages that it gave up */ over: Set<string>; /** the message that each answer is for */ of: Map<string, Way | undefined> }
 /** (a client that was turned away may start its conversation again once it took all that was sent to it and the
  *  component's side is closed). `each`: the outcomes of a unit's messages, in order */
 type Answer = { outcome: string; each?: string[]; reason?: string; violation?: { kind: string }; sent?: { id: string; port: string; msg: string; key?: unknown }[] };
@@ -446,6 +446,8 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     if (d.outcome === "ignored") { if (x.unacked?.id === xs[0].id) broken ??= `${xs[0].m} is ignored, and the broker holds it`; delete x.held; return d; }
     if (xs.length > 1) stats.units++;
     if (d.outcome === "deferred") { if (d.reason === "acknowledgement") stats.waits++; else stats.deferred++; return d; }
+    // (the record gives the Ack of a later step again, and the time of this delivery is long enough for it: f9-redelivery-proof.md, rule 12, and A11)
+    if (d.outcome === "replayed" && x.unacked && x.answered === x.unacked.id) x.again = x.answered;
     const each = d.each ?? [d.outcome], turned = (o: string) => o === "rejected" || o === "refused";
     for (const o of each) if (o === "rejected") stats.rejected++; else if (o === "refused") stats.refused++; else stats.received++;
     if (each.some(turned) && !each.every(turned)) stats.mixed++;
@@ -535,7 +537,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
       // a copy: the client's retry, or the network's; the broker's redelivery, of what it has not seen acknowledged
       if (redelivers(p.form)) {
         // (it delivers again after a time of its own, whatever it has taken of the component's replies: L0-F10)
-        if (!x.unacked || x.way.length) continue;
+        if (!x.unacked || x.way.length || x.again === x.unacked.id) continue;
         if (letters && (act ? act === "gives" : x.sent >= p.most)) { givesUp(k, x, act || int(3) ? 1 : 2); if (broken) return broken; continue; }
         x.sent++;
         x.unacked.nth!++;
@@ -552,7 +554,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
       const m = act ? which : p.mine[int(p.mine.length)], d = host.adm(`T${m}`, keyed ? [k] : [], `a${++n}`);
       trail.push(`the component is told to send ${m}${k ? ` on ${k}` : ""}: ${d.outcome}`);
       // (sent once the step is committed; the durable runtime hands one unit at a time to the peer)
-      for (const o of d.sent ?? []) if (o.port === "cli") { x.of.set(o.id, x.last); const wrong = runs.get(k)!.sends(o.msg); broken ??= wrong; x.made++; }
+      for (const o of d.sent ?? []) if (o.port === "cli") { x.of.set(o.id, x.last); if (o.msg === "Ack") x.answered = x.last?.id; const wrong = runs.get(k)!.sends(o.msg); broken ??= wrong; x.made++; }
       if (d.outcome === "violation") {
         stats.violations++;
         const kind = d.violation?.kind, open = [...runs.values()].filter((y) => y.m).length;

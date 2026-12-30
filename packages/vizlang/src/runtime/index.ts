@@ -52,7 +52,7 @@ import { CollRun, ComponentImpl, Int, RuntimeErr, TimeRef, TimerOp, Vars, armAt,
 import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js";
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
-import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn } from "../run/step.js";
+import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn, withAck } from "../run/step.js";
 import { anothers, type Answered, endOf, type First, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notOver, overOf } from "./broker.js";
 import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
@@ -2178,6 +2178,7 @@ export class Runtime {
         }
       }
       emitted.push({ j, k, id: o.id });
+      if (om.m === "Ack" && !om.d && this.redelivers(j) && this.sem.ports[j].dedup) this.keepsAck(inst, r.state, j, k, om, o.id);
       inst.inflight.set(qk, [...ids.slice(0, at), o.ref ?? o.id]);
       // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)
       if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
@@ -2453,7 +2454,7 @@ export class Runtime {
     // (it can wait behind an earlier message of its queue, or for a connection: that is a part of the time, and the word says so)
     const acks = [...inst.broker!.ans].filter(([, a]) => a.ack && a.in && (x.on === undefined || a.d === x.on) && this.isHeld({ ...x, ...(id !== undefined ? { id } : {}) }, a));
     const waits = acks.length > 0 && acks.every(([y, a]) => a.off === undefined && !this.handed(entity, y));
-    return this.tell(inst, fresh, "answer_in_time", i, key, { id, ...(d !== undefined ? { d } : {}) }, `the broker ${d !== undefined ? "sent the message again" : "gave the message up"}, and the component had made its Ack in the step that took a delivery of it${waits ? ", and it was not handed over yet: it waits behind an earlier message, or no connection was made" : ""}: the time of that delivery was over before the Ack reached the broker, which a proof assumes not to happen`, own);
+    return this.tell(inst, fresh, "answer_in_time", i, key, { id, ...(d !== undefined ? { d } : {}) }, `the broker ${d !== undefined ? "sent the message again" : "gave the message up"}, and the component had made its Ack by the step that took a delivery of it${waits ? ", and it was not handed over yet: it waits behind an earlier message, or no connection was made" : ""}: the time of that delivery was over before the Ack reached the broker, which a proof assumes not to happen`, own);
   }
   /** `n` sends of the message `of` reached no step: a breach, past the port's `loss` budgets */
   private tellHoles(inst: Instance, fresh: string[], i: number, key: Value | undefined, of: { id?: string; d?: number }, n: number): void {
@@ -2523,6 +2524,20 @@ export class Runtime {
   private answered(inst: Instance, i: number, key: Value | undefined, id: string, x: Over): boolean {
     const L = inst.broker!, k = this.sem.kind[i] === "keyed" ? key! : this.sem.kind[i] === "inst" ? inst.state.ik ?? null : null, n = inst.seen[i].get(id);
     return !!this.sem.ports[i].dedup && n !== undefined && lastOf(L, i, id) <= (x.e ?? 0) && inst.state.dd!.some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
+  }
+  /** Rule 12 of the broker: the component sent the `Ack` `om` with the id `id`, in the state `s`. Where the step put it in the record of the message that the broker holds (a later step than the one that took the message),
+   *  its id goes beside those of the other replies. One of a message that ended as `replaced` goes in here: the model is done with that message, but a log sends it again (9.6) */
+  private keepsAck(inst: Instance, s: State, j: number, key: Value | undefined, om: Msg, id: string): void {
+    const c = this.convOn(s, j, key)!, L = inst.broker!, about = L.work.get(this.qkey(j, key))?.id;
+    let n = om.l ? c.rd!.id : undefined;
+    if (om.g && about !== undefined) {
+      const x = overOf(L.dead, j, about, L.work.get(this.qkey(j, key))!.enq);
+      if (x?.how !== "replaced" || !this.answered(inst, j, key, about, x)) return;
+      n = inst.seen[j].get(about)!;
+      s.dd = withAck(s.dd!, j, c.k, n, om.a);
+    }
+    const at = n === undefined ? undefined : ddKey(j, c.k, n), ids = at === undefined ? undefined : inst.replies.get(at);
+    if (ids && s.dd!.find((r) => r.p === j && strictSame(r.k, c.k) && r.id === n)!.r.length > ids.length) inst.replies.set(at!, [...ids, id]);
   }
   /** 9.4, L4: what a delivery with the count `d` of the message `x` is, whose `Ack` was sent and is presumed to have counted. "new": a new enqueue, since the
    *  adapter hands over nothing of a key while an earlier request of it has no answer, so no send or retry of before has a smaller count; "maybe": one of

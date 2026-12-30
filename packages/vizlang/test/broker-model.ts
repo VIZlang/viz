@@ -10,11 +10,11 @@ type Said = Answer | "Bell";
 export type Transition = [from: string, dir: "?" | "!", msg: string, to: string];
 /** A program: a component with a counter of 3 values, that says `table[n].says` to a job and goes to `table[n].next`. A job with no answer is kept, and `Go(k)`
  *  answers it with `go`. `limit`: `dead_letter`. */
-export interface Setup { contract: Transition[]; limit?: number; loss: number; dup: number; orderNone: boolean; reorder?: number; dedup: boolean; queue: number; max: number; keys: number; bodies: number; table: { says: Said[]; next: number }[]; go: Answer[] | null; /** `Go` comes once */ once?: true; bell: boolean }
+export interface Setup { contract: Transition[]; limit?: number; loss: number; dup: number; orderNone: boolean; reorder?: number; dedup: boolean; queue: number; max: number; keys: number; bodies: number; table: { says: Said[]; next: number }[]; go: Answer[] | null; /** `Go` comes once */ once?: true; /** each job is kept, also one with an answer: `Go` says more */ all?: true; bell: boolean }
 
 export function source(p: Setup): { svc: string; comp: string } {
   const more = p.contract.some((t) => t[2] === "More");
-  const send = (x: Said, m: string) => (x === "Bell" ? "send bell!Gone" : `send jobs[${m}]!${x}`), keeps = (says: Said[]) => p.go !== null && !says.some((x) => x !== "Bell");
+  const send = (x: Said, m: string) => (x === "Bell" ? "send bell!Gone" : `send jobs[${m}]!${x}`), keeps = (says: Said[]) => p.go !== null && (!!p.all || !says.some((x) => x !== "Bell"));
   const faults = ["redeliver on jobs", ...(p.limit ? [`dead_letter ${p.limit} on jobs`] : []), ...(p.loss ? [`loss ${p.loss} on jobs`] : []), ...(p.dup ? [`dup ${p.dup} on jobs`] : []), ...(p.reorder ? [`reorder ${p.reorder} on jobs`] : [])];
   const say = ({ says, next }: Setup["table"][number]) => `n = ${next}  ${says.map((x) => send(x, "m")).join("  ")}${keeps(says) ? "  add m to held" : ""}`;
   return { svc: `type K = opaque
@@ -32,8 +32,9 @@ service W { provides jobs: Deliver max ${p.max}${p.dedup ? " dedup" : ""}${p.go 
 /** What is on its way to the component: `copy`: made by `dup` or a redelivery (it takes no place of the queue). */
 type Work = "Job" | "More";
 interface Job { id: number; msg: Work; body: number; copy: boolean }
-/** `late`: an `Ack` said in another step than one that took a job: the time of the delivery may be over first */
-interface Reply { id: number; says: Answer; copy: boolean; late?: boolean }
+/** `late`: an `Ack` said in another step than one that took a job: the time of the delivery may be over first. `one`: that `Ack`, where the record of its message has it, and each time that it is given again from there: all of them
+ *  are one answer, of which the first that comes is the answer and the rest are copies */
+interface Reply { id: number; says: Answer; copy: boolean; late?: boolean; one?: boolean }
 /** One key. The component: `open`, in state `at`, with message `now`. The broker: in state `side`, with message `kept`, of which it made `sent` sends; `over`: refused at the last send, so its dead letter is still to come. `last`: what `dup` copies when nothing is on its way.
  *  `after`: an `Ack` to `kept` whose time was over: it may still be taken, or the broker, which took what was said after it, refused it. */
 interface Key { open: boolean; at: string; now: number; side: string; kept: { id: number; msg: Work; body: number; sent: number; over: boolean } | null; last: { id: number; msg: Work; body: number } | null; jobs: Job[]; replies: Reply[]; after: "may come" | "refused" | null }
@@ -56,7 +57,7 @@ export class Broker implements Model<World> {
     return JSON.stringify([s.n, s.held, s.go, s.bells, s.loss, s.dup, s.reorder, s.keys.map((c) => {
       const ids = [...new Set([...(c.kept ? [c.kept.id] : []), ...c.jobs.map((x) => x.id), ...(c.last ? [c.last.id] : [])])].sort((a, b) => b - a), at = (id: number) => ids.indexOf(id), mine = (id: number) => c.kept?.id === id;
       return [c.at, c.open, c.open && mine(c.now), c.side, c.kept && [c.kept.msg, c.kept.body, this.p.limit === undefined ? 0 : c.kept.sent, c.kept.over, at(c.kept.id), c.after], c.last && [at(c.last.id), c.last.msg, c.last.body],
-        c.jobs.map((x) => [at(x.id), x.msg, x.body, x.copy]), c.replies.map((x) => [mine(x.id), x.says, x.copy, !!x.late && mine(x.id)]), this.p.dedup ? ids.map((id) => s.record[id] ?? 0) : 0];
+        c.jobs.map((x) => [at(x.id), x.msg, x.body, x.copy]), c.replies.map((x) => [mine(x.id), x.says, x.copy, !!x.late && mine(x.id), !!x.one && mine(x.id)]), this.p.dedup ? ids.map((id) => s.record[id] ?? 0) : 0];
     })]);
   }
   /** What the component says to key `k`. `id`: the message it answers, when its answers are kept for `dedup`. */
@@ -71,15 +72,17 @@ export class Broker implements Model<World> {
       c.replies.push({ says: r, id: c.now, copy: false, late: r === "Ack" && id === undefined && c.kept?.id === c.now });
       events.push(`${r} ${k}`);
       if (id !== undefined && this.p.dedup) s.record[id] = [...s.record[id], r];
+      // (the `Ack` of a later step is kept too, while the broker has the message: it is answered with it when it comes again)
+      else if (this.p.dedup && c.replies.at(-1)!.late && !s.record[c.now].includes("Ack")) { s.record[c.now] = [...s.record[c.now], "Ack"]; c.replies.at(-1)!.one = true; }
     }
     if (c.open && (this.final(c.at) || c.at === "Ready")) { c.open = false; c.at = "Ready"; }
     return { to: s, events };
   }
-  /** Whether the component owes an answer, and nothing but a fault can happen: a client may send at any time where the component has a place, with a key
+  /** Whether the component owes an answer, or has a port where only it can send (the bell's, always), and nothing but a fault can happen (docs/spec.md, "Checks on a state"): a client may send at any time where the component has a place, with a key
    *  that is new; the broker need not send again a message whose time is not over; the end of the last delivery comes. */
   private stuck(s: World): boolean {
     const { p } = this, owes = (at: string) => { const x = p.contract.filter((t) => t[0] === at); return x.length > 0 && x.every((t) => t[1] === "!"); };
-    if (!s.keys.some((c) => c.open && owes(c.at)) || s.keys.some((c) => c.jobs.length || c.replies.length)) return false;
+    if (!(p.bell || s.keys.some((c) => c.open && owes(c.at))) || s.keys.some((c) => c.jobs.length || c.replies.length)) return false;
     return this.dies(s, s.keys.flatMap((c, k) => (c.after ? [k] : [])));
   }
   /** Plays a broker that never takes the late `Ack`s of the keys `never`, whose time was over, and sends their messages again and again, from the state `s`: whether the same state comes again
@@ -139,7 +142,7 @@ export class Broker implements Model<World> {
       if (c0.open || was.keys.filter((x) => x.open).length < p.max) for (const i of at(c0.jobs)) { // the component takes a job (one that finds no place waits)
         const s = copy(), c = s.keys[k], [m] = c.jobs.splice(i, 1);
         taken(s, i);
-        if (p.dedup && s.record[m.id]) { for (const says of s.record[m.id]) c.replies.push({ says, id: m.id, copy: true }); add(s, "comes"); continue; }
+        if (p.dedup && s.record[m.id]) { for (const says of s.record[m.id]) c.replies.push({ says, id: m.id, copy: true, ...(says === "Ack" && c.replies.some((x) => x.one && !x.copy && x.id === m.id) ? { one: true } : {}) }); add(s, "comes"); continue; }
         const to = this.move(c.open ? c.at : "Ready", "?", m.msg);
         if (to === undefined) { add(s, "comes"); continue; } // (a copy, dropped)
         Object.assign(c, { open: true, at: to, now: m.id });
@@ -147,7 +150,7 @@ export class Broker implements Model<World> {
         if (m.msg === "More") { if (p.dedup) s.record[m.id] = []; out.push({ ...this.say(s, k, [], [`more ${k}${BODY[m.body]}`], m.id), by: "comes" }); continue; }
         const { says, next } = p.table[s.n];
         s.n = next;
-        if (p.go && !says.some((x) => x !== "Bell")) s.held[k] = true;
+        if (p.go && (p.all || !says.some((x) => x !== "Bell"))) s.held[k] = true;
         if (p.dedup) s.record[m.id] = [];
         out.push({ ...this.say(s, k, says, [`job ${k}${BODY[m.body]}`], m.id), by: "comes" });
       }
@@ -157,6 +160,8 @@ export class Broker implements Model<World> {
         taken(s, i);
         if (before) s.reorder--;
         if (kept?.id === m.id) {
+          const first = m.one && m.copy ? c.replies.find((x) => x.one && !x.copy) : undefined;
+          if (first) { first.copy = true; m.copy = false; }
           const to = this.move(c.side, "!", m.says), next = to !== undefined && !this.final(to) ? to : "Ready";
           if (c.after && i === 0 && !before && !p.orderNone) c.after = m.copy ? "refused" : null;
           if (m.says === "Ack") { c.kept = null; c.after = null; c.side = next; }
@@ -170,7 +175,7 @@ export class Broker implements Model<World> {
       if (c0.kept && c0.after === "may come") { const s = copy(), c = s.keys[k]; c.side = c0.kept.over ? "Ready" : this.acked(c); c.kept = null; c.after = null; add(s, `late ${k}`); }
       if (was.loss) for (const q of ["jobs", "replies"] as const) c0[q].forEach((_m, i) => { const s = copy(); s.keys[k][q].splice(i, 1); s.loss--; add(s, ""); });
       if (was.dup) {
-        const again = <M extends Job | Reply>(q: (c: Key) => M[]) => q(c0).forEach((m) => { if (m.copy) return; const s = copy(); q(s.keys[k]).push({ ...m, copy: true }); s.dup--; add(s, ""); });
+        const again = <M extends Job | Reply>(q: (c: Key) => M[]) => q(c0).forEach((m) => { if (m.copy) return; const s = copy(); q(s.keys[k]).push({ ...m, copy: true, ...("one" in m ? { one: false } : {}) }); s.dup--; add(s, ""); });
         again((c) => c.jobs); again((c) => c.replies);
         if (c0.last && (!quiet || c0.kept)) { const s = copy(); s.keys[k].jobs.push({ ...c0.last, copy: true }); s.dup--; add(s, ""); }
       }

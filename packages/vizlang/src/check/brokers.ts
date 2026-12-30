@@ -81,10 +81,11 @@ function sendsOn(h: Handler, p: string): { key?: Expr; line: number; msg?: strin
 }
 
 /** Whether the step that takes a message of port `p` may send an `Ack` there: a handler of one of its messages has such a send, whatever its key.
- *  Of a component that is not of the language nothing is known, so it may. */
-export function answersInStep(impl: ComponentImpl, p: string): boolean {
+ *  With `dedup` (`kept`) any handler with one: the record has the `Ack` of a later step, and the step that takes the next delivery sends it again
+ *  (rule 12 of f9-redelivery-proof.md). Of a component that is not of the language nothing is known, so it may. */
+export function answersInStep(impl: ComponentImpl, p: string, kept: boolean): boolean {
   const component = readable(impl);
-  return !component || [...component.handlers.values()].some((h) => !h.timer && h.port === p && sendsOn(h, p).some((s) => s.msg === "Ack"));
+  return !component || [...component.handlers.values()].some((h) => (kept || (!h.timer && h.port === p)) && sendsOn(h, p).some((s) => s.msg === "Ack"));
 }
 
 /** (c3) replies only: the first send on `p` that is not a reply in its handler's own conversation, or null. The key
