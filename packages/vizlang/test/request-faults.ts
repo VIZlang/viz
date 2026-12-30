@@ -355,8 +355,7 @@ service S { provides cli: C  provides jobs: J max 2  external ok(): bool  extern
         ok = () => { base.fence(99); h.runtime.receive("q2", "cli", "M", [], { id: "s1" }); return true; };
         const r = await ask(port, "POST", "/v0/e/cli/M", { "message-id": "s2" }, "{}");
         if (r.status !== 0 || !h.runtime.isStopped) bad.push(`${mode}: a stop of the run in an external is answered ${r.status} ${r.body}`);
-        // (with cors the host is told the stop, once)
-        if (told.length + lines.length !== (cors ? 1 : 0)) bad.push(`${mode}: a stop of the run in an external is told ${told.length + lines.length} times: ${JSON.stringify([told, lines])}`);
+        if (told.length + lines.length) bad.push(`${mode}: a stop of the run in an external is told ${told.length + lines.length} times: ${JSON.stringify([told, lines])}`);
       };
       // a pure external that answers two ways: what it answered is for onBreach alone
       let twice = 0;
@@ -388,12 +387,12 @@ service S { provides cli: C  provides jobs: J max 2  external ok(): bool  extern
       await stops();
       await h.close();
     }
-    bad.push(...await senders(tmp, H, D, MemoryStore));
+    bad.push(...await senders(tmp, R, H, D, MemoryStore));
   } finally { console.error = real; }
   return bad;
 }
 /** VIZ senders whose receiver has an external that lets the refusal of another runtime through, once: nothing is lost, and the sender's run goes on */
-async function senders(tmp: string, H: Any, D: Any, Store: Any): Promise<string[]> {
+async function senders(tmp: string, R: Any, H: Any, D: Any, Store: Any): Promise<string[]> {
   const B = "contract B { message M(n: int[0..9])  queue 4  protocol { initial I  I ? M -> I } }\n", S = "a".repeat(32), bad: string[] = [];
   const recv = await loadGenerated(load(`${B}service S { provides cli: B  external ok(): bool }`, "component X for S { var n: int[0..9] = 0  on cli?M(x) { if ok() { n = min(n + x, 9) } } }"), tmp, "receives") as Any;
   const send = await loadGenerated(load(`${B}contract G { message Go(n: int[0..9])  protocol { initial I  I ? Go -> I } }\nservice S { provides g: G  requires cli: B }`, "component X for S { on g?Go(n) { send cli!M(n) } }"), tmp, "sends") as Any;
@@ -416,6 +415,34 @@ async function senders(tmp: string, H: Any, D: Any, Store: Any): Promise<string[
     await s.close(); await r.close();
   }
   // a step of the adapter's own timer whose external does the same: the host is told
+  // a step refused for an error that an external let through, which no onViolation hears of: the host is told, once, with the kind and the code alone.
+  // (another refused step is told so only to a host that tells its callers apart)
+  const over = await loadGenerated(load(`${B}service S { provides cli: B  external ok(): bool }`, "component X for S { var n: int[0..9] = 0  on cli?M(x) { if ok() { n = n + x } } }"), tmp, "refuses") as Any;
+  for (const cors of [false, true]) for (const durable of [false, true]) for (const hooked of [false, true]) for (const heard of [false, true]) {
+    const told: string[] = [], lines: string[] = [], seen: string[] = [], real = console.error;
+    let ok: () => boolean = () => true;
+    const host = { externals: { ok: () => ok() }, onNotice: () => {}, onBreach: () => {}, ...(heard ? { onViolation: (_e: string, v: Any) => { seen.push(v.code); } } : {}) };
+    const o = { peers: {}, ...(cors ? CORS : {}), ...(hooked ? { onRequestError: (e: Any) => { told.push(`${e.name}: ${e.message}`); } } : {}) };
+    const h = durable ? await H.serveDurable(over, { store: new Store(), generation: 1, peerAuth: "none", ...host, ...o }) : await H.serveHttp(over, host, o);
+    const port = (h.server.address() as net.AddressInfo).port, mode = `${durable ? "serveDurable" : "serveHttp"}${cors ? " with cors" : ""}${hooked ? "" : ", no onRequestError"}${heard ? ", with onViolation" : ""}`;
+    const cases: [string, string, () => boolean, string, string][] = [
+      ["an OtherRules of an external", "runtime.tz_stored_mismatch", () => { throw new R.OtherRules("s3cret", {}, {}); }, "/v0/e/cli/M", '{"n":1}'],
+      ["a delivery of an external to its own instance", "runtime.reentrant_delivery", () => { h.runtime.receive("e", "cli", "M", [1], { id: "in" }); return true; }, "/v0/e/cli/M", '{"n":1}'],
+      ["a value out of its range", "runtime.out_of_range", () => true, "/v0/r/cli/M", '{"n":9}'],
+      ...(durable && !cors ? [["an OtherRules of an external, in a unit", "runtime.tz_stored_mismatch", () => { throw new R.OtherRules("s3cret", {}, {}); }, "/v0/u/cli", '{"messages":[{"message":"M","id":"u1","fields":{"n":1}}]}'] as [string, string, () => boolean, string, string]] : [])];
+    console.error = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    try {
+      await ask(port, "POST", "/v0/r/cli/M", { "message-id": "r0" }, '{"n":9}');
+      for (const [what, code, f, target, text] of cases) {
+        ok = f; told.length = lines.length = seen.length = 0;
+        const r = await ask(port, "POST", target, target.endsWith("/M") ? { "message-id": code } : {}, text);
+        ok = () => true;
+        const its = [...told, ...lines], want = heard || (!cors && target.startsWith("/v0/r/")) ? 0 : 1;
+        if (r.status !== 500 || !r.body.includes(`"kind":"runtime_error","code":"${code}"`) || r.body.includes("s3cret")) bad.push(`${mode}: ${what} is answered ${r.status} ${r.body}`);
+        if (its.length !== want || (hooked ? lines : told).length || its.some((x) => !x.includes(`the step was refused: runtime_error [${code}]`) || x.includes("s3cret")) || seen.join() !== (heard ? code : "")) bad.push(`${mode}: ${what} is told ${its.length} times: ${JSON.stringify([told, lines, seen])}`);
+      }
+    } finally { console.error = real; await h.close(); }
+  }
   const timed = await loadGenerated(load("contract G { message Go  protocol { initial I  I ? Go -> I } }\nservice S { provides g: G  external ok(): bool  time { timer lag 1h } }", "component X for S { timer T  on g?Go { start T after 1ms }  on T { if ok() { } } }"), tmp, "timed") as Any;
   for (const name of ["RunStopped", "StaleGeneration"]) {
     const told: string[] = [], h = await H.serveDurable(timed, { store: new Store(), generation: 1, peerAuth: "none", peers: {}, externals: { ok: () => { throw name === "RunStopped" ? new D.RunStopped("another") : new D.StaleGeneration("o", "s", 1, 2); } }, onNotice: () => {}, onError: (e: Error) => { told.push(e.name); } });
@@ -480,6 +507,11 @@ const MUTATIONS: Mutation[] = [
   { name: "a refusal let through after the answer is known", file: HTTP, from: "refused || (mine && isA(e, StepError)) || badMessage(e)", to: "refused || !mine || isA(e, StepError) || badMessage(e)", fails: /^serveDurable: an onBreach that lets a StoreBreach through: .* told 0 times/ },
   { name: "another run's stop is told to nobody", file: HTTP, from: "isA(e, RunStopped) && runtime.isStopped;", to: "isA(e, RunStopped);", fails: /^serveDurable: an onBreach that lets a RunStopped through: .* told 0 times/ },
   { name: "another run's stop at a timer is told to nobody", file: HTTP, from: "if (!ended(e)) reportOf(", to: "if (!isA(e, RunStopped)) reportOf(", fails: /^serveDurable: a timer whose external lets a RunStopped through is told as ''/ },
+  { name: "this run's own stop is told, with cors", file: FRONT, from: "if (k ? !(over && isA(x, RunStopped)) : !over && r.own) report(x);", to: "if (k || (!over && r.own)) report(x);", fails: /^serveDurable with cors: a stop of the run in an external is told 1 times/ },
+  { name: "serveHttp tells nobody a refused step", file: HTTP, from: "      tellRefused(opts, told, d, path, { method: \"POST\", entity, port, event: msg });\n", to: "", fails: /^serveHttp, no onRequestError: an OtherRules of an external is told 0 times/ },
+  { name: "serveDurable tells nobody a refused step", file: HTTP, from: "for (const d of its ? (\"deliveries\" in its ? its.deliveries : [its]) : []) tellRefused(", to: "for (const d of [] as Delivery[]) tellRefused(", fails: /^serveDurable, no onRequestError: an OtherRules of an external is told 0 times/ },
+  { name: "every refused step is told", file: HTTP, from: "d.violation && refusing.has(d.violation) &&", to: "d.violation &&", fails: /^serveHttp, no onRequestError: a value out of its range is told 1 times/ },
+  { name: "a refused step that onViolation had is told again", file: HTTP, from: "refusing.has(d.violation) && !told.has(d.violation)) reportTo(", to: "refusing.has(d.violation)) reportTo(", fails: /with onViolation: an OtherRules of an external is told 1 times/ },
   { name: "this run's own breach is an error of the host", file: DUR, from: "return this.cuts(e, entity) || !ofHost(e);", to: "return !ofHost(e);", fails: /^serveDurable: an instance whose breach an external lets through is answered .*the step failed/ },
   { name: "an error of the store at a step is the runtime's by its class", file: DUR, from: "try { return asked(f); }", to: "try { return f(); }", fails: /^serveDurable: a store that fails with an error of the runtime's class is answered 500 .*s3cret/ },
   { name: "an error of the store at a read is the runtime's by its class", file: DUR, from: "const D = asked(() => this.store.read(x));", to: "const D = this.store.read(x);", fails: /^serveDurable: a store that throws a BadMessage at the free places is answered 400 .*s3cret/ },

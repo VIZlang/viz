@@ -93,7 +93,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, toStderr, unkeyed } from "./hooks.js";
+import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, toStderr, unkeyed, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
@@ -172,6 +172,11 @@ class Told {
     return tell && ((entity, x, ...rest) => { this.given.add(x); this.guard(Array.isArray(x) ? "onBreach" : "onViolation", [entity, x, ...rest], () => { tell.call(host, entity, x, ...rest); }); });
   }
 }
+
+/** without `authenticate` and `cors`: a step refused for an error that an external of the host let through goes to `onRequestError`, unless `onViolation` was called with it */
+const tellRefused = (opts: Parameters<typeof reportTo>[0], told: Told, d: Delivery, path: string, where: Parameters<typeof reportTo>[3]): void => {
+  if (d.violation && refusing.has(d.violation) && !told.has(d.violation)) reportTo(opts, new RefusedStep(d.violation), path, where);
+};
 
 /** what an adapter writes of `err` to standard error: a StepError gives its breaches `unkeyed`, and then its cause, if it has one */
 const written = (err: unknown, room?: Room): string => {
@@ -865,6 +870,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         return;
       }
       tellErrors();
+      tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
       const text = reply(status, body, { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
@@ -2181,10 +2187,12 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
-      /** the entry of the request, whose hooks' errors go to the host, as in every way to serve */
-      const enter = (entry: () => void): void => {
-        const errors: unknown[] = [];
-        try { within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, { method: "POST", entity, port, event: msg }); }
+      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve */
+      const enter = (entry: () => Delivery | UnitAnswer): void => {
+        const errors: unknown[] = [], where = { method: "POST", entity, port, event: msg };
+        let its: Delivery | UnitAnswer | undefined;
+        try { its = within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, where); }
+        for (const d of its ? ("deliveries" in its ? its.deliveries : [its]) : []) tellRefused(opts, told, d, path, where);
       };
       let text: string, body: unknown;
       const unread = (e: unknown) => {
@@ -2241,7 +2249,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         try { if (fromBroker(runtime.inner.service, port)) send = sendOf(req.headers); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
         if (report) {
           try {
-            enter(() => { runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions); });
+            enter(() => runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions));
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the report was not answered" });
           return;
@@ -2251,7 +2259,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
-            enter(() => { runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
+            enter(() => runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
               ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
@@ -2259,13 +2267,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
                   { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
-            }); });
+            }));
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
         try {
-          enter(() => { runtime.receive(entity, port, msg, values, {
+          enter(() => runtime.receive(entity, port, msg, values, {
             ...(id !== undefined ? { id } : {}), ...key, ...send, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
@@ -2273,7 +2281,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             ack: (d, replayed) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...placesHeader(d.places), ...(replayed || d.replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          }); });
+          }));
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -2291,7 +2299,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
       } catch (e) { unread(e); return; }
       try {
-        enter(() => { runtime.receiveUnit(entity, port, msgs, {
+        enter(() => runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
@@ -2301,7 +2309,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        }); });
+        }));
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });

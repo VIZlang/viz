@@ -11,7 +11,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
 import { badMessage, breachOf, hear, isA, line, ofHost, ownRefusal, textsOf } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
-import type { ReceiveOptions } from "./durable/index.js";
+import { RunStopped, type ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 import { Malformed, TARGET, argumentsOf, jsonOf, tableOf, unitOf, valuesOf, wireFields } from "./wire.js";
@@ -42,7 +42,8 @@ export interface FrontendOptions {
   cors?: { origins: string[]; maxAge?: number };
   /** what a request met that its caller is not told: an error of the host's `authenticate`, of a step or of a hook
    *  that the step called, and what no `onBreach` or `onViolation` was called with: a breach (as a `StepError`) or a refused
-   *  step (default: written to stderr). What a hook threw comes as an error that names the hook and what it was called about, with
+   *  step (default: written to stderr); without `authenticate` and `cors`, of the refused steps only one that an error let through by an
+   *  external refused, since the caller has the others' answer whole. What a hook threw comes as an error that names the hook and what it was called about, with
    *  the hook's own as its `cause`, where the step's end does not depend on it. Called for every program of `serveHttp` and `serveDurable` */
   onRequestError?: (e: unknown, request: { method: string; entity: string; port: string; event: string }) => void;
 }
@@ -319,7 +320,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       const r = wire?.failed(e, entity);
       if (!r) return false;
       const over = r === "stopped";
-      for (const [k, x] of errorsOf(e).entries()) if (k || (!over && r.own)) report(x);
+      // (its own stop may come again with it, from the entry that met it)
+      for (const [k, x] of errorsOf(e).entries()) if (k ? !(over && isA(x, RunStopped)) : !over && r.own) report(x);
       if (over) { req.socket.destroy(); return true; }
       answer(r.status, r.body, r.headers);
       return true;
