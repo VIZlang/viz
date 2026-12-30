@@ -345,6 +345,6 @@ console.log("[G3: graphs changed in one place are refused]");
   }
 }
 
-if (!process.argv.includes("--mutations")) { const l = cases.filter((c) => columns.notProved.has(key(c.svc, c.comp))).map((c) => c.name); line(l.join() === "c1: a conversation that opens again", `viz check says inconclusive, limit.broker_client_side, on ${l.join("; ")}`); }
+{ const l = cases.filter((c) => columns.notProved.has(key(c.svc, c.comp))).map((c) => c.name); line(l.join() === "c1: a conversation that opens again", `viz check says inconclusive, limit.broker_client_side, on ${l.join("; ")}`); }
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
 process.exitCode = failures ? 1 : 0;

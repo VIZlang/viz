@@ -401,6 +401,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "room: this.kind[i] !== \"keyed\" -> false",
       "sendConv: late && !c.gu -> true",
       "sendConv: late -> true",
       "passesLate: !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g -> true",
@@ -441,7 +443,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "awaits: !!c.rd -> true",
       "awaits: !c.rd -> false",
       "deliver: bk -> true (2)",
-      "deliver: conv && this.brokerOf(p.name) -> true",
       "deliver: conv -> true (3)",
       "deliver: conv -> true (9)",
       "deliver: this.brokerOf(p.name) -> true",
@@ -453,7 +454,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "ends: !c.rd -> false",
       "forgetsAt: !!bk -> true",
       "forgetsAt: !bk -> false",
-      "room: this.kind[i] !== \"keyed\" -> false",
       "step: this.service.broker -> true",
       "stepConv: !awaits(c) -> false",
       "stepConv: c.rd -> true",
@@ -522,7 +522,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
   {
     class: "no effect", why: "only a port with a broker keeps a message (`rd`), and only a keyed port or one of instances, whose messages have a conversation, has a broker",
     names: [
-      "deliver: conv && this.brokerOf(p.name) -> true",
       "deliver: conv -> true (3)",
       "deliver: this.brokerOf(p.name) -> true",
       "deliver: conv -> true (9)",
@@ -605,12 +604,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "cost", why: "a port of instances has one conversation for each: the bound of Lemma C, which is not less than one, is another number of the same",
-    names: [
-      "room: this.kind[i] !== \"keyed\" -> false",
-    ],
-  },
-  {
     class: "cost", why: "more returns, of messages that a port with no broker forgot: none is forgotten there, and a counterexample with one is not a run of `viz run`, which the search looks at (`retrace`)",
     names: [
       "forgetsAt: !!bk -> true",
@@ -631,12 +624,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "loss", why: "the rule of a queue without order, where the order counts: test/reorder.ts catches it (`the rule until 0.1.2`)",
     names: [
       "unordered: this.ports[i].contract.orderNone -> true",
-    ],
-  },
-  {
-    class: "loss", why: "no program of this sweep needs a take from the third place on a port with a broker: test/share.ts holds which takes `apart` lists, and test/reorder.ts what they are needed for on other ports",
-    names: [
-      "apart: text !== (was ?? JSON.stringify(qu[j - 1])) -> false",
     ],
   },
   {
@@ -763,7 +750,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
   {
     class: "cost", why: "a larger bound of the conversations in progress: Lemma C says that its own is enough, and with none the runs are those of the broker too. (`c.last` is there only while a `dup` is left, so `room` alone says the same as `room && dup`)",
     names: [
-      "room: f.kind === \"dup\" && f.ports.includes(i) ? Number(f.n) : 0 -> 0 is 1",
       "room: f.ports.includes(i) -> true",
       "recalls: open < this.room(i) -> <=",
       "recalls: open < this.room(i) -> true",
@@ -1083,8 +1069,12 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     names: ["stepConv: -1 -> 1 is 2"],
   },
   {
-    class: "no effect", why: "no program here has a stale answer alone on its way while the broker keeps a newer message and a `loss` is left: that takes a new message that was lost. The search would then also lose the stale one, which changes no more than taking it (Lemma T)",
-    names: ["settleFirst: c.rd -> true", "settleFirst: !c.co[0].g -> true"],
+    class: "no effect", why: "an answer without the mark `g` is one to the message that the broker keeps, since `gone` marks the others: so `c.rd` is there",
+    names: ["settleFirst: c.rd -> true"],
+  },
+  {
+    class: "cost", why: "one more action: the search also loses a stale answer that is alone on its way while the broker keeps a newer message. That changes no more than taking it (Lemma T)",
+    names: ["settleFirst: !c.co[0].g -> true"],
   },
   {
     class: "no effect", why: "no program here has a waiting message kept without its key while the bound of the conversations is reached and one more place is asked for: the action would only be one more",
@@ -1229,12 +1219,13 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "no effect", why: "an identity is used once in a state (`freshId`), and a conversation has one record at most of the message that it keeps: each part of the test finds the record alone",
+    class: "no effect", why: "in a search an identity is used once in a state (`freshId`), and a conversation has one record at most of the message that it keeps: each part of the test finds the record alone. In the runtime the host gives the identity, and two ports may have the same: test/brokers.ts holds the port there (\"one id on two ports\")",
     names: [
       "kinds: r.id === c.rd!.id -> true",
       "kinds: r.p === i -> true",
       "kinds: r.k === c.k -> true",
       "kinds: r.p === i && r.k === c.k -> true",
+      "deliver: r.p === i -> true",
       "deliver: r.k === (conv ? conv.k : null) -> true",
       "deliver: r.p === i && r.k === (conv ? conv.k : null) -> true",
     ],

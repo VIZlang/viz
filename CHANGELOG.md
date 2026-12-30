@@ -10,6 +10,12 @@ breaking changes.
 
 ### Added
 
+- **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
+  docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
+  again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The
+  warning comes on a port with `redeliver` and no `dead_letter`, for a message with an instant, or with a date or a
+  timeline value whose window does not reach back. No verdict changes. docs/spec.md, "Brokers", says what to do, and
+  that a goal can rest on a run in which such a value changed.
 - **`viz check` warns of a contract on which two services can come to wait for each other for ever**
   (`warning.two_loops`; L0-F15 of docs/design/durable-l0.md, solution (b)). After a contract timeout at one end, each
   end can go on in another loop of the contract, in which it sends more than the other takes. The result then has one

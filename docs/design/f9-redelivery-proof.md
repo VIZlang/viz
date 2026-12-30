@@ -72,7 +72,7 @@ and rejects the job each time it comes. For an obligation nothing changes.
 
 After a `Nack` it is otherwise: the broker may send the message again, and need not ("What is still to come"), while after an ended time it sends it as often as it can. So a component `per` key that refuses the first delivery, and answers its other client only on the second, is in a deadlock after the `Nack`, though sending again would help. That is the safe side: a deadlock too many is seen, and one too few is not.
 
-*A message with an instant or a value of a timeline.* Each delivery may choose it again, inside its window or outside, so there is a run in which every redelivery is outside and is rejected, for ever. The state does not count as a deadlock for that: a delivery that comes in its window is a step that does something, and that is what `againDoes` asks. It hides none that the rest of the search would tell. The broker can
+*A message with an instant or a value of a timeline.* (This says too much in two places. A real broker keeps the value, so a goal that is reached only by a run in which it changed is `proved`, and no broker does it; and a violation can be such a run. docs/spec.md, "Brokers", says so; section 7 has the open item.) Each delivery may choose it again, inside its window or outside, so there is a run in which every redelivery is outside and is rejected, for ever. The state does not count as a deadlock for that: a delivery that comes in its window is a step that does something, and that is what `againDoes` asks. It hides none that the rest of the search would tell. The broker can
 also take the `Ack`, and then a new job can come and be late each time in the same way; and there too a client that may send counts as something to come, though each of its messages can be late. So a proof without a deadlock does not say that such a message is ever handled, for a redelivery as for any message. (A real broker sends the value that it has, so once the window has passed no redelivery is
 taken any more: that is this run. With `dead_letter` it ends in the dead letter.)
 
@@ -812,6 +812,10 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
 
 ## 7. Open items
 
+- **J13, a message whose window has passed comes again for ever, and a goal can rest on a value that changed.** A program: a component refuses a job for two hours and then sends `Again`; the job has a field `time[0s..1h]`, and the goal is `reach bell!Again`.
+  It is `proved`, and in the runtime each delivery after the first hour is rejected, whatever the value was. No property that is `proved` is false for it: the broker that keeps the value has one of the runs of the search.
+  Solutions: (a) a warning of `viz check` for a port with `redeliver` and no `dead_letter` whose message has a window (no verdict changes); (b) a goal is looked for again in a search where a value once outside its window stays outside, and
+  is `inconclusive` if only the other search reaches it; (c) a waiting message keeps its value: exact, but each one needs a clock, which Lemma I leaves out. Done: (a), `warning.window_redelivered`, and docs/spec.md, "Brokers", tells the user. Next: (b).
 - **J10, the `dedup` record left out of a kind, on a port with a `dup`.** Lemma D is for ports without one. With a `dup` the three changes of `kindText` in `BROKER_ACCEPTED` are tested and not proved: 1,842 programs, with and without a `dup`, and no verdict differs. The checker
   keeps the record in the text and needs neither. Solution: the lemma with the copies in it, or a program that tells the difference, which then is a gate.
 - **J1, the time of a second search.** It keeps every waiting message, so its states grow, and the limit of states does not bound
@@ -917,7 +921,7 @@ The verdicts of random programs do not tell the bound from one less; the program
 effect that a program can show, and is not in the list: that the dead letter of a due message costs a `dup` when something stale
 is on its way (that message may always come first).
 
-**To run whole before the pull request**, by hand and on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
+**To run whole before the pull request**, by a push of the commit to a branch `sweep/NAME` (.github/workflows/sweep.yml), or by hand on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
 `src/run/step.ts` (docs/design/item9-proof.md, 11.1). The programs of the first have no broker. The second runs the gates of `test/broker-ledger.ts` on each mutant that a broker's program reaches and the first
 does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
@@ -1836,9 +1840,12 @@ deliveries, and the time to wait for an `Ack`. The model already covers the last
 redeliver and need not, so any time to wait for an `Ack` gives runs the model has (one that crosses the `Ack` at the cost of a
 `dup`), and the most deliveries is `dead_letter N`; a queue that is full and refuses the new message is `Publish`'s `Rejected` at
 the producer, and to the consumer a message that was never sent, which no peer of the model has to send. A message that is removed
-after a delivery and before its `Ack`, for its age or for space, is also covered at the consumer: it is a broker that does not
-redeliver (the answer that comes later is one that the queue has to accept and drop). What needs a new rule is a message removed
-or expired *before its first delivery*. The consumer's safety does not need it, for the same reason as above, but no property can
+after a delivery and before its `Ack`, for its age or for space, is covered at the consumer only where no later message of its key
+follows: it is a broker that does not redeliver. With a later one it is not (this section said that it is, until 2026-12-30): by rule 1 of the
+ledger the broker keeps the message until its `Ack` or its last delivery, and sends no other of the key before. A worker that
+refused job a and then has job b sees a run that the model does not have, and a property can be proved and fail there; the runtime
+tells it as a breach, `message_dropped` or `message_replaced`. A native queue therefore keeps a message that was delivered once, or needs a rule for this too.
+A message removed or expired *before its first delivery* needs a rule as well. The consumer's safety does not need it, for the same reason as above, but no property can
 speak of it: the producer had `Accepted`, and the message never comes, which between the two is a loss that no `loss` budget
 declares. It needs an event of the broker (`~Expired` for the time, and one of the same kind for the space, with the message's
 fields), a declaration on the queue that allows it, and Q1 ("no loss after confirm") stated with that exception, so that a program

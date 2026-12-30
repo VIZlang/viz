@@ -2921,6 +2921,16 @@
         "requires",
         "add_timeouts"
       ]
+    },
+    {
+      "code": "warning.window_redelivered",
+      "area": "warning",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'.",
+      "values": [
+        "port",
+        "fields"
+      ]
     }
   ]
 }
