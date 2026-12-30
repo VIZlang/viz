@@ -1,4 +1,5 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
+import { EVEN, twoLoopsOf } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
@@ -148,7 +149,7 @@ export type CheckResult =
       acceleration?: Acceleration;
     }
   | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode; acceleration?: Acceleration };
-/** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
+/** F10: the profile a `durable` service lacks, and L0-F15: two loops of a contract, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
 /** item 3: how brokers were searched, when the option `brokers` is given (an additive key; no verdict changes) */
 export type Searched = { search?: SearchInfo };
@@ -258,7 +259,9 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
-  const warnings = durableWarnings(service);
+  // (the check took the search of the warnings too, where there is one: a contract with a timeout)
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...loopWarnings(service)];
+  if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
   if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
@@ -279,6 +282,27 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
     if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
+}
+
+/** L0-F15 (docs/design/durable-l0.md): the ports on which this service and its peer can come to wait for each other for ever, once a timeout of the contract
+ *  parted them. Only where the runtime holds back a message of its peer: on a queue kept in order, with no `dup` budget; and not on the port of a broker,
+ *  which a timeout does not part from its component. */
+export function loopWarnings(service: RService, meter?: { work: number }): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  const has = (kind: "loss" | "dup" | "reorder", port: string) => service.faults.list.some((f) => f.kind === kind && f.n !== 0 && f.ports.includes(port));
+  // (one search for a contract, on however many ports)
+  const ports = service.ports.filter(({ name, contract: ct }) => !(ct.orderNone || has("reorder", name) || has("dup", name) || (service.broker && Object.hasOwn(service.broker, name)))).map((p) => ({ ...p, id: `${p.contract.name}|${has("loss", p.name)}` }));
+  const ids = [...new Set(ports.map((p) => p.id))], found = twoLoopsOf(ids.map((id) => { const p = ports.find((x) => x.id === id)!; return { ct: p.contract, loss: has("loss", p.name) }; }), meter);
+  return ports.flatMap(({ name, contract: ct, id }) => {
+    const x = found[ids.indexOf(id)];
+    if (!x) return [];
+    const [provides, requires] = x.loops, states = x.ends?.states.map((s) => `'${s}'`) ?? [];
+    // (each only where it is so, and the one that holds after any number of timeouts where it can be given: durable-l0.md, "What the author can do")
+    const advice = x.ends ? `give the end that ${x.ends.at} it a contract timeout in ${states.length > 1 ? `each of the states ${states.join(", ")}` : `the state ${states[0]}`}, where it can wait and has none`
+      : x.even ? `give every loop of the contract, a conversation that ends and opens again among them, the same proportion of messages each way: no such wait then comes after one timeout, for a contract of at most ${EVEN} states`
+        : "do without the timeouts of the contract, for it is one of them that parts the two";
+    return [{ code: "warning.two_loops" as const, values: { port: name, contract: ct.name, timeout: x.timeout, at: x.at, provides, requires, add_timeouts: x.ends },
+      text: `port '${name}': two VIZ services on contract '${ct.name}' can come to wait for each other for ever, each proved. After '${x.timeout}' at the end that ${x.at} the port, the one that provides it can go on in the loop '${provides.join(", ")}', and the one that requires it in '${requires.join(", ")}': each sends more than the other takes, until each holds back the other's next message. To prevent it, ${advice}` }];
+  });
 }
 
 function search(service: RService, impl: ComponentImpl, opts: CheckOptions): CheckResult {

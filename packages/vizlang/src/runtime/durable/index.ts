@@ -2118,7 +2118,9 @@ export class DurableRuntime {
     this.importFrom(x, D, P);
     let ds: Delivery[] = [];
     if (inp) cap.copy = () => this.refusedCopy(D, P, inp);
-    try { ds = run(P); } catch (e) {
+    try { ds = run(P); } catch (u) {
+      // (`thrown` says by its value that the step threw: an undefined that a function of the host threw is given as an error)
+      const e = u === undefined ? new Error("the step threw undefined") : u;
       thrown = e;
       this.wentBack(x, e);
       // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)

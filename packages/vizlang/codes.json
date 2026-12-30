@@ -2906,6 +2906,21 @@
         "port",
         "contract"
       ]
+    },
+    {
+      "code": "warning.two_loops",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it.",
+      "values": [
+        "port",
+        "contract",
+        "timeout",
+        "at",
+        "provides",
+        "requires",
+        "add_timeouts"
+      ]
     }
   ]
 }

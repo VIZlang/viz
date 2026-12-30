@@ -17,11 +17,12 @@ export const LIMIT = {
   "limit.timeline_zones": { rule: "spec.md#timelines-01", summary: "A limit of the timeline zones of 0.1." },
 } as const satisfies Record<string, CodeInfo>;
 
-/** The warnings: a result that holds, with a part of a profile the service lacks. */
+/** The warnings: a result that holds, with a part of a profile the service lacks, or what the service and its peer can come to. */
 export const WARNING = {
   "warning.durable_no_dup": { rule: "spec.md#durable-services-01", summary: "A port of a durable service has no 'dup' budget.", values: ["port"] },
   "warning.durable_no_dedup": { rule: "spec.md#durable-services-01", summary: "A 'provides' port of a durable service has no 'dedup'.", values: ["port"] },
   "warning.durable_no_idempotent": { rule: "spec.md#durable-services-01", summary: "The contract of a 'requires' port of a durable service declares no 'idempotent' message.", values: ["port", "contract"] },
+  "warning.two_loops": { rule: "spec.md#time-01", summary: "Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it.", values: ["port", "contract", "timeout", "at", "provides", "requires", "add_timeouts"] },
 } as const satisfies Record<string, CodeInfo>;
 
 /** Why `viz run` stopped without a violation. */

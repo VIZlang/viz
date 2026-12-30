@@ -470,12 +470,84 @@ async function senders(tmp: string, R: Any, H: Any, D: Any, Store: Any): Promise
     if (told.join() !== name) bad.push(`serveDurable: a timer whose external lets a ${name} through is told as '${told.join()}'`);
     await h.close();
   }
+  bad.push(...await madeValues(tmp, R, H, Store));
+  return bad;
+}
+/** What the source of the values of `new` (`fresh`) throws, whatever it is: a request is answered, with no text of it, and the host is told once: `onViolation`, or
+ *  without it as a refusal of an external is; a null, of which the step makes no violation, as any error of a step. So at a unit, at a timer, and in process at a request of a clause */
+async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<string[]> {
+  const bad: string[] = [], real = console.error, quiet = { onNotice: () => {}, onBreach: () => {} };
+  const g = await loadGenerated(load(`type K = opaque\ncontract C { message M(n: int[0..9])  queue 4  protocol { initial I  I ? M -> I } }\nservice S { provides cli: C  external ok(): bool  time { timer lag 1h } }`,
+    "component X for S { var k: K = none  var n: int[0..3] = 0  timer T  on cli?M(x) { if x == 1 { k = new }  if x == 2 { start T after 1ms }  if x == 9 { if ok() { n = x } } }  on T { k = new } }"), tmp, "makes") as Any;
+  const kinds: [string, () => unknown][] = [["an Error", () => new Error("s3cret")], ["a BadMessage", () => new R.BadMessage("s3cret")], ["a RuntimeError", () => new R.RuntimeError("s3cret")], ["a RuntimeError that no JSON has", () => Object.assign(new R.RuntimeError("x"), { message: { toJSON() { throw new Error("s3cret"); }, toString: () => "s3cret" } })],
+    ["a RuntimeError with a where that no JSON has", () => Object.assign(new R.RuntimeError("s3cret"), { where: { toJSON() { throw new Error("s3cret"); } } })],
+    ["a text", () => "s3cret"], ["a symbol", () => Symbol("s3cret")], ["null", () => null], ["undefined", () => undefined]];
+  for (const cors of [false, true]) for (const durable of [false, true]) for (const heard of [false, true]) for (const avoid of [false, true]) {
+    let gives: () => string = () => "#f", ok: () => boolean = () => true;
+    const told: unknown[] = [], seen: string[] = [], lines: string[] = [], timers: unknown[] = [], mode = `${durable ? "serveDurable" : "serveHttp"}${cors ? " with cors" : ""}${heard ? ", with onViolation" : ""}, ${avoid ? "fresh.avoid" : "fresh"}`;
+    const host = { ...quiet, externals: { ok: () => ok() }, fresh: avoid ? { avoid: () => [gives()] } : () => gives(), ...(heard ? { onViolation: (_e: string, v: Any) => { seen.push(v.message); } } : {}) };
+    const o = { peers: {}, ...(cors ? CORS : {}), onRequestError: (e: unknown) => { told.push(e); }, onError: (e: unknown) => { timers.push(e); } };
+    const h = durable ? await H.serveDurable(g, { store: new Store(), generation: 1, peerAuth: "none", ...host, ...o }) : await H.serveHttp(g, host, o), port = (h.server.address() as net.AddressInfo).port;
+    const post = (n: number, id: string, e = "e") => ask(port, "POST", `/v0/${e}/cli/M`, { "message-id": id }, `{"n":${n}}`);
+    /** what a report `e` says: of a refused step what was thrown is in its violation, and its own text has the kind alone */
+    const says = (e: Any) => (e instanceof H.RefusedStep ? `${e.message.includes("s3cret") ? "TOLD " : ""}refused ${e.violation.message}` : R.describeThrown(e)) as string;
+    console.error = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    try {
+      for (const [name, made] of kinds) {
+        const none = name === "null" || name === "undefined", text = name === "a symbol" ? "Symbol(s3cret)" : "s3cret";
+        for (const by of ["a message", ...(durable && !cors ? ["a unit"] : []), "a timer"]) {
+          let asked = 0;
+          told.length = seen.length = lines.length = timers.length = 0;
+          gives = () => { asked++; throw made(); };
+          const id = `${name}, ${by}`, r = by === "a unit" ? await ask(port, "POST", "/v0/e/cli", {}, `{"messages":[{"message":"M","id":"${id}","fields":{"n":1}}]}`) : await post(by === "a timer" ? 2 : 1, id);
+          for (const t = Date.now(); by === "a timer" && !timers.length && !seen.length && Date.now() - t < 1000;) await new Promise((ok) => setTimeout(ok, 1));
+          gives = () => "#f";
+          const right = by === "a timer" ? r.status === 200 : r.status === 500 && (none ? r.body.includes('"the step failed"') : r.body.includes('"violation":{"kind":"runtime_error"}'));
+          if (!asked || !right || r.body.includes("s3cret")) bad.push(`${mode}: ${name} at ${by} is answered ${r.status} ${r.body}${asked ? "" : ", and fresh was not asked"}`);
+          const its = [...(by === "a timer" ? timers : told).map(says), ...seen.map((x) => `seen ${x}`), ...lines, ...(by === "a timer" ? told : timers).map((x) => `elsewhere ${says(x)}`)];
+          const want = none ? (by === "a timer" || (durable && name === "undefined") ? `the step threw ${name}` : name) : heard ? `seen ${text}` : `refused ${text}`;
+          if (its.length !== 1 || its[0] !== want) bad.push(`${mode}: ${name} at ${by} is told as ${JSON.stringify(its)}, not ${JSON.stringify([want])}`);
+          if (by !== "a unit" && (await post(1, `${id}, again`)).status !== 200) bad.push(`${mode}: ${name} at ${by}: the next message is not taken`);
+        }
+      }
+      // (what was thrown may hold much: nothing keeps it once its step is over)
+      if ((h.runtime as unknown as { freshThrew?: unknown }).freshThrew !== undefined) bad.push(`${mode}: the runtime keeps what fresh threw`);
+      // (an undefined of an external too)
+      told.length = lines.length = 0;
+      ok = () => { throw undefined; };
+      const nothing = await post(9, "undefined");
+      ok = () => true;
+      if (nothing.status !== 500 || !nothing.body.includes('"the step failed"') || told.length !== 1 || lines.length || !says(told[0]).endsWith("undefined")) bad.push(`${mode}: an external that throws undefined is answered ${nothing.status} ${nothing.body}, and told as ${JSON.stringify([...told.map(says), ...lines])}`);
+      // what `fresh` threw in a step of another instance, made by an external, is not of the step that called it, refused for its own value
+      told.length = seen.length = 0;
+      let inner = "";
+      ok = () => { gives = () => { throw new Error("s3cret"); }; inner = h.runtime.receive("o", "cli", "M", [1], durable ? { id: "in", callers: true } : { id: "in" }).outcome; gives = () => "#f"; return true; };
+      const r = await post(9, "outer");
+      ok = () => true;
+      if (inner !== "violation" || r.status !== 500 || !r.body.includes("runtime.out_of_range")) bad.push(`${mode}: a step whose external made another of ${inner} is answered ${r.status} ${r.body}`);
+      const its = heard ? seen : told.map(says);
+      if (heard ? its.length !== 2 || its[1].includes("s3cret") : cors ? its.length !== 1 || its[0].includes("s3cret") : its.length) bad.push(`${mode}: a step whose external made another, that fresh threw in, is told as ${JSON.stringify(its)}`);
+    } finally { console.error = real; await h.close(); }
+  }
+  // no adapter serves a port with request clauses yet: the step is the runtime's, and its caller has the violation
+  const q = await loadGenerated(load(`type Id = opaque\ncontract Q { key c: Id  message Ask  message Yes  message Late  protocol { initial I  I ? Ask -> W  W ! Yes -> E  W ! Late -> E }  request Ask -> Yes within 1h else Late }\nservice S { provides q: Q  time { timer lag 1s } }`,
+    "component X for S per id: Id { var k: Id = none  on q?Ask { k = new  send q!Yes } }"), tmp, "asked") as Any;
+  for (const [name, made] of kinds) {
+    let on = true, got: string;
+    const seen: string[] = [], rt = new R.Runtime(q, { ...quiet, clock: () => 1000, instanceKey: (e: string) => `#${e}`, fresh: () => { if (on) throw made(); return "#f"; }, onViolation: (_e: string, v: Any) => { seen.push(v.message); } });
+    try { const d = rt.receive("e", "q", "Ask", [], { id: "a" }); got = `${d.outcome} ${d.violation?.kind} ${d.violation?.message}`; } catch (e) { got = `throws ${String(e)}`; }
+    on = false;
+    const text = name === "a symbol" ? "Symbol(s3cret)" : "s3cret", none = name === "null" || name === "undefined", want = none ? `throws ${name}` : `violation runtime_error ${text}`;
+    if (got !== want || seen.join() !== (none ? "" : text)) bad.push(`Runtime: ${name} at a request of a clause gives '${got}', and onViolation has '${seen.join()}'`);
+    const next = rt.receive("e", "q", "Ask", [], { id: "a" });
+    if (next.outcome !== "received" || !next.events.some((x: Any) => x.dir === "!" && x.msg === "Yes")) bad.push(`Runtime: ${name} at a request of a clause: the same request again is ${next.outcome}`);
+  }
   return bad;
 }
 
 /** `fails`: the failure that it must cause, and that the code without it does not have */
 interface Mutation { name: string; file: string; from: string; to: string; /** none: `texts` plays it */ ways?: (m: string) => boolean; fails: RegExp }
-const DUR = "runtime/durable/index.ts", HTTP = "runtime/http.ts", FRONT = "runtime/http-frontend.ts", AT = (...its: string[]) => (m: string) => its.includes(m);
+const RUN = "runtime/index.ts", DUR = "runtime/durable/index.ts", HTTP = "runtime/http.ts", FRONT = "runtime/http-frontend.ts", AT = (...its: string[]) => (m: string) => its.includes(m);
 const MUTATIONS: Mutation[] = [
   { name: "the text of the values is made before the check", file: "runtime/index.ts", from: "    const its = this.message(port, msg, values);\n", to: "    JSON.stringify(values);\n    const its = this.message(port, msg, values);\n", ways: AT("serveHttp"), fails: /nested lists for a field of int, under .* is answered 400 .*the body could not be read/ },
   { name: "the content is made out of the check", file: HTTP, from: "        if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values });\n      } catch (e) {", to: "      } catch (e) {", ways: AT("serveHttp"), fails: /nested lists for a field of int, under .* is answered 500 .*the request failed/ },
@@ -546,6 +618,12 @@ const MUTATIONS: Mutation[] = [
   { name: "serveDurable gives the text of the engine at a body", file: HTTP, from: ": {}; } catch (e) { unread(e); return; }", to: ": {}; } catch (e) { reply(400, { error: `the body is not JSON: ${describeThrown(e)}` }); return; }", fails: /^serveDurable: an error of the engine at a body is answered 400 .*s3cret/ },
   { name: "serveDurable gives the text of the engine at the names of the fields", file: HTTP, from: "values = fieldsOf(p, port, msg, body); } catch (e) { unread(e); return; }", to: "values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the names of the fields is answered 400 .*s3cret/ },
   { name: "serveDurable gives the text of the engine at the fields of a unit", file: HTTP, from: "different ids\");\n      } catch (e) { unread(e); return; }", to: "different ids\");\n      } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the fields of a unit is answered 400 .*s3cret/ },
+  { name: "a step refused for what fresh threw is told to nobody", file: RUN, from: "      if (threw) refusing.add(v);\n", to: "", fails: /^serveHttp, fresh: an Error at a message is told as \[\], not/ },
+  { name: "what fresh threw is read by its message alone", file: RUN, from: "r.message = describeThrown(threw.e); ", to: "", fails: /^serveHttp, fresh: a text at a message is told as \["refused undefined"\]/ },
+  { name: "a where of what fresh threw is the component's", file: RUN, from: " r.where = undefined; }", to: " }", fails: /^serveDurable, fresh: a RuntimeError with a where that no JSON has at a message is answered 500 .*the step failed/ },
+  { name: "an undefined that fresh or an external threw is no error to serveDurable", file: DUR, from: "const e = u === undefined ? new Error(\"the step threw undefined\") : u;", to: "const e = u;", fails: /^serveDurable, fresh: undefined at a message is told as/ },
+  { name: "a null that fresh threw is told as the step's own error", file: RUN, from: "throw threw ? threw.e : e;", to: "throw e;", fails: /^serveHttp, fresh: null at a message is told as \["Cannot read/ },
+  { name: "what fresh threw is kept", file: RUN, from: "    this.freshThrew = undefined;\n", to: "", fails: /^serveHttp, fresh: the runtime keeps what fresh threw/ },
   { name: "an error of the host is the runtime's by its class", file: "runtime/hooks.ts", from: "isA(e, RuntimeErr) && !ofHost(e)", to: "isA(e, RuntimeErr)", fails: /^serveHttp: an instanceKey that throws an error of the runtime's class at the free places is answered 400 .*s3cret/ },
 ];
 

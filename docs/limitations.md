@@ -186,7 +186,8 @@ suggests. The language reference is [spec.md](spec.md).
     after which that end, or a late message of the other, opens the key again. Past the bound above each then waits for
     the other for ever (durable-l0.md, L0-F15, open): no message is lost, but that conversation stops, and keeps its
     place in the port's `max`. Each host is told through `onNotice`. That a component opens each key once does not
-    prevent it.
+    prevent it. `viz check` warns of a contract on which it found such a run (`warning.two_loops`). No warning is no
+    proof: the search has bounds, and goes on from one timeout (durable-l0.md, "The warning of the checker").
   - An instance that a version before these rules stored is corrected as it is read (durable-l0.md, 6.7, "Stores and
     versions"), but for one thing: an exchange that a contract timeout's handler opened again there has the id of the
     one that closed, and until it ends the late reply of the first is taken for its own, which is then rejected. So a

@@ -8,6 +8,19 @@ breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`viz check` warns of a contract on which two services can come to wait for each other for ever**
+  (`warning.two_loops`; L0-F15 of docs/design/durable-l0.md, solution (b)). After a contract timeout at one end, each
+  end can go on in another loop of the contract, in which it sends more than the other takes. The result then has one
+  more text in `warnings`, and its code in `warning_codes`, with the port, the timeout and the two loops, for a
+  service that is not `durable` too. No verdict, count, trace or exit code changes. It reads the contract alone, so
+  the component may be one that never does it; and no warning is no proof. The text says what prevents the wait:
+  timeouts in the states that it names (`add_timeouts` in the values); where these cannot be given, the same
+  proportion of messages each way in every loop, which holds after one timeout and for a contract of at most 33
+  states. The search has one bound for all the contracts of a service, about 0.1 s. With `--timing`, `ms` counts it.
+  The wait itself is still open.
+
 ### Fixed
 
 - **A job could come again without end, though its work was done.** On a port with `redeliver` and `dedup`, an `Ack` that the component sends in a later step is now kept with the
@@ -17,7 +30,7 @@ breaking changes.
   around its `Ack`, a property that was proved can have a real counterexample now. The number of states of such programs can differ.
 - **An answer could have the text of an error of the host.** Without `authenticate` or `cors`, the 500 of `serveHttp` and `serveDurable` had the text of what an external predicate, the clock,
   a counter, `instanceKey` or the store threw, which may name a host, a file or a password. Its `error` is now `"the step failed"` (`"the read failed"` for the free places of a broker's port).
-  The host is told such an error once, by `onRequestError`, by default on standard error: before, `serveHttp` told nobody. The status, `outcome` and `code` are the same, but for the cases below.
+  The host is told such an error once, by `onRequestError`, by default on standard error: before, `serveHttp` told nobody. (0.1.4 has these texts of `serveHttp` too, and writes such an error to standard error alone.) The status, `outcome` and `code` are the same, but for the cases below.
   What the runtime itself says of a request (a bad message, a refusal, a quarantine) keeps its text. A client that read the old text finds it no more.
   An error that a function of the host lets through is an error of the host, and not the runtime's word on the request: 500 `"the step failed"`, and the host is told once, with `authenticate` or `cors` too. A function that delivers to another
   instance or runtime, and lets its refusal through, had the request answered as that refusal: 400 for a `BadMessage`, 412 for a `StaleGeneration`, 409 for an `IdReuse` or a `ReceivedBefore`, 422 for an `OverCapacity`, a
@@ -30,6 +43,10 @@ breaking changes.
   A body whose reading fails in the engine (longer than its longest text, under a large `maxBody`) is answered 400 `"the body could not be read"`.
 - **An error that an external let through could be told to nobody.** Without `authenticate` or `cors`, a request's step refused for a `RuntimeError` that an external predicate let through was answered 500 `violation`, and a host with
   no `onViolation` heard nothing of it. Now `onRequestError` is told, once, with a `RefusedStep` (its message has the kind and the code only), by default standard error, as with `authenticate` or `cors`.
+- **An error that `fresh` threw could be told to nobody.** With neither `onViolation`, `authenticate` nor `cors`, a request's step refused for it was answered 500 `violation`, and the host heard nothing. `onRequestError` is told, once, as for an
+  external. `onViolation` has the text of what was thrown, also of a string or a symbol, and a thrown `null` is told as `null`; before, the text was missing or was that of an error of the runtime. A `RuntimeError` with a `message` or a `where` that JSON cannot
+  write was answered `"outcome": "error"` by `serveDurable` and told twice; it is a `violation` as the others, 500 as before, and told once.
+  An `undefined` that an external throws was told twice by `serveDurable`, or to nobody at a unit of messages, and one that `fresh` throws was told as an error of the runtime. Each is told once: by `serveDurable` as an `Error` that says `the step threw undefined`, by `serveHttp` as it is.
 - **The stop of the run was told as a request's error.** With `authenticate` or `cors`, `serveDurable` gave this run's own stop to `onRequestError` when an entry made by a function of the host met it. It is told no more, as without them.
 - **`runtime.recorded_not_run` was also given where nothing was on record**, to a step whose error had the same text as its first breach. It follows from the runtime's own finding now.
 - **An error of the runtime itself in the middle of a step could leave the instance half written, in process.** After a full stack, say, `Runtime` and `serveHttp` went on with a
@@ -1788,15 +1805,15 @@ breaking changes.
   (`VIZ_SELFCHECK_SHARE=1`, which any test run can set) and checks that every step leaves its input unchanged; results
   are byte-identical. On the built checker, 905,237 states take 35.1 s instead of 42.0 s.
 
-- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation):
+- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation; in 0.1.4 a refused message is taken at the sender's next try too):
   - the sender of the message gets the violation's `kind`, `property` and `code` only. Its message and values, which
     can come from the component's state, go to the runtime's `onViolation` only;
   - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
     retry with the same id is delivered again instead of being discarded as a copy (and a sender that keeps
     failing reaches `onLost`). A `dedup` port forgets that id the same way. A step that throws after it committed
     (a host's `schedule` or `output` callback) keeps the id. On a `provides` port, a request with an
-    `Idempotency-Key` is answered as before: the 500 of a refused step is kept under that key and replayed, so a
-    retry with the same key does not run the step again;
+    `Idempotency-Key` follows the same rule: the 500 of a refused step is not kept under that key, so a retry with
+    the same key runs the step again;
   - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
     violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it. The message of a
     `RefusedStep` has the violation's kind, property and code only, so the adapter's own line on standard error
@@ -2006,7 +2023,7 @@ breaking changes.
     checks are the model's. A reading more than 2^53 - 1 from the first one, and a step that would store a timeline
     value beyond 2^53 - 1 as an absolute number, are refused (the step throws; over HTTP a 500). The wire format and
     `viz gen`'s output do not change.
-- The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
+- (In 0.1.4 too.) The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
   500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
   responses of steps the runtime took are kept now; the retry is delivered.
 - The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
@@ -2137,6 +2154,41 @@ breaking changes.
   - The HTTP adapter puts the list of a step that threw in its response (`breach`), and passes on the breaches of
     the timers it fires itself: to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to
     standard error; a timer's error still goes to `onError` or standard error.
+
+## [0.1.4] - 2026-12-30
+
+**Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
+such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
+though the sender tried again.
+
+**Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
+this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
+`std/broker.viz` has them.
+
+### Fixed
+
+- **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
+  was answered with a 500 that had that text; so were the clock, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach` and `schedule`. The answer now says `the step
+  failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that has no implementation, that returns what is no boolean,
+  or that answers in two ways under `checkPure`, and a `fresh` that throws an error, are still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
+  text (standard error, without `onViolation`). What the runtime itself says of a request, or of a violation of the component, keeps its text.
+- **`serveHttp` answered 400 when a function of the host threw a `BadMessage`,** for example an external that delivers to another runtime. A peer that sends with
+  `serveHttp` takes a 400 as the end of its message, so the message was lost, with no word to the host. It is a 500 now, and the
+  peer tries again. **If your `onBreach` or `schedule` can throw a `BadMessage`:** the step is already kept there, so the peer's next try is now a second message to
+  the component on a `provides` port without `dedup`. Any other error thrown there did this before too.
+- **A message to a `requires` port was lost when its step failed or was refused.** Its `Message-Id` was kept all the same, so the peer's next try was `discarded` as
+  a copy of a message that was never taken. Now the id is kept only with the step: the next try is taken, once. Where the step was kept and `onBreach` or
+  `schedule` threw after it, the next try is a copy, as before. All releases since 0.1.0 have the fault.
+- **A message to a `provides` port was lost when its step was refused, though the cause passed.** The 500 of a `violation` was kept for its `Idempotency-Key` and
+  replayed to each next try. No answer of 500 is kept now: the next try is delivered. **What changes for you:** a step that is refused each time is
+  tried, and told to `onViolation`, at each try of the sender (3 with `serveHttp`), where it was told once. So it is on a `requires` port, where the
+  sender's `onLost` is then called; before, its second try was `discarded`, and nobody was told. Every other answer is replayed as before.
+- **An error whose message is an object that JSON cannot write, thrown by `fresh`, left the request with no answer and ended the process.** It is
+  answered as the others.
+
+### Documentation
+
+- The spec says where `proved` does not hold on a port with `redeliver` or `dead_letter`, and what to do. No verdict changes in this release.
 
 ## [0.1.3] - 2026-12-28
 
@@ -2483,6 +2535,7 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.4]: https://github.com/VIZlang/viz/releases/tag/v0.1.4
 [0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
 [0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
 [0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1

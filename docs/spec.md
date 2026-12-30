@@ -758,6 +758,17 @@ component C for S {
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
   told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. There a conversation that is back in the initial state is over, so a timeout of the initial state does not come due. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
+  *Two loops.* After such a timeout the two ends can go on in different loops of the contract. If each then sends more
+  than the other takes, two VIZ services can come to wait for each other for ever, though each is proved. `viz check`
+  warns where it finds such a run from the contract (`warning.two_loops`, on a port kept in order, with no `dup`
+  budget and no `redeliver`), with the timeout and the two loops. A verdict does not change, and no warning is no
+  proof that there is none. What prevents it, after any number of timeouts: at an end that opens every conversation, a
+  timeout in each state in which it takes a message (the peer of such an end can also wait with no conversation, where
+  no timeout comes due, so timeouts at that peer do not prevent it). Where no end can have these, what prevents it
+  after one timeout, and not after many: the same proportion of messages each way in every loop of the contract, a
+  conversation that ends and opens again among them, for a contract of at most 33 states. The text gives the first of
+  these that is so for the contract (docs/design/durable-l0.md, L0-F15). The search has a bound for the whole service,
+  the same part of it to each contract, whatever the order of the ports.
 - **Timed properties**, on the component's clock; `within D` includes D:
   - `after A respond B within D`: once an A has no B after it, a B within D of the oldest such A. It is a safety
     property: time passing beyond D is the violation, with no assumption of quiet clients.
@@ -1626,7 +1637,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
   A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
-  services")
+  services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
+  to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot)
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or
@@ -2081,7 +2093,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   What the runtime itself says of the request has its own text there: a message that the port does not take (400), and a refusal of the runtime. An error that a function of the host lets through, or that a store of its own throws, is the host's, and not the runtime's word on the request, whatever its class: a refusal
   of a message that the function itself delivered, to another instance or another runtime (a `BadMessage`, a `StaleGeneration`, an `IdReuse`, a quarantine), is not of the request, which gets the 500, never the 400, 409, 412, 422 or 503
   of that refusal, by which a sender would stop its run or give its message up. A `RuntimeError` that an external predicate lets through (that of a delivery to an entity whose step is going on, `runtime.reentrant_delivery`, or an `OtherRules`) refuses the step as any runtime error in it does:
-  the 500 of a violation, of kind `runtime_error`, with the error's `code` and without its text. The host is told that step in every way to serve: `onViolation` is, or without it `onRequestError` (a `RefusedStep`), by default standard error. (Another refused step, without `authenticate` and `cors`, is told to `onViolation` alone.)
+  the 500 of a violation, of kind `runtime_error`, with the error's `code` and without its text. The host is told that step in every way to serve: `onViolation` is, or without it `onRequestError` (a `RefusedStep`), by default standard error. What `fresh` throws refuses the step so too, whatever it is but `null` or `undefined`, which end it as an error of a step does. (Another refused step, without `authenticate` and `cors`, is told to `onViolation` alone.)
   Two are this run's own by whatever way they come: its stop, after which nothing is sent and which `onRequestError` is not told, and a store breach that it found of the request's instance. A body whose reading fails in the engine (one longer than its longest text, under a `maxBody` that lets it in)
   is answered 400 `{"error": "the body could not be read"}`, and the host is told. The `breach` in an answer has the text that `onBreach` has, but for a pure external that answered two ways: what it
   answered is for `onBreach` alone. A request the runtime refuses

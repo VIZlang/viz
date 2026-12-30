@@ -3077,7 +3077,8 @@ for as long as the services run: the bound does not make the fault, it shows it.
 
 So it takes something from outside: from the author, from the checker, or on the wire.
 
-**Solutions.** None is chosen here, since each changes something that is the owner's to change.
+**Solutions.** (b) is built, as a warning; (c) is open. Each of the others changes something that is the owner's to
+change.
 
 - (a) *A key that is used once.* It is not enough that the component opens each key once: that is the second way above,
   where the other end's late message opens the key. The rule has to be the runtime's, at the end that timed out: it
@@ -3087,7 +3088,8 @@ So it takes something from outside: from the author, from the checker, or on the
   alone; it could be allowed in the others. As a rule that the author chooses, it changes no program that exists; as a
   rule that the checker asks of a contract with a timeout, it changes verdicts.
 - (b) *The checker finds the pair of loops.* The two ends that parted are a finite product of the contract with itself,
-  and a cycle in it that grows in both directions is found from the contract alone. The product has to begin at each way
+  and a cycle in it that grows in both directions is found from the contract alone. (Built: "The warning of the
+  checker", below.) The product has to begin at each way
   to part: a timeout at one end, with the messages of either direction that are still on their way, among them *a late
   message that opens the key again*. It could be a warning, which changes
   no verdict, or an error, which does. A warning is of use with any of the others.
@@ -3097,7 +3099,188 @@ So it takes something from outside: from the author, from the checker, or on the
   sends past `queue` there is found. It is the most exact, and it changes verdicts and state counts.
 
 test/two-services.ts keeps the two reproductions, and fails when one no longer ends in this wait, so that its walk
-joins the others then.
+joins the others then. It also fails if `viz check` does not warn of one.
+
+#### The warning of the checker (solution (b))
+
+`src/check/two-loops.ts` searches a contract for the wait, and `viz check` adds what it finds to `warnings`
+(`warning.two_loops`). It reads the contract and whether the port has a `loss` budget, and nothing of the component.
+No verdict, count, trace or exit code reads it.
+
+**The ports.** The wait needs an end that holds its peer's message back, which is rule 3. So the warning is for a port
+whose queue is kept in order and that has no `dup` budget, provided or required. The contract has to have a timeout,
+so the port has conversations. It does not depend on `durable`: the runtime in memory has the same rule, and both
+reproductions are played there. Not a port with a broker: a timeout does not part the broker from its component (it is
+not told, and what it sends next follows its own ledger). With a `dup` budget, or out of order, no message waits by
+rule 3, and the two ends can part all the same: what is then on its way grows, and nothing is said of it (open).
+
+**The product.** A node is a pair of *ends* and the two words on their way. An end is
+
+- its state `p` in the contract, or *closed*;
+- its *view*: the pairs `(e, k)` such that, in some run of its own model with all that its component was told, the
+  peer is in `e` and has not passed the last `k` messages of the component; and those messages.
+
+The moves are: an end *sends* `m`, if `p` has it and `k < queue` in its whole view; an end *has* the next message,
+which moves `p` or is turned away; and a contract timeout fires at one end, which is then closed with the view
+`{(initial, 0)}`, and what it sent is discarded. An end that takes a message keeps the `(e, k)` from which the peer
+can have sent it. The view also has what the component is not told of: a message that `p` turns away, an opening
+refused at `max` at the end that requires the port (with keys: another key can have the place; the end that provides
+can have an instance for each key, which refuses none), and, where there is a `loss` budget, any message that is lost
+on its way, of the component or of its peer: the peer has then moved on, and the component is told nothing.
+
+*The view is that of the model.* The model's peer can send early what the component takes late. Its send needs only
+its own state, and changes nothing that the component sees before the take. So the send can be made where the
+component takes the message, and the queue toward the component is not needed in a view. The same holds for a message
+that is not taken, of which nothing is told. *It can have more than the model:* once an end is closed and nothing is
+on its way, the model's peer starts again (`tidy`). That peer is in the view: it is where the one is that passes each
+message before it sends, which is always one of the view, and is at the start when the end closes. But the view keeps
+also the peer that goes on from where it was. That only makes the end more careful.
+
+*Lemma Y.* For each end, take the component that makes that end's moves of one run of the product, in their order, an
+instance for each key where it provides the port, each send when another port tells it to, and that sends nothing more
+once it is told of a message that is not the next one of the run.
+*It is a component that `viz check` proves on this port.* It never sends outside the protocol, since `p` is the state
+of its own side. Take any run of its model, up to a send. The component was told the same as in the product, so where
+the peer is, is in the view, with the `k` that it has not passed. The product has the move only if `k < queue`, so
+there is room. ∎ (On a port with keys it goes on with one key, and opens none beside another one.)
+
+**Where it starts.** From the start, with every end closed and nothing on its way: so each way to come to a timeout,
+at either end, with the messages of either direction on their way, is in it. The other end's stay, and may open the
+key again: that is the second way of the finding. *What the timeout discarded and the other end has all the same, in
+its order,* needs no move of its own. It is ahead of all that is sent later, so what the other end does up to there
+depends on nothing that comes after the timeout, and can be done before it. The product has that run.
+
+**What grows.** Let `s` and `t` be nodes after the timeout, `t` from `s` with no other timeout between, with the same
+two ends, and with a longer word on its way in *both* directions. The moves between them are the two loops: each end
+is back where it was, and sent more than the other had. This alone does not say that the moves can be made again,
+since the words may not go on as each end needs them. So the search *plays* them. From `s` it makes the moves again
+and again, each end in its own order and as far as it can, with rule 3: past `C = queue + max(queue, 64)` messages on
+its way an end takes nothing more that its state takes. It gives a warning if both ends then stand still, each with
+more than `C` on its way and with a next message that its state takes, that the peers of its model send (rule 3 is
+asked only there; so this is read in what the runtime knows, which is told also of the messages turned away, and
+without the peers that the view has too many), and in a state that has no timeout of its own.
+
+*The play is not made word by word.* An end's moves depend on nothing of the other end but the words, and each end is
+back after its loop. So three things decide it, and the first two do not depend on `C`:
+
+- the word that an end has is, for ever, the one that it needs. Both go round, the first after what was on its way at
+  `s`. Two words that go round with `p` and `q` letters and agree on `p + q` of them agree for ever (Fine and Wilf),
+  so that many are compared;
+- what an end's runtime knows, followed from turn to turn until it comes back. This gives each place of the loop where
+  the end takes a message, and whether it can stay there: a peer of its model sends that message, and no timeout of
+  its own ends the wait;
+- *if the ends can stay at every such place, they come to stand, whatever `C` is.* Let the loops send `a0` and `a1`,
+  and have `b0` and `b1`, with `a0 > b1` and `a1 > b0`. The two do not both come to a stop for want of a message,
+  since the moves from `s` to `t` can be made again and leave both words longer. And they do not go on for ever: an
+  end goes past a place where it takes a message only with at most `C` of its own on their way, so after `n0` and `n1`
+  turns `b1 n1 ≥ a0 n0 - c` and `b0 n0 ≥ a1 n1 - c` for some `c` that does not grow, and so `a0 a1 ≤ b0 b1`, which is
+  false. Where one stops past `C`, the other has messages, so it stops past `C` too. ∎ Where an end cannot stay at one
+  of the places, it matters where the bound comes. Then the messages are counted without the words, and turns that
+  would give the same answers again are counted all at once, so a long queue takes no longer.
+
+**What is certain.** *If there is a warning, there are two components, each proved alone, and a run of the two on one
+key that ends in the wait for ever, after the one timeout named.* The moves from the start to `s` and those of the
+play are one run of the product, of finite length, so Lemma Y gives the components. At its end each end has more than
+`C` messages in flight, of which none settles, since the other defers the first by rule 3. A deferral ends only by a
+settlement or by a timeout of the end itself, and there is none. ∎ Neither the play nor the lemma asks how the search
+found `s` and `t`, so what makes the search shorter, below, can only lose a warning.
+
+**Why it ends, and what it costs.** The states and the views are finitely many, and a word has at most `2q+4` letters,
+for a queue `q`. That alone would be too much for a check that every user runs, so:
+
+- *Two kinds of contract are left out before the search,* since they have no wait after one timeout: one with an end
+  that can wait nowhere (lemma T below), and one of at most 33 states with one proportion of messages each way
+  (below).
+- *Short queues in place of the real one.* A run of the product with a shorter queue is one with the real queue: a
+  view does not depend on the queue, and an end that has room in the shorter one has room in the longer. The search
+  takes the queue 1, then 2, then 3, and more only up to the most sends that the contract has in a row through
+  different states, 8 at most. It stops before where no end lacked room. The play has the real `C`.
+- *One order of the moves after the timeout.* The moves of the two ends depend on each other only by the words. So the
+  end with the shorter word moves, and both may where the words are as long. The end that moves is never without a
+  message, since the other's word is the longer or both are empty. For two loops that go on for ever it still comes to
+  the same two ends again, with both words longer: the two words stay as long as each other but for a turn, and both
+  grow.
+- *One count for a service.* Each step of the search, each place that a peer of a view comes to, each message looked
+  at there, each look back along a run and each move of a play is counted, for all the queues and all the contracts of
+  the service together, and at 500,000 the search ends. A play ends at 5,000. This is a count and not a time, so a
+  service always gets the same answer. An end whose view has more than 256 pairs is not followed.
+- *The same to each contract.* The contracts are searched by turns: each gets the same part of the count, and what one
+  leaves goes to those that are not yet at their end, again the same to each. So the answer on a contract does not
+  depend on the order of the ports, on a name or on how many ports have the contract, which is searched once (once
+  more, if only some of these ports have a `loss` budget). It does depend on how many other contracts of the service
+  take a long search: with `n` of these, each has at least 1/`n` of the count. A usual contract leaves nearly all of
+  its part.
+
+A usual contract takes some 50,000 steps at most, about 10 ms, with a queue of 2 as with one of 20,000. The count is
+reached by dense contracts, in 40 to 130 ms, with 4 messages or with 400, on one port or on 100.
+
+**What it can say needlessly.** The warning is about the contract. The component that is checked may never be in one
+of the two loops, or never close where the timeout does, or its peer may be a client that takes what comes (lemma W
+(i)). The components of the lemma exist, and they may not be those of the author.
+
+**What it can miss.** No warning is no proof that there is no wait. It does not look at:
+
+- a run with two or more timeouts before the loops;
+- a discarded message that comes after newer ones;
+- what is past the bounds above: 500,000 steps for the contracts of a service, a view of 256 pairs, and loops that
+  need more room than the search gives;
+- two directions that grow one after the other, or in loops that never bring both ends back together;
+- a component that a peer outside its model has already confused: a message that nobody in its view sends.
+
+On random contracts it is compared with a judge that has no bounds on the views and looks for no loops, only for a run
+to the wait with a small number in place of `C` (below). With one timeout, on 9,729 contracts, the same 81 have the
+wait and the warning. The present search, with its short queues, its one order and its count, warns of the same 81,
+and of 53 of 5,170 more, the same as the judge. Its count does lose waits: of ten more that an earlier search found
+only after 6,000 nodes, among 91,352 contracts, it loses one, which takes a million steps.
+
+**A contract that never has it.** *Let every loop of the contract, with a final state read as the initial one and the
+timeouts left out, have the same proportion `ρ` of messages `!` to messages `?`, and let it have at most 33 states.
+Then no wait follows one timeout between two proved ends.* Give a path the weight `#! - ρ #?`. A loop weighs 0, so a
+path weighs at most `D = (n - 1) max(1, ρ)` either way, for `n` states. Let the end that provides time out (the other
+case is the same with the signs turned). From there on it sends `a` and moves with `b` of the other's, and the other
+end moves with `a'` of these and sends `b'`: `a - ρ b ≤ D` and `a' - ρ b' ≥ -D`. A message turned away is on its way
+no more, and moves nobody. What the timeout discarded and the other end has all the same is taken as had before the
+timeout, as above. By lemma W (iii) at most `queue` of the other's were on their way at the timeout. So for what is on
+its way, `x ≤ a - a'` and `y ≤ queue + b' - b`, and `x + ρ y ≤ 2 D + ρ queue`. Were both more than `C ≥ queue + 64`,
+then `64 (1 + ρ) < 2 (n - 1) max(1, ρ)`, and `n > 33`. (Where no loop has a `?`, take the proportion the other way
+round.) ∎ The bound on the states is needed: with a queue of 9, a contract that is one loop of 216 moves, eight `!`
+for each `?` in its first half and eight `?` for each `!` in the other, has one proportion, and two proved ends of it
+wait for ever after one timeout. `viz check` proved both once, with a search of more than 300,000 states; the test
+makes the run in the product, and plays it on the runtime. And the lemma is for one timeout: each can leave the other
+end a few messages ahead, and these add up. With 30 states, eight `!` for each `?` in every loop and a queue of 12,
+two proved ends wait for ever after 88 timeouts at one of them (in the test, proved and played).
+
+**What the author can do.** The text gives one advice, the first of these three that is so for the contract.
+
+*Lemma T. Let the initial state of the contract take no message of the peer of end `e`, and let each state that takes
+one have a timeout of `e`. Then `e` never waits for ever,* after any number of timeouts. `e` holds back only a message
+that its state takes. With no conversation, or back in the initial state, it takes none. In each other such state a
+timeout of its own comes due, and what `e` has on its way is then discarded, so it is no more past the bound. ∎ So
+where only `e` opens conversations, the text asks for a timeout at `e` in each state that takes a message and has
+none, by name (`add_timeouts` in the code's values). An end that the peer opens can wait with no conversation, where
+no timeout comes due: there a timeout in each of its states does not prevent the wait, and the text does not ask for
+it.
+
+*The same proportion* in every loop is given to another contract of at most 33 states. The text says that no such wait
+then comes *after one timeout*, since after many it can, and gives the bound, since the changed contract has to keep
+it.
+
+Where neither can be given, the text says that the timeouts of the contract are what parts the two. The advice does
+not promise that the changed contract is as useful to the author.
+
+**The checks** (test/two-loops.ts). For each warning on a random contract two components are written from the run
+found, keyed and with `key exchange`; `viz check` proves each of them, and the runtime in memory plays them to the
+wait. The judge, written apart, keeps with each end every world of its model, with both queues, and tries every run
+with a small bound in place of `C`: it finds the wait on each contract that is warned of, and on none of the others
+that the test draws. No contract of `std`, of the examples and of the conformance cases is warned of. On random walks
+of the product the view of each end is held against the worlds of its model: it has all of them, and what the runtime
+is taken to know has nothing more. With a `loss` budget, on random contracts and on variants of one where a lost
+message of the peer matters, each component is proved with the budget. The advice is followed, by a program that reads
+it in the text, on each random contract that is warned of, and the proportion on each, given or not: there is no
+warning after it, and after the timeouts the judge has no wait. The contracts
+that are left out before the search get no warning from it either, the count of a play says the same as the proof that
+needs none, and the steps are held to their bound, on usual and on dense contracts. The mutations undo one rule at a
+time.
 
 #### Solution (c) on paper: the conversation has a name on the wire
 
@@ -3267,7 +3450,7 @@ is kept. It does not tell the end left behind, and does nothing for a peer witho
 | (c) a name on the wire | ends it between two VIZ services | the wire and the store, by an option that is off by default; no verdict | peers without names; an end left behind needs a timeout of its own |
 | (d) the timeout of the peer in the model | the checker finds it | verdicts and state counts | nothing in what is proved |
 
-*Recommended:* (b) as a warning first, which is of use with every other choice, and (c) with the next change of the
+(b) is built, as a warning, which is of use with every other choice. *Recommended:* (c) with the next change of the
 wire. (a) alone is not recommended: it needs the memory of (c) and more, and closes less. (d) stays open for a release
 that may change verdicts.
 
