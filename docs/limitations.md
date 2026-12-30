@@ -228,10 +228,9 @@ suggests. The language reference is [spec.md](spec.md).
     it: no reply is then taken for received, and each stays in flight until the transport settles it
     (docs/design/durable-l0.md, L0-F10).
 - **The runtime (0.1).**
-  - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
-    is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,
-    milestones M4a, M4b-1 and M4b-2), on the in-memory reference store and on the storage engine, with the HTTP
-    adapter's durable mode (`serveDurable`) and the monitors of Theorem 1' for peers that act on copies.
+  - `Runtime` and `serveHttp` keep their instances, their state and their `dedup` records in memory: a restart loses them.
+    `serveDurable` with a `folder` (0.2) keeps them on a disk ("A service that keeps its state in a folder" of docs/spec.md); it does
+    not take a program with request clauses yet, and it cannot tell an older copy of the folder from the folder itself (docs/design/durable-folder.md, section 5).
   - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the

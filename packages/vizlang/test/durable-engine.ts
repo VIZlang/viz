@@ -93,7 +93,7 @@ const MUTATIONS: Mutation[] = [
   { name: "pieces-as-arguments", gate: "texts", what: "2.3: the pieces of a frame are given to a function as arguments, whose number is bounded", file: "frame.ts",
     from: "sha(head, bs)]);", to: "((...ps: Uint8Array[]) => sha(head, ps))(...bs)]);" },
   { name: "unlink-error-swallowed", gate: "edges", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
-    from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
+    from: "      if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e;", to: "      /* any error */" },
   { name: "fence-after-close", gate: "edges", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
     from: "    if (this.broken || this.closed) this.usable();", to: "    if (this.broken) this.usable();" },
   { name: "look-in-place", gate: "look", what: "4.7: a look fences the directory itself", file: "engine.ts", from: "new Engine(new CopyFS(this.fs), {", to: "new Engine(this.fs, {" },
@@ -110,7 +110,7 @@ const MUTATIONS: Mutation[] = [
   { name: "no-dir-fsync", gate: "g4", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
     from: "private syncNewSegment(): void { this.fs.syncDir(); }", to: "private syncNewSegment(): void { }" },
   { name: "lock-rename", gate: "g8lock", what: "the lock taken over by rename (the first draft of section 7)", file: "lock.ts",
-    from: "    const g = top + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
+    from: "    const g = Math.max(top, o.above ?? 0, ...names.map((n) => (n.endsWith(\".released\") ? leftover(n) : 0))) + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
   { name: "no-next-check", gate: "g8fence", what: "the writer's check of its next segment removed (durable-op6.md 4.3)", file: "engine.ts",
     from: "if (this.fs.exists(segName(this.n + 1))) return this.fenced();", to: "" },
   { name: "no-R1-commit", gate: "g8fence", what: "R1 removed from the commit: the generation is not compared", file: "engine.ts",
@@ -124,7 +124,7 @@ const MUTATIONS: Mutation[] = [
     from: "const next = this.createNext(h); // the next segment, created exclusively\n    if (!next) return \"fenced\";\n    const log = this.readLog();",
     to: "const log = this.readLog();\n    const next = this.createNext(h);\n    if (!next) return \"fenced\";" },
   { name: "no-nlink", gate: "g8fence", what: "beyond G6: the writer's check without the link count (FS2)", file: "engine.ts",
-    from: "if (st.nlink === 0 || st.size !== this.size) return this.fenced();", to: "if (st.size !== this.size) return this.fenced();" },
+    from: "if (st.nlink < this.links || st.size !== this.size) return this.fenced();", to: "if (st.size !== this.size) return this.fenced();" },
   { name: "no-fdatasync", gate: "g4", what: "beyond G6: no fdatasync on the commit path (6.4 step 4)", file: "engine.ts",
     from: "this.fs.fdatasync(this.fd); // step 4", to: "// step 4 (the mutation)" },
   { name: "no-seal-sync", gate: "g8fence", what: "beyond G6: the fencing run does not make the segment it seals durable (durable-op6.md 4.2)", file: "engine.ts",
@@ -132,19 +132,25 @@ const MUTATIONS: Mutation[] = [
   { name: "no-quarantine", gate: "g4", what: "beyond G6: a whole last frame that fails its hash is dropped as torn (6.5 step 3)", file: "engine.ts",
     from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else notices.push(\"dropped\");" },
   { name: "no-damage-stop", gate: "g4", what: "beyond G6: damage inside the log is classified as a last frame (6.5 step 3)", file: "engine.ts",
-    from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" },
+    from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(", more: [["if (after >= 0) throw damage(", "if (false) throw damage("]] },
   { name: "no-second-listing", gate: "g8lock", what: "beyond G6: the lock without its second listing (section 7)", file: "lock.ts",
     from: "if (highest(fs.list()) > g) {", to: "if (false) {" },
   { name: "no-roll-check", gate: "g8fence", what: "beyond G6: compaction rolls with no writer's check before it and no check after the link (Lemma E2)", file: "engine.ts",
     from: "if (!this.writerCheck()) return \"fenced\"; // the roll's check, before it", to: "",
-    more: [["if (!this.stillNamed()) { this.fs.close(fd); return this.fenced(), \"fenced\"; }", ""],
-      ["if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", ""]] },
+    more: [["if (!this.stillNamed()) { this.made = -1; this.fs.close(fd); this.drop(tmp); return this.fenced(), \"fenced\"; }", ""],
+      ["if (top(this.fs.list(), BASE_RE) >= k) { this.made = -1; this.fs.close(fd); return -1; }", ""]] },
   { name: "header-crosses", gate: "g4", what: "beyond G6: a frame's header may cross a sector boundary (no filler before it, 6.3)", file: "frame.ts",
     from: "if (headLen(frame) > rem) return", to: "if (false) return" },
-  { name: "instance-length-unbounded", gate: "g4", what: "beyond G6: a header with a length of the instance no writer writes is taken for a cut one (6.5 step 3)", file: "frame.ts",
-    from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "" },
-  { name: "instance-length-damaged", gate: "g4", what: "beyond G6: a whole header whose length of the instance is damaged is taken for a cut one (6.5 step 3)", file: "frame.ts",
-    from: "lengthDamaged(b, off) ? \"bad-header\" : \"short\"", to: "\"short\"" },
+  { name: "instance-unbounded", gate: "g4", what: "beyond G6: a header with an instance longer than a writer writes is taken for a cut one (6.5 step 3)", file: "frame.ts",
+    from: "if (n - off - FIXED > NAME) return { kind: \"bad-header\" };", to: "" },
+  { name: "instance-end-damaged", gate: "g4", what: "beyond G6: a whole header whose instance has no end is taken for a cut one (6.5 step 3)", file: "frame.ts",
+    from: "if (b[n] !== END) return { kind: \"bad-header\" };", to: "if (b[n] !== END) return { kind: \"short\" };" },
+  { name: "cut-hash-unchecked", gate: "g4", what: "6.5 step 3: a header cut within its hash is taken for one that a writer cut, whatever is there of it", file: "frame.ts",
+    from: "if (!sha(head).subarray(0, its.length).equals(its)) return { kind: \"bad-header\" };\n  if (its.length < HASH) return { kind: \"short\" };", to: "if (its.length < HASH) return { kind: \"short\" };\n  if (!sha(head).equals(its)) return { kind: \"bad-header\" };" },
+  { name: "body-length-unchecked", gate: "g4", what: "6.3: a length of the body that is no eight hexadecimal digits is taken in a header that is cut", file: "frame.ts",
+    from: "if (!/^[0-9a-f]{8}$/.test(digits)) return { kind: \"bad-header\" };", to: "" },
+  { name: "name-to-the-terminal", gate: "edges", what: "6.5: the text of a store that is refused has the control characters of an instance's name", file: "engine.ts",
+    from: "super(plain(`${kind}: ${message}`))", to: "super(`${kind}: ${message}`)" },
   { name: "no-link-barrier", gate: "g8fence", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
     from: "this.fs.syncDir(); // the barrier:", to: "// (the mutation) the barrier:" },
   { name: "store-id-kept", gate: "g8fence", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
@@ -174,22 +180,21 @@ const MUTATIONS: Mutation[] = [
   { name: "close-without-frame", gate: "edges", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
   { name: "lock-release-unmarked", gate: "edges", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
     from: "try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== \"EEXIST\") throw e; }", to: "" },
-  { name: "no-clean-up", gate: "edges", what: "6.5 step 1: the segments a base covers never deleted by a recovery", file: "engine.ts", from: "if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)", to: "" },
-  { name: "clean-up-reversed", gate: "edges", what: "E2: a recovery deletes the segments a base covers from the last down", file: "engine.ts", from: "for (const k of nums(names, SEG_RE)) if (k <= log.M)", to: "for (const k of nums(names, SEG_RE).reverse()) if (k <= log.M)" },
-  { name: "tmp-kept", gate: "edges", what: "6.5 step 1: the temporary files of lower runs never deleted", file: "engine.ts", from: "if (t && Number(t[1]) < h) this.unlinkQuiet(name);", to: "" },
+  { name: "no-clean-up", gate: "edges", what: "6.5 step 1: the segments a base covers never deleted by a recovery", file: "engine.ts", from: "if (k <= log.M && !this.drop(segName(k))) break; // in increasing order (E2)", to: "void k;" },
+  { name: "clean-up-reversed", gate: "edges", what: "E2: a recovery deletes the segments a base covers from the last down", file: "engine.ts", from: "for (const k of nums(names, SEG_RE)) if (k <= log.M", to: "for (const k of nums(names, SEG_RE).reverse()) if (k <= log.M" },
+  { name: "tmp-kept", gate: "edges", what: "6.5 step 1: the temporary files of lower runs never deleted", file: "engine.ts", from: "if (t && Number(t[1]) < h) this.drop(name);", to: "" },
   { name: "stop-record-unsynced", gate: "edges", what: "R6: a stop record's name not made durable", file: "engine.ts",
-    from: "    this.unlinkQuiet(tmp);\n    this.fs.syncDir();\n  }\n\n  /** the notice", to: "    this.unlinkQuiet(tmp);\n  }\n\n  /** the notice" },
-  { name: "size-unchecked", gate: "edges", what: "4.3: the writer's check without the length this run wrote", file: "engine.ts", from: "if (st.nlink === 0 || st.size !== this.size) return", to: "if (st.nlink === 0) return" },
-  { name: "compact-fenced-ok", gate: "edges", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) return this.fenced(), \"fenced\";", to: "if (fd < 0) return this.fenced(), \"ok\";" },
+    from: "    this.drop(tmp);\n    this.fs.syncDir();\n  }\n\n  /** the notice", to: "    this.drop(tmp);\n  }\n\n  /** the notice" },
+  { name: "size-unchecked", gate: "edges", what: "4.3: the writer's check without the length this run wrote", file: "engine.ts", from: "if (st.nlink < this.links || st.size !== this.size) return", to: "if (st.nlink < this.links) return" },
+  { name: "compact-fenced-ok", gate: "edges", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) { this.drop(tmp); return this.fenced(), \"fenced\"; }", to: "if (fd < 0) { this.drop(tmp); return this.fenced(), \"ok\"; }" },
   { name: "segment-below-base", gate: "edges", what: "4.1: a segment linked under a name a compaction freed, below the base, kept (the fence of the highest generation answers fenced)", file: "engine.ts",
-    from: "if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", to: "" },
-  { name: "closed-goes-on", gate: "edges", what: "an operation after close taken", file: "engine.ts", from: "if (this.closed) throw new Error(\"the engine is closed\");", to: "" },
+    from: "if (top(this.fs.list(), BASE_RE) >= k) { this.made = -1; this.fs.close(fd); return -1; }", to: "" },
+  { name: "closed-goes-on", gate: "edges", what: "an operation after close taken", file: "engine.ts", from: "  private open(): void { if (this.closed)", to: "  private open(): void { if (this.closed && this.g < 0)" },
   { name: "real-no-fdatasync", gate: "edges", what: "the real file system: fdatasync does nothing", file: "fs.ts", from: "fdatasync(fd: number): void { fs.fdatasyncSync(fd); }", to: "fdatasync(fd: number): void { void fd; }" },
-  { name: "real-create-unsynced", gate: "edges", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); }", to: "try { writeAll(fd, data); }" },
+  { name: "real-create-unsynced", gate: "edges", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); made = true; }", to: "try { writeAll(fd, data); made = true; }" },
   { name: "real-unreadable-name-free", gate: "edges", what: "the real file system: a name that cannot be read (deleted while open, on Windows) taken as free (the writer's check passes a fence)", file: "fs.ts",
     from: "if (codeOf(e) === \"ENOENT\") return false; return true; }", to: "return false; }" },
-  { name: "instance-256-refused", gate: "edges", what: "6.3: a header of an instance of 256 bytes, the longest, taken as damaged", file: "frame.ts", from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "if (xlen >= MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };" },
-  { name: "instance-length-one", gate: "g4", what: "6.5 step 3: the damaged length of the instance looked for among lengths of 1 only", file: "frame.ts", from: "for (let n = 0; n <= most; n++) {", to: "for (let n = 1; n <= Math.min(1, most); n++) {" },
+  { name: "instance-256-refused", gate: "edges", what: "6.3: a header of an instance of 256 bytes, the longest, taken as damaged", file: "frame.ts", from: "if (n - off - FIXED > NAME) return { kind: \"bad-header\" };", to: "if (n - off - FIXED >= NAME) return { kind: \"bad-header\" };" },
   { name: "header-zeros-lost", gate: "g4", what: "6.5 step 3: a header of zeros taken for a lost sector though the rest of the sector is there (an acknowledged commit dropped as torn)", file: "frame.ts",
     from: "if (b[p] === 0 && padTo(b, p, base) > 0) return", to: "if (b.subarray(p, p + FIXED).every((v) => v === 0)) return" },
 ];
@@ -418,9 +423,11 @@ function g4workload(E: Eng, emu: Emu, t: Track, die: { armed: boolean }): void {
   if (e2.compact() !== "ok") throw new Error("run 2: compaction fenced");
   cm(e2, "c"); cm(e2, "d", true);
   e2.stop(a1.g, { notice: "operator" });
-  e2.close(); E.release(emu, a2.g);
+  e2.close(); E.release(emu, a2.g, "r2");
 }
 
+/** 6.3: the length of a header with its hash */
+const headerOf = (x: string): number => 13 + Math.ceil((Buffer.byteLength(x, "utf8") * 4) / 3) + 1 + 43;
 interface G4Stats { points: number; images: number; stops: number; quarantines: number; nested: number; crossings: number }
 
 /** recovery of a crash image must give a reference prefix that holds every acknowledged commit */
@@ -469,7 +476,7 @@ function gateG4(E: Eng, f: Fails): void {
     const off = E.unplaced(ev.bytes), a = E.at(ev.bytes, off);
     // a header that would cross a sector boundary where the append began (the filler moves it to the next sector)
     if (a.kind === "frame" && ev.end !== undefined) {
-      const st = ev.end - ev.bytes.length, H = 11 + Buffer.byteLength(a.f.x, "utf8") + 32;
+      const st = ev.end - ev.bytes.length, H = headerOf(a.f.x);
       if ((st % SECTOR) + H > SECTOR) stats.crossings++;
     }
     if (a.kind === "frame" && a.f.type === E.FT.COMMIT) {
@@ -517,7 +524,7 @@ function damageCases(E: Eng, f: Fails): void {
   // (1) the last frame whole, its hash failing: its instance quarantined, the side file kept across restarts and a compaction
   {
     const s = base(), b = s.emu.bytes(s.seg);
-    s.emu.damage(s.seg, edit(b, s.last.end - 40));
+    s.emu.damage(s.seg, edit(b, s.last.end - 50));
     const e1 = tryRecover(s.emu, "q1");
     if (!f.ok(!(e1 instanceof Error), `damage of the last frame's body: recovery fails (${(e1 as Error).message})`)) return;
     const q = (e1 as Real.Engine).report.quarantined;
@@ -550,7 +557,7 @@ function damageCases(E: Eng, f: Fails): void {
   // (4) damage followed by a valid frame: recovery stops (damage inside the log)
   {
     const s = base();
-    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 40));
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 50));
     const e = tryRecover(s.emu, "m1");
     f.ok(e instanceof E.EngineError && e.kind === "damage", `damage inside the log stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
   }
@@ -561,6 +568,7 @@ function damageCases(E: Eng, f: Fails): void {
     const e = tryRecover(s.emu, "h1");
     f.ok(e instanceof E.EngineError && e.kind === "unreadable", `a damaged header of the last frame stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
   }
+  f.ok(headerOf("i".repeat(256)) === 399, "(5b): the longest header");
   // (5b) any one bit of the last frame's header, and each of its bytes set to 0, 1 and 255, for a frame shorter than
   // the longest header and for a longer one, and for ids of 0, 8, 255 and 256 bytes (the longest): its bytes are all
   // there, so it is never taken for a torn append (6.5)
@@ -568,12 +576,13 @@ function damageCases(E: Eng, f: Fails): void {
     const s = base(), seg = Buffer.from(s.emu.bytes(s.seg));
     const id = typeof long === "number" ? "i".repeat(long) : "b";
     const last = long === true ? seg.subarray(s.last.start, s.last.end) : E.encodeFrame(id ? E.FT.COMMIT : E.FT.CLOSE, id, { a: 1 });
-    if (typeof long !== "number") f.ok(long === last.length > 299, `(5b): a frame of ${last.length} bytes`);
+    if (typeof long !== "number") f.ok(long === last.length > 399, `(5b): a frame of ${last.length} bytes`);
     const whole = E.at(last, 0);
     f.ok(whole.kind === "frame" && whole.f.x === id, `(5b) a whole frame of an instance of ${id.length} bytes is read (${whole.kind})`);
     const dropped: string[] = [];
     // (of a long id, a byte in 16)
-    for (let i = 0; i < 11 + id.length + 32; i++) if (i < 12 || i > 11 + id.length || i % 16 === 0) for (const v of new Set([0, 1, 255, ...[...Array(8)].map((_, k) => last[i] ^ (1 << k))])) {
+    const H = headerOf(id);
+    for (let i = 0; i < H; i++) if (i < 14 || i > H - 46 || i % 16 === 0) for (const v of new Set([0, 1, 255, ...[...Array(8)].map((_, k) => last[i] ^ (1 << k))])) {
       if (v === last[i]) continue;
       const t = E.classify(edit(last, i, v), s.last.start);
       if (t.kind !== "unreadable") dropped.push(`byte ${i} = ${v}: ${t.kind}`);
@@ -588,39 +597,49 @@ function damageCases(E: Eng, f: Fails): void {
   {
     const fr = E.encodeFrame(E.FT.COMMIT, "b".repeat(200), { text: "v".repeat(900) }), at0 = SECTOR - 100;
     const tail = E.placed(at0, fr), lost = Buffer.from(tail), cut = Buffer.from(tail);
-    lost.fill(0, 100, 100 + SECTOR); cut.fill(0, 100, 111);
+    lost.fill(0, 100, 100 + SECTOR); cut.fill(0, 100, 113);
     const kinds = [tail, lost, cut].map((t) => (E.at(t, 100).kind === "frame" ? "frame" : E.classify(t, at0).kind));
-    f.ok(tail.length === fr.length + 100 && kinds.join() === "frame,torn,unreadable", `(5b) a header after its filler, whole, with its sector lost, and with 11 bytes of zeros: ${kinds.join()}`);
+    f.ok(tail.length === fr.length + 100 && kinds.join() === "frame,torn,unreadable", `(5b) a header after its filler, whole, with its sector lost, and with 13 bytes of zeros: ${kinds.join()}`);
   }
-  // a length no writer writes, with a second byte of the header damaged too, so that no other length makes it hold
+  // two bytes of a short last frame damaged, its instance's end one of them: no reading of the rest makes it a cut one
   {
-    const fr = E.encodeFrame(E.FT.COMMIT, "b", { a: 1 }), dropped: number[] = [];
-    for (let i = 5; i < 11 + 1 + 32; i++) if (i !== 9 && E.classify(edit(edit(fr, 9, 0xff), i), 0).kind !== "unreadable") dropped.push(i);
-    f.ok(!dropped.length, `(5b) a header with a length no writer writes, and byte ${dropped.slice(0, 4)} damaged, is not reported`);
+    const fr = E.encodeFrame(E.FT.COMMIT, "b", { a: 1 }), dot = fr.indexOf("."), dropped: string[] = [];
+    f.ok(dot === 15, `(5b) the end of the instance is at ${dot}`);
+    for (const v of [0x41, 0x7a, 0xff, 0]) for (let i = 5; i < headerOf("b"); i++) if (i !== dot && E.classify(edit(edit(fr, dot, v), i), 0).kind !== "unreadable") dropped.push(`${v}, ${i}`);
+    f.ok(!dropped.length, `(5b) a header whose instance has no end, and another byte damaged, is not reported: ${dropped.slice(0, 4).join("; ")}`);
   }
-  // (5c) the length of the instance's id damaged, through recovery: it stops, and drops no acknowledged commit
-  for (const [i, v] of [[9, 0xff], [9, 1], [10, 0xff]]) {
-    const s = base();
-    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.last.start + i, v));
-    const e = tryRecover(s.emu, `n${i}${v}`);
-    f.ok(e instanceof E.EngineError && e.kind === "unreadable", `(5c) byte ${i} of the last header set to ${v}: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
+  // a header that is cut, and that no writer wrote so: one byte of what is there damaged. (Its name damaged, or the end of it, before any of its hash can tell: that is as another name that was cut)
+  {
+    const fr = E.encodeFrame(E.FT.COMMIT, "b", { a: 1 }), H = headerOf("b"), dropped: string[] = [];
+    for (let n = 14; n < H; n++) for (let i = 0; i < n; i++) if ((i < 5 || (n > 17 && i !== 15)) && E.classify(edit(fr.subarray(0, n), i, fr[i]! === 0x51 ? 0x52 : 0x51), 0).kind !== "unreadable") dropped.push(`${i} of ${n}`);
+    for (let n = 14; n < H; n++) for (let i = 5; i < 13; i++) if (E.classify(edit(fr.subarray(0, n), i, 0x51), 0).kind !== "unreadable") dropped.push(`${i} of ${n}`);
+    // (a name longer than any)
+    const long = Buffer.concat([fr.subarray(0, 13), Buffer.alloc(343, "Q")]);
+    if (E.classify(long, 0).kind !== "unreadable" || E.classify(long.subarray(0, 13 + 342), 0).kind !== "torn") dropped.push("a name of 343 characters");
+    f.ok(!dropped.length, `(5b) a header cut, and a byte of it damaged, is not reported: ${dropped.slice(0, 4).join("; ")} (${dropped.length})`);
   }
-  // (5c) also when the damaged length goes beyond the end of the log (a short last frame, here the CLOSE of a clean
-  // stop): the header is all there, with another length, so it is no cut one
+  // (5c) the end of the instance damaged, through recovery: it stops, and drops no acknowledged commit; also in a short last frame, here the CLOSE of a clean stop
+  for (const v of [0x41, 0xff, 0]) {
+    const s = base(), at = s.last.start + 15;
+    f.ok(s.emu.bytes(s.seg)[at] === 0x2e, "(5c) the end of the instance");
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), at, v));
+    const e = tryRecover(s.emu, `n${v}`);
+    f.ok(e instanceof E.EngineError && e.kind === "unreadable", `(5c) the end of the instance in the last header set to ${v}: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
+  }
   {
     const s = base(), e0 = tryRecover(s.emu, "c0");
     if (!(e0 instanceof Error)) e0.close();
     const seg = E.segName(2), b = s.emu.bytes(seg), fr = E.scan(b).frames, last = fr[fr.length - 1];
-    s.emu.damage(seg, edit(b, last.start + 10, 0xff));
+    s.emu.damage(seg, edit(b, last.start + 13, 0x41));
     const e = tryRecover(s.emu, "c1");
-    f.ok(last.type === E.FT.CLOSE && b.length - last.start < 298 && e instanceof E.EngineError && e.kind === "unreadable", `(5c) the length of a short last frame damaged: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
+    f.ok(last.type === E.FT.CLOSE && b.length - last.start < 342 && e instanceof E.EngineError && e.kind === "unreadable", `(5c) the end of the instance of a short last frame damaged: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
   }
   // (6) damage inside a sealed part: recovery stops
   {
     const s = base();
     const e0 = tryRecover(s.emu, "s0");
     if (!f.ok(!(e0 instanceof Error) && dump(e0) === s.after, "a recovery with no damage gives the store")) return;
-    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 40));
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 50));
     const e = tryRecover(s.emu, "s1");
     f.ok(e instanceof E.EngineError && e.kind === "damage", `damage inside a sealed part stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
   }
@@ -643,7 +662,7 @@ function gateEdges(E: Eng, f: Fails): void {
     const emu = new Emu(), a = run(emu, "q", 1).e;
     put(a, "a"); put(a, "b", true);
     const seg = E.segName(1), b = emu.bytes(seg);
-    b[b.length - 40] ^= 0xff;
+    b[b.length - 50] ^= 0xff;
     emu.damage(seg, b);
     const bad: string[] = [];
     let images = 0, op = 0;
@@ -704,6 +723,8 @@ function gateEdges(E: Eng, f: Fails): void {
       ["a COMMIT whose header names another instance", "damage", (emu) => rewrite(emu, 3, (fr) => ({ x: fr.type === E.FT.COMMIT ? "z" : fr.x, body: fr.body }))],
       ["a segment missing", "damage", (emu) => emu.unlink(E.segName(2))],
     ];
+    // (a client named that instance: no text of the engine has a control character of it, which a host would write to its terminal)
+    { const emu = two(); rewrite(emu, 3, (fr) => ({ x: fr.type === E.FT.COMMIT ? "z\u001b[2J\u009b\u202e" : fr.x, body: fr.body })); const e = again(emu, "l4", 4), said = e instanceof Error ? e.message : "it recovers"; f.ok(said.includes("names z\\u001b[2J\\u009b\\u202e in"), `a name with control characters is told as ${JSON.stringify(said)}`); }
     for (const [what, want, change] of cases) { const emu = two(); change(emu); const got = kindOf(again(emu, "l4", 4)); f.ok(got === want, `a log with ${what}: ${got}, not ${want}`); }
     // and a snapshot: cut after a frame, with bytes after it, of another segment, or with an instance twice
     const based = (): Emu => { const emu = new Emu(), a = run(emu, "b1", 1).e; put(a, "a"); put(a, "b"); if (a.compact() !== "ok") throw new Error("no compaction"); return emu; };
@@ -742,9 +763,10 @@ function gateEdges(E: Eng, f: Fails): void {
     const kept = emu.images({ dirBound: 4, sectorBound: 1, max: 64 }).map((i) => i.fs.list().includes("STOP-1"));
     f.ok(kept.length > 0 && kept.every(Boolean), `a stop record is durable once written (${kept.filter(Boolean).length} of ${kept.length} images have it)`);
     a.close();
-    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5))].map(String);
-    f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
-    E.release(emu, 1);
+    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5)),
+      ...[() => { a.stop(1, { why: "y" }); }, () => { a.stop(3, { why: "y" }); }, () => a.stopRecord(1), () => a.stops(), () => a.newest(), () => a.last(), () => a.heir(), () => a.lost(), () => { a.mark(); }, () => a.current(), () => a.look()].map((g) => attempt(() => { g(); return "ok"; }))].map(String);
+    f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)) && !emu.list().includes("STOP-3"), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
+    E.release(emu, 1, "c1");
     const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });
     f.ok(l.ok && l2.ok && l2.g === 2, `a run that stopped cleanly left its release mark (${l2.ok ? l2.g : l2.why})`);
     const e = again(emu, "c2", 2);
@@ -1287,7 +1309,7 @@ async function gateG5real(E: Eng, f: Fails): Promise<void> {
     const k = XS.reduce((s, x) => s + e.version(x), 0);
     if (!f.ok(ans === "ok" && k >= acked && k <= acked + 1 && dump(e) === refAfter(k), `G5 round ${round}: recovery gives ${k} commits, ${acked} acknowledged, ${dump(e) === refAfter(k) ? "the reference store" : "not the reference store"}`)) return;
     total = k;
-    e.close(); E.release(fsys, (a as { g: number }).g);
+    e.close(); E.release(fsys, (a as { g: number }).g, `g5r${round}`);
   }
   f.notes.push(`${rounds} kills of a writing child; ${total} commits recovered in all`);
 }
@@ -1334,6 +1356,13 @@ const FILES = "4fcb9255af79710bb76ba12e3336e1e2984e77dccbac1720cfcf732cc7c9e196"
 
 /** a frame of the format of 6.3 whose body is the text `text`, canonical or not */
 function rawFrame(type: number, x: string, text: string): Buffer {
+  const sha = (...parts: Buffer[]) => crypto.createHash("sha256").update(Buffer.concat(parts)).digest("base64").slice(0, 43).replaceAll("+", "-").replaceAll("/", "_");
+  const body = Buffer.from(text, "utf8"), name = Buffer.from(x, "utf8").toString("base64").replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
+  const h = Buffer.from(`VIZ1${String.fromCharCode(type)}${(0x1_0000_0000 + body.length).toString(16).slice(1)}${name}.`, "latin1");
+  return Buffer.concat([h, Buffer.from(sha(h)), body, Buffer.from(sha(h, body))]);
+}
+/** the frame of the format that wrote FILES: two lengths in binary (four bytes and two), the instance as it is, each hash its 32 bytes */
+function frameBefore(type: number, x: string, text: string): Buffer {
   const sha = (...parts: Buffer[]) => { const h = crypto.createHash("sha256"); for (const p of parts) h.update(p); return h.digest(); };
   const xb = Buffer.from(x, "utf8"), body = Buffer.from(text, "utf8"), head = Buffer.alloc(11);
   head.write("VIZF", 0, "latin1"); head.writeUInt8(type, 4); head.writeUInt32BE(body.length, 5); head.writeUInt16BE(xb.length, 9);
@@ -1356,12 +1385,41 @@ function gateTexts(E: Eng, f: Fails): void {
       if (i === 15 || i === 30) { e.stop(e.generation(), { why: "the end", n: i }); e = run(emu, `r${i}`, e.generation() + 1); }
       const D = e.read(x), T = prepare({ ...chainSpec(D, i, e.generation()), read: D });
       if (e.commit(x, D.state?.v ?? 0, e.generation(), T) !== "ok") throw new Error(`commit ${i} is refused`);
+      for (const s of emu.list()) before(emu, s); // (a compaction names the length of a segment that it deletes)
       if (i === 19 && e.compact() !== "ok") throw new Error("no compaction");
       each(emu, T, e);
     }
     return { emu, e };
   };
-  const files = (emu: Emu) => emu.list().map((name) => `${name} ${crypto.createHash("sha256").update(emu.bytes(name)).digest("hex")}`).join("\n");
+  /** The files as the format of FILES would have them: each frame in that format, after the filler that it had there, and each length of a segment that a body names (the
+   *  `seal` of a SEG, the `len` of a SEAL) the one it had. So FILES stays, and says that the format is all that changed. `ends`: of each segment, where a frame that ends here ended there */
+  const ends = new Map<number, Map<number, number>>();
+  const there = (seg: number, end: number): number => { const v = ends.get(seg)?.get(end); if (v === undefined) throw new Error(`no frame of ${E.segName(seg)} ends at ${end}`); return v; };
+  const reframed = (name: string, b: Uint8Array): Buffer => {
+    const k = Number(/^log-(\d+)\.viz$/.exec(name)?.[1] ?? 0), out: Buffer[] = [], its = new Map<number, number>();
+    let size = 0;
+    const { frames, bad: end } = E.scan(b);
+    if (end !== b.length) bad.push(`${name} is not made of whole frames`);
+    for (const fr of frames) {
+      const y = fr.body as Record<string, Json>;
+      const body = fr.type === E.FT.SEG && y.seal !== undefined ? { ...y, seal: there(k - 1, y.seal as number) } : fr.type === E.FT.SEAL ? { ...y, len: there(y.seg as number, y.len as number) } : y;
+      const f1 = frameBefore(fr.type, fr.x, plain(body)), rem = SECTOR - (size % SECTOR);
+      if (k && 43 + Buffer.byteLength(fr.x, "utf8") > rem) { out.push(Buffer.alloc(rem, 0xff)); size += rem; }
+      out.push(f1); size += f1.length; its.set(fr.end, size);
+    }
+    if (k) ends.set(k, its);
+    return Buffer.concat(out);
+  };
+  const files = (emu: Emu) => emu.list().map((name) => `${name} ${crypto.createHash("sha256").update(before(emu, name)).digest("hex")}`).join("\n");
+  /** a file as the version of FILES wrote it: a stop record had no `end`, which is to be the end of the last commit of its run */
+  const before = (emu: Emu, name: string): Uint8Array => {
+    const b = emu.bytes(name), its = /^STOP-(\d+)$/.exec(name);
+    if (!its) return /^(log|BASE)-/.test(name) ? reframed(name, b) : b;
+    const { end, ...rest } = JSON.parse(Buffer.from(b).toString("utf8")) as { end?: { n: number; size: number } } & Record<string, Json>;
+    const last = end && emu.list().includes(E.segName(end.n)) ? E.scan(emu.bytes(E.segName(end.n))).frames.filter((q) => q.type === E.FT.COMMIT).at(-1)!.end : end?.size;
+    if (!end || last !== end.size) bad.push(`${name} says that its log ended at ${end?.size}, and its last commit ends at ${last}`);
+    return Buffer.from(canonical(rest), "utf8");
+  };
   const bad: string[] = [], all: string[] = [];
   const last = chain(40, (emu, T, e) => {
     const k = Math.max(...emu.list().map((n) => Number(/^log-(\d+)\.viz$/.exec(n)?.[1] ?? 0)));
@@ -1399,7 +1457,7 @@ function gateTexts(E: Eng, f: Fails): void {
     rewrite(emu, to);
     const e = run(emu, "z", 9), D = e.read(x), res = check(D, { g: 9 }), T = prepare({ ...chainSpec(D, n + 1, 9), read: D });
     const ans = attempt(() => e.commit(x, D.state!.v, 9, T)), after = check(e.read(x), { g: 9 });
-    return { failed: res.verdict === "breach" ? res.failed : [res.verdict], next: plain(T), ans, after: after.verdict, dump: dump(e), compacted: e.compact(), files: files(emu).split("\n").filter((l) => l.startsWith("BASE-")).join("\n") };
+    return { failed: res.verdict === "breach" ? res.failed : [res.verdict], next: plain(T), ans, after: after.verdict, dump: dump(e), compacted: e.compact(), files: emu.list().filter((l) => l.startsWith("BASE-")).map((l) => `${l} ${crypto.createHash("sha256").update(emu.bytes(l)).digest("hex")}`).join("\n") };
   };
   for (const n of [19, 25]) { // (the snapshot alone, and commits above it)
     const as = goOn((t) => t, n);

@@ -157,7 +157,7 @@ console.log("[the calendar's domain]");
 
 console.log("[literals, the wire and the trace]");
 {
-  line(parseLocal("2027-02-29") === "'2027-02-29': 2027-02 has 28 days" && typeof parseLocal("2028-02-29") === "number", "2027-02-29 is not a date, 2028-02-29 is");
+  line(parseLocal("2027-02-29") === '"2027-02-29": 2027-02 has 28 days' && typeof parseLocal("2028-02-29") === "number", "2027-02-29 is not a date, 2028-02-29 is");
   line(parseUnit("2027-01-05T12:00", D, "d") === "d = 2027-01-05T12:00 is not on a unit boundary of the type", `off a boundary: ${parseUnit("2027-01-05T12:00", D, "d")}`);
   line(parseUnit("2029-01-01", D, "d") === "d = 2029-01-01 is outside the range 2027-01-01 .. 2028-12-31", `out of the range: ${parseUnit("2029-01-01", D, "d")}`);
   line(typeof parseUnit(4, D, "d") === "string" && parseUnit("@2027-01-05", D, "d") === 4 && parseUnit("2027-01-05", D, "d") === 4, "a date is a string, with or without '@'");

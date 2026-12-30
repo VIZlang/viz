@@ -1836,7 +1836,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `onOccurrences`, `onBreach`) changes nothing of it either: the rest of the step's work is done, every other message handed and timer
   armed. How the host learns of that error depends on the call:
   - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
-    written to standard error. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
+    written to standard error. An error that throws as it is read (a getter, a proxy, a list of breaches with functions of its own) is told with a text that says so, and changes nothing else. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
     gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
     `undefined` when none was (the message was refused, deferred, or rejected or discarded before a step), in which case the message may be given again. To give
     again a message that was taken, without an id, runs its step twice.
@@ -1950,7 +1950,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
   object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
-  closed it.) Whether an error is the clock's, the
+  closed it.) A timer whose step is cut before it is done is fired again after the same pause, and nothing of that step is kept, where the error is
+  one of the engine that no function of the host threw (a `RangeError`, a full stack say), wherever it comes; or any error
+  while the step is written, one of the host's `retention` getter included (`serveHttp` reads it then). `serveDurable` does so by the wake that `onOwed` tells of
+  (below), and a step that was committed is not made again. `onError` is told of the engine's error at the first time, and at every 32nd time after
+  it until the timer has its step; each error is counted by its text, so another one that comes in between is told at its own first time. (No more than 32 different texts are kept for a timer: at the next one all of them are forgotten, so an earlier one that comes again after it is told as at a first time. An error that each try of one unit of a hand-off throws is written to standard error so too.) Any other error is reported once and the timer is not fired again: one that another function of the host throws, also a
+  `RangeError`, and a `TypeError` before anything is written. An error of the engine inside the component's own code is an answer, a refusal with `runtime_error`. Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -2010,8 +2015,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
   entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
   whole. A line there that would have a control character, an instance's name or a message's id that a client chose, say, is
-  written as the text of a JSON string (`\u001b`, `\\` for a backslash and `\"` for a double quote) and says so at its end; the hooks have the text as
-  it is.
+  written as the text of a JSON string (`\u001b`, `\\` for a backslash and `\"` for a double quote) and says so at its end. The message of an
+  error that the runtime makes is written so too, since a host prints it: a string that a function of the host threw, with a line break in it, say, reaches `onError` as an error whose message is
+  one such line. The other texts that a hook is given (a notice, a breach, the reason of `onLost`) are as they are, and so is the message of an error that the host made.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -2144,7 +2150,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   is POSTed once the one before it on its queue is settled, whatever its retries. The proof assumes of the network, and of the receiver, that a request which the runtime gave up (no answer in time, a connection that broke, a process that ended) does not take effect after a later one of its queue. No sender can make sure of that, since a proxy or the
   receiver may still hold the request. Such a late request is a copy of a message that was taken already, unless a contract timeout discarded it, or the host or the operator settled it by their own word. So a receiver that drops a repeated `Message-Id` meets the assumption for the rest. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
-  with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a turn of the event loop after
+  with no peer URL is settled at once, before the call that sent it returns (near the end of the stack, where there is no room for that: in the next turn of the event loop). A settlement that the runtime cannot make then either, since the host's `retention` throws when it is read, say, is told on standard error (then at every 32nd try more) and made again after `retryDelay`, until it is made, the host settles the message itself (`runtime.settle`: `onLost` is not called then), or the adapter closes; the messages behind it on its queue wait, and so does `idle`. `onLost` is called in a turn of the event loop after
   that call, so it may deliver a fallback to the same entity, and one whose fallback is lost too keeps no request waiting; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). `idle`, `settled` and `settleMessage` resolve once `onLost` has been
   called for the messages lost, so what such a fallback delivered has been taken then; they do not wait for a promise that it returns, and its error is written to stderr. An `onLost` that sends again at every call what is lost again keeps `idle` and `close` waiting, and `settled` too when it asks the same request again on a port with `dedup`, whose replay has the id of the first. After `close`, no timer is armed and no request is started: a step run then (an
@@ -2217,12 +2223,12 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`, counted from that attempt. No wake hands it sooner, one the host asks for (`wake`) included; a step
-  taken meanwhile does, and the wait then starts again. An error of the store or of the clock at any entry (a request, a
+  taken meanwhile does, and the wait then starts again. An error of the store or of the clock, or one of the runtime itself (as said of a timer's step, above) from the commit on, at any entry (a request, a
   timer, a settlement, a wake, or the restart once every instance has passed its check) is reported (to `onError` for a
   timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
   handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
-  meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
+  meanwhile is armed again by that wake, not at once. (A `DurableRuntime` alone wakes no instance itself, also not after `onUnknown`: a host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
@@ -2238,7 +2244,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
   `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
   as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
-  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  counts it (`monitors().operatorUnits`; a message that an earlier version left in flight with no outbox entry, which a notice names, is settled so by its id, as `"lost"` only), and refuses `"lost"` while an earlier run with no stop record may still hand
   the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
   wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
   known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point
@@ -2337,6 +2343,80 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
   horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
   that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
+
+### A service that keeps its state in a folder
+
+```ts
+import { serveDurable } from "vizlang/runtime/http";
+import { generated } from "./counter.js";
+
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone: node server.js --create
+  peers: { cli: "http://localhost:9001" },
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
+
+const { why } = await service.ended; // "closed", "fenced" or "failed"
+process.exit(why === "closed" ? 0 : 1);
+```
+
+`serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
+folder. What was answered is there after a crash or a kill of the process: the next start goes on from it, and a retry gets its answer. After a loss of
+power too, on a disk that keeps what it says it has (on Windows, the first commits of a new file rest on the journal of NTFS). It is the one form of `serveDurable`: the store and the generation are the folder's, and an option `store` or `generation` is refused (a TypeError).
+
+- **The folder** is one component's, on a disk of this machine. A relative path is of the working folder at the call. Its files are the runtime's: none is changed or deleted by hand but the one that a notice names. It is copied while the service is stopped, and it is not moved, replaced or deleted while it is served: the service then ends (`failed`, with an error whose code is
+  `runtime.store_moved`) and leaves alone what is there now. A link to it that is pointed elsewhere counts from the next start.
+- **The first start.** A folder that is not there, or that holds no store, is refused (`runtime.store_missing`), and nothing is made, not the folder either. If the service has run before, its state is elsewhere: the path is wrong, or a volume is not mounted, and to begin a new
+  store there would take again every message that the old one answered. If the service is new, its first start is given `create: true`: it makes the store, and the folder too if it is not there (its parent must be), and the host is told (`onNotice`). Each later start is made without it. The start also puts the folder's own entry on the disk, for which the process must be able to read the parent, on a file system that syncs folders (not on Windows, nor where the folder is a volume of its own): where that cannot be done, a folder that the start would make is refused, and for one that is there the host is told to run `sync` if it has just made it.
+  - *Where there is a store*, `create` changes nothing: it is opened as without it, and each other refusal below is the same.
+  - *What is given up where `create: true` stays set for good:* exactly that refusal. A wrong path, an empty volume, or a store whose files were all deleted, or all but its lock files, then begins a new store, only a notice says so, and what the old one answered is taken again. So give it by hand or from the step that installs the service, not from a
+    configuration that stays, nor from a look at the folder (`existsSync`), which says the same as `create: true`.
+  - *A first start that was killed* before it had made its store leaves a folder with at most a lock file and temporary files. It had answered nothing. It is refused as any folder without a store, and is started again with `create`. Once the store is made, which is before anything is served, the next start is one without it, also when the first one failed later (its port
+    was in use, say).
+  - *Files of others*, with no store: `runtime.store_unusable`, with `create` too. `.keep` and the like, and what the system has at the root of a volume (the folders `lost+found`, `System Volume Information`, `$RECYCLE.BIN`, in capitals or not), count as none: the folder may be a volume of its own.
+- **One process at a time.** A start on a folder that a live process serves is refused, and that process goes on. A process that was killed does not keep the folder. If two processes
+  that cannot see each other (two containers) are given one folder, the later one has it and the earlier one ends (`fenced`): both never act.
+- **The end.** `close()` ends the service and frees the folder and the port; what was not sent is sent after the next start. A process that ends without it loses nothing. `ended` resolves when the service
+  has ended: `closed`, by the host (`close()`, or `service.runtime.stop()`), unless the run had ended by itself before, whether or not its host had heard of it, or ends so while it closes: then it is one of the other two; `fenced`, when a later run has the folder or a peer refused this one as an older run; `failed`, when the disk did, an error of the runtime's own came while it wrote, the folder was moved, something else deleted or changed the newest file of its log, or a stop by the host (`runtime.stop()`, or the one that `close()` makes) could not be recorded, on a full disk, say, and no later run has the folder (`error` says what; it and its `cause` can hold a name as it is, control characters too: escape them before a terminal or a log gets them). Then the port and the folder are free, and the operator is told
+  (`onNotice`, or standard error). A connection that the host took from `service.server` (an upgraded one, a WebSocket, say) is the host's to close, and `ended` and `close()` wait for it: the folder and the notice do so for about a second, and the notice then says that the service has not closed yet, and that the port may be taken until it has. The service is not started again in the process: the host does that, or whatever runs the host.
+  After `failed` it may be started again on the folder where that is now, once what `error` says is mended (on macOS, after the folder was moved, once this process has ended: its lock stays there, and names it). After `fenced` it is not to be started while the later run serves: the two would take the folder from each other. `error.code` says which it is, and a program goes by that, not by the text:
+
+  | `error.code` | what it says | what a program does |
+  |---|---|---|
+  | `runtime.store_taken` | a later run has the folder, or has taken its lock and is starting (`generation`, not given for a run of a later version of vizlang) | it does not start the service again: that run serves, or is starting. If it does not come to serve, end its process first: a start beside it is refused, and names it |
+  | `runtime.store_taken_ended` | a later run had the folder (`generation`), and has ended, and as that was read no other run was there | it may start the service again; if one has started since, that start is refused as any (`runtime.store_in_use`) |
+  | `runtime.store_taken_unknown` | whether a later run goes on is not known: the files could not be read whole, asked again for about a second and a half, in which nothing is served; or a run has taken the lock, and cannot be known to live (on macOS none can: a lock there has only the pid of its owner); or a peer refused this run as an older one, and no later run is in the folder, which may then be an older copy | it does not start the service by itself: somebody looks first whether another process serves it, and whether this is the right folder. If none does, start it: a lock whose owner is gone keeps nobody out |
+
+  Each has the `folder` in its `values`. The `error` of a `failed` end has no code, but for `runtime.store_moved`: its text and its `cause` say what is to be mended.
+  Where the lock tells that a process lives, a start beside it is refused (`runtime.store_in_use`), and takes nothing.
+- **How long the end takes.** `close()` waits for no peer and no client: a message being sent is cut off, and sent again after the next start; an open request is cut off with no answer, and its retry gets the one that was recorded.
+  What is left is the last writes to the disk, a few milliseconds on most disks, and first the rewriting of the files, if it is under way. The service then keeps nothing open. What the host itself opened (standard input that it reads, a database), and the look-up of a peer's
+  name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
+- **Another program.** The folder is of the program that took the last step in it, which its files name: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
+  one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) Until the new program has taken a step, the folder is the old one's, which starts on it as before, however the new one ended. A start may take a step before it serves (it sends what was owed). From then on, going back takes `replaces` with the id of the new one, which a notice gives and the refusal has as `stored`. With other contracts, properties or variables, the component needs a folder of its own.
+- **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
+  kill: it writes that run's stop record, which `settleUnit` may ask for. They are asked of the service that runs: one that has ended reads and writes nothing in any folder, and says so. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
+- **A log that ends within a record** may be told at the start. A kill or a loss of power in the middle of a write leaves that, and so does a disk that was full or failed: no step in it was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can
+  answered steps be missing.
+- **An older copy of the folder** lacks each step that was answered after it was made: those messages would be taken again. So it is put back only in the place of a store that is refused as damaged, and the damaged folder is kept.
+- **The size.** The files are written anew as they grow, and that comes due when the log since the last time is over 16 MiB and over the size of what was alive then. Written so, the folder has about three times what was alive, and 32 MiB. That is no bound: the writing waits for a turn of the event loop of its own, and each step
+  before that turn makes the log longer. Under a steady load of requests that is little (about a hundred messages, as measured); a host that calls `service.runtime.receive` again and again without a turn between has no limit, so a long loop needs an `await` that lets a turn come (`setImmediate`). All of it is in memory too. To write them anew takes room for all that is alive, beside what is there: without it the host is told (`onNotice`), the files grow, and it is
+  tried again as they do; the service goes on until there is no room for a step, which ends it (`failed`). Nothing is answered while they are written, which takes longer the more is alive: up to 30 ms for each MB on the machines measured, so 1 s for 33 MB, each time that the files have grown by as much (at least 16 MiB).
+  A file that is of no more use, and that another program has open (on Windows), is deleted later. An old file of the log that is held so keeps all those after it, one more each time that the files are written anew, and the folder grows past the size above until that program lets go of it; the host is told, and again each time that they have doubled.
+
+The errors of the folder at the start are `RuntimeError`s with a `code`, before anything is served; each has the `folder` in its `values`:
+
+| code | when |
+|---|---|
+| `runtime.store_missing` | the folder does not exist, or holds no store, and `create` is not true. One that a first start has, and has made no store in yet, is `runtime.store_in_use` |
+| `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
+| `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
+| `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
+| `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
+| `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
+| `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

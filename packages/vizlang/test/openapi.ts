@@ -18,8 +18,8 @@ import * as answersM from "../src/openapi/answers.js";
 import * as datesM from "../src/openapi/dates.js";
 import * as openapi from "../src/openapi/index.js";
 import { pairsReplies } from "../src/runtime/frontend.js";
-import * as http from "../src/runtime/http.js";
-import type * as HttpT from "../src/runtime/http.js";
+import * as http from "../src/runtime/http-store.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import { Runtime } from "../src/runtime/index.js";
 import * as wireM from "../src/runtime/wire.js";
 import type { WireType } from "../src/runtime/wire.js";
@@ -1050,7 +1050,7 @@ for (const x of new Map(cases.flatMap((c) => (c.doc["x-viz-rules"] as Doc[]).map
   line(but(() => []) !== null && but((r) => [{ ...r, answer: 499 }]) !== null, `without the rule ${name}, or with another answer to it, the description differs from the adapter`);
 }
 type How = "adapters" | "targets" | "names" | "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter" | "units" | "broker";
-const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, O = "lang/ordered.ts" as const;
+const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, STORE = "runtime/http-store.ts" as const, O = "lang/ordered.ts" as const;
 const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: null, name: "none", file: D, from: "/** `DECIMAL` of", to: "/** (the control) `DECIMAL` of" },
   { by: "requests", name: "the least integer is one more", file: D, from: 'type: "integer", minimum: t.lo,', to: 'type: "integer", minimum: t.lo + 1,' },
@@ -1244,14 +1244,14 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
     return null;
   },
   starts: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const p of [...DIRECTED, ...CORPUS, CLIENT]) for (const x of ADAPTERS) if ((o.describe(p.service, p.component, x).result === "described") !== (started.get(`${p.name} ${x}`) === "")) return `${p.name}, ${x}`; return null; },
-  units: async (load) => units((await load("runtime/http.ts")) as H, (await load("openapi/index.ts")) as typeof openapi, answersM),
+  units: async (load) => units((await load("runtime/http-store.ts")) as H, (await load("openapi/index.ts")) as typeof openapi, answersM),
   dates: async (load) => lemmaO3((await load("openapi/dates.ts")) as typeof datesM),
   values: async (load) => { const did = await agree((await load("runtime/wire.ts")) as typeof wireM, DIRECTED); return typeof did === "string" ? did : null; },
   adapters: async (load) => adapters((await load("openapi/index.ts")) as typeof openapi),
-  targets: async (load) => targets((await load("runtime/http.ts")) as H),
+  targets: async (load) => targets((await load("runtime/http-store.ts")) as H),
   // the requests to programs with a broker's port, of the description and of the adapter that are given
   broker: async (load) => {
-    const o = (await load("openapi/index.ts")) as typeof openapi, h = (await load("runtime/http.ts")) as H;
+    const o = (await load("openapi/index.ts")) as typeof openapi, h = (await load("runtime/http-store.ts")) as H;
     for (const c of brokers) {
       const why = differs(c, docOf(o, c.p, c.adapter));
       if (why) return why;
@@ -1260,17 +1260,17 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
     }
     return null;
   },
-  names: async (load) => names((await load("runtime/http.ts")) as H),
-  hands: async (load) => hands((await load("runtime/http.ts")) as H, http),
+  names: async (load) => names((await load("runtime/http-store.ts")) as H),
+  hands: async (load) => hands((await load("runtime/http-store.ts")) as H, http),
   adapter: async (load) => {
-    const h = (await load("runtime/http.ts")) as H;
+    const h = (await load("runtime/http-store.ts")) as H;
     for (const c of [first, last, cases[0]]) { const did = await verdicts(h, c.p, c.adapter, c.requests, c.statuses), i = did.findIndex((x, k) => (x === 401) !== c.passes[k]); if (i >= 0) return `${c.p.name}, ${c.adapter}: ${did[i]}, and not ${c.statuses[i]}, to ${show(c.requests[i])}`; }
     return null;
   },
 };
 /** One copy of the sources has each mutant of a file that few others import: the file and those that lead to it, under names of their own.
  *  A copy for each mutant would load the whole runtime again */
-const LEADS: Partial<Record<Mutation["file"], Mutation["file"][]>> = { [A]: [D, I], [P]: [D, I], [D]: [I], [I]: [], [W]: [F, HTTP], [F]: [HTTP], [HTTP]: [] };
+const LEADS: Partial<Record<Mutation["file"], Mutation["file"][]>> = { [A]: [D, I], [P]: [D, I], [D]: [I], [I]: [], [W]: [F, HTTP, STORE], [F]: [HTTP, STORE], [HTTP]: [STORE] };
 const src = path.resolve(here, "..", "src"), copy = path.join(tmp, "copy", "src");
 fs.cpSync(src, copy, { recursive: true });
 fs.cpSync(path.join(src, "..", "tz"), path.join(copy, "..", "tz"), { recursive: true });

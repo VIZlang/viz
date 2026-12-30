@@ -19,17 +19,18 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import type * as EngT from "../src/runtime/store/engine/index.js";
 import type * as RunT from "../src/runtime/index.js";
-import type * as HttpT from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
-import { brokerTorn } from "./broker-torn.js";
+import { brokerTorn, comes, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, walkTorn } from "./broker-torn.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -198,8 +199,12 @@ const CASES: Case[] = [
 const ON_ENGINE = CASES[1];
 /** what is wrong, or null */
 const room = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerRoom(mod, tmp); checks += runs; return bad; };
-/** a step that an error of the runtime cuts: every third call by default, and each with `--long` */
+/** a step that an error of the runtime cuts, at each call: stored, in process, and with `serveHttp` */
 const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, 1); checks += runs; return bad; };
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+/** `serveDurable` on the memory store at each call, and on the engine at every third, which has the same code before it */
+const owed = (engine: boolean) => (mod: Mod, dir: string) => owedTorn(mod, dir, engine ? "the engine" : "the memory store", () => (engine ? new mod.E.Engine(new Emu(), { nonce: mod.S.newNonce() }) : new mod.S.MemoryStore()), engine ? 3 : 1);
+const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, toldTorn, httpTorn, dueTorn, owed(false), owed(true), settleTorn, strayTorn, leftTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
   for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
@@ -250,7 +255,7 @@ async function all(mod: Mod, deep: boolean): Promise<string | null> {
     }
     for (let a = 0; a < whole.took.length; a++) for (const more of [[], [a + 1]]) { const { w: x } = await one(`no word of the attempt${more.length ? "s" : ""} ${[a, ...more].join(" and ")}`, [], [a, ...more]); if (x) return x; }
   }
-  return null;
+  return tornAlone(mod);
 }
 
 /** A copy of a message while one waits that a later step sent: the model's copy goes between the two, so it is in its place. What is wrong, or null */
@@ -464,7 +469,8 @@ async function overHttp(mod: Mod): Promise<string | null> {
       if (res.status !== 200) return `over HTTP, ${how}: the job is answered ${res.status}`;
       // (more refused connections than there are `attempts`: an outage loses nothing)
       if (how === "down") { await new Promise((done) => { setTimeout(done, 250); }); if (left() !== n) return `a broker that is down: ${n - left()} messages left the queue`; await listen(port); }
-      for (const t = Date.now(); left(); await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > (LONG ? 600_000 : 10_000)) return `over HTTP, ${how}: ${left()} messages are left`;
+      if (how !== "long" && !(await comes(() => !left(), () => got.length))) return `over HTTP, ${how}: ${left()} messages are left`;
+      for (const t = Date.now(); left(); await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 600_000) return `over HTTP, ${how}: ${left()} messages are left`;
     } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
     const kinds = told.map((t) => (t.includes("a copy out of place") ? "out of place" : /is settled lost/.test(t) ? "lost" : t.split(":")[0])), want = how === "cut" ? ["out of place"] : how === "refuses" ? ["lost", "lost", "lost", "ack_refused"] : [];
     if (kinds.join() !== want.join()) return `over HTTP, ${how}: the host is told ${told.join(" | ") || "nothing"}`;
@@ -531,13 +537,16 @@ async function unsent(mod: Mod): Promise<string | null> {
     const job = async (id: string) => { const res = await fetch(`${srv.url}/v0/e/jobs/Job`, { method: "POST", headers: { "content-type": "application/json", "message-id": id, "conversation-key": "#k", "delivery-count": "1" }, body: "{}" }); await res.text(); return res.status; };
     try {
       if ((await job("j")) !== 200) return `${at}the job is not taken`;
-      await new Promise((done) => { setTimeout(done, 150); });
-      const status = await job("k");
+      // (one cut has come to the broker by then, and the job waits on; of one that is down, the job comes again, as a broker sends it, until a
+      // try has ended: 12 s at most, since a connection may hang for the 10 of a try)
+      if (how === "cut") { await comes(() => got.length > 0); await new Promise((done) => { setTimeout(done, 150); }); }
+      let status = await job("k");
+      for (const t = performance.now(); how === "down" && status === 503 && performance.now() - t < 12_000; status = await job("k")) await new Promise((done) => { setTimeout(done, 10); });
       if (status !== (how === "down" ? 200 : 503)) return `${at}the next job is answered ${status}`;
       if (how === "cut") continue;
       if (!told.some((x) => x.startsWith("answer_in_time:") && x.includes("not handed over yet"))) return `${at}the host is told ${told.join(" | ") || "nothing"}`;
       await listen(port);
-      for (const t = Date.now(); got.length < 2; await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 10_000) return `${at}of the two Acks the broker got ${got.length}`;
+      if (!(await comes(() => got.length >= 2, () => got.length))) return `${at}of the two Acks the broker got ${got.length}`;
     } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
   }
   return null;
@@ -642,13 +651,13 @@ const MUTATIONS: Mutation[] = [
   m("a peer that broke its contract takes off what nobody has", "cutBy(after).filter((k) => co[k].d || handed(ids[k])) : []", "cutBy(after) : []", IX),
   m("a peer that broke its contract takes off nothing", "after.length && !again ? cutBy", "after.length < 0 ? cutBy", IX),
   m("an Ack that nobody has says that the broker is done with the message", '"Ack" && !x.g && this.handed(entity, its[n]))', '"Ack" && !x.g)', IX),
-  m("a contract timeout leaves an Ack that nobody has on its way", "if (a && this.handed(entity, id)) a.off = qk;", "if (a) a.off = qk;", IX),
+  m("a contract timeout leaves an Ack that nobody has on its way", "if (a && this.handed(entity, id)) saved(a).off = qk;", "if (a) saved(a).off = qk;", IX),
   m("an Ack that nobody has can be why the broker does not know a Nack", "(y.off !== undefined || this.handed(entity, x))", "true", IX),
   m("answer_in_time does not say that the Ack waits", "a.off === undefined && !this.handed(entity, y))", "false)", IX),
   m("the breach does not say that the Ack waits", 'c.co.some((x) => x.m === "Ack" && !x.g) ? " that anybody', 'c.co.some((x) => x.m === "" && !x.g) ? " that anybody', IX),
   m("each hand-off is made inside the settlement of the one before", "else if (on) on.more = {};", "else if (on) yield* this.publishSteps(x, qk);"),
   m("a publisher that something was thrown out of stays taken", "      if (p.cut) {\n", "      if (p.cut && p.unit.length < 0) {\n"),
-  m("an answer that something was thrown out of does not mark the publisher", "if (p.token === token && p.busy && !p.handing) p.cut = true; throw e;", "throw e;"),
+  m("an answer that something was thrown out of does not mark the publisher", "if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e;", "throw e;"),
   m("a hand-off that something was thrown out of does not mark the publisher", "        if (s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
   m("a hand-off is marked only until the transport was called", "p.busy && !s.waits) p.cut", "p.handing) p.cut"),
   m("a hand-off cut before the transport is called waits for its answer", "if (!back && !this.stopped && !m.quarantined) threw = true;", "void back;"),
@@ -691,6 +700,8 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["a dead letter that was inferred is not told where the step threw", 'if (ended) this.note(fresh, "dead_letter_inferred"', 'if (ended && !how) this.note(fresh, "dead_letter_inferred"', { shape: { now: ["Nack"], later: [], letter: 1, fault: "loss" }, host: "process", at: [[1, "nextFails"]] }],
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 /** the steps that wait for room at a broker, one for each kind: judged by test/broker-room.ts alone */
+/** (rule O holds these too: an error of the runtime itself that cuts the end of the window leaves the instance owed, by the one mark at the end of an entry or by the one of a transport's answer, and the next entry asks for its timers) */
+const UNOWED: Mutation["also"] = [["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"], [" if (ownError(e) && !this.owing(x)) this.owe(x); }", " }"]];
 const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutation[] = ([
   ["a message of another port is refused", FULL, `(act.type !== "deliver" || !!att?.arrival) && ${FULL}`],
   ["a reply to the component is refused", FULL, `(act.type !== "deliver" || this.sem.ports[i].provided) && ${FULL}`],
@@ -706,44 +717,156 @@ const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutatio
   ["out of order, an answer that settles leaves the others counted as passed", "{ this.leaves(inst, j, qk, q, ids, ids[x]); q.splice", "{ q.splice"],
   ["out of order, all that is on its way counts as passed", "Math.max(0, its.length - times(c.f, m))", "(c.f, its.length)"],
   ["a client that gives up a message which waited for room has not sent it", "if (m && !att?.arrival) this.turnAway(", "if (m && !this.sem) this.turnAway("],
-  ["a timer that waits is asked for by no settlement", "this.settleIn(entity, port, id, how, fresh); this.askAgain(entity, hold);", "this.settleIn(entity, port, id, how, fresh);"],
+  ["a timer that waits is asked for by no settlement", "its(fresh); this.askAgain(entity, hold);", "its(fresh);"],
   ["a timer that waits is asked for at once", "if (name !== null) this.toWaiting(entity, [name]);", "if (name !== null) { this.toWaiting(entity, [name]); this.askAgain(entity, hold); }"],
   ["a timer that waits is forgotten where the operator's settlement is not kept", "try { failed = release(); } finally { this.inner.toWaiting(x, waited); }", "failed = release();", DU],
   ["a timer that waits is forgotten where an error cuts the settlement", "try { release(); } finally { this.inner.toWaiting(x, waited); }", "release();", DU],
   ["a timer that waits is forgotten where a unit is refused whole", "try { failed = release(); ended = true; } finally { if (!ended || !committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }", "failed = release(); ended = true;", DU],
   ["a timer that waits is forgotten where the host's schedule throws", "    if (this.stillWaits(t)) return;\n", ""],
   ["a timer that waits is forgotten where the host's schedule throws at a step, stored", "this.inner.hand(s.t, !!s.waited,", "this.inner.hand(s.t, false,", DU],
-  ["a timer that waits is forgotten where the host's schedule throws at a step", "this.hand(t, waits.has(name) && name !== fired,", "this.hand(t, false,"],
+  ["a timer that waits is forgotten where the host's schedule throws at a step", "waited: waits.has(name) && name !== fired }", "waited: false }"],
   ["a timer that waits is forgotten where the adapter of the durable runtime keeps the error of schedule", "runtime.notTaken(t); throw e;", "throw e;", HT],
   ["a timer that the host has is asked for by the next settlement too", "had = !!w?.delete(this.nameOf(t));", "had = !!w?.has(this.nameOf(t));"],
   ["a timer that waits is forgotten where the step that asked for it is cut", "      if (!ended) this.toWaiting(entity, waits.filter((name) => !hold.handed?.has(name)));\n", ""],
   ["a timer that the host took is asked for again where another one was refused", "waits.filter((name) => !hold.handed?.has(name))", "waits"],
-  ["a timer that waits is forgotten where the end of the window of a settlement throws", "try { release(); } finally { this.inner.toWaiting(x, waited); }", "release(); this.inner.toWaiting(x, waited);", DU],
-  ["a timer that waits is forgotten where the end of the window of the operator's settlement throws", "try { failed = release(); } finally { this.inner.toWaiting(x, waited); }", "failed = release(); this.inner.toWaiting(x, waited);", DU],
+  ["a timer that waits is forgotten where the end of the window of a settlement throws, but for rule O", "try { release(); } finally { this.inner.toWaiting(x, waited); }", "release(); this.inner.toWaiting(x, waited);", DU, UNOWED],
+  ["a timer that waits is forgotten where the end of the window of the operator's settlement throws, but for rule O", "try { failed = release(); } finally { this.inner.toWaiting(x, waited); }", "failed = release(); this.inner.toWaiting(x, waited);", DU, UNOWED],
   ["a timer that waits is forgotten where the end of the window of a step that is not kept throws", "try { failed = release(); ended = true; } finally { if (!ended ||", "failed = release(); ended = true; { if (!ended ||", DU],
-  ["a timer that waits is forgotten where the end of the window of a step that is kept throws", "finally { if (!ended || !committed ||", "finally { if (!committed ||", DU],
+  ["a timer that waits is forgotten where the end of the window of a step that is kept throws, but for rule O", "finally { if (!ended || !committed ||", "finally { if (!committed ||", DU, UNOWED],
   ["a timer that waits is asked for by no other step", " && !waits.has(name)) continue;", ") continue;"],
   ["out of order the first of two answers is taken for the one that the broker took", "    if (!this.inOrder(i)) return [];\n    const L", "    const L"],
   ["the client of a port with reads is not told to come again", 'd.outcome === "deferred" ? { "retry-after": "1" }', 'd.outcome === "deferred" ? {}', "runtime/http-frontend.ts" as Mutation["file"]],
   ["a client is not told to come again", '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "1" };', '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "" };', HT],
-] as [string, string, string, Mutation["file"]?][]).map(([name, from, to, file = IX]) => m(`room: ${name}`, from, to, file));
+] as [string, string, string, Mutation["file"]?, Mutation["also"]?][]).map(([name, from, to, file = IX, also]) => ({ ...m(`room: ${name}`, from, to, file), ...(also ? { also } : {}) }));
 /** judged by test/broker-torn.ts alone */
 const TORN: Mutation[] = [
-  m("torn: what a step had written when it threw is committed", "const whole = (unit && !still) || half;", "const whole = unit && !still;"),
   m("torn: an error between the window of an entry and its end leaves the instance locked", "const waited = this.inner.waiting(x), release = this.enter(x);", "const release = this.enter(x), waited = this.inner.waiting(x);"),
-  m("torn: an error before the release leaves the instance locked", "      this.cap.delete(x);\n      try { release(); } finally {", "      this.inner.waiting(x);\n      this.cap.delete(x);\n      try { release(); } finally {"),
-  m("torn: the same, in process and stored, for the hold of an instance", "{ p: \"step\" }, waits = this.waiting(entity);\n    this.holds.set(entity, hold);", "{ p: \"step\" };\n    this.holds.set(entity, hold);\n    const waits = this.waiting(entity);", IX),
-  m("torn: a step that threw after it was written, and before its answer, counts as whole", "    hold.p = null;\n    return d;\n  }\n\n  /** Item 9, rule 1", "    hold.p = null;\n    hold.half = false;\n    return d;\n  }\n\n  /** Item 9, rule 1", IX),
+  m("torn: an error before the release leaves the instance locked", "      try { release(); } finally {", "      this.inner.waiting(x);\n      try { release(); } finally {"),
+  m("torn: the same, in process and stored, for the hold of an instance", "    // (what an entry on another entity writes,", "    this.waiting(entity);\n    // (what an entry on another entity writes,", IX),
 ];
+/** judged by its part for a runtime without a store, `stepTorn`, on the entries whose name has `on` */
+const UN = "runtime/undo.ts" as Mutation["file"];
+const ALONE: (Mutation & { on: string })[] = ([
+  ["a step that is cut is not undone", "    undo(hold.undo);\n", "", "per key: a first"],
+  ["a step is undone once the host has something of it", "    this.handsOver(hold);\n    // the step is done", "    // the step is done", "per key: a second"],
+  ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
+  ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
+  ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
+  ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
+  ["the number of the newest id seen outlives the step that gave it", "  for (const seen of inst.seen) tops.delete(seen);\n", "", "a message on a dedup"],
+  ["the ledger of a broker is not put back", "  if (ledger) back(", "  if (false) back(", "per key: a second"],
+  ["the copies of the maps are not put in their place", "inst.seen = was.seen.map(asWas)", "inst.seen = was.seen", "ids kept are full"],
+  ["what a step takes off its queue is taken off the list itself", "const ids = [...inst.inflight.get(peer.qk) ?? []];", "const ids = inst.inflight.get(peer.qk) ?? [];", "shows the receipt"],
+  ["the same, for a settlement", "      const ids = [...had];\n", "      const ids = had;\n", "of message 2"],
+  ["what an entry writes to the state that it does not replace stays", "  inst.state = { ...state, ", "  if (!state) inst.state = { ...(state as State), ", "walk"],
+  ["the same, for its conversations", "...(state.cv ? { cv: [...state.cv] } : {}), ", "", "walk"],
+  ["the same, for its records", "...(state.dd ? { dd: [...state.dd] } : {})", "", "walk"],
+  ["the exchange that a step opened stays", "exch: [...exch]", "exch", "walk"],
+  ["the records that a step drops stay named", "    if (keep && inst.dropped) inst.dropped = new Set(inst.dropped);\n", "", "walk"],
+  ["a key that an undone step took counts as used", ", taken: undefined }", " }", "walk"],
+  ["a request that a date refused is told again after the step is undone", "  else if (end?.length) inst.rr = { ...noExchanges(), end };\n", "", "walk"],
+  ["the breach of a refusal that is undone is told twice", "        this.unmade(fresh);\n", "", "walk"],
+  ["the dead letter that a delivery showed is told by nothing where its step is cut", "        hold.alone?.();\n", "", "shows a dead letter"],
+  ["the messages of a step are not handed over where all that asks for its timers is cut", "    try { this.arms(entity, inst, armed, met); } catch (e) { (hold.own ??= []).push({ hook: \"the runtime\", args: [], e }); }\n", "    this.arms(entity, inst, armed, met);\n", "per key: a first"],
+  ["the timers of a step are asked for by nobody where all that asks for them is cut", "[...(inst.unasked ?? []), ...asks.map((x) => x.name)]", "[...(inst.unasked ?? [])]", "per key: a first"],
+  ["a timer is asked for by nobody where the call that gives it to the host is cut", "      try { this.hand(t, waited, () => { inst.unasked!.delete(name); this", "      inst.unasked!.delete(name);\n      try { this.hand(t, waited, () => { this", "per key: a first"],
+  ["an entry has too little of the stack for the undo, which the engine compiles then", "new Array<number>(8192)", "new Array<number>(2048)", "stack", UN],
+  ["an entry on another instance ends the log of the step that it came in", "      logsTo(log);\n", "", "beside"],
+  ["a timer that a cut left with nobody to ask for it is not asked for by the next step", "name !== fired && !inst.unasked?.has(name) && ", "name !== fired && ", "per key: a first"],
+  ["a timer of serveHttp whose step was cut before it wrote anything never fires again", "hold.undo ? hold.half || ownError(e) :", "hold.undo ? hold.half :", "due"],
+  ["a timer of serveHttp that was cut before its step began never fires again", " : !hold.begun && !hold.done && ownError(e)) hold.cut", " : false) hold.cut", "due"],
+  ["a timer of serveHttp is fired again after an error of the host", " && !threw.has(e);", ";", "due", "runtime/hooks.ts"],
+  ["a breach that a cut left without its mark is told again", "catch (e) { fresh.length = n; ids.length = k; throw e; }", "catch (e) { throw e; }", "told"],
+  ["a breach of a refused request that a cut left without its identity is told again", "catch (e) { fresh.length = n; ids.length = k;", "catch (e) { if (mark) fresh.length = n; ids.length = k;", "told"],
+  ["a line whose text cannot be made is lost", "try { return make(); } catch { return or; }", "void or; return make();", "settle", "runtime/hooks.ts"],
+  ["a breach is told by nobody where the call to onBreach is cut", "(work || (hook?.hook === \"onBreach\" && ownError(hook.e)))", "work", "told"],
+  ["a breach that is marked before it is found is never told", "try { fresh.push(text); ids.push(identity); mark?.(); }", "try { mark?.(); fresh.push(text); ids.push(identity); }", "told"],
+  ["each error of the runtime at a timer of serveHttp is told", "if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;", "", "due", HT],
+  ["a timer of serveDurable that an error of the runtime cut is lost", "=== marks) this.owe(x);", "=== marks) void x;", "owed", "runtime/durable/index.ts"],
+  ["what a step owes is lost where an error of the runtime cut it after its commit", "    if (this.frame) this.frame.due = true;\n", "", "owed", "runtime/durable/index.ts"],
+  ["a timer of serveDurable is owed twice for one error", " && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x)", ") this.owe(x)", "owed", "runtime/durable/index.ts"],
+  ["a timer of serveDurable that was cut before its entry had begun is lost", "&& !runtime.owing(entity)) runtime.owe(entity); };", "&& !runtime.owing(entity)) void entity; };", "owed", HT],
+  ["an error of the host at a timer of serveDurable is the runtime's", " && !threw.has(e);", ";", "owed", "runtime/hooks.ts"],
+  ["an error in the runtime's own function among the options is the host's", "if (!layers.has(host) && typeof e", "if (typeof e", "owed", "runtime/hooks.ts"],
+  ["an instance that an earlier version left with a message in no entry takes no step again", "for (const id of ids) if (!has.has(id)) strays.set(id, q);", "void ids;", "stray", "runtime/durable/index.ts"],
+  ["an instance with a message in no entry may have others", "if (lost !== undefined) throw", "if (lost !== undefined && !strays.size) throw", "stray", "runtime/durable/index.ts"],
+  ["a commit looks through all its messages for each queue", "its = fresh.get(q);", "its = new Set(sent.filter((s) => this.innerQueue(s) === q).map((s) => s.ref ?? s.id));", "stray", "runtime/durable/index.ts"],
+  ["a message in no entry is told at each commit", "(m.strays ??= new Set()).add(id);", "m.strays ??= new Set();", "stray", "runtime/durable/index.ts"],
+  ["a breach whose report an error of the runtime cut is kept as told", "hold.untold = own;", "hold.untold = false;", "stray"],
+  ["a breach of a step that is taken is told twice where the report of its identity is cut", "args: [entity], e }); hold.untold ||= ownError(e); }", "args: [entity], e }); }", "stray"],
+  ["a breach that is found once is never told where the call of its report is cut, the step not having thrown", "met.push(m); hook ??= m; hold.untold ||= ownError(e); }", "met.push(m); hook ??= m; }", "stray"],
+  ["an error of the runtime that cuts an entry outside the writing of its step leaves nothing owed", "(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn", "stray", "runtime/durable/index.ts"],
+  ["an error of the runtime that is not of the stack, as it writes a step, leaves nothing owed", "if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", "", "stray", "runtime/durable/index.ts"],
+  ["a message in no entry that fills its queue is settled by nobody", "strays.get(id);\n    if (on === undefined) return undefined;", "strays.get(id);\n    if (on === undefined || on) return undefined;", "stray", "runtime/durable/index.ts"],
+  ["a message in no entry is settled as taken", "if (stray && as === \"taken\") throw", "if (stray && !as) throw", "stray", "runtime/durable/index.ts"],
+  ["an error of the host that comes again with one of the engine is told each time", "if ((comes || ownError(e)) && !tellsCut", "if (ownError(e) && !tellsCut", "stray", HT],
+  ["a breach whose telling an error of the runtime cuts is never told", "if (ownError(e)) m.reported.delete(b.id); throw e;", "throw e;", "stray", "runtime/durable/index.ts"],
+  ["a breach is lost where the undoing of its step is cut", "hold.untold = !hold.done;", "", "stray"],
+  ["a hand-off that ends after the operator settled its unit forgets what the next one threw", " && threw.get(queueOf(h))?.unit === h.unit) threw.delete", ") threw.delete", "stray", HT],
+  ["an error of a hook that comes again with one of the engine is told each time", "hooks(comes);", "hooks();", "stray", HT],
+  ["each try of a hand-off that throws is told", "if (tellsNth(threw.get(q)!.n, e)) failed(e);", "failed(e);", "stray", HT],
+  ["the whole text of an error is kept to count it by", "text.length > 64 ? createHash(\"sha256\").update(text).digest(\"base64\") : text", "text", "stray", HT],
+  ["errors that begin alike are counted as one", "text.length > 64 ? createHash(\"sha256\").update(text).digest(\"base64\") : text", "text.slice(0, 64)", "stray", HT],
+  ["what a step had written when it threw is committed", "const whole = (unit && !still) || half || untold;", "const whole = (unit && !still) || untold;", "owed", "runtime/durable/index.ts"],
+  ["a step whose messages are not in the outbox is committed", "if (lost !== undefined) throw", "if (lost !== undefined && !ids.length) throw", "owed", "runtime/durable/index.ts"],
+  ["a commit is known once more than one thing is written of it", "      m.expect = c; // (first: were it cut before this, the check after it would take the commit for a stranger's)\n      if (inst) m.none = false;\n      this.unsure.delete(x);\n", "      this.unsure.delete(x);\n      m.expect = c;\n      if (inst) m.none = false;\n", "owed", "runtime/durable/index.ts"],
+  ["an answer that was cut before its entry had begun leaves its unit in flight", " if (ownError(e) && !this.owing(x)) this.owe(x); }", " }", "owed", "runtime/durable/index.ts"],
+  ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    });", "    });", "owed", HT],
+  ["an error as a request to a peer connects is heard by nobody", "try { on = !closed && h.live(); } catch { req.destroy(); end(\"unsent\"); return; }", "on = !closed && h.live();", "owed", HT],
+  ["an error of a request to a peer that is not made whole is heard by nobody", "    req.on(\"error\", () => end(gone ? null : \"unsent\"));\n", "    setTimeout(() => { req.on(\"error\", () => end(gone ? null : \"unsent\")); }, 0);\n", "owed", HT],
+  ["another error at a timer that was cut is told nowhere", "text = plain(say(e)), key = ", "text = String(!e), key = ", "owed", HT],
+  ["an entry whose end is cut keeps the instance", "      hold.over = true;\n", "", "owed"],
+  ["a window whose release is cut keeps the instance", "      own.over = true;\n", "", "owed", "runtime/durable/index.ts"],
+  ["each error of the runtime at a timer of serveDurable is told", "if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;", "", "owed", HT],
+  ["a settlement of serveHttp that was cut is not made again", "const cut = [e, causeOf(e)].some((x) => runtime.cutByClock(o.entity, x));", "const cut = false as boolean;", "http", HT],
+  ["an error of a settlement of serveHttp is a promise that nobody catches", "if (ends) break;", "if (ends) throw e;", "settle", HT],
+  ["a settlement of serveHttp that was cut twice is not made again", "if (ends) break;", "if (ends || cuts > 1) break;", "settle", HT],
+  ["a StepError of the host that cuts a settlement is taken for an error after it", "[e, causeOf(e)].some(", "[causeOf(e)].some(", "settle", HT],
+  ["a StepError of the host that cuts the step of a timer is taken for the step's", "if (isA(e, StepError) && !runtime.cutByClock(t.entity, e)) {", "if (isA(e, StepError)) {", "http", HT],
+  ["a message of serveHttp that a state put back has in flight is dropped after its settlement threw", "          const its = settledBy(flight);\n          notAgain(flight);\n", "          notAgain(flight);\n          const its = settledBy(flight);\n", "settle", HT],
+  ["what the host settles before the second settlement is told as lost", "          flights.set(own, flight);\n", "          if (cuts > 1) flights.set(own, flight);\n", "settle", HT],
+  ["a line that cannot be written ends what it is about", "try { console.error(made(make, `viz runtime: ${UNWRITTEN}`)); } catch { /* there is nowhere to tell it */ }", "console.error(made(make, UNWRITTEN));", "settle", "runtime/hooks.ts"],
+  ["a line that cannot be made ends what it is about", "{ toStderr(() => plain(make())); }", "{ const text = plain(make()); toStderr(() => text); }", "settle", "runtime/hooks.ts"],
+  ["what the host settles as it is told of the settlement is told as lost", "          flights.set(own, flight);\n          unmade", "          if (!(ends || cuts % TELL_EVERY === 2)) flights.set(own, flight);\n          unmade", "settle", HT],
+  ["the first turn after a settlement that was cut is told as a wait behind another message", "          unmadeSettles.set(", "          if (cuts > 1) unmadeSettles.set(", "settle", HT],
+  ["the breaches of a StepError of the host are in no line", "threw ${written(e)}", "threw ${say(e)}", "settle", HT],
+  ["each settlement of serveHttp that throws is told", "cuts % TELL_EVERY === 2", "cuts > 1", "settle", HT],
+  ["one that goes on for long is told once", "cuts % TELL_EVERY === 2", "cuts === 2", "settle", HT],
+  ["a settlement of serveHttp that was cut is made again with no pause", " : pauses.of(pause));", " : aTurn());", "settle", HT],
+  ["the host is told of a message of serveHttp that it settled itself", "          if (its) return;\n", "", "settle", HT],
+  ["the host is not told that a settlement of serveHttp threw", "TELL_EVERY === 2) line(", "TELL_EVERY === 2) String(", "settle", HT],
+  ["a settlement of serveHttp that found too little of the stack is not made again", "if (ownError(e)) this.cuts.set(entity, { e }); throw e;", "throw e;", "stack"],
+  ["a message is not handed over where what the adapter asks of it is cut", "      try { if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { (hold.own ??= []).push({ hook: \"the runtime\", args: [], e }); }\n", "      if (this.left && !inst.inflight.get(queues[x])?.includes(o.ref ?? o.id)) offEarly.add(o);\n", "http"],
+  ["of two errors of the runtime in one hand-over, the later one alone is told", "offEarly.add(o); } catch (e) { (hold.own ??= []).push({ hook: \"the runtime\", args: [], e });", "offEarly.add(o); } catch (e) { (hold.own = [] as Met[]).push({ hook: \"the runtime\", args: [], e });", "http"],
+  ["a timer of serveHttp whose step was cut never fires again", "ownError(e)) hold.cut = { e };\n", "ownError(e)) void e;\n", "http"],
+  ["a key that a step wrote again keeps its value", 'how: this.has(k) ? "set" : "new"', 'how: "new"', "per key: a second", UN],
+  ["the oldest id comes back as the newest", "x.m.was = new Map([[x.k, x.v], ...at]);", "at.set(x.k, x.v);", "ids kept are full", UN],
+  ["what a step writes to a record of the instance stays", "if (open) open.push({ o: x", "if (!open) (open as unknown as Log).push({ o: x", "", UN],
+  ["a field that a step added to a record stays", "for (const f of Object.keys(x.o)) delete x.o[f]; ", "", "", UN],
+  ["the writes are taken back from the first one on", "for (let n = log.length - 1; n >= 0; n--) {", "for (let n = 0; n < log.length; n++) {", "", UN],
+  ["a key that goes from the middle comes back at the end", "else { open.push({ m, k, v, how: \"gone\", keys: [...this.keys()] });", "else { open.push({ m, k, v, how: \"set\" });", "at rest between", UN],
+  ["the value of a key that went from the middle is not kept", "k === x.k ? x.v : at.get(k)", "at.get(k)", "at rest between", UN],
+] as [string, string, string, string, Mutation["file"]?][]).map(([name, from, to, on, file = IX]) => ({ ...m(`torn alone: ${name}`, from, to, file), on }));
+// each place where a step writes to a record of the instance, and each map that the instance holds, without what keeps the value from before
+{
+  const text = fs.readFileSync(path.join(SRC, IX), "utf8").replace(/\r\n/g, "\n"), parts = text.split("saved("), held = /for \(const m of (\[.*\])\) heldMap/.exec(text)![1];
+  for (let k = 1; k < parts.length; k++) {
+    const before = parts[k - 1].slice(-60);
+    let n = 60;
+    while (text.split(`${before}saved(${parts[k].slice(0, n)}`).length !== 2) n += 20;
+    ALONE.push({ ...m(`torn alone: what a step writes to a record stays, place ${k}`, `${before}saved(${parts[k].slice(0, n)}`, `${before}(${parts[k].slice(0, n)}`, IX), on: "walk" });
+  }
+  for (const f of held.match(/(?:\.\.\.seen|\b(?:L|rr)\.\w+|\b(?:inflight|gen|due|peer|replies)\b)(?=[,\]])/g)!) ALONE.push({ ...m(`torn alone: what a step writes to a map stays, ${f}`, `of ${held}) heldMap`, `of ${held.replace(f, f.startsWith("...") ? "...[]" : "new Map()")}) heldMap`, IX), on: "walk" });
+}
 let failures = 0;
 try {
-  const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http.js") };
+  const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http-store.js") };
   if (!MUTATE) {
     const w = await all(ours, LONG);
     if (w) { failures++; console.log(`  FAIL ${w}`); }
-  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
-    const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
-    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : await all(mod, false);
+  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from, dir) => {
+    const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http-store.ts") } as Mod;
+    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "due" ? await dueTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "told" ? await toldTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "owed" ? await owed(false)(mod, tmp) : (x as (typeof ALONE)[number]).on === "stray" ? await strayTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

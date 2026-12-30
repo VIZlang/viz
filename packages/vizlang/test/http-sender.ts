@@ -12,8 +12,8 @@ import vm from "node:vm";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type * as HttpT from "../src/runtime/http.js";
-import * as httpOf from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as httpOf from "../src/runtime/http-store.js";
 import { check } from "../src/check/oracle.js";
 import type { Generated, InstanceData, Scheduled } from "../src/runtime/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
@@ -958,11 +958,11 @@ const MUTANTS = [
   M("implied", "a try that hangs keeps the queue, though its peer replied", "setTimeout(() => turn.cut.abort(), Math.min(Math.max", "setTimeout(() => {}, Math.min(Math.max"),
   M("implied", "a try is cut as soon as its peer replied, before a slow answer", "cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();", "turn.cut.abort();"),
   M("implied", "the adapter does not hear of what left flight", "  leftOf.set(given, {", "  const unheard: typeof leftOf = new WeakMap();\n  unheard.set(given, {"),
-  M("implied", "a reply is not told to the adapter", "if (ids) gone = [...peer.cut]", "if (ids) [...peer.cut]", "index.ts"),
-  M("implied", "a reply is told before the state of its step is kept", "if (ids) gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));", "if (ids) this.left?.off(entity, (gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1))), false);", "index.ts"),
+  M("implied", "a reply is not told to the adapter", "      gone = [...peer.cut]", "      [...peer.cut]", "index.ts"),
+  M("implied", "a reply is told before the state of its step is kept", "      gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));", "      this.left?.off(entity, (gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1))), false);", "index.ts"),
   M("implied", "a contract timeout is not told to the adapter", "      gone = inst.inflight.get(qk) ?? [];\n", "", "index.ts"),
   M("implied", "what is told of a message that waits behind another is not kept", "      flights.set(flight.id, flight);\n", "      if (!waiting) flights.set(flight.id, flight);\n"),
-  M("implied", "a settlement by the host is not told to the adapter", "      inst.state = s;\n      this.left?.off(entity, gone, true);\n", "      inst.state = s;\n", "index.ts"),
+  M("implied", "a settlement by the host is not told to the adapter", "        if (gone?.length) this.left?.off(entity, gone, true);\n", "", "index.ts"),
   M("implied", "a settlement tells of the message that it names alone", "gone.push(...ids.splice(x, 1)); }", "const [id1] = ids.splice(x, 1); if (x === k) gone.push(id1); }", "index.ts"),
   M("implied", "an instance taken out is told to the adapter", "    if (!d) { this.instances", "    if (!d) { this.left?.off(entity, [...(this.instances.get(entity)?.inflight.values() ?? [])].flat(), false); this.instances", "index.ts"),
   M("implied", "what was settled before it was handed over is not known", "left: offEarly.has(o) ? \"settled\" : undefined };", "left: undefined };"),
@@ -986,7 +986,7 @@ const MUTANTS = [
   M("answers", "no redirect says that the request was not taken", "status < 400 && status !== 307 && status !== 308;", "status < 400;"),
   M("pace", "a deferral is not told", "|| tries === TELL_AFTER ||", "|| failed === TELL_AFTER ||"),
   M("operator", "the operator's word in the notice waits out the pause", "wait !== undefined && !turn.word", "wait !== undefined"),
-  M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = (e as Error).message; }", "catch (e) { why = (e as Error).message; }"),
+  M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = say(e); }", "catch (e) { why = (e as Error).message; }"),
   M("down", "the peer's URL is read once", "try { base = peerUrl(opts.peers, o.port); }", "try { base = (turn as { url?: string }).url ??= peerUrl(opts.peers, o.port); }"),
   M("down", "a URL that cannot be used is not told by its cause", "base === undefined ? undefined : unfitUrl(base)", "undefined as string | undefined"),
   M("down", "a port that fetch refuses may have taken the message", "if (badPort(e)) {", "if (false) {"),
@@ -1000,8 +1000,8 @@ if (!only) {
   patience = 1500;
   // (a mutant is a copy of the adapter alone, on the runtime of the sources, or on a copy of that: it loads at once)
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/runtime"), read = (f: string) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n"), texts: Record<string, string> = { "http.ts": read("http.ts"), "index.ts": read("index.ts") };
-  // (each import of the sources by its path; of the runtime, one of a mutant)
-  const at = (text: string, runtime?: string) => text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(runtime && p === "./index" ? runtime : path.join(dir, `${p}.ts`)).href)};`);
+  // (each import of the sources by its path; of the runtime, and of the adapter, one of a mutant)
+  const at = (text: string, its: Record<string, string | undefined> = {}) => text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(its[p] ?? path.join(dir, `${p}.ts`)).href)};`);
   for (const [i, { gate, name, from, to, of }] of MUTANTS.entries()) {
     const was = texts[of], n = was.split(from).length - 1;
     if (n !== 1) { line(false, `mutation ${name}: the text to replace occurs ${n} times`); continue; }
@@ -1009,8 +1009,10 @@ if (!only) {
     checkNames(name, `runtime/${of}`, was, text);
     const inner = of === "http.ts" ? undefined : path.join(tmp, `runtime${i}.ts`);
     if (inner) fs.writeFileSync(inner, at(text));
-    fs.writeFileSync(file, at(inner ? texts["http.ts"] : text, inner));
-    const mod = (await import(pathToFileURL(file).href)) as H;
+    fs.writeFileSync(file, at(inner ? texts["http.ts"] : text, { "./index": inner }));
+    const store = path.join(tmp, `store${i}.ts`);
+    fs.writeFileSync(store, at(read("http-store.ts"), { "./http": file }));
+    const mod = (await import(pathToFileURL(store).href)) as H;
     let why: string | null = null;
     try { await inTime(() => `the gate ${gate}`, 300, GATES[gate](mod)); } catch (e) { why = (e as Error).message; }
     // (a gate that only does not end says nothing of the mutation)

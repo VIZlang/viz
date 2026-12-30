@@ -15,6 +15,33 @@ breaking changes.
   can be proved now. `answer_in_time` is listed in `assumes` for such ports, and the runtime tells that breach also where the broker sends a message once more
   after its record gave the `Ack` again; its text says "by the step that took a delivery of it". On a contract where the component sends other messages
   around its `Ack`, a property that was proved can have a real counterexample now. The number of states of such programs can differ.
+- **An error of the runtime itself in the middle of a step could leave the instance half written, in process.** After a full stack, say, `Runtime` and `serveHttp` went on with a
+  part of the step: a message sent to nobody, a timer not armed, or an instance that each later entry threw on. Now the step is undone, but for what was
+  observed, and the same message runs again; or, where the host was given something of it already, it is done whole, and `takenDespite` has its delivery. `serveHttp` makes
+  a settlement that such an error cuts once more, and tries a timer again after `retryDelay` where the error cut its step while it was written.
+  Each entry asks for 64 KB of stack before it writes anything, and throws with nothing done where they are not there. A dead letter that a delivery showed is told by its
+  notice also when that delivery's own step is cut.
+  Where `serveHttp` settles a message within the step's own hand-over and the stack has no room for it, the settlement is made once more with a stack of its own; before, near
+  the end of the stack, the message stayed in flight and an unhandled rejection ended the process.
+  A settlement that throws again (a getter of `retention` that throws, say) ended the process too, or left its message in flight with no word to the host: it is now told on
+  standard error, at first and then at every 32nd try, and made again after `retryDelay`, until it is made, the host settles it, or the adapter closes. A `StepError` that a
+  getter of the host threw while a timer's step was made was told as a breach of that step, and the timer did not fire again. A `console.error` that throws no longer cuts what
+  the runtime was doing when it wrote a line.
+  Under `serveHttp`, a timer or a contract timeout whose step an error of the runtime itself cuts before it is done is fired again after `retryDelay`, also where nothing was
+  written yet: it was lost before. The line on standard error for a `StepError` with a cause shows its breaches too, and `settleMessage` says when a settlement that was cut is made again.
+  Under `serveDurable` such a timer was lost until the next restart: it is fired again after `retryDelay`, once, and `onOwed` is told of it. With `DurableRuntime`, what a committed
+  step owes the host is given by the next `wake` where such an error cut the entry after its commit. Under both adapters `onError` is told of each different error of the runtime at a
+  timer: the first, and every 32nd of the same text. A breach that a cut attempt found is told once, not twice, and is not lost where the call of `onBreach` itself was cut.
+  A step that such an error cut while its timers or messages were handed to the durable runtime is no longer committed without its messages, and the commit refuses a state with a
+  message that is not in the outbox. One that cuts the answer of a message, or its request, no longer leaves the message in flight; one just after a commit no longer quarantines the
+  instance; one at the end of an entry no longer keeps the instance locked.
+  An instance that an earlier version left with a message in flight and no outbox entry goes on, and the host is told of that message once in a run. The breach of a late timer is no
+  longer lost where such an error cuts its report. An error that each try of a hand-off throws is written at the first and every 32nd time.
+  Such a message could keep a full queue shut for good: `settleUnit` now settles it by its id, as `"lost"` alone, and the notice names the call. A breach of a late timer is told once
+  also where the error cuts its report after the step is done. An error of the host, or of one of its hooks, that comes back at a timer beside one of the runtime is told
+  the first time and at every 32nd.
+- An error of the host that throws as it is read (a getter, a proxy, a `toString`), and a request to a peer that fails before it is sent, no longer end the process or stop a retry: one
+  line on standard error says that the error could not be written.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
@@ -28,7 +55,6 @@ breaking changes.
   worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
 - **The durable runtime could store a part of a step.** An error inside the runtime while it wrote a step (a full stack or no memory, say) left the instance stored as it was then,
   or the whole step without the messages that it sent, so that the `Ack` of a job was never sent. Now nothing of such a step is stored but what it observed, and the same message runs again.
-  In process, without a store, it is open (B17 of docs/design/f9-redelivery-proof.md).
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.
@@ -523,6 +549,13 @@ breaking changes.
 
 ### Added
 
+- **A service that keeps its state in a folder: `serveDurable(generated, { folder: "data", peers })`** (docs/spec.md, "A service that keeps its state in a folder"; docs/design/durable-folder.md).
+  What was answered is there after a crash or a kill of the process, and a retry gets its answer. The folder's lock, the generations, the check of the files, their compaction and the end of a run are the runtime's.
+  - **The first start takes `create: true`.** A folder that is not there, or that holds no store, is refused with `runtime.store_missing`, and nothing is made: a wrong path, or a volume that is not mounted, does not begin an empty service. With `create` left set for good, that refusal is given up.
+  - `replaces: "ID"` goes on from the state of a program whose handlers were others.
+  - `ended` resolves when the service has ended: `closed`, `fenced` (another run has the folder) or `failed` (the disk). The `error` of `fenced` has a code: `runtime.store_taken`, `store_taken_ended` (that run has ended too: start again) or `store_taken_unknown` (look first).
+  - One process serves a folder at a time. A folder that cannot be served is refused at the start: `runtime.store_in_use`, `store_other_program`, `store_damaged`, `store_moved`, `store_format`, `store_unusable`.
+  - **Breaking: `serveDurable` takes no `store` and no `generation`.** The package never exported anything that makes a store. Both are out of the types, and a TypeError says so. `DurableHttpOptions` has `folder`, `create` and `replaces` in their place, and `DurableHttp` has `ended`.
 - **The runtime plays the broker's part on a port with `redeliver`** (docs/spec.md, "Brokers"; docs/design/f9-redelivery-proof.md, section 9). Before, it never saw a dead letter, and could keep a
   conversation for each key that it had seen. Now:
   - a delivery has the message's id and the broker's count of its sends (`delivery`, `Delivery-Count`), and `enqueued`, `Enqueue-Id`, if the broker has one. **Id and count are required on a port with

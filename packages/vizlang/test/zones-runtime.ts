@@ -20,7 +20,7 @@ import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import { serveDurable, serveHttp } from "../src/runtime/http.js";
+import { serveDurable, serveHttp } from "../src/runtime/http-store.js";
 import { Engine } from "../src/runtime/store/engine/index.js";
 import { MemoryStore, newNonce } from "../src/runtime/store/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
@@ -464,7 +464,7 @@ function storedEntries(R: Rt, D: Dur, stores: () => () => StoreT.Store): string 
 const gSender = await loadGenerated(load("contract In { message Do  protocol { initial I  I ? Do -> I } }\ncontract C { message Ping  protocol { initial I  I ? Ping -> I } }\nservice S {\n  provides in: In\n  requires cli: C\n}\n", "component X for S {\n  on in?Do { send cli!Ping }\n}\n"), tmp, `m${++made}`);
 /** over HTTP: a message to such an instance is answered 503, to be sent again, and nothing of it is recorded */
 /** the same with the order of item 9 (a host that gives `cors`), whose answers are its own */
-const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } });
+const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } } as never);
 async function storedOverHttp(serve: typeof serveDurable): Promise<string | null> {
   const at = T("2027-03-28T00:30Z"), st = newStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
   a.dr.receive("e", "cli", "Ping", [], { id: "p1", from: "SQ", generation: 2 });
@@ -808,7 +808,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500 in the order of item 9", file: "runtime/http.ts", from: "    if (isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner) return", to: "    if (false) return" },
-  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: 'error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }', to: "error: (e as OtherRules).message }, {}" },
+  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: 'error: describeThrown(e) }, { "retry-after": STORED_RULES_WAIT }', to: "error: describeThrown(e) }, {}" },
   { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
   { gate: "monitor", name: "an entity's episode hidden by another's", file: "runtime/index.ts", from: "      this.found(fresh, `tz_rules_differ", to: "      if ([...this.instances.values()].some((x) => x !== inst && x.tz?.length)) return;\n      this.found(fresh, `tz_rules_differ" },
@@ -864,8 +864,8 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
     stored: async () => storedRules(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     entries: async () => storedEntries(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     renamed: async () => { const D2 = (await loadFile("runtime/durable/index.ts")) as Dur; return episodes(R, D2) ?? renamed(R, D2); },
-    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
-    adapter: async () => adapterTimer(((await loadFile("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
+    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http-store.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
+    adapter: async () => adapterTimer(((await loadFile("runtime/http-store.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
   };
   run++;
   if (m.gate === null) {

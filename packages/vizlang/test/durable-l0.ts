@@ -1398,7 +1398,7 @@ const evText = (es: { dir: string; msg: string; key?: Value }[]) => es.map((e) =
  *  the runtime does what the model does (`fixed`); a fix that regresses makes `--findings` fail. */
 async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw: string }[]> {
   const out: { id: string; fixed: boolean; saw: string }[] = [];
-  const { serveHttp } = await import("../src/runtime/http.js");
+  const { serveHttp } = await import("../src/runtime/http-store.js");
   const http = await import("node:http");
   const listen = async (srv: import("node:http").Server) => { await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); return `http://127.0.0.1:${(srv.address() as { port: number }).port}`; };
   const post = async (url: string, headers: Record<string, string>, body = "{}") => {
@@ -2880,7 +2880,7 @@ service S { provides cli: Cli  provides adm: Admin }`, "component C for S { on c
  *  sends C behind it. A client that gave B up after its tries and sent C would have More settled though it never took it:
  *  C is sent only after B. */
 async function deferredBehind(tmp: string): Promise<string | null> {
-  const { serveHttp } = await import("../src/runtime/http.js"), http = await import("node:http");
+  const { serveHttp } = await import("../src/runtime/http-store.js"), http = await import("node:http");
   const cli = `contract Cli { message A  message B(v: K)  message C  message Item  message More  queue 4
   protocol { initial S  S ? A -> L  L ! Item -> I  I ! More -> M  L ? B -> W  M ? B -> Q  M ? C -> Z  W ? C -> Z } }`;
   const adm = "type K = opaque\ncontract Admin { message Go  queue 1  protocol { initial I  I ? Go -> I } }";
@@ -3215,7 +3215,7 @@ async function closedToTheEnd(tmp: string, R: typeof Runtime): Promise<string | 
 /** The same over HTTP, where the client's answer to More is its settlement: B gets 200 while the client holds that
  *  answer. */
 async function closedOverHttp(tmp: string): Promise<string | null> {
-  const { serveHttp } = await import("../src/runtime/http.js"), http = await import("node:http");
+  const { serveHttp } = await import("../src/runtime/http-store.js"), http = await import("node:http");
   let release = () => {}, came = () => {};
   const held = new Promise<void>((ok) => { release = ok; }), more = new Promise<void>((ok) => { came = ok; });
   const client = http.createServer((req, res) => {
@@ -3244,8 +3244,8 @@ async function closedOverHttp(tmp: string): Promise<string | null> {
 
 /** L0-F23 over HTTP: a client whose answer was lost sends the same request again, named by either header or by both. It is no
  *  second M, which the client would send only after it took X: X stays in flight, and Y has no room. */
-async function sentAgain(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
-  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), http = await import("node:http");
+async function sentAgain(tmp: string, H?: typeof import("../src/runtime/http-store.js")): Promise<string | null> {
+  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http-store.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), http = await import("node:http");
   // (a program with a read or a sender has an adapter of its own, and so has a host with `authenticate` or `cors`)
   const make = (read: boolean, sender: boolean) => loadGenerated(load(`type K = opaque
 contract Q { key k: K  message A  message M  message X  message Y  order none  queue 1  protocol { initial S0  S0 ? A -> S1  S1 ? M -> T1  T1 ! X -> T2  T2 ? M -> T3  T3 ! Y -> E }${read ? "  read N: int[0..1]" : ""} }
@@ -3276,8 +3276,8 @@ service V { provides cli: Q${sender ? " from K" : ""} max 3  provides adm: Adm${
 /** L0-F23 over HTTP, item9-proof.md 3.11, 8: a request sent again with its value in another form of the wire is the same request, in each adapter, for each
  *  type, also once the clock and the counter have moved out of the value's window; one with another value is not, where the adapter compares
  *  (`serveDurable` with neither reads, senders, `authenticate` nor `cors` keeps no content). An empty name is none. */
-async function sameRequest(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
-  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), t0 = Date.UTC(2027, 0, 2);
+async function sameRequest(tmp: string, H?: typeof import("../src/runtime/http-store.js")): Promise<string | null> {
+  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http-store.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), t0 = Date.UTC(2027, 0, 2);
   // (the forms of one value, another value, and a text that is none, but is how the component has the first)
   const types: [what: string, decl: string, type: string, forms: string[], other: string, none?: string][] = [
     ["int", "", "int[-9..9]", ["1", "1.0", "10e-1"], "2"], ["int zero", "", "int[-9..9]", ["0", "-0", "-0.0"], "1"], ["bool", "", "bool", ["true", " true "], "false"],
@@ -3327,8 +3327,8 @@ service S { ${decl.includes("Europe") ? "tz 2026f  " : ""}provides cli: C${type.
 /** L0-F23 over HTTP: a request that was only early, before the message that it follows or past `max`, and is sent again. Under a `Message-Id`
  *  alone it is delivered again, and taken; under an `Idempotency-Key` it has the first answer. That it was rejected once gives no room: X
  *  stays in flight. A name that has another content is refused, and the last 1,024 answers under a `Message-Id` are kept. */
-async function sentEarly(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
-  const { serveHttp } = H ?? await import("../src/runtime/http.js"), http = await import("node:http");
+async function sentEarly(tmp: string, H?: typeof import("../src/runtime/http-store.js")): Promise<string | null> {
+  const { serveHttp } = H ?? await import("../src/runtime/http-store.js"), http = await import("node:http");
   const make = (read: boolean) => loadGenerated(load(`type K = opaque
 contract Q { key k: K  message A  message M  message X  message Y  message Z  order none  queue 1  protocol { initial S0  S0 ? A -> S1  S1 ? M -> T1  S1 ? Z -> E  T1 ! X -> T2  T2 ? M -> T3  T3 ! Y -> E }${read ? "  read N: int[0..1]" : ""} }
 contract Adm { message TX(k: K)  message TY(k: K)  message Note(n: int[0..1])  queue 9  protocol { initial I  I ? TX -> I  I ? TY -> I  I ? Note -> I } }
@@ -3563,7 +3563,7 @@ async function mutations(tmp: string): Promise<number> {
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(main).href)) as { Runtime: typeof Runtime }).Runtime;
     // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
-    let why = await mu.over?.(tmp, (await import(pathToFileURL(path.join(dir, "runtime", "http.ts")).href)) as never) ?? await mu.first?.(tmp, R) ?? await roomShown(tmp, R, !!mu.also) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await storedSides(tmp, R, !!mu.also) ?? await nestedRoom(tmp, R) ?? await comesLate(tmp, R, !mu.also && (!!mu.from || !mu.name)) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
+    let why = await mu.over?.(tmp, (await import(pathToFileURL(path.join(dir, "runtime", "http-store.ts")).href)) as never) ?? await mu.first?.(tmp, R) ?? await roomShown(tmp, R, !!mu.also) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await storedSides(tmp, R, !!mu.also) ?? await nestedRoom(tmp, R) ?? await comesLate(tmp, R, !mu.also && (!!mu.from || !mu.name)) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? (mu.from === undefined ? await storedWidest(tmp, R) ?? await storedPoints(tmp, R) : null) ?? "";
     const fails = mu.from !== undefined;

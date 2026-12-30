@@ -2,6 +2,7 @@
 // docs/design/durable-op6.md section 3): the records of an instance and their keys, the manifest, the transaction of a
 // commit, and the operations. Every statement is per instance `x`; the store's generation `F` is store-wide.
 import crypto from "node:crypto";
+import { plain } from "./plain.js";
 import type { Json } from "./canonical.js";
 
 export type { Json };
@@ -13,16 +14,16 @@ export const commitId = (nonce: string, n: number): CommitId => `${nonce}.${n}`;
 export const newNonce = (): string => crypto.randomBytes(16).toString("hex");
 
 /** The largest instance id, in bytes of UTF-8, so that a frame's header with its hash stays within one 512-byte sector
- *  (6.3: 11 + 256 + 32 bytes). */
+ *  (6.3: 13 bytes, 342 characters of base64url, a point and 43 of the hash). */
 export const MAX_INSTANCE_BYTES = 256;
 /** whether a string with no lone surrogate is too long for an instance id; the adapter refuses a request to such a name */
 export const instanceTooLong = (x: string): boolean => Buffer.byteLength(x, "utf8") > MAX_INSTANCE_BYTES;
 /** Throws unless `x` is an instance id every store carries exactly: a string with no lone surrogate (its UTF-8 bytes,
- *  which a frame's header holds, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
+ *  which a frame's header holds in base64url, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
  *  before anything changes, in the reference model and in the engine alike. */
 export function checkInstance(x: string): void {
   if (typeof x !== "string") throw new TypeError(`an instance id must be a string, not ${typeof x}`);
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`);
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(plain(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`));
   if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8`);
 }
 
@@ -97,6 +98,11 @@ export interface Txn { state: StateRecord; commit: CommitRecord; outbox: OutboxE
 /** What `read(x)` returns, as one snapshot (SA4): the register, every record of `x`, and the store's generation. */
 export interface Snapshot { F: number; state: StateRecord | null; records: Map<RecordKey, StoredRecord> }
 
+/** the reason of the stop record that a run writes as its host stops it */
+export const CLEAN_STOP = "a clean stop";
+/** how the reason ends of a stop that a peer caused, which refused this run as an older one */
+export const REFUSED = "(R3)";
+
 export type CommitResult = "ok" | "conflict" | "fenced";
 export type FenceResult = "ok" | "fenced";
 
@@ -111,6 +117,9 @@ export interface Store {
    *  fence (VIZ's engine, durable-op6.md 4.7); of another, a look before the fence uses those two. A run that serves the
    *  store may be ahead of what it answers, so only a refusal may rest on it */
   look?(): Look;
+  /** optional: once fenced, the instances of which the store may have lost an acknowledged commit, with what an operator is
+   *  told: the run takes no step on them (Q12) */
+  quarantined?(): { x: string; why: string }[];
   /** the state record of `x` (or none), every commit record and outbox entry of `x`, and `F`, as one snapshot */
   read(x: string): Snapshot;
   /** at one instant: if `g < F`, nothing changes and the answer is `fenced`; if the version of `x` is `expect` (0: no
