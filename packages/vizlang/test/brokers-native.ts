@@ -16,7 +16,7 @@ import type * as Brokers from "../src/check/brokers.js";
 import { type CheckOptions, type CheckResult, explore } from "../src/check/explore.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { check } from "../src/check/oracle.js";
+import { check, key, met as columns } from "./search-alone.js";
 import type { ParWorkerApi } from "../src/check/par.js";
 import { renderText } from "../src/text.js";
 import type { State } from "../src/run/step.js";
@@ -24,6 +24,7 @@ import { STD, brokerPrograms, corpus, handler, load, sub, worker, type Program }
 import { Explorer, compare, graph, measure, verdictOf, type Graph } from "./broker-explorer.js";
 import { eachMutant } from "./mutant.js";
 import { checkNames } from "./names.js";
+
 
 const args = process.argv.slice(2);
 for (const a of args) if (a !== "--all") throw new Error(`brokers-native: unknown option '${a}'`);
@@ -344,5 +345,6 @@ console.log("[G3: graphs changed in one place are refused]");
   }
 }
 
+if (!process.argv.includes("--mutations")) { const l = cases.filter((c) => columns.notProved.has(key(c.svc, c.comp))).map((c) => c.name); line(l.join() === "c1: a conversation that opens again", `viz check says inconclusive, limit.broker_client_side, on ${l.join("; ")}`); }
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
 process.exitCode = failures ? 1 : 0;

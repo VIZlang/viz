@@ -10,9 +10,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
-import { check } from "../src/check/oracle.js";
+import { check, met as columns } from "./search-alone.js";
 import { type Outbound, Runtime } from "../src/runtime/index.js";
 import { eachMutant, type Mutation } from "./mutant.js";
+
 
 const LONG = process.argv.includes("--long"), at = process.argv.indexOf("--mutations"), MUTATE = at > 0, ONLY = MUTATE ? process.argv[at + 1] : undefined;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-answers-"));
@@ -557,5 +558,6 @@ try {
     line(!!w, `mutation "${m.name}": ${w ?? "every case passes"}`);
   }, true, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+if (!MUTATE) { const n = columns.notProved.size, ok = n > 0 && n === [...verdicts.values()].filter((v) => v === "never").length; if (!ok) failures++; console.log(`  ${ok ? "ok  " : "FAIL"} viz check says inconclusive, limit.broker_client_side, on each of the ${n} programs without the dead letter`); }
 console.log(failures ? `\n${failures} FAILED` : "\nthe answers to one message: all passed");
 process.exit(failures ? 1 : 0);

@@ -260,7 +260,8 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
       const res = a.res!;
       if (how === "lost") res.writeHead(410, { "content-type": "application/json" }).end("{}");
       else res.writeHead(200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : "{}");
-      await wait(() => settled(rt, a.id), "the answer to settle");
+      // (an answer that the record gives again has the id of the first, and waits behind it: when it comes, the first has settled)
+      await wait(() => answers.some((x) => x !== a && x.id === a.id && x.res) || settled(rt, a.id), "the answer to settle");
       await arrived();
       await again();
     },
@@ -408,6 +409,26 @@ const scripts: Script[] = [
     is(kinds(h), "message_replaced", "told");
     is(say(await h.report("j1")), "dead_letter", "its report");
     is(kinds(h), "message_replaced", "and no second breach");
+  } },
+  { name: "each message has its own count: the first Nack of a job, after another job of the key had a Nack, is not its last", p: { faults: N2 }, async run(h, is) {
+    // (j2 after a Nack of j1 alone, and j3 after one of j2, which the broker of the model does not do: a breach each time. And j4 after a Nack and an Ack of j3, as it does)
+    next = "nack";
+    is(say(await h.send("j1", { n: 1 })), "received", "j1");
+    await h.settle();
+    is(say(await h.send("j2", { n: 1 })), "received", "j2");
+    await h.settle();
+    is(say(await h.send("j3", { n: 1 })), "received", "j3: the broker gave nothing up, so no dead letter is told with it");
+    await h.settle();
+    next = "ack";
+    is(say(await h.send("j3", { n: 2 })), "received", "j3 again: its first Nack was not its last");
+    await h.settle();
+    next = "nack";
+    is(say(await h.send("j4", { n: 1 })), "received", "j4, after a job with a Nack and an Ack");
+    await h.settle();
+    next = "ack";
+    is(say(await h.send("j4", { n: 2 })), "received", "and j4 again");
+    await h.settle();
+    is(new Set(h.breaches.map((b) => b.split(":")[0])).size, 1, "no breach but that of the jobs that another one replaced");
   } },
   { name: "L3: with a send left and no `loss`, the next message shows that the Ack was taken", p: { faults: N2 }, async run(h, is) {
     next = "ack";
@@ -585,19 +606,120 @@ const scripts: Script[] = [
     is(ran, ["j", "k"], "each ran once");
   } },
   { name: "9.6: the same, and the log sends the next job before each Ack", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
-    const ran: string[] = [], at = async (id: string, n: number) => { next = "later"; const g = say(await h.send(id, { n, rec: `${id}${n}` })); if (g === "received") ran.push(id); };
+    const ran: string[] = [], at = async (id: string, n: number, again = 0) => { next = "later"; const g = say(await h.send(id, { n, rec: `${id}${n}`, ...(again ? { again } : {}) })); if (g === "received") ran.push(id); };
     for (const n of [1, 2]) { await at("j", n); await at("k", n); }
     next = "ack";
     await h.go();
     is(h.answers.map((a) => [a.msg, a.of, a.rec]), [["Ack", "j", "j2"]], "the Ack of j");
     await h.settle();
-    for (const n of [3, 4]) { await at("j", n); await at("k", n); }
+    // (j ended as `replaced`, since k came before its Ack settled: it comes again, and the record gives its Ack once more, by rule 12. Then it is done)
+    await at("j", 3, 1);
+    is(h.answers.map((a) => [a.msg, a.of, a.rec]), [["Ack", "j", "j3"]], "the Ack of j again");
+    await h.settle();
+    await at("k", 3);
+    await at("j", 4);
+    is(h.answers.length, 0, "and not a third time");
+    await at("k", 4);
     next = "ack";
     await h.go();
     is(h.answers.map((a) => [a.msg, a.of, a.rec]), [["Ack", "k", "k4"]], "the Ack of k");
     await h.settle();
     is(ran, ["j", "k"], "each ran once");
   } },
+  // (rule 12, B18: the `Ack` of a later step is in the record. The owner's rule of 2026-12-28)
+  { name: "rule 12: the Ack of a later step that the broker refused is given again, for each delivery that comes after it", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
+    const asked = () => h.answers.map((a) => [a.msg, a.of, a.nth, a.rec, a.stale]);
+    next = "later";
+    is(say(await h.send("j", { n: 1, rec: "j1" })), "received", "the job");
+    is([say(await h.send("j", { n: 2, rec: "j2" })), asked()], ["replayed", []], "before the Ack there is nothing to give");
+    next = "ack";
+    await h.go();
+    is(asked(), [["Ack", "j", "2", "j2", "false"]], "the Ack names the last delivery");
+    const first = h.answers[0].id;
+    await h.settle("lost");
+    is(kinds(h), "", "a sound broker may refuse it");
+    for (const n of [3, 4]) {
+      is(say(await h.send("j", { n, rec: `j${n}`, again: 1 })), "replayed", `the delivery ${n}`);
+      is(asked(), [["Ack", "j", String(n), `j${n}`, "false"]], "the same Ack, and the delivery that it answers");
+      is([h.answers[0].id.startsWith(first), h.answers[0].id === first], [true, !!h.http], "with the id of the first (in process, and a name of its own to settle by)");
+      await h.settle(n === 3 ? "lost" : "taken");
+    }
+    is(kinds(h), "ack_refused,answer_in_time", "the one that is given again is sent in the step that took the delivery");
+    is(say(await h.send("j", { n: 5, rec: "j5" })), "ignored acknowledged", "the job is done");
+    is(say(await h.send("k", { n: 1, rec: "k1" })), "received", "and the next one runs");
+    await h.settle();
+  } },
+  { name: "rule 12: the message comes again while the Ack of a later step is on its way", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
+    next = "later";
+    await h.send("j", { n: 1, rec: "j1" });
+    next = "ack";
+    await h.go();
+    is(say(await h.send("j", { n: 2, rec: "j2", again: 1 })), "replayed", "j again");
+    // (over HTTP a queue is sent in order, and the second waits for the word on the first)
+    for (const [rec, how] of [["j1", "lost"], ["j2", "taken"]] as const) { is([h.answers[0].msg, h.answers[0].of, h.answers[0].rec, h.answers[0].stale], ["Ack", "j", rec, "false"], `the Ack for the delivery ${rec}`); await h.settle(how); }
+    is(h.answers.length, 0, "and no other");
+    is(say(await h.send("j", { n: 3, rec: "j3" })), "ignored acknowledged", "the second one counted");
+  } },
+  { name: "rule 12: the step that took the message sent an Ack, and a later one sends another: the record has the first alone", p: { faults: "redeliver on jobs", dedup: true, fin: "V  V ! Ack -> D" }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1, rec: "j1" });
+    const first = h.answers[0].id;
+    await h.settle("lost");
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "j1", "false"]], "the second Ack");
+    await h.settle("lost");
+    is(say(await h.send("j", { n: 2, rec: "j2", again: 1 })), "replayed", "j again");
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.id.startsWith(first)]), [["Ack", "j", "j2", true]], "one Ack, that of the first step");
+    await h.settle();
+    is(say(await h.send("j", { n: 3, rec: "j3" })), "ignored acknowledged", "it counts");
+  } },
+  { name: "rule 12: a Nack of a later step is not given again", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
+    next = "later";
+    await h.send("j", { n: 1 });
+    next = "nack";
+    await h.go();
+    is(h.answers.map((a) => a.msg), ["Nack"], "the Nack");
+    await h.settle();
+    is([say(await h.send("j", { n: 2 })), h.answers.length], ["replayed", 0], "nothing is given");
+  } },
+  { name: "rule 12: a job that another one replaced has its Ack from a later step, and comes again: once with the Ack, and done", p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
+    next = "later";
+    await h.send("j", { n: 1, rec: "j1" });
+    is(say(await h.send("k", { n: 1, rec: "k1" })).split(" ")[0], "rejected", "k, while the component is at j");
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "j1", "true"]], "the Ack of j, which the ledger has as replaced");
+    await h.settle("lost");
+    is(say(await h.send("j", { n: 2, rec: "j2", again: 1 })), "replayed", "j again");
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "j2", "false"]], "its Ack, for this delivery");
+    await h.settle();
+    is([say(await h.send("k", { n: 2, rec: "k2" })), h.answers.map((a) => [a.msg, a.of])], ["received", [["Ack", "k"]]], "and k runs");
+    await h.settle();
+  } },
+  { name: "rule 12: the Ack of a job that the broker gave up is in no record: a copy of the job does not bring it again", p: { faults: `${N2}, dup 1 on jobs`, dedup: true, max: 4 }, async run(h, is) {
+    next = "later";
+    await h.send("j", { n: 1, rec: "j1" });
+    await h.send("j", { n: 2, rec: "j2" });
+    is(say(await h.report("j")), "dead_letter", "given up, while the component is at it");
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.stale]), [["Ack", "j", "true"]], "its Ack is stale");
+    await h.settle("lost");
+    is([say(await h.send("j", { n: 3, rec: "j3" })), h.answers.map((a) => a.msg)], ["replayed", []], "a copy of the job");
+  } },
+  ...(["after the Ack", "before the Ack"] as const).map((when): Script => ({ name: `rule 12: an instance that was stored before the rule, ${when}`, p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
+    if (!h.put) return;
+    next = "later";
+    await h.send("j", { n: 1 });
+    next = "ack";
+    if (when === "after the Ack") { await h.go(); await h.settle("lost"); }
+    const d = h.data!(), had = d.state.dd!.map((r) => r.r.length);
+    is([had, d.replies.map(([, ids]) => ids.length)], when === "after the Ack" ? [[1], [1]] : [[0], [0]], "the record, and the ids of its answers");
+    h.put({ ...d, state: { ...d.state, dd: d.state.dd!.map((r) => ({ ...r, r: [] })) }, replies: d.replies.map(([k]) => [k, []]) });
+    if (when === "before the Ack") { await h.go(); await h.settle("lost"); }
+    is(say(await h.send("j", { n: 2 })), "replayed", "j again");
+    is(h.answers.map((a) => [a.msg, a.nth]), when === "after the Ack" ? [] : [["Ack", "2"]], when === "after the Ack" ? "as before: nobody knows of the Ack" : "the Ack that came after goes in");
+  } })),
   ...([[undefined, undefined, true], ["e1", undefined, true], [undefined, "e2", true], ["e1", "e1", true], ["e1", "e2", false]] as const).map(([was, is2, same]): Script => ({ name: `9.6: a job that another one replaced comes again, on a port with dedup, ${was ?? "no name"} and then ${is2 ?? "no name"}`, p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
     next = "nack";
     await h.send("j", { n: 1, rec: "j1", ...(was ? { enq: was } : {}) }); await h.settle();
@@ -1685,11 +1807,13 @@ function alone(h: Host, c: Walk, seed: number, rounded: boolean): { next(): Prom
       if (loss > 0 && !unanswered && !x.copy && rnd() < 0.3) { loss--; sends.splice(k, 1); log.push(`${id}#${x.n} lost`); return; }
       next = c.fails && !x.copy && rnd() < 0.3 ? "throw" : (["ack", "nack", "later"] as const)[pick(c.slow ? 3 : 2)];
       const was = h.data!() as InstanceData | null, gaveUp = !!was && [...was.state.cv![0], ...(was.broker?.rest ?? []).map(([, conv]) => conv)].some((v) => v.k === (c.twice && mark ? "#l" : "#k") && !!v.rd && v.nk! > c.N);
-      const heard = h.notices.length, does = next, g = await h.send(id, { n: x.n, rec: x.rec ??= (receipts.set(`r${mark}${++nth}`, { q: x.q, n: x.n }), `r${mark}${nth}`), b: b(id), ...(c.named ? { enq: `e${x.q.e}` } : {}) });
+      const heard = h.notices.length, had = h.answers.length, does = next, g = await h.send(id, { n: x.n, rec: x.rec ??= (receipts.set(`r${mark}${++nth}`, { q: x.q, n: x.n }), `r${mark}${nth}`), b: b(id), ...(c.named ? { enq: `e${x.q.e}` } : {}) });
       if ((gaveUp || (was?.broker?.kept ?? []).some(([qk, y]) => qk === `0|${JSON.stringify(c.twice && mark ? "#l" : "#k")}` && y.id === id && y.d! > x.n)) && g.replayed && !c.named && !c.dup) x.q.deaf = true;
       log.push(`${id}#${x.n}${x.copy ? " (copy)" : ""} comes, ${does}: ${say(g)}`);
       // (9.4: the time of a delivery whose step sent its Ack was over, since the broker sends the message again)
       if (x.q.own !== undefined && x.n > x.q.own) { x.q.again = true; if (!g.replayed && (g.outcome === "received" || g.outcome === "rejected")) x.q.seen = true; }
+      // (rule 12: the record gave the Ack of a later step again, in the step that took this delivery)
+      if (g.outcome === "replayed" && !c.dup && !c.loss && h.answers.slice(had).some((a) => a.msg === "Ack")) x.q.own ??= x.n;
       // (the event of the message before it stays, though the step of this one fails: the notice tells of it)
       if (g.outcome === "error") for (const t of h.notices.slice(heard)) { const who = /: dead_letter_inferred: .*id "([^"]+)"/s.exec(t)?.[1]; if (who) event(who); }
       if (g.outcome === "error") { failed = true; unanswered = false; sends.splice(k, 1); return; }
@@ -2070,6 +2194,13 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3: the next message shows a receipt on any port", "held?.id !== undefined && !held.late && this.exact(i)", "held?.id !== undefined && !held.late"),
   m("9.6: an instant is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"time\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
   m("9.6: a log runs a job again that another one replaced", "dead?.how === \"replaced\" && this.answered(", "dead?.how === \"replaced\" && !this && this.answered(", undefined, "9.6: a log reads its batch"),
+  m("a job goes on with the count of the one before it", "d: d ?? (same ? (kept?.d ?? 0) + 1 : 1)", "d: d !== undefined ? d + (same ? 0 : kept?.d ?? 0) : 1", undefined, "each message has its own count"),
+  m("rule 12: the Ack of a later step is in no record", "late && !c.gu && pj.dedup ? withAck(", "late && !c.gu && pj.dedup && !this ? withAck(", "run/step.ts", "rule 12: the Ack of a later step that"),
+  m("rule 12: a second Ack goes into the record too", " && !r.r.some((m) => m.m === \"Ack\"));", ");", "run/step.ts", "rule 12: the step that took the message sent an Ack"),
+  m("rule 12: its id does not go beside those of the record", "if (om.m === \"Ack\" && !om.d && this.redelivers(j) && this.sem.ports[j].dedup) this.keepsAck(", "if (false) this.keepsAck(", undefined, "rule 12: the Ack of a later step that"),
+  m("rule 12: the Ack of a job that another one replaced is in no record", "      s.dd = withAck(s.dd!, j, c.k, n, om.a);\n", "", undefined, "rule 12: a job that another one replaced"),
+  m("rule 12: a stale Ack goes into the record of any message", "if (x?.how !== \"replaced\" || !this.answered(inst, j, key, about, x)) return;", "if (!x || !this.answered(inst, j, key, about, x)) return;", undefined, "rule 12:"),
+  m("rule 12: the record keeps the ids of the first step alone", "inst.replies.set(at!, [...ids, id]);", "inst.replies.set(at!, [...ids]);", undefined, "rule 12: the Ack of a later step that"),
   m("9.6: the Ack of a job that came again, and is not done, is stale", "    if (a.same === 2) delete c.gu;\n", "", undefined, "9.6: a log reads its batch"),
   m("9.6: after an answer from the record the component's next answer is about that message", "if (work && work.id !== att!.arrival!.name.id)", "if (work && !this.sem)", undefined, "9.6: a job that another one replaced comes again, on a port with dedup, no name and then no name"),
   m("after a late copy that its record answers, the component's next answer is about that message", "if (work && work.id !== att!.arrival!.name.id)", "if (work && att!.arrival!.is !== \"stale\" && work.id !== att!.arrival!.name.id)", undefined, "a late copy of a job that is done"),

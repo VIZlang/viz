@@ -3,6 +3,7 @@ import type { CodeInfo } from "./types.js";
 /** The limits (`inconclusive`): a bound of the search or of a resource, never a verdict. */
 export const LIMIT = {
   "limit.state_budget": { rule: "spec.md#search", summary: "The search found more states than its budget (--max-states)." },
+  "limit.broker_client_side": { rule: "spec.md#brokers-01", summary: "No failure was found, and nothing is proved: on a port with redeliver the contract lets the client send after its first message, lets the component send first, or goes on after the Ack." },
   "limit.external_calls": { rule: "spec.md#actions", summary: "A handler run needs more than 12 external results: the search cuts it (D6)." },
   "limit.step_runs": { rule: "spec.md#what-the-checker-explores-with-collections", summary: "One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger." },
   "limit.trace_rebuild": { rule: "spec.md#checker-output", summary: "A violation was found, and rebuilding its trace past a cut needs more runs than the state budget." },

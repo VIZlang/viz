@@ -6,6 +6,7 @@ file.unwritable
 gen.generated
 gen.validation_failed
 limit.accelerated_trace
+limit.broker_client_side
 limit.date_stretches
 limit.date_units
 limit.e4_calendar_calls

@@ -5,12 +5,13 @@
 //   --find                every mutation on every program: the list of what finds it
 import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
+import { runComponent, type OracleResult } from "../src/check/oracle.js";
+import { check, key, met as columns } from "./search-alone.js";
 import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
-import { Semantics, searchHooks } from "../src/run/step.js";
+import { Semantics, searchHooks, withAck } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { alike, apart, returns, days, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, marks, MARKS, model, rests, MODES, named, notes, NOTES, ordered, parallel, program, programs, replayed, seconds, spoken, SPOKEN, tardy, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
+import { alike, apart, returns, days, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, keptAcks, kind, moved, saved, savedTwice, settled, speaksFirst, letters, LETTERS, marks, MARKS, model, rests, MODES, named, notes, NOTES, ordered, parallel, program, programs, replayed, seconds, spoken, SPOKEN, tardy, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -23,7 +24,7 @@ const line = (ok: boolean, what: string): void => { if (ok) passes++; else failu
 // ------------------------------------------------------------------ the parts
 // What the default runs. test/differential/sweep-broker.ts says which case catches each mutant of the step function: the default has each random program that
 // caught one first (KNOWN), and every program written by hand but SLOW. More random programs are more of the same cases, so they are under --long.
-const KNOWN = { rests: [4, 32, 37], named: [21, 32], dated: [11], made: [13, 14, 20, 23, 29, 32, 39, 47, 49, 53, 55, 59, 60], wide: [7, 47, 56, 91, 105, 148, 3091], model: [16, 17, 19, 21, 22, 26, 28, 29] }; // (3091: a copy left on its way, taken out of order while its job waits)
+const KNOWN = { rests: [4, 32, 37], named: [21, 32], dated: [11], made: [13, 14, 20, 23, 29, 32, 39, 47, 49, 53, 55, 59, 60], wide: [7, 47, 56, 91, 105, 148, 3091], model: [16, 17, 19, 21, 22, 26, 28, 29], records: [35, 51, 52, 55], saved: [9, 16, 24, 32, 63], settled: [226] }; // (3091: a copy left on its way, taken out of order while its job waits)
 /** A search of 10 s in both modes: `alike` has what it shows (rule 3, of messages alike that wait), and the walks still run it */
 const SLOW = new Set(["four messages alike wait at once"]);
 /** Runs with several answers on their way, whose sets of states take seconds for each: the runs of the other parts have these programs */
@@ -38,12 +39,24 @@ if (!args.find) {
   /** a program of a broker's generators, as the sweep numbers them */
   const made = (n: number) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) });
   timed("programs", () => { for (const p of ledgerPrograms) if (long || !SLOW.has(p.name)) { const w = programs(check, p); line(!w, `${p.name}: ${w ?? p.want.join(" or ")}`); } });
+  { // what a user is told of these: no proof, as their contracts do not keep the conditions of docs/design/f9-redelivery-proof.md, 4.3 (search-alone.ts asks `viz check` first, for every program here, the random ones too)
+    const NOT_PROVED = ["an answer after another, in order", "one reorder is one overtaking", "late Ack: the component may speak first", "the same, of a job with a record", "the peer's side is where no Ack is taken: with the Ack the message is settled, and it is back at the start",
+      "answer_in_time: a broker that refuses the Ack for ever", "each message has its own count: the first Nack of a job, after another job of the key had a Nack, is not its last", "to come: a job that the component would reject is given up in the end",
+      "rule 12: a client is answered once the next message of the key came", "rule 12: the Ack given again overtakes the first"];
+    const got = ledgerPrograms.filter((p) => columns.notProved.has(key(p.svc, p.comp))).map((p) => p.name); line(JSON.stringify([...got].sort()) === JSON.stringify([...NOT_PROVED].sort()), `viz check says inconclusive, limit.broker_client_side, on ${got.length} programs, and the search alone proves them${JSON.stringify([...got].sort()) === JSON.stringify([...NOT_PROVED].sort()) ? "" : `; ${JSON.stringify(got)}`}`); }
   { const w = timed("states", () => first([...SOME.filter((p) => long || !SLOW_TOLD.has(p.name)), ...ledgerPrograms.filter((p, i) => !p.second && i % (long ? 8 : 24) === 0)], (p) => { const e = told(check, p); return e && `${p.name}: ${e}`; })); line(!w, `the number of states told is the least limit with that result${w ? `; ${w}` : ""}`); }
   { const w = timed("workers", () => first(long ? WIDE : WIDE.slice(0, 1), (p) => { const e = parallel(check, p); return e && `${p.name}: ${e}`; })); line(!w, `${long ? WIDE.length : 1} programs with a second search: the same output with two workers${w ? `; ${w}` : ""}`); }
   { const w = texts(ledgerPrograms.find((p) => p.name === "a kept message is sent again")!); line(!w, `the texts of a message that comes back without its key${w ? `; ${w}` : ""}`); }
   console.log("[the model written apart, and the step function]");
   { const w = timed("rests", () => first(upTo(count, KNOWN.rests), (n) => rests(n))); line(!w, `${upTo(count, KNOWN.rests).length} random programs that can come to rest beside a late Ack: the same deadlocks${w ? `; ${w}` : ""}`); }
   { const w = timed("model", () => first(upTo(count, KNOWN.model), (n) => model(n))); line(!w, `${upTo(count, KNOWN.model).length} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
+  { const met = { again: 0, second: [] as number[] }, ns = upTo(count, KNOWN.records), w = timed("records", () => first(ns, (n) => keptAcks(n, Semantics, searchHooks, met)));
+    line(!w && met.again >= ns.length / 3 && [35, 51, 55].every((n) => met.second.includes(n)), `${ns.length} random programs whose records take the Ack of a later step (rule 12): the same sequences of events and of answers given again; ${met.again} give such an Ack again, and ${met.second.length} the Ack of the first step after a second one${w ? `; ${w}` : ""}`); }
+  { const met = moved(), ns = upTo(5 * count, KNOWN.settled), w = timed("settled", () => first(ns, (n) => settled(n, Semantics, met)) ?? speaksFirst());
+    line(!w && [met.later, met.many, met.dups, met.above, met.held, met.never, met.marks, met.first, met.more].every((x) => x > 0), `Lemma C, played on ${met.runs} random runs: the same events and the same end, within the bound; ${met.above} were above it, ${met.later} have a later answer taken first (${met.held} one after a redelivery that the component held), ${met.never} a redelivery that is lost, ${met.many} three answers or more at once, ${met.dups} a dup, ${met.marks} a loss saved; the client opens ${met.first} conversations within it where the component may speak first, and ${met.more} other states there are above it${w ? `; ${w.slice(0, 900)}` : ""}`);
+    for (const how of ["before the arrival", "from the dup", "at every moment"] as const) line(upTo(200, []).some((n) => settled(n, Semantics, moved(), how) !== null), `Lemma C read as "${how}" fails`); }
+  { const met = { lost: [] as number[], dead: [] as number[], other: [] as number[], per: [] as number[], limit: 0 }, ns = upTo(count, KNOWN.saved), w = timed("saved", () => first(ns, (n) => saved(n, check, met)) ?? savedTwice());
+    line(!w && KNOWN.saved.every((n) => met.dead.includes(n)) && met.other.includes(9) && met.per.length > 0, `one loss less: the search has the verdict of all the states of ${ns.length} programs (${met.limit} not to the end; ${met.per.length} that lose a late Ack so are of a component per key); ${met.dead.length} have a deadlock right after a late Ack that is lost behind a stale answer, and so have two ports${w ? `; ${w.slice(0, 900)}` : ""}`); }
   console.log("[what is still to come: checkState, and the actions enabled]");
   for (const [what, ps, least] of [
     ["the examples, the cases and the programs of the proof", [...corpus(), ...ledgerPrograms], 100],
@@ -74,10 +87,12 @@ if (!args.find) {
   { const w = marks(Semantics); line(!w, `${MARKS.length} runs: whether the late Ack of a job that comes back may still come${w ? `; ${w}` : ""}`); }
   { const w = words(Semantics); line(!w, `${WORDS.length} runs: what each step says of its message, and what is left after it${w ? `; ${w}` : ""}`); }
   for (const [by, need] of NOTES) { const w = notes(ledgerPrograms.find((p) => p.name === by)!, need); line(!w, `${need === "key" ? "the key of a forgotten message is noted only while no conversation has it" : "of the messages alike that wait, the search keeps no more than it counts"}${w ? `; ${w}` : ""}`); }
-  { const ps = ledgerPrograms.filter((p) => /^(an order|answer_in_time): /.test(p.name) && p.want[0] === "proved"), named = ps.filter((p) => ((check(p.svc, p.comp, {}) as { assumes?: { assumption: string }[] }).assumes ?? []).some((x) => x.assumption === "answer_in_time"));
-    line(ps.length === 5 && named.length === 5, `a proof that an Ack in time gives names that assumption, also before the last delivery, without dead_letter, and with loss any (${named.length} of ${ps.length})`); }
+  { const ps = ledgerPrograms.filter((p) => /^(an order|answer_in_time|rule 12): |of a job with a record$/.test(p.name) && p.want[0] === "proved" && !p.name.includes("a Nack of a later step")), named = ps.filter((p) => ((check(p.svc, p.comp, {}) as { assumes?: { assumption: string }[] }).assumes ?? []).some((x) => x.assumption === "answer_in_time"));
+    line(ps.length === 10 && named.length === 10, `a proof that an Ack in time gives names that assumption, also before the last delivery, without dead_letter, with loss any, and where a record gives the Ack of a later step again (${named.length} of ${ps.length})`); }
   { const p = ledgerPrograms.find((x) => x.name === "late Ack: the component may speak first")!, of = () => check(p.svc, p.comp, { maxStates: 5_000 }) as OracleResult & { states?: number }, r = of(), w = hooked({ forget: false }, of);
     line(r.result === "proved" && w.result === "proved" && r.states === w.states, `where the component may speak first the search forgets no job: ${r.states} states, and ${w.states} in the one that forgets nothing`); }
+  { const none = [{ p: 0, k: "k", id: 1, r: [{ m: "Nack", a: [] }] }], one = withAck(none, 0, "k", 1, []);
+    line(one[0].r.map((m) => m.m).join() === "Nack,Ack" && none[0].r.length === 1 && withAck(one, 0, "k", 1, []) === one && withAck(none, 0, "k", 2, []) === none && withAck(none, 0, "j", 1, []) === none, "rule 12: a record takes one Ack of a later step, behind what it has, and no other record does"); }
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
   { const n = { none: 0, some: 0 }, w = bounds(Semantics, n); line(!w && n.none > 100 && n.some > 100, `the bound of the conversations in progress: ${n.some} contracts have one, and ${n.none}, where a message may cross the last answers, none${w ? `; ${w}` : ""}`); }
   { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
@@ -126,7 +141,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "alike" | "returns" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "rests" | "days" | "texts" | "twice" | "answers" | "words" | "marks" | "seconds";
+  type Gate = "walk" | "alike" | "returns" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "rests" | "days" | "texts" | "twice" | "answers" | "words" | "marks" | "seconds" | "records" | "settled" | "saved";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 0: a message with an instant is kept whole", file: S, from: "if (!awaits(c) || (c.k !== null && named.has(c.k as string)))", to: "if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === \"time\"))))", by: "R0: an instant, always Ack" },
     { name: "rule 0: a message with a timeline value does not come back", file: S, from: "      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", to: "      if (fields.some((f) => f.type.k === \"timeline\")) continue;\n      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", gate: "follow", by: "a dated job, 7" },
@@ -202,6 +217,18 @@ if (!args.find) {
     { name: "rule 9: of the last delivery alone", file: S, from: "!!c.rd && !(by", to: "this.spent(pj.name, c) && !(by", gate: "answers", by: "late Ack: of two deliveries" },
     { name: "rule 9: of the last delivery alone, by a verdict", file: S, from: "!!c.rd && !(by", to: "this.spent(pj.name, c) && !(by", by: "an order: two refusals after the Ack of a later step" },
     { name: "rule 9: only with a dead letter", file: S, from: "!!c.rd && !(by", to: "c.nk !== undefined && !(by", gate: "answers", by: "late Ack: no dead letter" },
+    { name: "a job goes on with the count of the one before it", file: S, from: "deadLetter !== undefined) c.nk = 1; }", to: "deadLetter !== undefined) c.nk = (c.nk ?? 0) + 1; }", also: [["delete c.rd; delete c.nk;", "delete c.rd;"]], by: "each message has its own count: the first Nack of a job, after another job of the key had a Nack, is not its last" },
+    { name: "rule 12: no record has the Ack of a later step", file: S, from: "late && !c.gu && pj.dedup ? withAck(", to: "late && !c.gu && pj.dedup && !this ? withAck(", by: "rule 12: the Ack comes behind a message that was sent after it" },
+    { name: "to come: a port where only the component can send is no deadlock at rest", file: S, from: "(this.kind[i] === \"plain\" ? owes(p, s.mv[i]) :", to: "(this.kind[i] === \"plain\" ? false :", gate: "rests", by: 25 },
+    { name: "to come: a message that waits without a mark counts", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "if (!m || this.held(s, i, c)) return false;", gate: "saved", by: 24 },
+    { name: "the bound leaves out the dup (Lemma C, played)", file: S, from: "(f.kind === \"dup\" && f.ports.includes(i) ? Number(f.n) : 0), this.max(i)", to: "0, this.max(i)", gate: "settled", by: 11 },
+    { name: "the bound is one less (Lemma C, played)", file: S, from: "this.max(i) + (isDeliver(p) ? 0 : 1));", to: "this.max(i) - (isDeliver(p) ? 1 : 0));", gate: "settled", by: 11 },
+    { name: "rule 12: no record has the Ack of a later step (random programs)", file: S, from: "late && !c.gu && pj.dedup ? withAck(", to: "late && !c.gu && pj.dedup && !this ? withAck(", gate: "records", by: 0 },
+    { name: "rule 12: a second Ack goes into the record too", file: S, from: " && !r.r.some((m) => m.m === \"Ack\"));", to: ");", gate: "records", by: 51 },
+    { name: "rule 12: sending the job again does nothing where the record has the Ack", file: S, from: "this.brokerOf(p.name)!.deadLetter !== undefined || p.dedup) return true;", to: "this.brokerOf(p.name)!.deadLetter !== undefined) return true;", by: "rule 12: a client is answered once the next message of the key came" },
+    { name: "rule 12: the Ack does not have the id of its message", file: S, from: "...(kept !== done.dd ? { id: c.rd!.id } : {}),", to: "", by: "rule 12: the Ack given again overtakes the first" },
+    { name: "rule 12: the one given again does not have it", file: S, from: "{ ...x, id: rec.id } : x));", to: "x : x));", by: "rule 12: the Ack given again overtakes the first" },
+    { name: "rule 12: the Ack of the record is not given", file: S, from: "for (const x of rec.r) {", to: "for (const x of rec.r) if (rec.r.length < 1 || x !== rec.r.at(-1) || x.m !== \"Ack\") {", by: "rule 12: the Ack comes behind a message that was sent after it" },
     { name: "rule 9: with no broker too", file: S, from: "!!c.rd && !(by", to: "!(by", gate: "answers", by: "late Ack: no broker" },
     { name: "rule 9: of the step of the delivery too", file: S, from: " && !(by && by.i === j && (kind === \"exchange\" || by.key === key));", to: ";", gate: "answers", by: "late Ack: none, the step of the delivery answers" },
     { name: "rule 9: the step of another key is that of the delivery", file: S, from: "(kind === \"exchange\" || by.key === key)", to: "true", gate: "answers", by: "late Ack: the step of another job" },
@@ -233,17 +260,15 @@ if (!args.find) {
     { name: "to come: a job whose late Ack was refused is not sent again", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "if (!m?.l || m.g || this.held(s, i, c)) return false;", gate: "answers", by: "late Ack: refused, and it handles the job again" },
     { name: "to come: the component handles each job that is sent again", file: S, from: "p.contract.trans.get(c.mv)!.has(Semantics.peerSendDir(p) + m.m) && ", to: "", by: "a broker that never takes the late Ack: a deadlock" },
     { name: "to come: the same, by the model", file: S, from: "p.contract.trans.get(c.mv)!.has(Semantics.peerSendDir(p) + m.m) && ", to: "", gate: "rests", by: 37 },
-    { name: "to come: a job with a record is handled again", file: S, from: "!s.dd?.some((r) => r.p === i && r.id === m.id) && ", to: "", gate: "rests", by: 32 },
-    { name: "to come: a record of any port's job is one of this job", file: S, from: "!s.dd?.some((r) => r.p === i && r.id === m.id) && !this.outOfWindow", to: "!s.dd?.some(() => true) && !this.outOfWindow", gate: "answers", by: "late Ack: it handles the job again, beside a port with records" },
-    { name: "to come: a job whose date has gone by is handled again", file: S, from: " && !this.outOfWindow(s, i, m));", to: ");", gate: "days", by: "the same, of a job whose date has gone by" },
-    { name: "to come: a job is given up only when the component handles none", file: S, from: "this.brokerOf(p.name)!.deadLetter !== undefined\n      || ", to: "", gate: "rests", by: 4 },
+    { name: "to come: a job whose date has gone by is handled again", file: S, from: " && !this.outOfWindow(s, i, m);", to: ";", gate: "days", by: "the same, of a job whose date has gone by" },
+    { name: "to come: a job is given up only when the component handles none", file: S, from: "this.brokerOf(p.name)!.deadLetter !== undefined || p.dedup) return true;", to: "p.dedup) return true;", gate: "coming", by: "to come: a job that the component would reject is given up in the end" },
     { name: "rule 6: the last Nack leaves the mark", file: S, from: "Object.assign(c, { rd: body(rd), nk", to: "Object.assign(c, { rd, nk", gate: "answers", by: "late Ack: then refused, order none" },
     { name: "rule 2: a message forgotten whole leaves no marker", file: S, from: "if (c.rd!.l && !c.rd!.g) s.wl =", to: "if (false) s.wl =", by: "the same, of a job that the search forgot" },
     { name: "rule 2: with a marker, no return without the mark", file: S, from: "ways.push(...ways.map((w) => ({ ...w, marked: true as const })),", to: "ways.splice(0, ways.length, ...ways.map((w) => ({ ...w, marked: true as const })),", gate: "marks", by: "late Ack: then refused" },
     { name: "rule 2: with a marker and no dead letter, no marked redelivery", file: S, from: "n === undefined && !this.held(s, i, null) ? [{ type: \"redeliver\" as const, marked", to: "false ? [{ type: \"redeliver\" as const, marked", by: "the same, of a job that the search forgot" },
     { name: "rule 3: the mark is not kept", file: S, from: "c.rd!.a, c.rd!.l ?? 0, c.nk", to: "c.rd!.a, c.nk", gate: "marks", by: "the same, beside a job that waits alike and has no late Ack" },
     { name: "the late Ack that may still come is nothing to come", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "return false;", by: "the late Ack may still come: no deadlock" },
-    { name: "the same, by the model", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "return false;", gate: "rests", by: 4 },
+    { name: "the same, by the model", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "return false;", gate: "rests", by: 11 },
     { name: "the same, by the actions", file: S, from: "if (!m?.l || this.held(s, i, c)) return false;", to: "return false;", gate: "coming", by: "the late Ack may still come: no deadlock" },
     { name: "the first step of the search: a late Ack is not passed", file: S, from: "...(this.passesLate(s, i, c) ? [{ ...take, late_ack: \"passed\" as const }] : []),", to: "", gate: "marks", by: "late Ack: then refused, a reorder" },
     { name: "rule 5: any answer to the last delivery is its Nack", file: S, from: "else if (m.m === \"Nack\" && this.spent(p.name, c))", to: "else if (this.spent(p.name, c))", by: "a note at the last delivery is no refusal: the Ack after it counts" },
@@ -274,6 +299,9 @@ if (!args.find) {
     if (gate === "words") return words(Sem!, by as string);
     if (gate === "days") return days(viz!);
     if (gate === "rests") return rests(by as number, Sem, hooks);
+    if (gate === "records") return keptAcks(by as number, Sem, hooks);
+    if (gate === "settled") return settled(by as number, Sem);
+    if (gate === "saved") return saved(by as number, run, undefined, undefined, 60_000);
     if (gate === "seconds") return seconds(by as number, Sem);
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
@@ -284,10 +312,11 @@ if (!args.find) {
   console.log("[mutations; each must fail on the program that it names]");
   await eachMutant(M, async (m, run, loadFile) => {
     const { gate = "programs", by } = m as (typeof M)[number], { runComponent: viz } = (await loadFile("check/oracle.ts")) as { runComponent: typeof runComponent }, step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, { Renderer: Show } = (await loadFile("run/render.ts")) as { Renderer: typeof Renderer }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
+    step.searchHooks.closed = false;
     const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show, viz); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
-      for (const x of gate === "model" || gate === "rests" || gate === "bound" ? seeds : gate === "coming" || gate === "walk" || gate === "follow" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
+      for (const x of gate === "model" || gate === "records" || gate === "rests" || gate === "settled" || gate === "saved" || gate === "bound" ? seeds : gate === "coming" || gate === "walk" || gate === "follow" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
       par.disposePools();
       console.log(`FIND ${m.name}\t${JSON.stringify(hits.sort((x, y) => x[0] - y[0])[0]?.[1] ?? null)}\t${JSON.stringify(hits)}`);
       return;

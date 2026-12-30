@@ -205,7 +205,7 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   - The same holds for each delivery, with `redeliver` alone too. The time of a delivery may end while the `Ack` of a later step is on its way, at no cost of a `loss`: the broker sends the message again. It may
     still take that `Ack` afterwards, while the component has the message again. The key is then free, and the next message of it may come while the component works: its protocol may reject it.
     On a port in order the `Ack` does not come any more once the broker took an answer that was sent after it, but at the cost of a `reorder`.
-  - Once the time of a delivery ended, the broker takes the late `Ack` after all, or sends the message again and again. So a state in which only that `Ack` or that message may come is no deadlock where the component handles the message again, or `dead_letter` gives it up in the end. It is one where the component
+  - Once the time of a delivery ended, the broker takes the late `Ack` after all, or sends the message again and again. So a state in which only that `Ack` or that message may come is no deadlock where the component handles the message again, `dead_letter` gives it up in the end, or a `dedup` record has the `Ack` and gives it again. It is one where the component
     rejects the message each time: a broker that never takes the `Ack` leaves the client's next message waiting for ever.
   - The end of the N-th delivery is still to come while the broker waits for its answer, so such a state is no deadlock, and no obligation is
     looked at there. With a delivery left the broker may send again and need not: a component that never answers, and has no place for
@@ -228,6 +228,18 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   the model keeps one for each conversation. The condition is on the contract alone, whatever the handlers do, with `order none` as in order. For a message that
   comes again no transition is needed (the copy is rejected, or answered by `dedup`), so remove it; for messages that the
   component works on together, give each a key of its own.
+- **Where a proof is possible.** On a port with `redeliver`, `viz check` answers `proved` only when the contract has these three properties. The contract
+  of `std/broker.viz` that such a port has, `Deliver`, has them:
+  1. the client sends only in the initial state;
+  2. the component never sends in the initial state;
+  3. each `Ack` leads to the initial state or to an end, which is a state that nothing leaves: no transition, and no timeout (`S after D ...`) either.
+
+  With any other contract a search that finds no failure ends `inconclusive`, with the code `limit.broker_client_side`; the reason names the port, the contract and the
+  transition. A larger budget does not change it. The model does not follow everything that a client may still send once the broker is done with its message, so such a
+  search can miss a run. A `violation` is reported as on any port. It is a run of this model, which can also leave out a send that the contract allows: a `deadlock` on such
+  a port can be one where a real client goes on. `viz run` has the same model. The runtime is not changed by this rule. *What to do:*
+  send the `Ack` when the work is done, as the last message of the conversation; and give a message that the client sends later a conversation of its own, on another port or under another key.
+  (A `Nack` may lead to any state in which the client sends nothing, and an answer that is neither, before the `Ack`, is no hindrance.)
 - Both apply to a `provides` port whose contract declares `key`, and need the messages `Ack` (and, for
   `dead_letter`, `Nack`) sent by the component. A program with them is checked by the 0.1 search.
 
@@ -257,7 +269,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `one_id_per_message` | where the messages have ids, no two messages have the same one, and a message keeps its id at each delivery |
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
-| `answer_in_time` | where a handler of a message of the port can send its `Ack`: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
+| `answer_in_time` | where a handler of a message of the port can send its `Ack`, and with `dedup` where any handler can, since the record gives that `Ack` again in the step that takes the next delivery: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
@@ -272,7 +284,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
 - *It delivers.* A message comes with its id, `Message-Id` (`id`), and the broker's count of its sends, from 1, `Delivery-Count` (`delivery`). Both are
   required on a port with `dead_letter`, 400 without them. `Enqueue-Id` (`enqueued`) is the broker's identity of this one enqueue, which differs when an operator sends an
   old message again: **hand it over wherever the broker has one.** With it, a smaller count of the same enqueue is a late request, answered as before; an enqueue that ended does not come back (200 `ignored`); and another enqueue is new work. Without it, a message that was given up, reported and comes again is taken as new work, on a port with `dup` as a copy; and one
-  that the broker still holds for the runtime, and that comes with a smaller count, is answered as before and does not run, with the notice `message_not_run`: no dead letter is made from it. **On a port with `dedup`,** a message whose key had another one in between, with no `Ack` and no report of the first (a log that reads its batch again sends it so), is the same message when it comes again: while its record is there it is answered from it (`replayed`) and does not run twice. A new enqueue of it under the same id needs an `Enqueue-Id`, on both, that differs; without that it gets the old answer. The record has what the component sent in the step that took the message: where it sent its `Ack` in a later step and the broker refused that `Ack`, each redelivery is `replayed` with no answer, and without `dead_letter` the message comes again without end (B18 of design/f9-redelivery-proof.md). On such a port send the `Ack` in the step that takes the message, or declare `dead_letter`. `Delivery-Receipt` (`receipt`) is what the broker gave to answer this one delivery by: a receipt, a tag, a token. The runtime does not read it. **While a request of a key has no answer, the adapter sends nothing further of that key**: no later delivery, no next message and no report. An id that comes with
+  that the broker still holds for the runtime, and that comes with a smaller count, is answered as before and does not run, with the notice `message_not_run`: no dead letter is made from it. **On a port with `dedup`,** a message whose key had another one in between, with no `Ack` and no report of the first (a log that reads its batch again sends it so), is the same message when it comes again: while its record is there it is answered from it (`replayed`) and does not run twice. A new enqueue of it under the same id needs an `Enqueue-Id`, on both, that differs; without that it gets the old answer. The record has what the component sent in the step that took the message, and its `Ack` too where it sent that in a later step: a redelivery before that `Ack` is `replayed` with what there is, which can be nothing, and one after it with the `Ack`, which names the new delivery. `Delivery-Receipt` (`receipt`) is what the broker gave to answer this one delivery by: a receipt, a tag, a token. The runtime does not read it. **While a request of a key has no answer, the adapter sends nothing further of that key**: no later delivery, no next message and no report. An id that comes with
   another key, name or fields is a breach, and is taken as a new message. An instant and a value of a timeline are such fields, compared as they are on the wire: hand them over as they came, the same at each delivery. The answers are those of any message, and one more: 200 `ignored` with the reason
   `acknowledged`, for a message whose `Ack` the broker has taken, or that it does not have any more by its answer to a `Nack` (`unknown`) while an `Ack` that is on its way can be the reason: the adapter acknowledges it again. A 503 with the reason `acknowledgement` says that the message waits until the
   `Ack` of the one before it has settled.
@@ -497,7 +509,9 @@ service Orders {
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
   recorded replies are sent again, with the message ids they were first sent with, so that a receiver can tell
-  them for copies (outcome `replayed`).
+  them for copies (outcome `replayed`). On a port with `redeliver`, a record that has no `Ack` also takes the `Ack` that a later step sends
+  for the message while the broker has it (docs/design/f9-redelivery-proof.md, rule 12). So it never has more than one from later steps, and none where
+  the step that handled the message sent one.
   - **Which message is a copy.** In the checker and `viz run`, a copy is the network's or the client's (rules 7 and
     8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
     the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
@@ -742,7 +756,7 @@ component C for S {
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
-  told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
+  told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. There a conversation that is back in the initial state is over, so a timeout of the initial state does not come due. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
   *Two loops.* After such a timeout the two ends can go on in different loops of the contract. If each then sends more
   than the other takes, two VIZ services come to wait for each other for ever, though each is proved. `viz check`

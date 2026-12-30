@@ -2637,7 +2637,8 @@ export class DurableRuntime {
     // retention by age (3.2, L9a), at every commit on the instance, on each aged port at this window's reading: the mark
     // and σ̂ raised; this commit's entry (and any not stamped, of a run without the option) stamped with its reading,
     // ξ and σ̂_c, and the ids seen with no entry stamped as one commit; then what each commit past its stored ξ added
-    // leaves together (its entry, its ids, its records), unless the model keeps one of its records, and the drop bound
+    // leaves together (its entry, its ids, its records), unless the model keeps one of its records or a later commit, not
+    // past its own ξ, took the same id too (that id and its record stay with the later one), and the drop bound
     // B is raised to its τ + σ̂_c
     const aged: Record<string, AgedState> = json(P.aged);
     let mon = o.mon ?? P.mon;

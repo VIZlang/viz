@@ -613,7 +613,7 @@ async function crossedRuns(mod: Mod): Promise<string | null> {
     const full: Run = { shape: { now, later: [], letter: 1, queue: now.length }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }, o = await crossRun(mod, full, tmp);
     if (proved(full.shape) || !o.log.some((x) => / deferred receipt/.test(x))) return `crossed, ${sayRun(full)}: a step with no room is taken: ${o.log.join("; ")}`;
   }
-  if (small < 300) return `crossed: only ${small} runs have a queue that a step can fill`;
+  if (small < 1_400) return `crossed: only ${small} runs have a queue that a step can fill`;
   let a = SEED;
   const rnd = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   // (most of the time of a run goes into its program: without `--long` four runs share one)

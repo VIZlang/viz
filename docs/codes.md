@@ -350,6 +350,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | code | meaning | values | rule |
 |---|---|---|---|
 | `limit.accelerated_trace` | With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
+| `limit.broker_client_side` | No failure was found, and nothing is proved: on a port with redeliver the contract lets the client send after its first message, lets the component send first, or goes on after the Ack. |  | [brokers-01](spec.md#brokers-01) |
 | `limit.date_stretches` | The stretches a run with dates may start in are more than the state budget. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `limit.date_units` | The units a message's date fields may take are more than the state budget. |  | [dates-01](spec.md#dates-01) |
 | `limit.e4_calendar_calls` | The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months. |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |

@@ -191,7 +191,8 @@ error says what to mend first. More is in the
 
 - **Protocols and rules**: who may say what, and when; what must come before what; what must be reachable.
 - **Faults**: messages that are lost, late, out of order or repeated.
-- **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`).
+- **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`). A proof needs a contract that ends with
+  the `Ack`, as `Deliver` of `std/broker.viz` does; with another one the answer can be `inconclusive`, and says why.
 - **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving (0.2).
 - **Many instances**: one for each order, room or account, with maps and sets of a declared size.
 - **Checks outside the service**: a fraud check or a permission, with either answer.
