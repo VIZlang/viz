@@ -259,9 +259,9 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
-  const t1 = out.ms === undefined ? 0 : Date.now(), warnings = [...durableWarnings(service), ...loopWarnings(service)];
-  // (the check took the search of the warnings too)
-  if (out.ms !== undefined) out.ms += Date.now() - t1;
+  // (the check took the search of the warnings too, where there is one: a contract with a timeout)
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...loopWarnings(service)];
+  if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
   if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);

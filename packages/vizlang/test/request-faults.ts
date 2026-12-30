@@ -510,6 +510,8 @@ async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<stri
           if (by !== "a unit" && (await post(1, `${id}, again`)).status !== 200) bad.push(`${mode}: ${name} at ${by}: the next message is not taken`);
         }
       }
+      // (what was thrown may hold much: nothing keeps it once its step is over)
+      if ((h.runtime as unknown as { freshThrew?: unknown }).freshThrew !== undefined) bad.push(`${mode}: the runtime keeps what fresh threw`);
       // (an undefined of an external too)
       told.length = lines.length = 0;
       ok = () => { throw undefined; };
@@ -620,8 +622,8 @@ const MUTATIONS: Mutation[] = [
   { name: "what fresh threw is read by its message alone", file: RUN, from: "r.message = describeThrown(threw.e); ", to: "", fails: /^serveHttp, fresh: a text at a message is told as \["refused undefined"\]/ },
   { name: "a where of what fresh threw is the component's", file: RUN, from: " r.where = undefined; }", to: " }", fails: /^serveDurable, fresh: a RuntimeError with a where that no JSON has at a message is answered 500 .*the step failed/ },
   { name: "an undefined that fresh or an external threw is no error to serveDurable", file: DUR, from: "const e = u === undefined ? new Error(\"the step threw undefined\") : u;", to: "const e = u;", fails: /^serveDurable, fresh: undefined at a message is told as/ },
-  { name: "a null that fresh threw is told as the step's own error", file: RUN, from: "throw this.freshThrew?.made === made ? this.freshThrew.e : e;", to: "throw e;", fails: /^serveHttp, fresh: null at a message is told as \["Cannot read/ },
-  { name: "what fresh threw in another step is of this one", file: RUN, from: "const threw = this.freshThrew?.made === made ? this.freshThrew : undefined;", to: "const threw = this.freshThrew;", fails: /^serveHttp, fresh: a step whose external made another, that fresh threw in, is told as/ },
+  { name: "a null that fresh threw is told as the step's own error", file: RUN, from: "throw threw ? threw.e : e;", to: "throw e;", fails: /^serveHttp, fresh: null at a message is told as \["Cannot read/ },
+  { name: "what fresh threw is kept", file: RUN, from: "    this.freshThrew = undefined;\n", to: "", fails: /^serveHttp, fresh: the runtime keeps what fresh threw/ },
   { name: "an error of the host is the runtime's by its class", file: "runtime/hooks.ts", from: "isA(e, RuntimeErr) && !ofHost(e)", to: "isA(e, RuntimeErr)", fails: /^serveHttp: an instanceKey that throws an error of the runtime's class at the free places is answered 400 .*s3cret/ },
 ];
 

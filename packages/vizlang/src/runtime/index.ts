@@ -985,6 +985,13 @@ export class Runtime {
   private freshThrew: { made: Value[]; e: unknown } | undefined;
   /** the state the current step starts from */
   private current: State | null = null;
+  /** What `fresh` threw in the step whose values are `made`, or undefined; it is kept no longer. (Each step takes its own, so none of another is left here; `made` holds it to that.) */
+  private threwIn(made: Value[]): { e: unknown } | undefined {
+    const x = this.freshThrew;
+    if (x?.made !== made) return undefined;
+    this.freshThrew = undefined;
+    return x;
+  }
   /** the entry going on for each entity, if any (see `exclusive`) */
   private holds = new Map<string, Hold>();
 
@@ -2099,7 +2106,7 @@ export class Runtime {
     } catch (e) {
       // only what an answer threw is handled here; anything else the step throws leaves as before (what `fresh` threw, a
       // null say, where the step could not read it)
-      if (!isA(e, AnswerStop)) throw this.freshThrew?.made === made ? this.freshThrew.e : e;
+      if (!isA(e, AnswerStop)) { const threw = this.threwIn(made); throw threw ? threw.e : e; }
       if (!isA(e.cause, RuntimeErr)) throw e.cause;
       const v: Violation = { kind: "runtime_error", message: describeThrown(e.cause), ...errorCode(codedOf(e.cause)) };
       if (ofHost(e.cause)) refusing.add(v);
@@ -2135,7 +2142,7 @@ export class Runtime {
     if (r.k === "violation") {
       // (what `fresh` threw is the host's, whatever it is: its text is read as that of any other thing thrown, a `where` of it is no line of
       // the component, and the host is told the refusal)
-      const threw = this.freshThrew?.made === made ? this.freshThrew : undefined;
+      const threw = this.threwIn(made);
       if (threw) { r.message = describeThrown(threw.e); r.where = undefined; }
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       // (only here: a refusal for the clock, or for what an external's adapter did, has another cause, whatever the message is)

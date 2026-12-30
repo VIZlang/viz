@@ -100,7 +100,8 @@ export class Graph {
   }
   /** an end before all, as its runtime has it */
   none(): End { return { p: CLOSED, view: [this.init * (this.Q + 1)], tail: "" }; }
-  start(): Pair { const x = (e: 0 | 1) => this.end(e, CLOSED, [this.init * (this.Q + 1)], "")!; return { ends: [x(0), x(1)], way: ["", ""], timeouts: 0 }; }
+  /** (Null: a peer may be in too many places before any message) */
+  start(): Pair | null { const [a, b] = ([0, 1] as const).map((e) => this.end(e, CLOSED, [this.init * (this.Q + 1)], "")); return a && b && { ends: [a, b], way: ["", ""], timeouts: 0 }; }
 
   /** the pair after `v`, or null where the move cannot be made: the state has no such send, a peer of the end's own model may have no room, or its
    *  model has no peer that sends what comes */
@@ -271,7 +272,9 @@ function* search(g: Graph, bound: number): Generator<number, Omit<TwoLoops, "end
   const cap = 2 * g.Q + 4, places = new Map<string, number>();
   /** the two ends of `s`, without what is on its way, as a number */
   const place = (s: Pair) => { const k = s.ends.map((x) => `${x.p}:${x.view.join()}:${x.tail}`).join("|"); let n = places.get(k); if (n === undefined) places.set(k, (n = places.size)); g.work += 4 + s.ends[0].view.length + s.ends[1].view.length; return n; };
-  const first: Node = { s: g.start(), at: 0, by: null, from: null };
+  const s0 = g.start();
+  if (!s0) return null;
+  const first: Node = { s: s0, at: 0, by: null, from: null };
   first.at = place(first.s);
   const seen = new Set([`${first.at}||0`]), todo = [first];
   for (let i = 0; i < todo.length; i++) {

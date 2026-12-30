@@ -759,7 +759,7 @@ component C for S {
   told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. There a conversation that is back in the initial state is over, so a timeout of the initial state does not come due. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
   *Two loops.* After such a timeout the two ends can go on in different loops of the contract. If each then sends more
-  than the other takes, two VIZ services come to wait for each other for ever, though each is proved. `viz check`
+  than the other takes, two VIZ services can come to wait for each other for ever, though each is proved. `viz check`
   warns where it finds such a run from the contract (`warning.two_loops`, on a port kept in order, with no `dup`
   budget and no `redeliver`), with the timeout and the two loops. A verdict does not change, and no warning is no
   proof that there is none. What prevents it, after any number of timeouts: at an end that opens every conversation, a
@@ -1637,8 +1637,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
   A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
-  services"), and so has every result of a service with a contract on which two services can come to wait for each
-  other (see "Contract timeouts" in "Time")
+  services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
+  to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot)
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or
