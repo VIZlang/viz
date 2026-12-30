@@ -8,6 +8,30 @@ breaking changes.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-30
+
+**Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
+such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it.
+
+**Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
+this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
+`std/broker.viz` has them.
+
+### Fixed
+
+- **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
+  was answered with a 500 that had that text; so were the clock, a counter and `instanceKey`. The answer now says `the step
+  failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that returns what is no boolean,
+  or that answers in two ways under `checkPure` is still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
+  text (standard error, without `onViolation`). What the runtime itself says of a request, or of a violation of the component, keeps its text.
+- **`serveHttp` answered 400 when a function of the host threw a `BadMessage`,** for example an external that delivers to another runtime. A peer that sends with
+  `serveHttp` takes a 400 as the end of its message, so the message was lost, with no word to the host. It is a 500 now, and the
+  peer tries again.
+
+### Documentation
+
+- The spec says where `proved` does not hold on a port with `redeliver` or `dead_letter`, and what to do. No verdict changes in this release.
+
 ## [0.1.3] - 2026-12-28
 
 **Update if you rely on `proved`.** In all releases before this one `viz check` could say `proved` of a program with a violation, in three
@@ -353,6 +377,7 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.4]: https://github.com/VIZlang/viz/releases/tag/v0.1.4
 [0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
 [0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
 [0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1

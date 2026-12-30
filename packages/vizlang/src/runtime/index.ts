@@ -45,6 +45,7 @@ import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, Conv, Event, Msg, Semantics, State, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
+import { ofHost } from "./host.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
@@ -377,6 +378,15 @@ export class Runtime {
     });
   }
 
+  /** Checks a message and its conversation's key before anything of the host is asked: throws a `BadMessage`, or gives its values. */
+  accepts(port: string, msg: string, values: unknown[], key: string | undefined): Value[] {
+    const vals = this.message(port, msg, values);
+    if (this.sem.kind[this.port(port)] === "keyed" && (typeof key !== "string" || !key.startsWith("#"))) {
+      throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
+    }
+    return vals;
+  }
+
   /** Delivers one message to the instance of `entity`. `id` identifies the message on the network: on a requires
    *  port, a second message with an id already received is a copy; on a `dedup` port, it is answered with the
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
@@ -385,10 +395,7 @@ export class Runtime {
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
-    const vals = this.message(port, msg, values);
-    if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
-      throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
-    }
+    const vals = this.accepts(port, msg, values, opts.key);
     // F6b: the counters, read once for the step, and kept whatever happens to the step
     const reading = this.readLines();
     const inst = this.instance(entity);
@@ -621,6 +628,7 @@ export class Runtime {
     } catch (e) {
       if (!(e instanceof RuntimeErr)) throw e;
       const v: Violation = { kind: "runtime_error", message: e.message };
+      ofHost.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;

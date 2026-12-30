@@ -17,7 +17,8 @@
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime
-// error and was refused, nothing changed; 400 for a message the port does not have, a value outside its type or a
+// error and was refused, nothing changed; 500 {"outcome": "error", "error"}: a step that threw. What a function of the host threw
+// is told to the host, and the client gets "the step failed"; 400 for a message the port does not have, a value outside its type or a
 // keyed port without Conversation-Key; 413 for a body over `maxBody` (1 MiB unless set), which is not kept in memory
 // or delivered; 404 and 405 for other paths and methods.
 //
@@ -29,6 +30,7 @@
 // in flight and counts toward the contract's `queue`.
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
+import { ofHost } from "./host.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled } from "./index.js";
 
 export interface HttpOptions {
@@ -69,6 +71,13 @@ const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 /** the largest request body the adapter takes by default, in bytes (1 MiB; the option `maxBody` sets another): a
  *  larger one is answered 413 and not buffered */
 export const MAX_BODY = 1 << 20;
+
+/** what a client is told of an error of the host's functions, whose text may name a host, a file or a password */
+const STEP_FAILED = "the step failed";
+/** `text` in one line of a log, with no control character: the entity's name is the client's, and an error's text may have what it sent */
+const oneLine = (text: string): string => text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** the text of what a function of the host threw, which may be anything */
+const textOf = (e: unknown): string => { try { return e instanceof Error ? String(e.message) : String(e); } catch { return "an error whose text cannot be read"; } };
 
 /** the cap of the adapter's request bodies: its option `maxBody`, a positive whole number of bytes, or `MAX_BODY` */
 function bodyCap(maxBody: number | undefined): number {
@@ -207,14 +216,22 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         return;
       }
       let d: Delivery;
+      /** (there is no option for an error of a request: standard error has it, as a timer's without `onError`) */
+      const tell = (what: string) => { console.error(oneLine(`viz runtime: a request on '${port}' of '${entity}': ${what}`)); };
+      // (a `BadMessage` after this is one that a function of the host let through: not of this message, whose sender would give it up at a 400)
+      let asked = false;
       try {
         const id = req.headers["message-id"];
+        runtime.accepts(port, msg, values, typeof ckey === "string" ? ckey : undefined);
+        asked = true;
         d = runtime.receive(entity, port, msg, values, { ...(typeof id === "string" ? { id } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
       } catch (e) {
-        if (e instanceof BadMessage) { reply(400, { error: e.message }); return; }
-        reply(500, { outcome: "error", error: (e as Error).message });
+        if (!asked && e instanceof BadMessage) { reply(400, { error: e.message }); return; }
+        reply(500, { outcome: "error", error: STEP_FAILED });
+        tell(textOf(e));
         return;
       }
+      const hosts = d.violation !== undefined && ofHost.has(d.violation);
       const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : 200;
       const body = {
         outcome: d.outcome,
@@ -222,10 +239,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         sent: d.sent.map((o) => o.id),
         ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
         ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
-        ...(d.violation ? { violation: d.violation } : {}),
+        ...(d.violation ? { violation: hosts ? { ...d.violation, message: STEP_FAILED } : d.violation } : {}),
         ...(d.breach ? { breach: d.breach } : {}),
       };
       const text = reply(status, body);
+      if (hosts && !rt.onViolation) tell(d.violation!.message!);
       if (slot) replies.set(slot, { status, body: text });
     });
   });

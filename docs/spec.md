@@ -165,6 +165,19 @@ service Worker {
   - The event `p~DeadLetter(fields)` happens, with the fields of the message. Properties see it; handlers do not.
   - The conversation ends on the component's side, and its redeliveries with it. The broker takes the `Nack` as
     any message.
+- **Where not to rely on `proved`.** On a port with `redeliver` or `dead_letter`, `viz check` can say `proved` of a program with a
+  violation when the port's contract does not have all three of these properties:
+  1. the client sends only in the initial state;
+  2. the component never sends in the initial state;
+  3. each `Ack` leads to the initial state, or to a state that nothing leaves, neither a transition nor a timeout.
+
+  The search does not follow everything that a client may still send once the broker is done with its message, so it can miss a run. Programs with a wrong `proved` are
+  known where the first or the third is not kept. For the second alone none is known, and it is not proved that there is none. A
+  violation that is reported is a run of the model, as on any port. *What to do:* use a contract such as `Deliver` of `std/broker.viz`, which has
+  all three: send the `Ack` when the work is done, as the last message of the conversation, and give a message that the client sends later a conversation of its
+  own, on another port or under another key. With such a contract too, `proved` is about the broker described here, which gives a message up at a `Nack` only, and not
+  because no answer comes. `viz check` of 0.1 gives no warning of this; 0.2 is to answer `inconclusive` instead of `proved`
+  where one of the three is not kept, and to refuse `dead_letter` without `redeliver`.
 - Both apply to a `provides` port whose contract declares `key`, and need the messages `Ack` (and, for
   `dead_letter`, `Nack`) sent by the component. A program with them is checked by the 0.1 search.
 
@@ -1100,10 +1113,14 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
-  (`violation`: the step was refused), 400 (a message the port does not have, a missing or extra field, a
+  (`violation`: the step was refused; or `error`: the step threw), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe integer of at
   least 1 byte, by default 1 MiB, `MAX_BODY`: it is not kept in memory or delivered, and the connection is closed
   after the answer, so a client that is still sending may see it closed before it has read the 413), 404 and 405.
+- An error that a function of the host throws (an external, the clock, a counter, `instanceKey`) is a 500, whatever its class, and its text is not
+  in the answer, which says `the step failed`: it may name a host, a file or a password. The same holds for an external that returns what is no boolean, or, with
+  `checkPure`, two answers: a `violation` whose `message` is `the step failed`. The host is told the text once: by `onViolation` for
+  a violation, if it is given, else in one line on standard error. A peer that sends with `serveHttp` tries again after a 500.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.
