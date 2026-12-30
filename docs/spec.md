@@ -1120,7 +1120,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   after the answer, so a client that is still sending may see it closed before it has read the 413), 404 and 405.
 - An error that a function of the host throws (an external, `clock`, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach`, `schedule`) is a 500, whatever
   its class, and its text is not in the answer, which says `the step failed`: it may name a host, a file or a password. It is a `violation` with that `message` where
-  `fresh` threw, or an external threw a `RuntimeError`; so is an external that has no implementation, that returns what is no boolean, or that gives two
+  `fresh` threw (but `null`, `undefined`, or an error whose `message` cannot be read, gives an `error`), or an external threw a `RuntimeError`;
+  so is an external that has no implementation, that returns what is no boolean, or that gives two
   answers under `checkPure`. The host is told the text once: by `onViolation` for a violation, if it is given, else in one line on standard error.
 - A peer that sends with `serveHttp` tries again after a 500. Where `onBreach` or `schedule` threw, the step was already kept, so that try is
   a second message to the component on a `provides` port without `dedup`; with `dedup`, or on a `requires` port, it is a copy. These two should not throw. On a

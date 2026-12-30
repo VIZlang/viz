@@ -109,15 +109,14 @@ async function wrong(H: Adapter, R: Runtime, generated: Generated): Promise<stri
       }
       await post("r", '{"n":9}');
       if (told.length + lines.length) return `the runtime's own refusals are told as errors: ${JSON.stringify([told, lines])}`;
-      const range = await post("r", '{"n":9}');
+      const range = await post("r", '{"n":9}'), said = [...lines];
       // (a step of the same runtime inside this one, whose `fresh` throws: it does not make this one's violation the host's)
       const inner = (e: string) => { const was = fresh; fresh = throws(new Error("inner")) as () => string; server.runtime.receive(e, "cli", "M", [0], { key: "#c" }); fresh = was; };
       for (const [what, set, x] of [["an external", () => { ok = () => { ok = () => true; inner("z1"); return true; }; }, 9], ["`fresh`", () => { fresh = () => { fresh = () => "#f"; inner("z2"); return "#g"; }; }, 8]] as [string, () => void, number][]) {
         set(); const got = await post("r", `{"n":${x}}`); calm();
         if (!got.text.includes('"kind":"runtime_error"') || got.text.includes("the step failed")) return `after a step inside ${what}, a value of the component out of its range is answered ${got.status} ${got.text}, and told ${JSON.stringify(lines)}`;
       }
-      lines.length = 0;
-      if (range.status !== 500 || !range.text.includes('"kind":"runtime_error"') || range.text.includes("the step failed") || lines.length) return `a value of the component out of its range is answered ${range.status} ${range.text}, and told ${JSON.stringify(lines)}`;
+      if (range.status !== 500 || !range.text.includes('"kind":"runtime_error"') || range.text.includes("the step failed") || said.length) return `a value of the component out of its range is answered ${range.status} ${range.text}, and told ${JSON.stringify(said)}`;
       await server.close();
     }
     return null;
@@ -125,6 +124,7 @@ async function wrong(H: Adapter, R: Runtime, generated: Generated): Promise<stri
 }
 
 const MUTATIONS: [string, "http.ts" | "index.ts" | "host.ts", string, string][] = [
+  ["the component's own violation is told as an error of the host", "http.ts", "if (hosts && !rt.onViolation) tell(", "if (d.violation && !rt.onViolation) tell("],
   ["the client has the text of an error", "http.ts", "error: STEP_FAILED });\n        tell(", "error: textOf(e) });\n        tell("],
   ["the host is not told an error", "http.ts", "        tell(textOf(e));\n", ""],
   ["an error with no text is read as one", "host.ts", "return e instanceof Error ? String(e.message) : String(e);", "return (e as Error).message;"],
