@@ -232,7 +232,7 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   of `std/broker.viz` that such a port has, `Deliver`, has them:
   1. the client sends only in the initial state;
   2. the component never sends in the initial state;
-  3. each `Ack` leads to the initial state or to an end.
+  3. each `Ack` leads to the initial state or to an end, which is a state that nothing leaves: no transition, and no timeout (`S after D ...`) either.
 
   With any other contract a search that finds no failure ends `inconclusive`, with the code `limit.broker_client_side`; the reason names the port, the contract and the
   transition. A larger budget does not change it. The model does not follow everything that a client may still send once the broker is done with its message, so such a
@@ -756,7 +756,7 @@ component C for S {
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
-  told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
+  told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. There a conversation that is back in the initial state is over, so a timeout of the initial state does not come due. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
 - **Timed properties**, on the component's clock; `within D` includes D:
   - `after A respond B within D`: once an A has no B after it, a B within D of the oldest such A. It is a safety

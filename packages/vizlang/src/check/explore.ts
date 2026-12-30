@@ -1,6 +1,6 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
+import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
@@ -93,14 +93,17 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
 
 /** Why nothing is proved on port `p` with a broker, or null (docs/design/f9-redelivery-proof.md, 4.3): the step function follows the client's side of a
  *  conversation only where its place is the start whenever the broker keeps no message. That is so when the client speaks at the start alone, the component
- *  never does, and each `Ack` leads to the start or to an end */
+ *  never does, and each `Ack` leads to the start or to an end, which nothing leaves: no transition, and no timeout (`isFinal`; `trans` has no timeouts) */
 export function clientGoesOn(p: RPort): string | null {
-  const { trans, initial } = p.contract;
+  const { trans, timeouts, initial } = p.contract;
   for (const [st, m] of trans) for (const [dm, to] of m) {
     const t = `'${st} ${dm[0]} ${dm.slice(1)} -> ${to}'`;
     if (dm[0] === "?" && st !== initial) return `the client can send in the state '${st}' (${t})`;
     if (dm[0] === "!" && st === initial) return `the component can send first (${t})`;
-    if (dm === "!Ack" && to !== initial && trans.get(to)!.size) return `the conversation goes on after the Ack (${t})`;
+    if (dm === "!Ack" && to !== initial && !isFinal(p.contract, to)) {
+      const x = trans.get(to)!.size ? undefined : timeouts!.get(to)![0];
+      return `the conversation goes on after the Ack (${t})${x ? `, until a timeout ends it ('${to} after ${x.d}ms ${x.dm[0]} ${x.dm.slice(1)} -> ${x.to}')` : ""}`;
+    }
   }
   return null;
 }

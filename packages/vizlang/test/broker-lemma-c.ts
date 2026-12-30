@@ -1,7 +1,7 @@
-// Lemma C of docs/design/f9-redelivery-proof.md on the contracts where `viz check` proves something (4.3), on every run and not on random ones: every contract with up to three transitions, every small setting of a port, and
+// Lemma C of docs/design/f9-redelivery-proof.md on the contracts where `viz check` proves something (4.3), on every run and not on random ones: every contract with up to three transitions, timeouts among them (and one more transition with a `Nack` and a timeout), every small setting of a port, and
 // the most general component, which in each step sends any sequence that its protocol allows. So nothing is said of a component: what holds here holds for each one that has these contracts.
-//   tsx test/broker-lemma-c.ts               a part of the ports, each to its end
-//   tsx test/broker-lemma-c.ts --wide [K/N]   every port with one key and `queue 1`; and a part of those with `queue 2`, two sends in a step, two keys or `max 2`, which a limit of states can cut: their number is printed
+//   tsx test/broker-lemma-c.ts               for every fourth contract one setting, with one key, `max 1` and `queue 1`, each to its end
+//   tsx test/broker-lemma-c.ts --wide [K/N]   every port with one key and `queue 1`; and for every fifth contract one setting with `queue 2`, two sends in a step, `max 2` or two keys, which a limit of states can cut: their number is printed
 //   tsx test/broker-lemma-c.ts --mutations   other ways to move an answer: each must fail
 //
 // Lemma C changes a run in *windows*: one opens after a step after which a conversation holds no place while answers of it are on their way, and closes when the first run settled the last of them. `lemmaC` opens each window that there is, once for each order
@@ -12,7 +12,7 @@ import { Semantics, type State, type Action, type StepResult } from "../src/run/
 import { DslComponent } from "../src/check/impl.js";
 import type { Send } from "../src/check/impl.js";
 import { clientGoesOn } from "../src/check/explore.js";
-import { contracts, text as written } from "./broker-adds.js";
+import { AnyTime, contracts, text as written } from "./broker-adds.js";
 import { load } from "./broker-corpus.js";
 
 type Conv = NonNullable<State["cv"]>[number][number];
@@ -39,14 +39,15 @@ class Graph {
   /** the states in which nothing more is sent again, as too much is on its way */
   held = 0;
   readonly sem: Semantics; readonly told: Told; readonly nodes: Node[] = []; private index = new Map<string, number>(); readonly keys: string[]; readonly bounded: boolean; readonly fb: Record<string, number> = {};
-  readonly msgs: string[]; private says = new Map<string, string[][]>(); private strict: (c: Conv) => boolean;
+  readonly msgs: string[]; private late: boolean; private says = new Map<string, string[][]>(); private strict: (c: Conv) => boolean;
   constructor(readonly p: Port, Sem: typeof Semantics = Semantics, readonly most = 4) {
+    this.late = p.proto.includes("? Late");
     const names = [...new Set([...p.proto.matchAll(/[?!] (\w+)/g)].map((m) => m[1]))]; if (!names.includes("Ack")) names.push("Ack");
     const svc = `type K = opaque
 contract D { key k: K  ${names.map((n) => `message ${n}`).join("  ")}  queue ${p.queue}  ${p.order === "order none" ? "order none  " : ""}protocol { initial R  ${p.proto} } }
 contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
-service S { provides jobs: D max ${p.max}${p.dedup ? " dedup" : ""}  provides adm: Adm  faults { redeliver on jobs${p.limit ? `, dead_letter ${p.limit} on jobs` : ""}${p.loss ? `, loss ${p.loss} on jobs` : ""}${p.dup ? `, dup ${p.dup} on jobs` : ""}${p.order === "reorder" ? ", reorder 1 on jobs" : ""} } }`;
-    const heard = [...new Set([...p.proto.matchAll(/\? (\w+)/g)].map((m) => m[1]))], comp = `component C for S { ${heard.map((m) => `on jobs[k]?${m} { }`).join("  ")}  on adm?Go { } }`;
+service S { provides jobs: D max ${p.max}${p.dedup ? " dedup" : ""}  provides adm: Adm  ${p.proto.includes("after") ? "time { timer lag 0ms }  " : ""}faults { redeliver on jobs${p.limit ? `, dead_letter ${p.limit} on jobs` : ""}${p.loss ? `, loss ${p.loss} on jobs` : ""}${p.dup ? `, dup ${p.dup} on jobs` : ""}${p.order === "reorder" ? ", reorder 1 on jobs" : ""} } }`;
+    const heard = [...new Set([...p.proto.matchAll(/(?<!after 1s )\? (\w+)/g)].map((m) => m[1]))], comp = `component C for S { ${[...heard, ...(this.late ? ["Late"] : [])].map((m) => `on jobs[k]?${m} { }`).join("  ")}  on adm?Go { } }`;
     const { service, component } = load("a port", svc, comp);
     this.told = new Told(component, service); this.sem = new Sem(service, this.told, {});
     this.bounded = (new Sem(service, this.told, { brokerSearch: true }) as unknown as { room(i: number): number }).room(0) !== Infinity;
@@ -75,7 +76,7 @@ service S { provides jobs: D max ${p.max}${p.dedup ? " dedup" : ""}  provides ad
   }
   private try(s: State, a: Action, say: string[] = [], key = ""): StepResult | null {
     this.told.next = say.map((msg) => ({ port: "jobs", msg, args: [], key })) as unknown as Send[];
-    try { return this.sem.step(s, { ...a, watch: [], order: [] } as Action, []); } catch (e) { if (!/^\w+ \w+(\[[^\]]*\])?(: |( \w+)? is not enabled)/.test((e as Error).message)) throw e; return null; }
+    try { return this.sem.step(s, { ...a, watch: [], order: [] } as Action, [], { clock: (n) => new AnyTime(n, 1) }); } catch (e) { if (!/^\w+ \w+(\[[^\]]*\])?(: |( \w+)? is not enabled)/.test((e as Error).message)) throw e; return null; }
   }
   /** The step `a` out of the state `n`, or null where it is not one */
   step(n: number, a: Act): Edge | null {
@@ -93,6 +94,7 @@ service S { provides jobs: D max ${p.max}${p.dedup ? " dedup" : ""}  provides ad
       const c = this.conv(n, k);
       for (const m of this.msgs) { push({ t: "env_send", k, m }); }
       for (const say of this.sequences(c?.mv ?? "R")) if (say.length) push({ t: "go", k, say: say.join(" ") });
+      if (this.late) push({ t: "timeout", k, m: "Late" });
       if (!c) continue; const few = c.ci.length + c.co.length < this.most; if (!few) this.held++;
       if (few) { push({ t: "redeliver", k }); push({ t: "resend", k }); }
       c.ci.forEach((m, i) => {
@@ -219,20 +221,24 @@ function path(g: Graph, n: number): string {
 }
 
 
-const closed = contracts(3).flatMap((ts) => {
+// (with a timeout: those with up to three transitions, and of those with four the ones with a job, an `Ack`, a `Nack` and one timeout)
+const closed = [...contracts(3), ...contracts(3, true), ...contracts(4, true).filter((ts) => ts.length === 4 && ts.some((x) => x[2] === "Nack") && ts.filter((x) => x[1].startsWith("after")).length === 1)].flatMap((ts) => {
   const names = [...new Set([...ts.map((x) => x[2]), "Ack"])];
-  try { const { service } = load("a contract", `type K = opaque\ncontract D { key k: K ${names.map((m) => `message ${m}`).join(" ")} queue 1 protocol { initial R ${written(ts)} } }\nservice S { provides jobs: D max 1 faults { redeliver on jobs } }`, `component C for S { on jobs[k]?Job { } ${names.includes("Yes") ? "on jobs[k]?Yes { }" : ""} }`); return clientGoesOn(service.ports[0]) ? [] : [written(ts)]; }
+  try { const { service } = load("a contract", `type K = opaque\ncontract D { key k: K ${names.map((m) => `message ${m}`).join(" ")} queue 1 protocol { initial R ${written(ts)} } }\nservice S { provides jobs: D max 1 ${names.some((x) => x === "Late" || x === "Gone") ? "time { timer lag 0ms }" : ""} faults { redeliver on jobs } }`, `component C for S { on jobs[k]?Job { } ${names.includes("Yes") ? "on jobs[k]?Yes { }" : ""} ${names.includes("Late") ? "on jobs[k]?Late { }" : ""} }`); return clientGoesOn(service.ports[0]) ? [] : [written(ts)]; }
   catch { return []; } // (a contract that no port with a broker may have)
 });
 const ports = (keys: number, max: number, sends: number, queue = 1): Port[] => settings(keys, max).flatMap((s) => closed.filter((p) => !s.limit || p.includes("Nack")).map((proto) => ({ ...s, proto, sends, queue })));
+/** For every `step`-th contract one of its ports, another setting for each: so the contracts with a timeout are among them, in their proportion. (A part by the number of the port had few of them) */
+const some = (l: Port[], step: number): Port[] => closed.flatMap((proto, i) => { const its = i % step ? [] : l.filter((p) => p.proto === proto); return its.length ? [its[(i * 7 + 3) % its.length]] : []; });
 const argv = process.argv.slice(2); let failures = 0;
 const [part, parts] = (argv.find((x) => /^\d+\/\d+$/.test(x)) ?? "1/1").split("/").map(Number);
 if (argv.includes("--mutations")) for (const wrong of ["the late Ack first", "the late Ack stays", "in the order they were sent"] as const) {
   let why: string | null = null; for (const [i, p] of ports(1, 1, 1).entries()) if (i % 5 === 0 && (why = lemmaC(new Graph(p), none(), wrong, 1500))) break;
   if (!why) failures++; console.log(`  ${why ? "ok  " : "FAIL"} mutation "${wrong}": ${why?.replace(/\n */g, " ").slice(0, 260) ?? "nothing fails"}`);
 }
-else for (const [what, l, step, limit] of (argv.includes("--wide") ? [["one key, max 1", ports(1, 1, 1), 1, Infinity], ["queue 2", ports(1, 1, 1, 2), 83, Infinity], ["two sends in a step", ports(1, 1, 2, 2), 83, 700], ["max 2", ports(1, 2, 1), 83, 1500], ["two keys", ports(2, 1, 1), 83, 60]] : [["one key, max 1", ports(1, 1, 1), 211, Infinity]]) as [string, Port[], number, number][]) {
-  const met = none(); let n = 0, cut = 0, why: string | null = null; for (let i = step >> 1, j = 0; i < l.length && !why; i += step, j++) { if (j % parts !== part - 1) continue; const was = met.cut; why = lemmaC(new Graph(l[i]), met, "", limit); n++; if (met.cut > was) cut++; }
-  if (why) failures++; console.log(`  ${why ? `FAIL ${what}: ${why}` : `ok   ${what}: ${n} of ${l.length} ports of ${closed.length} contracts, ${n - cut} to their end${cut ? `, ${cut} up to ${limit} states` : ""}; ${met.windows} windows, ${met.pairs} pairs; left out: ${met.full} full queues, ${met.charged} steps of a conversation with a dup, ${met.most} states with four messages`}`);
+else for (const [what, l, step, limit] of (argv.includes("--wide") ? [["one key, max 1", ports(1, 1, 1), 1, Infinity], ["queue 2", ports(1, 1, 1, 2), 5, Infinity], ["two sends in a step", ports(1, 1, 2, 2), 5, 700], ["max 2", ports(1, 2, 1), 5, 1500], ["two keys", ports(2, 1, 1), 5, 60]] : [["one key, max 1", ports(1, 1, 1), 4, Infinity]]) as [string, Port[], number, number][]) {
+  const met = none(), its = step === 1 ? l : some(l, step); let n = 0, late = 0, cut = 0, why: string | null = null;
+  for (let i = part - 1; i < its.length && !why; i += parts) { const was = met.cut; why = lemmaC(new Graph(its[i]), met, "", limit); n++; if (its[i].proto.includes("after")) late++; if (met.cut > was) cut++; }
+  if (why) failures++; console.log(`  ${why ? `FAIL ${what}: ${why}` : `ok   ${what}: ${n} of ${l.length} ports of ${closed.length} contracts, ${late} of the ${n} with a timeout, ${n - cut} to their end${cut ? `, ${cut} up to ${limit} states` : ""}; ${met.windows} windows, ${met.pairs} pairs; left out: ${met.full} full queues, ${met.charged} steps of a conversation with a dup, ${met.most} states with four messages`}`);
 }
 if (failures) { console.error(`${failures} failures`); process.exit(1); }

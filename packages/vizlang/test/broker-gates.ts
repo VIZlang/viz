@@ -1051,8 +1051,8 @@ export function settled(n: number, Sem: typeof Semantics = Semantics, met: Moved
 
 const SAVES = { "then Job": "Working ! Ack -> After  After ? Job -> Working", "then either": "Working ! Ack -> After  After ? Job -> Working  After ? More -> Done", "then More": "Working ! Ack -> After  After ? More -> Done", "then its own": "Working ! Ack -> After  After ! Nack -> Done", "More, then Job": "Working ! Ack -> After  After ? More -> Late  Late ! Ack -> B  B ? Job -> Working", "from the start": "Working ! Ack -> Ready", Deliver: "Working ! Ack -> Done" };
 /** "One `loss` less" (Lemma C): programs in order whose every `Ack` comes in a later step. `sem.enabled` gives all the steps of the broker of the proof, for one key (in one program of eight for two), and each state is looked at: whether a run has a violation must be what
- *  the search `run` says, that has these runs in another form. `met.lost`: the programs in which a late `Ack` is lost behind a stale answer; `met.dead`: those with a deadlock once the broker took what was before it; `met.other`: those where the message that then waits is not one that the client may send there */
-export function saved(n: number, run: Check = check, met = { lost: [] as number[], dead: [] as number[], other: [] as number[], limit: 0 }, limit = 30_000, maxStates = 300_000): string | null {
+ *  the search `run` says, that has these runs in another form. `met.lost`: the programs in which a late `Ack` is lost behind a stale answer; `met.dead`: those with a deadlock once the broker took what was before it; `met.other`: those where the message that then waits is not one that the client may send there; `met.per`: those of `met.lost` whose component is `per` key */
+export function saved(n: number, run: Check = check, met = { lost: [] as number[], dead: [] as number[], other: [] as number[], per: [] as number[], limit: 0 }, limit = 30_000, maxStates = 300_000): string | null {
   const { rnd, pick } = random(n + 900_000), name = pick(Object.keys(SAVES) as (keyof typeof SAVES)[]), gos = 2 + rnd(2), limitN = pick([0, 0, 2, 3]), two = n % 8 === 7, inst = !two && rnd(3) === 0, bell = !inst && rnd(4) > 0, dedup = rnd(4) === 0, reorder = rnd(3) === 0, dup = !two && rnd(3) === 0, more = SAVES[name].includes("More"), keeps = SAVES[name].includes("Late");
   const svc = `type K = opaque
 contract Adm { ${inst ? "key m: K  message Go" : "message Go(k: K)"}  queue 1  protocol { initial G0  ${Array.from({ length: gos }, (_x, i) => `G${i} ? Go -> G${i + 1}`).join("  ")} } }
@@ -1061,7 +1061,9 @@ contract D { key m: K  message Job  ${more ? "message More  " : ""}message Ack  
 service W { provides jobs: D${inst ? "" : ` max ${two ? 1 + rnd(2) : 1}`}${dedup ? " dedup" : ""}  provides adm: Adm${bell ? "  provides bell: Bell" : ""}  faults { redeliver on jobs, loss 1 on jobs${limitN ? `, dead_letter ${limitN} on jobs` : ""}${reorder ? ", reorder 1 on jobs" : ""}${dup ? ", dup 1 on jobs" : ""} } }`;
   const comp = inst ? `component C for W per k: K { var w: bool = false  on jobs?Job { w = true }${more ? `  on jobs?More { ${keeps ? "w = true" : ""} }` : ""}  on adm?Go { if w { w = false  send jobs!Ack } } }`
     : `component C for W { var w: set K max 2  on jobs[m]?Job { add m to w }${more ? `  on jobs[m]?More { ${keeps ? "add m to w" : ""} }` : ""}  on adm?Go(k) { if k in w { remove k from w  send jobs[k]!Ack } } }`;
-  const { service: sv, component: c } = load("a setup", svc, comp), sem = new Semantics(sv, new DslComponent(c, sv), {}), first = initially(sem), seen = new Set([JSON.stringify(first)]), found = new Set<string>(), keys = two ? ["#1", "#2"] : ["#1"];
+  const { service: sv, component: c } = load("a setup", svc, comp), sem = new Semantics(sv, new DslComponent(c, sv), c.per ? { per: c.per.type } : {}), first = initially(sem), seen = new Set([JSON.stringify(first)]), found = new Set<string>(), keys = two ? ["#1", "#2"] : ["#1"];
+  // (an action of a component `per` key names no key: it is the instance's)
+  const of = (s: State, a: Action) => s.cv![0].find((y) => y.k === ("key" in a && a.key !== undefined ? a.key : s.ik))!;
   let next: State[] = [first], lost = false, dead = false, other = false, full = false;
   while (next.length && !full) {
     const now = next; next = [];
@@ -1071,16 +1073,16 @@ service W { provides jobs: D${inst ? "" : ` max ${two ? 1 + rnd(2) : 1}`}${dedup
       for (const a of sem.enabled(s, () => keys)) {
         const r = sem.step(s, { ...a, watch: [], order: [] } as Action, []);
         if (r.k === "violation") found.add(r.kind); if (r.k !== "ok") continue;
-        const q = a.type === "lose" && a.queue === "from_component" && a.index > 0 ? s.cv![0].find((y) => y.k === a.key)!.co : null;
+        const q = a.type === "lose" && a.queue === "from_component" && a.index > 0 ? of(s, a).co : null;
         if (q?.[(a as { index: number }).index].l && q[0].g) {
           lost = true; let u = r.state;
-          for (let j = 0; j < 4; j++) { if (sem.checkState(u)?.kind === "deadlock") { dead = true; const y = u.cv![0].find((z) => z.k === a.key)!; if (y.rd?.m === "More" && y.mv === "B") other = true; } const take = sem.enabled(u, () => keys).find((y) => y.type === "env_receive" && y.port === "jobs" && !y.index && !y.late_ack); if (!take) break; const t = sem.step(u, { ...take, watch: [], order: [] } as Action, []); if (t.k !== "ok") break; u = t.state; }
+          for (let j = 0; j < 4; j++) { if (sem.checkState(u)?.kind === "deadlock") { dead = true; const y = of(u, a); if (y.rd?.m === "More" && y.mv === "B") other = true; } const take = sem.enabled(u, () => keys).find((y) => y.type === "env_receive" && y.port === "jobs" && !y.index && !y.late_ack); if (!take) break; const t = sem.step(u, { ...take, watch: [], order: [] } as Action, []); if (t.k !== "ok") break; u = t.state; }
         }
         const text = JSON.stringify(r.state); if (!seen.has(text)) { seen.add(text); next.push(r.state); }
       }
     }
   }
-  if (lost) met.lost.push(n); if (dead) met.dead.push(n); if (other) met.other.push(n); if (full) met.limit++;
+  if (lost) met.lost.push(n); if (lost && inst) met.per.push(n); if (dead) met.dead.push(n); if (other) met.other.push(n); if (full) met.limit++;
   const w = kind(run(svc, comp, { brokers: "native", maxStates }) as OracleResult);
   if (full ? (w === "proved" && found.size) : w === "proved" ? found.size : !found.has(w)) return `${name}, saved ${n}: ${w} by the search, ${[...found].join(" or ") || "no violation"} in the states`;
   return dead && w === "proved" ? `${name}, saved ${n}: proved, and a deadlock after the loss` : null;

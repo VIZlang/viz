@@ -636,7 +636,7 @@ That run is real: such a broker did get these three messages in this order. No p
 The step function has the client's side of a conversation as one place, `ev`. It does not follow it whole: the place goes back to the start when the broker gives the message up, and when nothing of the
 conversation is left; and what a component sends in a conversation that it opened itself is stale, so the client does not see it. On a contract where these differ from what the client may do, a run is
 missing, in `E` as in `A`. Say that a contract is *closed* when (1) the client sends in the initial state alone, (2) the component never sends there, and (3) each `Ack` leads to the
-initial state or to an end. `viz check` answers `proved` only when each port with a broker has a closed contract (`clientGoesOn` in `src/check/explore.ts`); else a search without a failure is `inconclusive`.
+initial state or to an end. An *end* is a state that nothing leaves: no transition, and no timeout of either side (`isFinal`). `viz check` answers `proved` only when each port with a broker has a closed contract (`clientGoesOn` in `src/check/explore.ts`); else a search without a failure is `inconclusive`.
 
 **Lemma P (the client's side on a closed contract).** In every state of `E` between two steps, in each conversation of such a port for which the broker keeps no message:
 (a) the client is at the start; (b) everything that is on its way is stale, the last message sent too, and so is the conversation that the component is in, if it is in one.
@@ -646,7 +646,7 @@ initial state or to an end. `viz check` answers `proved` only when each port wit
 - *A step of the component* sends in a conversation that it is in, by (2), so its answers are stale. *A timeout* ends the component's side alone.
 
 Take a step after which the broker keeps no message any more. All that is on its way is made stale in that step, and the component's conversation too: that is (b). There are three such steps. The take of an `Ack`, late or not (rules 4 and 10): where the client's place has that
-`Ack`, it leads to the start or to an end by (3), and an end is the start of the next conversation; where it has none, the client goes back to the start. And the dead letter (rule 7), after which it is at the start. ∎
+`Ack`, it leads to the start or to an end by (3), and an end is the start of the next conversation: the step function puts the place back there, where nothing leaves the state (`tidy`). Where only a timeout leaves it, it does not, and (a) would be false; so such a state is no end in (3). Where the client's place has no `Ack`, the client goes back to the start. And the dead letter (rule 7), after which it is at the start. ∎
 
 **Corollary.** While the broker keeps a message, the client sends nothing (rule 1). While it keeps none, the client may send what the contract has in the initial state, whatever is on its way. So what it may send is a function of whether a message is kept, and of the places of
 `max`, and no take, loss or end of time of a stale answer changes it. A conversation with stale answers alone, and none at all, let it send the same.
@@ -656,12 +656,23 @@ Take a step after which the broker keeps no message any more. All that is on its
   the state after it is the same. On another contract point 4 is false as written: with `W ! Part -> P`, `P ! Ack -> V`, `V ? More -> E` and `order none`, the `Ack` taken at `W` leaves no `More`.
 - *Lemma L* changes the moment at which an `Ack` is taken, and the client's place after it is the same by (3).
 - *Lemma T* is for `Deliver`, which is closed. *Lemma M3* uses L, C and T as they stand.
-- *The contract's timeouts, and answers before the `Ack` that are neither `Ack` nor `Nack`,* need no condition: the proof has a case for each. Such an answer moves the client's place while the broker keeps the message, when the client sends nothing.
+- *Answers before the `Ack` that are neither `Ack` nor `Nack`* need no condition. Such an answer moves the client's place while the broker keeps the message, when the client sends nothing.
+- *The contract's timeouts* need no condition but the one in the word *end*. Each leads to an end (`type.timeout_not_final`), so none leads to the start. It is not a send of either side for (1) and (2): the runtime of the side that receives the message makes it. By the state that it leaves:
+  - *the state after an `Ack`:* it is no end, so (3) is broken. This case was missing: "no transition" was read as "an end", with the timeout left out, and a wrong `proved` came through. With `W ! Ack -> V`, `V after 1s ? Late -> E`
+    and `dead_letter 1` the model has the client at `V` until the component's time is over. A client that has its `Ack` waits for nobody: its next job comes while the component is at `V`, is refused there, and is given up. A timeout of the client (`V after 1s ! Gone -> E`) is the same, and there the component never leaves `V`;
+  - *a state before the `Ack`:* the broker keeps the message. The component's side ends, what it sent stays on its way, and the client's place does not move. The `Ack`, if there is one, leads where it led before;
+  - *the state after a `Nack`,* where it is not the start: the broker keeps the message, or gave it up, and then the client is at the start by rule 7. The component is still in that state until its time is over, so a next job can come there and be refused. That run is in the model;
+  - *the start:* it does not come due. On a port with a broker a conversation that is back at the start is over (`tidy`, and the runtime by the same step function), so no time runs there. Without a broker it does come, so this is a run that a broker takes away.
 
 *What each condition is for.* Without (1): `W ! Nack -> N`, `N ? Yes -> W`, with `dead_letter`: the client may send `Yes` after the message was given up, and the model has it at the start; and `R ! Hi -> S`, `S ? Yes -> W`: the model has no `Yes`. Without (2) alone, with `R ? Job -> A`, `R ! Part -> A`, `A ! Ack -> E`, `A ! Nack -> R`:
 a run that a component can meet without a broker is missing with one, where an answer finds the queue full. No program is known that (1) and (3) let through and that is `proved` wrongly; that does not show that there is none.
 With it Lemma P has no case of a conversation that the component opens, and neither has point 2 of Lemma C, whose text leaves that case out. Without (3): `W ! Ack -> V`, `V ! Fin -> E`: a client that does not wait for `Fin` sends the next message
-while the component is at `V`, where it is refused; the model lets it wait. `test/broker-closed.ts` has these three programs, each `proved` by the search alone, the missing run of (2), and small contracts by enumeration: what a component can meet there without a broker, it can meet with one. `test/broker-lemma-c.ts` makes the moves of Lemma C on every run of small ports with these contracts; there a step that the first run has and the new one has not is a failure.
+while the component is at `V`, where it is refused; the model lets it wait. `test/broker-closed.ts` has these three programs and the one with the timeout, each `proved` by the search alone, the missing run of (2), and small contracts by enumeration: what a component can meet there without a broker, it can meet with one.
+
+*What the two checks cover.* (a) In that enumeration (`test/broker-adds.ts`) no missing run can show a client that goes on where the model's client waits: without a broker the model's client waits at the same place, so the run is missing in both. Only the check of Lemma P sees that, in each state met with a broker
+(`unlike`); a scene and a mutation hold it there. Leaving the timeouts out of both was why the program above was not found. (b) `test/broker-lemma-c.ts` makes the moves of Lemma C, and a step that the first run has and the new one has not is a failure. It looks at every run of every port with one key, `max 1`, `queue 1` and one send in a step, for
+the 116 closed contracts that it lists: all with up to three transitions, and those with four that have a `Nack` and one timeout. More keys, a larger `max`, a longer queue and two sends in a step are samples, and some of them stop at a limit of states.
+There Lemma C rests on its argument: a step that is moved changes one conversation and one budget, so the other keys and their places are as they were; and the length of the queue says only when a `queue_full` comes, which ends the run and is of one conversation. By hand `--wide` runs all that; `npm test` runs one port of every fourth contract, 29, of which 19 have a timeout.
 
 *What a proof on a closed contract says of a client that breaks its contract:* nothing, as on any port.
 

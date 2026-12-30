@@ -1576,6 +1576,12 @@ breaking changes.
 
 ### Changed
 
+- **A program with `redeliver` is proved only where its contract lets the client's side close.** `viz check` proves a program with `redeliver` only where the contract
+  of that port keeps three conditions: the client sends only in the initial state, the component never sends there, and each `Ack` leads to the initial state or to an
+  end, a state that nothing leaves, neither a transition nor a timeout. `Deliver` of `std/broker.viz` keeps them. With another contract a search that finds no failure
+  is now `inconclusive` (exit 3), with the new code `limit.broker_client_side` and a reason that names the port and the transition; it was `proved`, and that could be
+  wrong: the model does not follow all that a client may still send once the broker is done with its message. Violations are reported as before, and the runtime does
+  not change. To have a proof, send the `Ack` last, when the work is done, and give what the client sends later a conversation of its own.
 - **Broker ports: a program proved before may now be refused (F9'; docs/design/f9-redelivery-proof.md).** The broker of a port
   with `redeliver` has a ledger that it alone writes, from what it sends and the answers that it takes, as an at-least-once broker
   does:
