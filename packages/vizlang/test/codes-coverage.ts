@@ -967,6 +967,10 @@ contract Cli { key k: K  message H  message P  message R  message Late  queue 2
   protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1  T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }
 service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for S per k: K { on cli?R { }  on cli?Late { } }") as typeof r;
   expect("warning.two_loops", "a contract with two loops that a timeout parts", (two.warning_codes ?? [])[0]);
+  const again = check(`type K = opaque
+contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
+  expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
   line(two.warnings?.length === 1 && two.warnings[0].includes("port 'cli': two VIZ services on contract 'Cli'"), `its text is the only one, of a service that is not durable: ${(two.warnings ?? []).join(" | ").slice(0, 90)}`);
 }
 

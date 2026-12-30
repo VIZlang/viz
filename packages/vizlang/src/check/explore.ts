@@ -260,7 +260,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   // (the check took the search of the warnings too, where there is one: a contract with a timeout)
-  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...loopWarnings(service)];
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...windowWarnings(service), ...loopWarnings(service)];
   if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
@@ -282,6 +282,21 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
     if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
+}
+
+/** J13 (docs/design/f9-redelivery-proof.md): the ports whose broker sends a message again without end, though the runtime rejects it each time, once a value
+ *  that it carries has passed its window. A date or a value of a timeline whose window reaches back is left out: its author chose how old a message may be. */
+export function windowWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  return service.ports.flatMap(({ name, contract: ct }) => {
+    const b = service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined;
+    if (!b?.redeliver || b.deadLetter !== undefined) return [];
+    const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
+    const all = [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && t.win.lo >= 0) ? [{ field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+    if (!all.length) return [];
+    const back = all.some((x) => !x.instant) ? `, or give ${all.some((x) => x.instant) ? "a date or a value of a timeline" : "the field"} a window that reaches back as far as the broker keeps a message` : "";
+    return [{ code: "warning.window_redelivered" as const, values: { port: name, fields: all.map((x) => x.field) },
+      text: `port '${name}': a message that comes again keeps its value of ${all.map((x) => `'${x.field}'`).join(", ")}. Once that has passed its window each delivery is rejected, without end, and the later messages of its key wait (faults { dead_letter N on ${name} }${back})` }];
+  });
 }
 
 /** L0-F15 (docs/design/durable-l0.md): the ports on which this service and its peer can come to wait for each other for ever, once a timeout of the contract

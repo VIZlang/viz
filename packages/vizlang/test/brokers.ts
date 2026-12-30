@@ -769,6 +769,64 @@ component W for Worker {
   line(!plain.warnings && plain.result === lacking.result, `without 'durable': no warning, and the same verdict (${show(plain)})`);
 }
 
+console.log("[a message whose window has passed comes again (J13): a warning]");
+{
+  const wsvc = (field: string, faults: string, decl = "") => `type MsgKey = opaque
+${decl}
+contract Jobs { key m: MsgKey  message Job(by: ${field})  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready } }
+service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) ? "  time { timer lag 1s }" : ""}  faults { ${faults} } }`;
+  const DAY = "type Day = date 1d in @2027-01-05 .. @2027-01-07 zone +00:00", HEIGHT = "type Height = timeline";
+  type W = R & { warnings?: string[]; warning_codes?: { code: string; values: { port: string; fields: string[] } }[] };
+  const wcomp = `component Fold for View per m: MsgKey { on jobs?Job(by) { if ready() { send jobs!Ack } else { send jobs!Nack } } }`;
+  const CASES: [what: string, svc: string, comp: string, warns: false | "instant" | "back"][] = [
+    ["an instant", wsvc("time[0s..1h]", "redeliver on jobs"), wcomp, "instant"],
+    ["an instant, with dead_letter", wsvc("time[0s..1h]", "redeliver on jobs, dead_letter 3 on jobs"), wcomp, false],
+    ["an instant, on a port with no broker", wsvc("time[0s..1h]", "loss 1 on jobs"), wcomp, false],
+    ["a field with no window", wsvc("int[0..3]", "redeliver on jobs"), wcomp, false],
+    ["a date", wsvc("Day[0..1]", "redeliver on jobs", DAY), wcomp, "back"],
+    ["a date whose window reaches back", wsvc("Day[-2..1]", "redeliver on jobs", DAY), wcomp, false],
+    ["a date with no window", wsvc("Day", "redeliver on jobs", DAY), wcomp, false],
+    ["a value of a timeline", wsvc("Height[0..10]", "redeliver on jobs", HEIGHT), wcomp, "back"],
+    ["a value of a timeline whose window reaches back", wsvc("Height[-30..10]", "redeliver on jobs", HEIGHT), wcomp, false],
+  ];
+  const wrong = (chk: typeof check): string | null => {
+    for (const [what, s, c, warns] of CASES) {
+      const r = chk(s, c) as W, w = r.warnings ?? [], code = r.warning_codes ?? [];
+      if (r.result === "error") throw new Error(`${what}: ${errs(r)}`); // (a program that is refused shows nothing, and no mutation is caught by it)
+      if (w.length !== (warns ? 1 : 0)) return `${what}: ${w.length} warnings`;
+      if (!warns) continue;
+      if (code[0]?.code !== "warning.window_redelivered" || code[0].values.port !== "jobs" || code[0].values.fields.join() !== "Job.by") return `${what}: ${JSON.stringify(code)}`;
+      if (!w[0].includes("dead_letter N on jobs") || w[0].includes("reaches back") !== (warns === "back")) return `${what}: ${w[0]}`;
+    }
+    return null;
+  };
+  const bad = wrong(check);
+  line(bad === null, `${CASES.length} programs: warned where the window passes and nothing ends the message${bad ? `: ${bad}` : ""}`);
+  // what it says is what the runtime does: the same value, handed over again after its window, is never taken
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-window-"));
+  try {
+    const g = await loadGenerated(load(CASES[0][1], CASES[0][2]), tmp, "window");
+    let now = 0, asked = 0;
+    const rt = new Runtime(g as ConstructorParameters<typeof Runtime>[0], { clock: () => now, schedule: () => {}, externals: { ready: () => { asked++; return false; } }, output: () => {} });
+    const got = [1000, 7_200_000, 7_260_000, 86_400_000].map((t) => { now = t; const d = rt.receive("e", "jobs", "Job", [3_600_000], { key: "#k", id: "j" }); return `${d.outcome}${d.reason ? ` ${d.reason}` : ""}`; });
+    line(got.join() === "received,rejected late,rejected late,rejected late" && asked === 1, `the runtime: ${got.join(", ")}; the handler ran ${asked} time`);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  const X = "check/explore.ts" as const;
+  await eachMutant([
+    { name: "dead_letter ends nothing", file: X, from: "if (!b?.redeliver || b.deadLetter !== undefined) return [];", to: "if (!b?.redeliver) return [];" },
+    { name: "any port is a broker's", file: X, from: "if (!b?.redeliver || b.deadLetter !== undefined) return [];", to: "if (b?.deadLetter !== undefined) return [];" },
+    { name: "a window that reaches back is warned of too", file: X, from: " && t.win.lo >= 0)", to: ")" },
+    { name: "an instant is not", file: X, from: "(t.k === \"time\" || ((t.k", to: "(((t.k" },
+    { name: "a value of a timeline is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"date\" && t.win" },
+    { name: "a date is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"timeline\" && t.win" },
+    { name: "the wrong way out for an instant", file: X, from: "all.some((x) => !x.instant) ?", to: "all.length ?" },
+  ], (m, mutated) => { const why = wrong(mutated); line(why !== null, `mutation '${m.name}': ${why ?? "NOT NOTICED"}`); });
+  await eachMutant([{ name: "no such warning", file: X, from: ", ...windowWarnings(service)", to: "" }], (_m, plain) => {
+    const differs = CASES.filter(([, s, c]) => { const { warnings: _w, warning_codes: _c, ...rest } = check(s, c) as W; const { warnings: _x, warning_codes: _y, ...was } = plain(s, c) as W; return JSON.stringify(rest) !== JSON.stringify(was); });
+    line(!differs.length, "the rest of each result is the same with the warning and without");
+  });
+}
+
 console.log("");
 if (failures) { console.log(`${failures} of ${failures + passes} checks FAILED`); process.exit(1); }
 console.log(`all ${passes} checks passed`);

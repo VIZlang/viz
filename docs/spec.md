@@ -221,7 +221,8 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     the key, `p?Job(b) precedes each p~DeadLetter(b)`, another job with the same `b` can come in between and violate it.
 - **A message whose window has passed.** A message with an instant, a date or a timeline value keeps its value when it comes again. Once an
   instant or a date has passed its window, each later delivery is rejected (`late` or `window`): no handler runs, and the later messages
-  of its key wait. Without `dead_letter` that has no end, and nobody is told. (A timeline value comes back into its window only if the counter goes back.)
+  of its key wait. Without `dead_letter` that has no end, and the host is not told. `viz check` warns of such a port
+  (`warning.window_redelivered`); no verdict changes. (A timeline value comes back into its window only if the counter goes back.)
   - Declare `dead_letter N`: the rejected deliveries count, and `p~DeadLetter` tells it.
   - For a date or a timeline value there is another way: a window that reaches back as far as the broker keeps a message (`Day[-30..1]`),
     and a handler that ends what is too old. The window of an instant cannot start before the arrival.
@@ -1646,7 +1647,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
-  to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot)
+  to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
+  service with a port whose broker can send a message again without end once its window has passed (see "Brokers")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or
