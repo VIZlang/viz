@@ -221,8 +221,9 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     the key, `p?Job(b) precedes each p~DeadLetter(b)`, another job with the same `b` can come in between and violate it.
 - **A message whose window has passed.** A message with an instant, a date or a timeline value keeps its value when it comes again. Once an
   instant or a date has passed its window, each later delivery is rejected (`late` or `window`): no handler runs, and the later messages
-  of its key wait. Without `dead_letter` that has no end, and the host is not told. `viz check` warns of such a port
-  (`warning.window_redelivered`); no verdict changes. (A timeline value comes back into its window only if the counter goes back.)
+  of its key wait. (Not where `dedup` has the record of the message: the copy is answered from it, and a recorded `Ack` ends the message.) Without `dead_letter` that has no end, and the host is not told.
+  (A timeline value comes back into its window only if the counter goes back, and is checked before the record.) `viz check` warns of such a port (`warning.window_redelivered`); no verdict changes. It says nothing of
+  a date or a timeline value whose window reaches back: that one passes too, only later, so no warning is no proof that a message ends.
   - Declare `dead_letter N`: the rejected deliveries count, and `p~DeadLetter` tells it.
   - For a date or a timeline value there is another way: a window that reaches back as far as the broker keeps a message (`Day[-30..1]`),
     and a handler that ends what is too old. The window of an instant cannot start before the arrival.
@@ -310,7 +311,8 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`; the sends that did not come are taken off the port's `loss`, and past it the next message is a breach. It does the same for a message whose `Ack` settled as `unknown`, where the next message
   shows that the broker gave it up: the contract lets the broker send nothing after the `Ack` until the component sends more, and lets it send that one at the start. That is only on a queue in order with no `loss`, no `dup` and no timeout of the broker's side, where every send of the message came, its `Ack` was not sent in the step that took a delivery of it, and nothing else can have moved the broker ([f9-redelivery-proof.md](design/f9-redelivery-proof.md), 9.4).
   The event is in the answer to the next message (`inferred`). If the step of that message throws, or is refused for a violation, the notice `dead_letter_inferred` tells of the event too. So it does where the answer leaves `inferred` out, as it leaves out every event with `authenticate` or `cors`, or with a read on a port.
-  If you purge a queue by hand, or messages expire, report each removed message with its reason before the next message of its key where you can. If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
+  If you purge a queue by hand, or messages expire, report each removed message with its reason before the next message of its key where you can. (The report tells the runtime what happened. It does not put the run into the model, in which
+  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
 - *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
   has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
   each port of an instance.
@@ -1648,7 +1650,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
   to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
-  service with a port whose broker can send a message again without end once its window has passed (see "Brokers")
+  service with a port whose broker can send a message again without end once its window has passed (see "Brokers"; nothing is
+  said of a window that reaches back)
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or

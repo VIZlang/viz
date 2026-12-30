@@ -777,8 +777,9 @@ contract Jobs { key m: MsgKey  message Job(by: ${field})  message Ack  message N
 service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) ? "  time { timer lag 1s }" : ""}  faults { ${faults} } }`;
   const DAY = "type Day = date 1d in @2027-01-05 .. @2027-01-07 zone +00:00", HEIGHT = "type Height = timeline";
   type W = R & { warnings?: string[]; warning_codes?: { code: string; values: { port: string; fields: string[] } }[] };
+  const MIXED = "time[0s..1h], day: Day[0..1]", TWO = "Day[0..1], day: Day[0..1]";
   const wcomp = `component Fold for View per m: MsgKey { on jobs?Job(by) { if ready() { send jobs!Ack } else { send jobs!Nack } } }`;
-  const CASES: [what: string, svc: string, comp: string, warns: false | "instant" | "back"][] = [
+  const CASES: [what: string, svc: string, comp: string, warns: false | "instant" | "back", fields?: string][] = [
     ["an instant", wsvc("time[0s..1h]", "redeliver on jobs"), wcomp, "instant"],
     ["an instant, with dead_letter", wsvc("time[0s..1h]", "redeliver on jobs, dead_letter 3 on jobs"), wcomp, false],
     ["an instant, on a port with no broker", wsvc("time[0s..1h]", "loss 1 on jobs"), wcomp, false],
@@ -787,15 +788,17 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
     ["a date whose window reaches back", wsvc("Day[-2..1]", "redeliver on jobs", DAY), wcomp, false],
     ["a date with no window", wsvc("Day", "redeliver on jobs", DAY), wcomp, false],
     ["a value of a timeline", wsvc("Height[0..10]", "redeliver on jobs", HEIGHT), wcomp, "back"],
+    ["an instant and a date", wsvc(MIXED, "redeliver on jobs", DAY), wcomp.replace("Job(by)", "Job(by, day)"), "instant", "Job.by,Job.day"],
+    ["two dates", wsvc(TWO, "redeliver on jobs", DAY), wcomp.replace("Job(by)", "Job(by, day)"), "back", "Job.by,Job.day"],
     ["a value of a timeline whose window reaches back", wsvc("Height[-30..10]", "redeliver on jobs", HEIGHT), wcomp, false],
   ];
   const wrong = (chk: typeof check): string | null => {
-    for (const [what, s, c, warns] of CASES) {
+    for (const [what, s, c, warns, fields = "Job.by"] of CASES) {
       const r = chk(s, c) as W, w = r.warnings ?? [], code = r.warning_codes ?? [];
       if (r.result === "error") throw new Error(`${what}: ${errs(r)}`); // (a program that is refused shows nothing, and no mutation is caught by it)
       if (w.length !== (warns ? 1 : 0)) return `${what}: ${w.length} warnings`;
       if (!warns) continue;
-      if (code[0]?.code !== "warning.window_redelivered" || code[0].values.port !== "jobs" || code[0].values.fields.join() !== "Job.by") return `${what}: ${JSON.stringify(code)}`;
+      if (code[0]?.code !== "warning.window_redelivered" || code[0].values.port !== "jobs" || code[0].values.fields.join() !== fields) return `${what}: ${JSON.stringify(code)}`;
       if (!w[0].includes("dead_letter N on jobs") || w[0].includes("reaches back") !== (warns === "back")) return `${what}: ${w[0]}`;
     }
     return null;
@@ -819,7 +822,8 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
     { name: "an instant is not", file: X, from: "(t.k === \"time\" || ((t.k", to: "(((t.k" },
     { name: "a value of a timeline is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"date\" && t.win" },
     { name: "a date is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"timeline\" && t.win" },
-    { name: "the wrong way out for an instant", file: X, from: "all.some((x) => !x.instant) ?", to: "all.length ?" },
+    { name: "the wrong way out for an instant", file: X, from: "all.every((x) => !x.instant) ?", to: "all.length ?" },
+    { name: "a date's way out is told beside an instant", file: X, from: "all.every((x) => !x.instant) ?", to: "all.some((x) => !x.instant) ?" },
   ], (m, mutated) => { const why = wrong(mutated); line(why !== null, `mutation '${m.name}': ${why ?? "NOT NOTICED"}`); });
   await eachMutant([{ name: "no such warning", file: X, from: ", ...windowWarnings(service)", to: "" }], (_m, plain) => {
     const differs = CASES.filter(([, s, c]) => { const { warnings: _w, warning_codes: _c, ...rest } = check(s, c) as W; const { warnings: _x, warning_codes: _y, ...was } = plain(s, c) as W; return JSON.stringify(rest) !== JSON.stringify(was); });

@@ -293,7 +293,8 @@ export function windowWarnings(service: RService): { text: string; code: Warning
     const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
     const all = [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && t.win.lo >= 0) ? [{ field: `${m}.${f}`, instant: t.k === "time" }] : [])));
     if (!all.length) return [];
-    const back = all.some((x) => !x.instant) ? `, or give ${all.some((x) => x.instant) ? "a date or a value of a timeline" : "the field"} a window that reaches back as far as the broker keeps a message` : "";
+    // (no window of an instant reaches back, so where there is one only `dead_letter` ends the message)
+    const back = all.every((x) => !x.instant) ? `, or give ${all.length > 1 ? "each of them" : "it"} a window that reaches back as far as the broker keeps a message` : "";
     return [{ code: "warning.window_redelivered" as const, values: { port: name, fields: all.map((x) => x.field) },
       text: `port '${name}': a message that comes again keeps its value of ${all.map((x) => `'${x.field}'`).join(", ")}. Once that has passed its window each delivery is rejected, without end, and the later messages of its key wait (faults { dead_letter N on ${name} }${back})` }];
   });

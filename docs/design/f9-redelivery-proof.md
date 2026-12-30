@@ -72,7 +72,7 @@ and rejects the job each time it comes. For an obligation nothing changes.
 
 After a `Nack` it is otherwise: the broker may send the message again, and need not ("What is still to come"), while after an ended time it sends it as often as it can. So a component `per` key that refuses the first delivery, and answers its other client only on the second, is in a deadlock after the `Nack`, though sending again would help. That is the safe side: a deadlock too many is seen, and one too few is not.
 
-*A message with an instant or a value of a timeline.* (Goals are the one place where this says too much: a real broker keeps the value, so a goal that is reached only by a run in which it changed is `proved`, and no broker does it. docs/spec.md, "Brokers", says so; section 7 has the open item.) Each delivery may choose it again, inside its window or outside, so there is a run in which every redelivery is outside and is rejected, for ever. The state does not count as a deadlock for that: a delivery that comes in its window is a step that does something, and that is what `againDoes` asks. It hides none that the rest of the search would tell. The broker can
+*A message with an instant or a value of a timeline.* (This says too much in two places. A real broker keeps the value, so a goal that is reached only by a run in which it changed is `proved`, and no broker does it; and a violation can be such a run. docs/spec.md, "Brokers", says so; section 7 has the open item.) Each delivery may choose it again, inside its window or outside, so there is a run in which every redelivery is outside and is rejected, for ever. The state does not count as a deadlock for that: a delivery that comes in its window is a step that does something, and that is what `againDoes` asks. It hides none that the rest of the search would tell. The broker can
 also take the `Ack`, and then a new job can come and be late each time in the same way; and there too a client that may send counts as something to come, though each of its messages can be late. So a proof without a deadlock does not say that such a message is ever handled, for a redelivery as for any message. (A real broker sends the value that it has, so once the window has passed no redelivery is
 taken any more: that is this run. With `dead_letter` it ends in the dead letter.)
 
@@ -1840,9 +1840,12 @@ deliveries, and the time to wait for an `Ack`. The model already covers the last
 redeliver and need not, so any time to wait for an `Ack` gives runs the model has (one that crosses the `Ack` at the cost of a
 `dup`), and the most deliveries is `dead_letter N`; a queue that is full and refuses the new message is `Publish`'s `Rejected` at
 the producer, and to the consumer a message that was never sent, which no peer of the model has to send. A message that is removed
-after a delivery and before its `Ack`, for its age or for space, is also covered at the consumer: it is a broker that does not
-redeliver (the answer that comes later is one that the queue has to accept and drop). What needs a new rule is a message removed
-or expired *before its first delivery*. The consumer's safety does not need it, for the same reason as above, but no property can
+after a delivery and before its `Ack`, for its age or for space, is covered at the consumer only where no later message of its key
+follows: it is a broker that does not redeliver. With a later one it is not (this section said that it is, until 2026-12-30): by rule 1 of the
+ledger the broker keeps the message until its `Ack` or its last delivery, and sends no other of the key before. A worker that
+refused job a and then has job b sees a run that the model does not have, and a property can be proved and fail there; the runtime
+tells it as a breach, `message_dropped` or `message_replaced`. A native queue therefore keeps a message that was delivered once, or needs a rule for this too.
+A message removed or expired *before its first delivery* needs a rule as well. The consumer's safety does not need it, for the same reason as above, but no property can
 speak of it: the producer had `Accepted`, and the message never comes, which between the two is a loss that no `loss` budget
 declares. It needs an event of the broker (`~Expired` for the time, and one of the same kind for the space, with the message's
 fields), a declaration on the queue that allows it, and Q1 ("no loss after confirm") stated with that exception, so that a program
