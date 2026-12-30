@@ -11,7 +11,8 @@ breaking changes.
 ## [0.1.4] - 2026-12-30
 
 **Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
-such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it.
+such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
+though the sender tried again.
 
 **Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
 this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
@@ -22,7 +23,7 @@ this release too, when its contract does not have the three properties that "Bro
 - **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
   was answered with a 500 that had that text; so were the clock, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach` and `schedule`. The answer now says `the step
   failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that has no implementation, that returns what is no boolean,
-  or that answers in two ways under `checkPure`, and a `fresh` that throws, are still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
+  or that answers in two ways under `checkPure`, and a `fresh` that throws an error, are still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
   text (standard error, without `onViolation`). What the runtime itself says of a request, or of a violation of the component, keeps its text.
 - **`serveHttp` answered 400 when a function of the host threw a `BadMessage`,** for example an external that delivers to another runtime. A peer that sends with
   `serveHttp` takes a 400 as the end of its message, so the message was lost, with no word to the host. It is a 500 now, and the
@@ -30,10 +31,11 @@ this release too, when its contract does not have the three properties that "Bro
   the component on a `provides` port without `dedup`. Any other error thrown there did this before too.
 - **A message to a `requires` port was lost when its step failed or was refused.** Its `Message-Id` was kept all the same, so the peer's next try was `discarded` as
   a copy of a message that was never taken. Now the id is kept only with the step: the next try is taken, once. Where the step was kept and `onBreach` or
-  `schedule` threw after it, the next try is a copy, as before. All releases since 0.1.0 have the fault; a port with `dedup` does not.
+  `schedule` threw after it, the next try is a copy, as before. All releases since 0.1.0 have the fault.
 - **A message to a `provides` port was lost when its step was refused, though the cause passed.** The 500 of a `violation` was kept for its `Idempotency-Key` and
   replayed to each next try. No answer of 500 is kept now: the next try is delivered. **What changes for you:** a step that is refused each time is
-  tried, and told to `onViolation`, at each try of the sender (3 with `serveHttp`), where it was told once. Every other answer is replayed as before.
+  tried, and told to `onViolation`, at each try of the sender (3 with `serveHttp`), where it was told once. So it is on a `requires` port, where the
+  sender's `onLost` is then called; before, its second try was `discarded`, and nobody was told. Every other answer is replayed as before.
 - **An error whose message is an object that JSON cannot write, thrown by `fresh`, left the request with no answer and ended the process.** It is
   answered as the others.
 
