@@ -492,7 +492,8 @@ service Orders {
   sends (`send cli[c]!Done`, required on a keyed port).
 - **`max N`** is required on a keyed port and limits the conversations the component takes part in at
   once. A conversation counts from the first message the component receives or sends in it until the
-  component's protocol state in it is final (a state with no transition out). A conversation with nothing
+  component's protocol state in it is final (a state with no transition out), which is seen at the end of a
+  step: the conversation that a handler's message ends still counts while that handler runs. A conversation with nothing
   in flight whose component state is final closes and is forgotten: the key can then open a new one.
   - A peer's opening beyond `max` is **refused** by the runtime when it is delivered: the handler does not
     run, the sender gets an explicit refusal, and the event `port~Refused` happens. `~Refused` is the one

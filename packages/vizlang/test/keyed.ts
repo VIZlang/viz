@@ -147,6 +147,16 @@ console.log("[max: refusal and too many conversations]");
     `an opening beyond the client port's max is refused by the runtime, and 'cli~Refused' sees it (${show(r)})`);
   const r2 = check(gateway("", 1), gatewayImpl());
   line(r2.result === "violation" && r2.kind === "too_many_conversations", `a component that opens more backend conversations than their max is caught (${show(r2)})`);
+  // a conversation counts until the end of the step in which it ends (docs/spec.md, "max N")
+  const next = (n: number): string => `type K = opaque
+contract D { key m: K message Job message Ack queue 1 protocol { initial R  R ? Job -> W  W ! Ack -> Done } }
+contract Go { message Go(a: K, b: K) queue 1 protocol { initial I  I ? Go -> J  J ? Go -> J } }
+service S { requires out: D max ${n}  provides go: Go }`;
+  const NEXT = `component X for S { var nxt: K  var busy: bool = false  var two: bool = false
+  on go?Go(a, b) { if not busy and a != b { busy = true  nxt = b  send out[a]!Job } }
+  on out[x]?Ack { if not two and nxt != x { two = true  send out[nxt]!Job } } }`;
+  const e1 = check(next(1), NEXT), e2 = check(next(2), NEXT);
+  line(e1.result === "violation" && e1.kind === "too_many_conversations" && e2.result === "proved", `a conversation opened in the step that ends another: beyond max 1, within max 2 (${show(e1)}; ${show(e2)})`);
   const r3 = check(gateway("", 2), gatewayImpl());
   line(r3.result === "proved", `with the backend's max equal to the client's, it proves (${show(r3)})`);
 }
