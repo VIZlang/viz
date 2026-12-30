@@ -2918,7 +2918,8 @@
         "timeout",
         "at",
         "provides",
-        "requires"
+        "requires",
+        "add_timeouts"
       ]
     }
   ]

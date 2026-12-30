@@ -15,7 +15,10 @@ breaking changes.
   end can go on in another loop of the contract, in which it sends more than the other takes. The result then has one
   more text in `warnings`, and its code in `warning_codes`, with the port, the timeout and the two loops, for a
   service that is not `durable` too. No verdict, count, trace or exit code changes. It reads the contract alone, so
-  the component may be one that never does it; and no warning is no proof. The wait itself is still open.
+  the component may be one that never does it; and no warning is no proof. The text gives an advice only where it
+  prevents the wait: timeouts in the states that it names (`add_timeouts` in the values), or the same proportion of
+  messages each way in every loop, for a contract of at most 33 states. With `--timing`, `ms` counts this search. The
+  wait itself is still open.
 
 ### Fixed
 

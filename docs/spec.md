@@ -762,9 +762,11 @@ component C for S {
   than the other takes, two VIZ services come to wait for each other for ever, though each is proved. `viz check`
   warns where it finds such a run from the contract (`warning.two_loops`, on a port kept in order, with no `dup`
   budget and no `redeliver`), with the timeout and the two loops. A verdict does not change, and no warning is no
-  proof that there is none. A timeout at one end in each state in which it waits ends the wait. The same proportion of
-  messages each way in every loop of the contract, a conversation that ends and opens again among them, prevents it
-  (proved after one timeout, for a contract of at most 33 states: docs/design/durable-l0.md, L0-F15).
+  proof that there is none. What prevents it, and the text says which of these is so for the contract: at an end that
+  opens every conversation, a timeout in each state in which it takes a message (the peer of such an end can also wait
+  with no conversation, where no timeout comes due, so timeouts at that peer do not prevent it); or the same
+  proportion of messages each way in every loop of the contract, a conversation that ends and opens again among them,
+  for a contract of at most 33 states (proved after one timeout: docs/design/durable-l0.md, L0-F15).
 - **Timed properties**, on the component's clock; `within D` includes D:
   - `after A respond B within D`: once an A has no B after it, a B within D of the oldest such A. It is a safety
     property: time passing beyond D is the violation, with no assumption of quiet clients.
