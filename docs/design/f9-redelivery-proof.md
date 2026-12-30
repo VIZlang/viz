@@ -631,6 +631,40 @@ That run is real: such a broker did get these three messages in this order. No p
 
 *Checked.* The step function against the model of `test/broker-model.ts`, which has rule 12 from its text: 960 random setups with `dedup` and an answer in a later step, 549 of them compared whole, in none another sequence of events or another deadlock; the rest stopped at a limit. The step function with the rule against the one without it: the same setups, 590 compared whole, in none another sequence of events; and 12,000 random programs of a component `per` key on 3,249 shapes of a contract, plain or not, which says a part of its answers in one later step or in two: no other verdict, kind, property or counterexample.
 
+### 4.3 The contracts on which something is proved
+
+The step function has the client's side of a conversation as one place, `ev`. It does not follow it whole: the place goes back to the start when the broker gives the message up, and when nothing of the
+conversation is left; and what a component sends in a conversation that it opened itself is stale, so the client does not see it. On a contract where these differ from what the client may do, a run is
+missing, in `E` as in `A`. Say that a contract is *closed* when (1) the client sends in the initial state alone, (2) the component never sends there, and (3) each `Ack` leads to the
+initial state or to an end. `viz check` answers `proved` only when each port with a broker has a closed contract (`clientGoesOn` in `src/check/explore.ts`); else a search without a failure is `inconclusive`.
+
+**Lemma P (the client's side on a closed contract).** In every state of `E` between two steps, in each conversation of such a port for which the broker keeps no message:
+(a) the client is at the start; (b) everything that is on its way is stale, the last message sent too, and so is the conversation that the component is in, if it is in one.
+*Proof.* By induction. A conversation that opens has nothing on its way, and is at the start. By (2) no component opens one, so the client's message does, and the broker keeps that. Take a step of a conversation without a kept message.
+- *The client sends.* The broker keeps that message from then on. (By (a) and (1) it sends from the start.)
+- *An answer is taken or lost, a copy is made, or a copy is delivered.* What is taken is stale and does nothing (rule 8); a copy of a stale message is stale; and a component that takes a stale message is in a stale conversation, in which each answer is stale. The place of the client does not move.
+- *A step of the component* sends in a conversation that it is in, by (2), so its answers are stale. *A timeout* ends the component's side alone.
+
+Take a step after which the broker keeps no message any more. All that is on its way is made stale in that step, and the component's conversation too: that is (b). There are three such steps. The take of an `Ack`, late or not (rules 4 and 10): where the client's place has that
+`Ack`, it leads to the start or to an end by (3), and an end is the start of the next conversation; where it has none, the client goes back to the start. And the dead letter (rule 7), after which it is at the start. ∎
+
+**Corollary.** While the broker keeps a message, the client sends nothing (rule 1). While it keeps none, the client may send what the contract has in the initial state, whatever is on its way. So what it may send is a function of whether a message is kept, and of the places of
+`max`, and no take, loss or end of time of a stale answer changes it. A conversation with stale answers alone, and none at all, let it send the same.
+
+*What stands with it, as written.*
+- *Lemma C, point 2:* "the new message asks nothing of the queue of these answers" is the corollary. By (2) the component opens nothing, so the client's message is the only thing that is put on its way. *Point 4:* moving the late `Ack` can change the place at which the broker takes it. On a closed contract an `Ack` leads from each place to the start, so
+  the state after it is the same. On another contract point 4 is false as written: with `W ! Part -> P`, `P ! Ack -> V`, `V ? More -> E` and `order none`, the `Ack` taken at `W` leaves no `More`.
+- *Lemma L* changes the moment at which an `Ack` is taken, and the client's place after it is the same by (3).
+- *Lemma T* is for `Deliver`, which is closed. *Lemma M3* uses L, C and T as they stand.
+- *The contract's timeouts, and answers before the `Ack` that are neither `Ack` nor `Nack`,* need no condition: the proof has a case for each. Such an answer moves the client's place while the broker keeps the message, when the client sends nothing.
+
+*What each condition is for.* Without (1): `W ! Nack -> N`, `N ? Yes -> W`, with `dead_letter`: the client may send `Yes` after the message was given up, and the model has it at the start; and `R ! Hi -> S`, `S ? Yes -> W`: the model has no `Yes`. Without (2) alone, with `R ? Job -> A`, `R ! Part -> A`, `A ! Ack -> E`, `A ! Nack -> R`:
+a run that a component can meet without a broker is missing with one, where an answer finds the queue full. No program is known that (1) and (3) let through and that is `proved` wrongly; that does not show that there is none.
+With it Lemma P has no case of a conversation that the component opens, and neither has point 2 of Lemma C, whose text leaves that case out. Without (3): `W ! Ack -> V`, `V ! Fin -> E`: a client that does not wait for `Fin` sends the next message
+while the component is at `V`, where it is refused; the model lets it wait. `test/broker-closed.ts` has these three programs, each `proved` by the search alone, the missing run of (2), and small contracts by enumeration: what a component can meet there without a broker, it can meet with one. `test/broker-lemma-c.ts` makes the moves of Lemma C on every run of small ports with these contracts; there a step that the first run has and the new one has not is a failure.
+
+*What a proof on a closed contract says of a client that breaks its contract:* nothing, as on any port.
+
 ## 5. The results that change
 
 The owner approved a table of results on 2026-12-25. Four corrections after it turn more results: they are in the part "After the approval", and the owner
@@ -829,6 +863,9 @@ dead letter that only the broker sees (F9'-6, A6); an `Ack` whose delivery's tim
 sent, and the job was never worked on again while the record was there. By 9.8 a send of the broker goes to the step, whatever the record has. The case of that time (a worker that answers `Nack`, and the same `Job` again) sends two `Nack`s now, with `serveHttp` and with `serveDurable`: named by `Message-Id`, by `Idempotency-Key` or by both, with and without a
 count, with and without `dedup`. An earlier text of this item said that an adapter has to give each delivery an id of its own until then. **That is wrong now:** the id is the message's own, the same at each delivery (A9, 9.7), and another one at each delivery makes each of them a new message.
 
+- **J12, no proof where the client's side goes on** (4.3). A search without a failure is `inconclusive` on a contract that is not closed. Solutions, which go together: (a) follow the client's side whole: keep its place when the broker gives the message up, let it see what the component
+  sends first, and keep the place where only stale answers are left, with Lemma C read again for it; (b) say in the model when a client may begin a new conversation of a key while the component is still in the last one, and name as an assumption what is then asked of the producer; (c) a way to write in the contract that
+  the producer waits. Each brings programs back to `proved`.
 **Closed after the approval: J5, a forgotten key that is still in the state** (J6 has what is left). A message A waits and is forgotten, and the body of another waiting message
 has A's key. The search offered that key as the one of a new message, which the broker of `E` does not send while it has A. A goal that only such a step
 reaches was `proved`, and a property that only such a step breaks ended in the internal error "viz run does not reproduce the counterexample". A `proved` of a

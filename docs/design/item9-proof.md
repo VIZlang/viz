@@ -2179,7 +2179,7 @@ proof that it changes nothing for any program the rules read, or with what is no
 when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 4308 mutants, and 1942 are in a place that a program
+the next sentence are not its own. As of this version it makes 4309 mutants, and 1942 are in a place that a program
 reaches: all are caught but 89 that have a proof and 145 that are not held. (57 of these are in the rules of a broker, which no program
 of it has: `sweep-broker.ts` runs them, docs/design/f9-redelivery-proof.md, section 8.) (The numbers are those of the source. What was run for this version is the part that it changed, rule 12 of the broker: of the 61 mutants of the lines changed 11 were run here and 59 by `sweep-broker.ts`, and no program reaches one (`withAck`, the test of the port). The other mutants were not run again since that change:
 both sweeps are to be run whole before the pull request.) The others are in a place that no program of

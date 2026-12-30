@@ -66,6 +66,12 @@
       "summary": "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out."
     },
     {
+      "code": "limit.broker_client_side",
+      "area": "limit",
+      "rule": "spec.md#brokers-01",
+      "summary": "No failure was found, and nothing is proved: on a port with redeliver the contract lets the client send after its first message, lets the component send first, or goes on after the Ack."
+    },
+    {
       "code": "limit.date_stretches",
       "area": "limit",
       "rule": "spec.md#the-clock-of-dates",

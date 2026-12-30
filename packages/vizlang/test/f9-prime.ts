@@ -4,11 +4,12 @@
 //   runs     the rules, step by step, on the step function of `viz run`
 //   results  the outputs of 0.1 that are others now
 //   tsx test/f9-prime.ts
-import { check } from "../src/check/oracle.js";
+import { check, key, met as columns } from "./search-alone.js";
 import type { Action, State } from "../src/run/step.js";
 import { type Program, handler, load, sub, worker } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => { if (ok) passes++; else failures++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
@@ -186,6 +187,9 @@ console.log("[mutations of the rules in src/run/step.ts: each fails one of the r
     const r = RUNS.find((x) => x.name === by), b = r && bad(r);
     line(!!b, `${m.name}: ${b ? `fails '${by}': ${b.slice(0, 120)}` : "NOT FOUND"}`);
   }, true, false);
+}
+if (!process.argv.includes("--mutations")) { // what a user is told of the three programs whose conversation goes on after the Ack
+  const l = TURNED.filter(([, p]) => columns.notProved.has(key(p.svc, p.comp))).map(([name]) => name); line(JSON.stringify(l) === JSON.stringify(["an Ack, then a Nack; no fault", "the same, after the Ack", "the fields of the dead letter, no fault"]), `viz check says inconclusive, limit.broker_client_side, on ${l.join("; ")}`);
 }
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
 process.exitCode = failures ? 1 : 0;

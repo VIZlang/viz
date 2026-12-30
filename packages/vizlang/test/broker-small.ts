@@ -19,10 +19,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { domains, load, loadGenerated, semantics } from "../../../test/conformance/harness.js";
-import { check } from "../src/check/oracle.js";
+import { check, met as columns } from "./search-alone.js";
 import type { Action, State } from "../src/run/step.js";
 import { type Delivery, type Outbound, Runtime } from "../src/runtime/index.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+
 
 const MSGS = ["Ack", "Nack", "Part", "More"] as const, STATES = ["Ready", "W", "V", "G"] as const;
 /** each message's transition: from state 1, 2 or 3 to one of the four; null: the contract does not have the message */
@@ -249,5 +250,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log(failures ? `\n${failures} FAILED` : argv.includes("--mutations") ? "\neach mutation fails" : "\nno step of a program that is proved is refused");
+  console.log(`  what viz check says of these programs: proved ${columns.proved}, inconclusive with limit.broker_client_side ${columns.notProved.size}`);
   process.exit(failures ? 1 : 0);
 }

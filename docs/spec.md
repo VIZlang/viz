@@ -228,6 +228,18 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   the model keeps one for each conversation. The condition is on the contract alone, whatever the handlers do, with `order none` as in order. For a message that
   comes again no transition is needed (the copy is rejected, or answered by `dedup`), so remove it; for messages that the
   component works on together, give each a key of its own.
+- **Where a proof is possible.** On a port with `redeliver`, `viz check` answers `proved` only when the contract has these three properties. The contract
+  of `std/broker.viz` that such a port has, `Deliver`, has them:
+  1. the client sends only in the initial state;
+  2. the component never sends in the initial state;
+  3. each `Ack` leads to the initial state or to an end.
+
+  With any other contract a search that finds no failure ends `inconclusive`, with the code `limit.broker_client_side`; the reason names the port, the contract and the
+  transition. A larger budget does not change it. The model does not follow everything that a client may still send once the broker is done with its message, so such a
+  search can miss a run. A `violation` is reported as on any port. It is a run of this model, which can also leave out a send that the contract allows: a `deadlock` on such
+  a port can be one where a real client goes on. `viz run` has the same model. The runtime is not changed by this rule. *What to do:*
+  send the `Ack` when the work is done, as the last message of the conversation; and give a message that the client sends later a conversation of its own, on another port or under another key.
+  (A `Nack` may lead to any state in which the client sends nothing, and an answer that is neither, before the `Ack`, is no hindrance.)
 - Both apply to a `provides` port whose contract declares `key`, and need the messages `Ack` (and, for
   `dead_letter`, `Nack`) sent by the component. A program with them is checked by the 0.1 search.
 

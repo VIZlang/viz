@@ -2717,8 +2717,8 @@ export const withAck = (dd: Ded[], p: number, k: Value | null, id: number, args:
 };
 const named1 = (t: RType): boolean => t.k === "opaque" || t.k === "ordered";
 /** For the tests of the search over brokers: what `brokerSearch` does, how many messages alike, kept without their keys, it counts, and
- *  another bound of the conversations */
-export const searchHooks: { first: boolean; forget: boolean; many: number; room?: number } = { first: true, forget: true, many: 2 };
+ *  another bound of the conversations; and, with `closed` false, `proved` on every contract (f9-redelivery-proof.md, 4.3), which says what the search found */
+export const searchHooks: { first: boolean; forget: boolean; many: number; room?: number; closed: boolean } = { first: true, forget: true, many: 2, closed: true };
 export const body = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a] } : { m: m.m, a: [...m.a], id: m.id });
 /** F9': the broker keeps the message no more: what is in flight, and the conversation the component is in, are not of the message it
  *  may keep next (`g`, `gu`) */

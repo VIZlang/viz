@@ -2,7 +2,8 @@
 // (test/differential/sweep-broker.ts). Each gate takes one program: null, or what is wrong.
 import type { CheckOptions } from "../src/check/explore.js";
 import { DslComponent } from "../src/check/impl.js";
-import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
+import { runComponent, type OracleResult } from "../src/check/oracle.js";
+import { check } from "./search-alone.js";
 import { parStats } from "../src/check/par.js";
 import { orderedIn } from "../src/lang/ordered.js";
 import { comesBack } from "../src/check/waiting.js";

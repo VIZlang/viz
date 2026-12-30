@@ -10,7 +10,7 @@
 //      function of `viz check` is searched for one, over every action of its own (and not over the list that the search takes them from).
 // And a component `per` key does and says what its keyed twin does.
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
-import { check } from "../src/check/oracle.js";
+import { check } from "./search-alone.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import type * as RunT from "../src/runtime/index.js";
@@ -48,7 +48,7 @@ function program(s: Shape, tmp: string): Promise<never> {
   if (!pairs.has(k)) pairs.set(k, loadGenerated(load(...texts(s)), tmp, `cross${pairs.size}`) as Promise<never>);
   return pairs.get(k)!;
 }
-/** whether `viz check` proves the program within `most` states: then no broker that keeps its duties fills a queue of it */
+/** whether the search proves the program within `most` states (also on a contract on which `viz check` proves nothing: test/search-alone.ts): then no broker that keeps its duties fills a queue of it */
 export const proved = (s: Shape, most = 100_000): boolean => { const k = JSON.stringify(s); if (!proofs.has(k)) proofs.set(k, check(...texts(s, true), { maxStates: most }).result === "proved"); return proofs.get(k)!; };
 const proofs = new Map<string, boolean>();
 

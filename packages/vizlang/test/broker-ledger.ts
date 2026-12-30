@@ -5,7 +5,8 @@
 //   --find                every mutation on every program: the list of what finds it
 import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
+import { runComponent, type OracleResult } from "../src/check/oracle.js";
+import { check, key, met as columns } from "./search-alone.js";
 import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks, withAck } from "../src/run/step.js";
@@ -38,6 +39,11 @@ if (!args.find) {
   /** a program of a broker's generators, as the sweep numbers them */
   const made = (n: number) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) });
   timed("programs", () => { for (const p of ledgerPrograms) if (long || !SLOW.has(p.name)) { const w = programs(check, p); line(!w, `${p.name}: ${w ?? p.want.join(" or ")}`); } });
+  { // what a user is told of these: no proof, as their contracts do not keep the conditions of docs/design/f9-redelivery-proof.md, 4.3 (search-alone.ts asks `viz check` first, for every program here, the random ones too)
+    const NOT_PROVED = ["an answer after another, in order", "one reorder is one overtaking", "late Ack: the component may speak first", "the same, of a job with a record", "the peer's side is where no Ack is taken: with the Ack the message is settled, and it is back at the start",
+      "answer_in_time: a broker that refuses the Ack for ever", "each message has its own count: the first Nack of a job, after another job of the key had a Nack, is not its last", "to come: a job that the component would reject is given up in the end",
+      "rule 12: a client is answered once the next message of the key came", "rule 12: the Ack given again overtakes the first"];
+    const got = ledgerPrograms.filter((p) => columns.notProved.has(key(p.svc, p.comp))).map((p) => p.name); line(JSON.stringify([...got].sort()) === JSON.stringify([...NOT_PROVED].sort()), `viz check says inconclusive, limit.broker_client_side, on ${got.length} programs, and the search alone proves them${JSON.stringify([...got].sort()) === JSON.stringify([...NOT_PROVED].sort()) ? "" : `; ${JSON.stringify(got)}`}`); }
   { const w = timed("states", () => first([...SOME.filter((p) => long || !SLOW_TOLD.has(p.name)), ...ledgerPrograms.filter((p, i) => !p.second && i % (long ? 8 : 24) === 0)], (p) => { const e = told(check, p); return e && `${p.name}: ${e}`; })); line(!w, `the number of states told is the least limit with that result${w ? `; ${w}` : ""}`); }
   { const w = timed("workers", () => first(long ? WIDE : WIDE.slice(0, 1), (p) => { const e = parallel(check, p); return e && `${p.name}: ${e}`; })); line(!w, `${long ? WIDE.length : 1} programs with a second search: the same output with two workers${w ? `; ${w}` : ""}`); }
   { const w = texts(ledgerPrograms.find((p) => p.name === "a kept message is sent again")!); line(!w, `the texts of a message that comes back without its key${w ? `; ${w}` : ""}`); }
@@ -306,6 +312,7 @@ if (!args.find) {
   console.log("[mutations; each must fail on the program that it names]");
   await eachMutant(M, async (m, run, loadFile) => {
     const { gate = "programs", by } = m as (typeof M)[number], { runComponent: viz } = (await loadFile("check/oracle.ts")) as { runComponent: typeof runComponent }, step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, { Renderer: Show } = (await loadFile("run/render.ts")) as { Renderer: typeof Renderer }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
+    step.searchHooks.closed = false;
     const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show, viz); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
