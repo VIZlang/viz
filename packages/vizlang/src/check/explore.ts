@@ -1,4 +1,5 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
+import { twoLoops } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
@@ -120,7 +121,7 @@ export type CheckResult =
       acceleration?: Acceleration;
     }
   | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode; acceleration?: Acceleration };
-/** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
+/** F10: the profile a `durable` service lacks, and L0-F15: two loops of a contract, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
 /** item 3: how brokers were searched, when the option `brokers` is given (an additive key; no verdict changes) */
 export type Searched = { search?: SearchInfo };
@@ -229,7 +230,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
-  const warnings = durableWarnings(service);
+  const warnings = [...durableWarnings(service), ...loopWarnings(service)];
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
   if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
@@ -250,6 +251,21 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
     if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
+}
+
+/** L0-F15 (docs/design/durable-l0.md): the ports on which this service and its peer can come to wait for each other for ever, once a timeout of the contract
+ *  parted them. Only where the runtime holds back a message of its peer: on a queue kept in order, with no `dup` budget; and not on the port of a broker,
+ *  which a timeout does not part from its component. */
+export function loopWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  const has = (kind: "loss" | "dup" | "reorder", port: string) => service.faults.list.some((f) => f.kind === kind && f.n !== 0 && f.ports.includes(port));
+  return service.ports.flatMap(({ name, contract: ct }) => {
+    if (ct.orderNone || has("reorder", name) || has("dup", name) || (service.broker && Object.hasOwn(service.broker, name))) return [];
+    const x = twoLoops(ct, has("loss", name));
+    if (!x) return [];
+    const [provides, requires] = x.loops;
+    return [{ code: "warning.two_loops" as const, values: { port: name, contract: ct.name, timeout: x.timeout, at: x.at, provides, requires },
+      text: `port '${name}': two services on contract '${ct.name}' can come to wait for each other for ever, each proved. After '${x.timeout}' at the end that ${x.at} the port, the one that provides it can go on in the loop '${provides.join(", ")}', and the one that requires it in '${requires.join(", ")}': each sends more than the other takes, until each holds back the other's next message. Give one end a timeout in each state in which it waits, or give every loop of the contract, a conversation that ends and opens again among them, the same proportion of messages each way` }];
+  });
 }
 
 function search(service: RService, impl: ComponentImpl, opts: CheckOptions): CheckResult {

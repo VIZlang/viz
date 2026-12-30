@@ -22,6 +22,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import type { Warned } from "../src/check/explore.js";
+import { check } from "../src/check/oracle.js";
 import type { Outbound, Scheduled } from "../src/runtime/index.js";
 import type { HandOff } from "../src/runtime/durable/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
@@ -668,6 +670,8 @@ const PART: { name: string; queue: number; ends: Program["ends"]; begin(pair: Pa
 async function open15(code: Code, tmp: string): Promise<string | null> {
   for (const c of PART) {
     const p: Program = { name: `L0-F15 ${PART.indexOf(c)}`, keyed: true, keys: 1, told: [[], []], ends: c.ends };
+    // (solution (b): the checker warns of it at both ends)
+    for (const [svc, comp] of p.ends) if (!(check(svc, comp) as Warned).warning_codes?.some((w) => w.code === "warning.two_loops")) return `${c.name}: viz check does not warn of it`;
     const pair = inProcess(code, await gensOf(p, tmp), "memory", p), wrong = await grown(pair, c);
     if (wrong) return `${c.name}: ${wrong}`;
   }

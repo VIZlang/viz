@@ -744,6 +744,13 @@ component C for S {
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
   told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
+  *Two loops.* After such a timeout the two ends can go on in different loops of the contract. If each then sends more
+  than the other takes, two VIZ services come to wait for each other for ever, though each is proved. `viz check`
+  warns where it finds such a run from the contract (`warning.two_loops`, on a port kept in order, with no `dup`
+  budget and no `redeliver`), with the timeout and the two loops. A verdict does not change, and no warning is no
+  proof that there is none. A timeout at one end in each state in which it waits ends the wait. The same proportion of
+  messages each way in every loop of the contract, a conversation that ends and opens again among them, prevents it
+  (proved after one timeout, for a contract of at most 33 states: docs/design/durable-l0.md, L0-F15).
 - **Timed properties**, on the component's clock; `within D` includes D:
   - `after A respond B within D`: once an A has no B after it, a B within D of the oldest such A. It is a safety
     property: time passing beyond D is the violation, with no assumption of quiet clients.
@@ -1612,7 +1619,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
   A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
-  services")
+  services"), and so has every result of a service with a contract on which two services can come to wait for each
+  other (see "Contract timeouts" in "Time")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or

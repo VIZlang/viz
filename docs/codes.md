@@ -371,6 +371,7 @@ In `"warning_codes"`, one for each text of `"warnings"`, in the same order.
 | `warning.durable_no_dedup` | A 'provides' port of a durable service has no 'dedup'. | `port` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.durable_no_dup` | A port of a durable service has no 'dup' budget. | `port` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.durable_no_idempotent` | The contract of a 'requires' port of a durable service declares no 'idempotent' message. | `port`, `contract` | [durable-services-01](spec.md#durable-services-01) |
+| `warning.two_loops` | Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it. | `port`, `contract`, `timeout`, `at`, `provides`, `requires` | [time-01](spec.md#time-01) |
 
 ## Stops
 

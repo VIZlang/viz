@@ -8,6 +8,15 @@ breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`viz check` warns of a contract on which two services can come to wait for each other for ever**
+  (`warning.two_loops`; L0-F15 of docs/design/durable-l0.md, solution (b)). After a contract timeout at one end, each
+  end can go on in another loop of the contract, in which it sends more than the other takes. The result then has one
+  more text in `warnings`, and its code in `warning_codes`, with the port, the timeout and the two loops, for a
+  service that is not `durable` too. No verdict, count, trace or exit code changes. It reads the contract alone, so
+  the component may be one that never does it; and no warning is no proof. The wait itself is still open.
+
 ### Fixed
 
 - **An answer could have the text of an error of the host.** Without `authenticate` or `cors`, the 500 of `serveHttp` and `serveDurable` had the text of what an external predicate, the clock,
