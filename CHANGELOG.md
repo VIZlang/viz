@@ -10,6 +10,14 @@ breaking changes.
 
 ### Fixed
 
+- **An answer could have the text of an error of the host.** Without `authenticate` or `cors`, the 500 of `serveHttp` and `serveDurable` had the text of what an external predicate, the clock,
+  a counter, `instanceKey` or the store threw, which may name a host, a file or a password. Its `error` is now `"the step failed"` (`"the read failed"` for the free places of a broker's port).
+  The host is told such an error once, by `onRequestError`, by default on standard error: before, `serveHttp` told nobody. The status, `outcome` and `code` are the same, but for the cases below.
+  What the runtime itself says of a request (a bad message, a refusal, a quarantine) keeps its text. A client that read the old text finds it no more.
+  A `BadMessage` that a function of the host lets through is an error of the host: 500, where it was a 400 with its text, and a sender by `serveHttp` sends the message again, where it settled it lost.
+  The `breach` in an answer no longer has what a `pure` external answered under `checkPure`: it says that it gave two answers, and `onBreach` has the values.
+  A body whose reading fails in the engine (longer than its longest text, under a large `maxBody`) is answered 400 `"the body could not be read"`.
+- **`runtime.recorded_not_run` was also given where nothing was on record**, to a step whose error had the same text as its first breach. It follows from the runtime's own finding now.
 - **An error of the runtime itself in the middle of a step could leave the instance half written, in process.** After a full stack, say, `Runtime` and `serveHttp` went on with a
   part of the step: a message sent to nobody, a timer not armed, or an instance that each later entry threw on. Now the step is undone, but for what was
   observed, and the same message runs again; or, where the host was given something of it already, it is done whole, and `takenDespite` has its delivery. `serveHttp` makes

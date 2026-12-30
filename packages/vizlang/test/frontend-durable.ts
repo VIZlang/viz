@@ -996,7 +996,7 @@ const MUTANTS: Mutant[] = [
   { gate: "faults", name: "a host that never answers is waited for ever", file: F, from: "setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT)", to: "setTimeout(() => {}, AUTH_WAIT)" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
-  { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (entered && isA(e, StepError)", to: "if (isA(e, StepError)" },
+  { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (runtime.recordedNotRun(e, entity)) return", to: "if (isA(e, StepError)) return" },
   { gate: "faults", name: "a run that is over keeps the connection", file: F, from: "else if (wire) req.socket.destroy(); };", to: "};" },
   { gate: "handOff", name: "a unit is lost when the host cannot say", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "handOff", name: "the sender signs another string", file: HTTP, from: "const head = [\"viz-request-2\",", to: "const head = [\"viz-request-3\" + String(Math.random())," },

@@ -1,5 +1,6 @@
-import { describeThrown, type Room } from "./index.js";
+import { BadMessage, describeThrown, type Room } from "./index.js";
 import { plain } from "./store/plain.js";
+import { RuntimeErr } from "../check/impl.js";
 
 export { plain };
 
@@ -45,6 +46,10 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
   layers.add(layer);
   return layer;
 }
+
+/** The breaches of a step as an answer has them. One text has what a function of the host answered: that of a pure external that answered two
+ *  ways, whose answers are left out. The hooks and the store have the text whole; it is known by its form, all of it, as that of `unkeyed` is */
+export const answeredBreach = (breach: readonly string[] | undefined): string[] | undefined => breach?.map((x) => x.replace(/^(purity: the external predicate '\w+' is declared pure, and) answered .* for the same arguments$/s, "$1 gave two answers for the same arguments"));
 
 /** what is written in the place of a text that cannot be made */
 const UNWRITTEN = "an error that could not be written: its text threw as it was made";
@@ -120,6 +125,11 @@ const threw = new WeakSet<object>();
 const layers = new WeakSet<object>();
 /** an error of the engine, a full stack say, that no function of the host threw: the runtime's own */
 export const ownError = (e: unknown): boolean => isA(e, RangeError) && !threw.has(e);
+/** a refusal by the runtime of what a caller asked: of the message itself (`BadMessage`), or another, whose text a caller may have. Not one that a function of the host threw, whatever its class: it is of what the host asked */
+export const badMessage = (e: unknown): e is BadMessage => isA(e, BadMessage) && !threw.has(e);
+export const ownRefusal = (e: unknown): boolean => isA(e, RuntimeErr) && !threw.has(e);
+/** whether a function of the host threw `e`: an object, since what else is thrown has no mark. The `cause` and the breaches of a `StepError` that it let through are not of the step that called it */
+export const ofHost = (e: unknown): boolean => threw.has(e as object);
 const applied = (host: object, f: (...a: never[]) => unknown, on: unknown, args: unknown[]): unknown => { try { return Reflect.apply(f, on, args) as unknown; } catch (e) { if (!layers.has(host) && typeof e === "object" && e !== null) threw.add(e); throw e; } };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);

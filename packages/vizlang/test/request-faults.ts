@@ -1,6 +1,7 @@
 // No request ends the process: whatever a client sends, `serveHttp` and `serveDurable` answer it (or close its connection), and the
 // next request is served. Each handler of the two (the plain one, and the one of a program with reads or senders, or of a host that
 // gives `authenticate` or `cors`), with texts that a check, a hash or an error's own text may not survive, under each name of a request.
+// And no answer has the text of an error that a function of the host, its clock or its disk threw: the operator is told it, once.
 //
 //   npx tsx test/request-faults.ts              the requests: every text in every way to serve, under each of the five names over
 //                                               `serveHttp`, and over `serveDurable` under one of them, another in each way, so
@@ -75,6 +76,8 @@ const MODES: [string, string, boolean, Any][] = [["serveHttp", "plain", false, {
 /** plays every request to each way to serve; gives what ended a handler, or was not answered. `only`: the ways that are there */
 async function play(tmp: string, H: Http, only: (m: string) => boolean, all = false, whole = false): Promise<string[]> {
   const bad: string[] = [], { MemoryStore } = "serveDurable" in H ? await import("../src/runtime/store/memory.js") : { MemoryStore: null as Any };
+  /** whether the body was not read for an error of the engine: each of these is, and gets a word on what it is */
+  const engine = (r: Said) => r.body.includes("call stack") || r.body.includes("could not be read");
   /** `serveDurable`: an id on record whose response the store keeps no more (Q10) */
   const unknown = (r: Said) => r.status === 500 && r.body.includes("runtime.recorded_not_run");
   let now = "";
@@ -117,9 +120,9 @@ async function play(tmp: string, H: Http, only: (m: string) => boolean, all = fa
           if (Date.now() - at > 700 && process.argv.includes("--times")) console.log(`before ${what}: ${Date.now() - at} ms`);
           at = Date.now();
           const fine = what.includes(" for a field of ") || what === "a mark in front" && !front, large = text.length > 1 << 20;
-          if (whole || !durable || (k + way) % under.length === u) await one(`${what}, under ${n}`, () => ask(port, "POST", M, { ...key, ...headers }, text), (r) => !r.body.includes("call stack") && (large ? r.status === 413 : r.status === 400 || (fine && (r.status === 200 || r.status === 409 || unknown(r)))));
+          if (whole || !durable || (k + way) % under.length === u) await one(`${what}, under ${n}`, () => ask(port, "POST", M, { ...key, ...headers }, text), (r) => !engine(r) && (large ? r.status === 413 : r.status === 400 || (fine && (r.status === 200 || r.status === 409 || unknown(r)))));
           if (!durable || n !== "no name") continue;
-          if (typeof text === "string") await one(`${what}, in a unit`, () => ask(port, "POST", U, key, `{"messages":[{"message":"M","id":"${what}","fields":${text || "0"}}]}`), (r) => !r.body.includes("call stack") && (r.status >= 200 && r.status < 500 || unknown(r)));
+          if (typeof text === "string") await one(`${what}, in a unit`, () => ask(port, "POST", U, key, `{"messages":[{"message":"M","id":"${what}","fields":${text || "0"}}]}`), (r) => !engine(r) && (r.status >= 200 && r.status < 500 || unknown(r)));
         }
         // (a message's name and an id, in the path and in the headers)
         for (const [what, target] of [["a name of __proto__", "/v0/__proto__/cli/M"], ["a port of __proto__", "/v0/e/__proto__/M"], ["a message of __proto__", "/v0/e/cli/__proto__"], ["a message of toString", "/v0/e/cli/toString"], ["a path that is no UTF-8", "/v0/%ff/cli/M"], ["half of a pair in the path", "/v0/%ed%a0%80/cli/M"], ["a long name", `/v0/${"e".repeat(12_000)}/cli/M`], ["a control character", "/v0/%00%0a/cli/M"], ["an empty name", "/v0//cli/M"], ["two slashes", "//"]])
@@ -223,13 +226,123 @@ async function play(tmp: string, H: Http, only: (m: string) => boolean, all = fa
   return bad;
 }
 
+const SECRET = "connect ECONNREFUSED postgres://app:s3cret@10.0.0.7/db";
+/** What a client and the operator are told of an error at a request, by each adapter of the code in `dir`, the plain handler and the one of `cors` */
+async function texts(tmp: string, dir: string): Promise<string[]> {
+  const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href) as Promise<Any>;
+  const [H, R, D, { MemoryStore }] = await Promise.all(["http-store.ts", "index.ts", "durable/index.ts", "store/memory.ts"].map(at));
+  const g = await loadGenerated(load(`type Id = opaque
+contract J { key m: Id  message Job  message Ack  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> D } }
+contract C { key c: Id  message M  protocol { initial I  I ? M -> I } }
+type L = timeline
+service S { provides cli: C  provides jobs: J max 2  external ok(): bool  external pure same(n: int[0..3]): bool  time { timer lag 1s }  faults { redeliver on jobs } }`,
+  "component X for S per id: Id { var v: bool = false  var l: L = none  timer T  on cli?M { l = now(L)  if same(1) { }  if ok() { v = true  start T after 1h } }  on jobs?Job { if ok() { send jobs!Ack } }  on T { } }"), tmp, "texts") as Any;
+  const bad: string[] = [], real = console.error, lines: string[] = [];
+  console.error = (...x: unknown[]) => { lines.push(x.join(" ")); };
+  try {
+    for (const durable of [false, true]) for (const cors of [false, true]) for (const hooked of [true, false]) {
+      let ok: () => Any = () => true, same: () => Any = () => true, height = 100, clock: () => Any = () => 1000, key: () => void = () => {}, down = "", fault: unknown;
+      const eio = Object.assign(new Error(`EIO: ${SECRET}`), { code: "EIO" });
+      const told: string[] = [], breaches: string[] = [], base = new MemoryStore() as Any;
+      const store = new Proxy(base, { get: (o, k) => (typeof o[k] !== "function" ? o[k] : (...a: unknown[]) => { if (down === k) throw fault; return o[k](...a); }) });
+      const host = { externals: { ok: () => ok(), same: () => same() }, checkPure: true, counters: { L: () => height }, clock: () => clock(), instanceKey: (e: string) => { key(); return `#${e}`; }, onNotice: () => {}, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, onViolation: () => {}, onStoreBreach: () => {} };
+      const o = { peers: {}, ...(cors ? CORS : {}), ...(hooked ? { onRequestError: (e: unknown) => { told.push(R.describeThrown(e)); } } : {}) };
+      const h = durable ? await H.serveDurable(g, { store, generation: 1, peerAuth: "none", horizon: 1, ...host, ...o }) : await H.serveHttp(g, host, o);
+      const mode = `${durable ? "serveDurable" : "serveHttp"}${cors ? " with cors" : ""}${hooked ? "" : ", no onRequestError"}`, port = (h.server.address() as net.AddressInfo).port;
+      let n = 0;
+      /** one request while `set` holds, which is answered `want` and told `times`; then the same is taken */
+      const one = async (what: string, set: () => void, want: [number, string], times = 1, target = "/v0/e/cli/M", text = "{}") => {
+        const name = { "message-id": `m${n++}` }, method = target.endsWith("~places") ? "GET" : "POST", go = () => ask(port, method, target, name, method === "GET" ? "" : text);
+        lines.length = told.length = 0;
+        set();
+        const r = await go();
+        ok = () => true; clock = () => 1000; key = () => {}; down = "";
+        const its = [...told, ...lines].filter((x) => x.includes("s3cret")).length;
+        if (r.status !== want[0] || (want[0] && r.body !== want[1])) bad.push(`${mode}: ${what} is answered ${r.status} ${r.body}`);
+        if (its !== times) bad.push(`${mode}: ${what} is told ${its} times: ${JSON.stringify([told, lines])}`);
+        const again = await go();
+        if (again.status !== 200) bad.push(`${mode}: ${what}: the same request again is answered ${again.status} ${again.body}`);
+      };
+      const plain = async (id: string, e = "e") => { const r = await ask(port, "POST", `/v0/${e}/cli/M`, { "message-id": id }, "{}"); return { status: r.status, ...JSON.parse(r.body) as { code?: string; error?: string; breach?: string[] } }; };
+      const step: [number, string] = [500, '{"outcome":"error","error":"the step failed"}'], throws = (x: unknown) => () => { throw x; };
+      await one("an external that throws", () => { ok = throws(new Error(SECRET)); }, step);
+      await one("an external that throws a text", () => { ok = throws(SECRET); }, step);
+      await one("an external that throws an object", () => { ok = throws({ url: SECRET }); }, step);
+      await one("a clock that throws", () => { clock = throws(new Error(SECRET)); }, step);
+      await one("a clock that throws an error of the runtime's class", () => { clock = throws(new R.RuntimeError(SECRET)); }, step);
+      // (the free places of a name with no instance: its key is the host's)
+      const read = '{"outcome":"error","error":"the read failed"}';
+      await one("an instanceKey that throws at the free places", () => { key = throws(new Error(SECRET)); }, durable || cors ? [500, read] : [400, '{"error":"the read failed"}'], 1, `/v0/p${n}/jobs/~places`);
+      await one("an instanceKey that throws an error of the runtime's class at the free places", () => { key = throws(new R.RuntimeError(SECRET)); }, durable || cors ? [500, read] : [400, '{"error":"the read failed"}'], 1, `/v0/p${n}/jobs/~places`);
+      if (durable) {
+        await one("an external that throws in a unit", () => { ok = throws(new Error(SECRET)); }, step, 1, "/v0/e/cli", '{"messages":[{"message":"M","id":"u1","fields":{}}]}');
+        await one("a disk that fails at a read", () => { down = "read"; fault = eio; }, step);
+        await one("a store that fails with an error of the runtime's class", () => { down = "read"; fault = new R.RuntimeError(SECRET); }, step);
+        // (what it holds is not known: no answer)
+        await one("a disk that fails at a commit", () => { down = "commit"; fault = eio; }, [0, ""]);
+      }
+      await one("an external that lets a BadMessage of its own delivery through", () => { ok = throws(new R.BadMessage(SECRET)); }, step);
+      // the finding of a request whose id is on record is known by itself: neither a text that is equal to a breach of the step is one, nor the finding of another instance
+      if (durable) {
+        const past = async (e: string) => { for (const id of ["x", "y"]) await plain(id, e); return plain("x", e); };
+        const its = await past("q");
+        if (its.status !== 500 || its.code !== "runtime.recorded_not_run") bad.push(`${mode}: an id on record without its answer is answered ${JSON.stringify(its)}`);
+        height -= 7;
+        const text = `L moved back by 7, from ${height + 7} to ${height}; the timeline has no moves back`;
+        ok = throws(new Error(text)); breaches.length = 0;
+        const equal = await plain("t1");
+        if (breaches.join() !== text || equal.status !== 500 || equal.code !== undefined || equal.error !== "the step failed") bad.push(`${mode}: an error with the text of a breach (${breaches.join()}) is answered ${JSON.stringify(equal)}`);
+        ok = () => { ok = () => true; h.runtime.receive("q", "cli", "M", [], { id: "x", retry: true }); return true; };
+        const other = await plain("t2");
+        ok = () => true;
+        if (other.status !== 500 || other.code !== undefined || other.error !== "the step failed") bad.push(`${mode}: the finding of another instance is answered ${JSON.stringify(other)}`);
+      }
+      await one("an external that lets the error of another step through", () => { ok = throws(new R.StepError([SECRET], new R.BadMessage(SECRET))); }, step, cors && !durable ? 2 : 1);
+      await one("an external that lets the refusal of another step through", () => { ok = throws(new R.StepError([SECRET], new R.RuntimeError(SECRET))); }, step, cors && !durable ? 2 : 1);
+      await one("an external that lets a BadMessage through, at a broker's delivery", () => { ok = throws(new R.BadMessage(SECRET)); }, step, 1, `/v0/j${n}/jobs/Job`);
+      await one("an external that lets the BadMessage of another step through, at a broker's delivery", () => { ok = throws(new R.StepError([SECRET], new R.BadMessage(SECRET))); }, step, cors && !durable ? 2 : 1, `/v0/j${n}/jobs/Job`);
+      // (a step that found a breach of its own before the external threw: the runtime's error has the host's as its cause)
+      height -= 3;
+      await one("an external that throws a BadMessage after a breach", () => { ok = throws(new R.BadMessage(SECRET)); }, cors ? step : [500, `{"outcome":"error","error":"the step failed","breach":["L moved back by 3, from ${height + 3} to ${height}; the timeline has no moves back"]}`]);
+      // a pure external that answers two ways: what it answered is for onBreach alone
+      let twice = 0;
+      same = () => (twice++ ? { url: SECRET } : true); breaches.length = 0;
+      const two = await ask(port, "POST", `/v0/z${n}/cli/M`, { "message-id": "z" }, "{}");
+      same = () => true;
+      if (two.status !== 500 || two.body.includes("s3cret") || (!cors && !two.body.includes('"breach":["purity: the external predicate \'same\' is declared pure, and gave two answers for the same arguments"]')) || !breaches.join().includes("s3cret")) bad.push(`${mode}: a pure external that answers two ways is answered ${two.body}, and onBreach has ${breaches.join()}`);
+      if (cors) { await h.close(); continue; }
+      // an error of the engine as the body is read (a body longer than its longest text, say)
+      const parse = JSON.parse, engine = () => { throw new RangeError(SECRET); }, names = new Proxy({}, { ownKeys: engine });
+      for (const [what, read, target] of [["a body", engine, "/v0/e/cli/M"], ["the names of the fields", () => names, "/v0/e/cli/M"], ...(durable ? [["the fields of a unit", () => ({ messages: [{ message: "M", id: "n", fields: names }] }), "/v0/e/cli"] as const] : [])] as const) {
+        lines.length = told.length = 0;
+        JSON.parse = () => { JSON.parse = parse; return read(); };
+        const r = await ask(port, "POST", target, {}, "{}");
+        JSON.parse = parse;
+        if (r.status !== 400 || r.body !== '{"error":"the body could not be read"}' || told.length + lines.length !== 1) bad.push(`${mode}: an error of the engine at ${what} is answered ${r.status} ${r.body}, and told ${told.length + lines.length} times`);
+      }
+      // the runtime's own word on the request
+      const word = async (what: string, e: unknown, want: string) => {
+        Object.defineProperty(h.runtime, "receive", { configurable: true, value: () => { throw e; } });
+        lines.length = told.length = 0;
+        const r = await ask(port, "POST", "/v0/e/cli/M", { "message-id": `w${n++}` }, "{}");
+        delete h.runtime.receive;
+        if (r.status !== 500 || r.body !== want || told.length + lines.length) bad.push(`${mode}: ${what} is answered ${r.status} ${r.body}, and told ${told.length + lines.length} times`);
+      };
+      await word("a refusal of the runtime", new R.RuntimeError("a step of 'e' is going on", undefined, { code: "runtime.reentrant_delivery" }), '{"outcome":"error","error":"a step of \'e\' is going on"}');
+      if (durable) await word("an instance in quarantine", new D.Quarantined("instance 'e' is quarantined"), '{"outcome":"error","error":"instance \'e\' is quarantined"}');
+      await h.close();
+    }
+  } finally { console.error = real; }
+  return bad;
+}
+
 /** `fails`: the failure that it must cause, and that the code without it does not have */
-interface Mutation { name: string; file: string; from: string; to: string; ways: (m: string) => boolean; fails: RegExp }
+interface Mutation { name: string; file: string; from: string; to: string; /** none: `texts` plays it */ ways?: (m: string) => boolean; fails: RegExp }
 const HTTP = "runtime/http.ts", FRONT = "runtime/http-frontend.ts", AT = (...its: string[]) => (m: string) => its.includes(m);
 const MUTATIONS: Mutation[] = [
-  { name: "the text of the values is made before the check", file: "runtime/index.ts", from: "    const its = this.message(port, msg, values);\n", to: "    JSON.stringify(values);\n    const its = this.message(port, msg, values);\n", ways: AT("serveHttp"), fails: /nested lists for a field of int, under .* is answered 400 .*Maximum call stack/ },
+  { name: "the text of the values is made before the check", file: "runtime/index.ts", from: "    const its = this.message(port, msg, values);\n", to: "    JSON.stringify(values);\n    const its = this.message(port, msg, values);\n", ways: AT("serveHttp"), fails: /nested lists for a field of int, under .* is answered 400 .*the body could not be read/ },
   { name: "the content is made out of the check", file: HTTP, from: "        if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values });\n      } catch (e) {", to: "      } catch (e) {", ways: AT("serveHttp"), fails: /nested lists for a field of int, under .* is answered 500 .*the request failed/ },
-  { name: "a date's refusal has the whole text of what came", file: "lang/dates.ts", from: "it is ${shownValue(v)}`;", to: "it is ${JSON.stringify(v)}`;", ways: AT("serveHttp"), fails: /nested lists for a field of date, under .* is answered 500 .*Maximum call stack/ },
+  { name: "a date's refusal has the whole text of what came", file: "lang/dates.ts", from: "it is ${shownValue(v)}`;", to: "it is ${JSON.stringify(v)}`;", ways: AT("serveHttp"), fails: /nested lists for a field of date, under .* is answered 500 .*the step failed/ },
   { name: "no boundary", file: FRONT, from: "    try { f(...a); } catch (e) {\n      const bad", to: "    f(...a);\n    try { /* gone */ } catch (e) {\n      const bad", ways: AT("serveHttp"), fails: /an error as the port is looked for ends the process: ours/ },
   { name: "no boundary around the body of serveHttp and serveDurable", file: HTTP, from: "  req.on(\"end\", safe(() => { if (!over) body(Buffer.concat(chunks)); }));", to: "  req.on(\"end\", () => { if (!over) body(Buffer.concat(chunks)); });", ways: AT("serveHttp", "serveDurable"), fails: /an error as the port is looked for ends the process: ours/ },
   { name: "no boundary around the listener of serveHttp", file: HTTP, from: "    safe(() => { serve(req, res, safe); })();", to: "    serve(req, res, safe);", ways: AT("serveHttp with cors"), fails: /an error as the port is looked for ends the process: ours/ },
@@ -243,6 +356,35 @@ const MUTATIONS: Mutation[] = [
   { name: "the host is not told", file: FRONT, from: "      reportTo(opts, e, path, { method: req.method", to: "      if (!e) reportTo(opts, e, path, { method: req.method", ways: AT("serveHttp"), fails: /an error as the port is looked for \(500\) is told to nobody/ },
   { name: "a request with no answer is left open", file: FRONT, from: "      if (!res.writableEnded) req.socket.destroy();\n      if (bad)", to: "      if (bad)", ways: AT("serveDurable"), fails: /an error as the answer is made is answered -1/ },
   { name: "the same, once an async authenticate has answered", file: FRONT, from: ".catch(safe((e: unknown) => { throw e; }));", to: ".catch(safe(unknown));", ways: AT("serveDurable with authenticate"), fails: /an error as the answer is made is answered -1/ },
+  { name: "serveHttp gives the text of a step's error", file: HTTP, from: "error: its ? describeThrown(cause) : STEP_FAILED", to: "error: describeThrown(cause)", fails: /^serveHttp: an external that throws is answered 500 .*s3cret/ },
+  { name: "serveHttp tells nobody a step's error", file: HTTP, from: "if (!its) reportTo(opts, cause, path,", to: "if (!cause) reportTo(opts, cause, path,", fails: /^serveHttp: an external that throws is told 0 times/ },
+  { name: "serveHttp gives no text of its own", file: HTTP, from: "        const its = mine && ownRefusal(cause);\n", to: "        const its = false;\n", fails: /^serveHttp: a refusal of the runtime is answered 500 .*the step failed/ },
+  { name: "serveHttp gives the text of an error at the free places", file: HTTP, from: "{ error: its ? describeThrown(e) : READ_FAILED }", to: "{ error: describeThrown(e) }", fails: /^serveHttp: an instanceKey that throws at the free places is answered 400 .*s3cret/ },
+  { name: "serveHttp tells nobody an error at the free places", file: HTTP, from: "if (!its) reportTo(opts, e, path,", to: "if (!e) reportTo(opts, e, path,", fails: /^serveHttp: an instanceKey that throws at the free places is told 0 times/ },
+  { name: "serveDurable gives the text of a step's error", file: HTTP, from: "error: its ? describeThrown(cause) : failed", to: "error: describeThrown(cause)", fails: /^serveDurable: an external that throws is answered 500 .*s3cret/ },
+  { name: "serveDurable tells nobody a step's error", file: HTTP, from: "if (!its && !lined) reportTo(", to: "if (!cause) reportTo(", fails: /^serveDurable: an external that throws is told 0 times/ },
+  { name: "serveDurable tells an error of its clock twice", file: HTTP, from: "if (!its && !lined) reportTo(", to: "if (!its) reportTo(", fails: /^serveDurable: a clock that throws is told 2 times/ },
+  { name: "serveDurable gives no text of its own", file: HTTP, from: "(mine && ownRefusal(cause) && !runtime.isOwedError(cause))", to: "false", fails: /^serveDurable: a refusal of the runtime is answered 500 .*the step failed/ },
+  { name: "an error of the store is the runtime's by its class", file: HTTP, from: "(mine && ownRefusal(cause) && !runtime.isOwedError(cause))", to: "ownRefusal(cause)", fails: /^serveDurable: a store that fails with an error of the runtime's class is answered 500 .*s3cret/ },
+  { name: "serveDurable gives no word of a quarantine", file: HTTP, from: " || isA(cause, Quarantined) || (mine && own", to: " || (mine && own", fails: /^serveDurable: an instance in quarantine is answered 500 .*the step failed/ },
+  { name: "a BadMessage of the host is of the request", file: "runtime/hooks.ts", from: "isA(e, BadMessage) && !threw.has(e)", to: "isA(e, BadMessage)", fails: /^serveHttp: an external that throws a BadMessage after a breach is answered 400 .*s3cret/ },
+  { name: "a BadMessage of another step is of the request, in serveHttp", file: HTTP, from: "if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }\n        const its", to: "if (badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }\n        const its", fails: /^serveHttp: an external that lets the error of another step .* is answered 400 .*s3cret/ },
+  { name: "a refusal of another step is of the request, in serveHttp", file: HTTP, from: "const its = mine && ownRefusal(cause);", to: "const its = ownRefusal(cause);", fails: /^serveHttp: an external that lets the refusal of another step .* is answered 500 .*s3cret/ },
+  { name: "the breaches of another step are of the request, in serveHttp", file: HTTP, from: "const mine = !ofHost(e), breach = mine && isA(e, StepError)", to: "const mine = !ofHost(e), breach = isA(e, StepError)", fails: /^serveHttp: an external that lets the error of another step .* is answered 500 .*the step failed.*s3cret/ },
+  { name: "a BadMessage of another step is of the request, in serveDurable", file: HTTP, from: "if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }\n        if (finding)", to: "if (badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }\n        if (finding)", fails: /^serveDurable: an external that lets the error of another step .* is answered 400 .*s3cret/ },
+  { name: "a refusal of another step is of the request, in serveDurable", file: HTTP, from: "(mine && ownRefusal(cause) &&", to: "(ownRefusal(cause) &&", fails: /^serveDurable: an external that lets the refusal of another step .* is answered 500 .*s3cret/ },
+  { name: "the breaches of another step are of the request, in serveDurable", file: HTTP, from: "const breach = mine && isA(e, StepError)", to: "const breach = isA(e, StepError)", fails: /^serveDurable: an external that lets the error of another step .* is answered 500 .*the step failed.*s3cret/ },
+  { name: "a BadMessage of another step is of a broker's delivery, with cors", file: FRONT, from: "ofHost(e) || !badMessage(c)", to: "!badMessage(c)", fails: /^serveHttp with cors: an external that lets the BadMessage of another step .* is answered 400 .*s3cret/ },
+  { name: "a finding is known by its text", file: HTTP, from: "const finding = runtime.recordedNotRun(e, entity), mine", to: "const finding = isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === textsOf(breachOf(e))?.[0], mine", fails: /^serveDurable: an error with the text of a breach .*recorded_not_run/ },
+  { name: "a finding is known by its text, with cors", file: HTTP, from: "if (runtime.recordedNotRun(e, entity)) return", to: "if (isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === textsOf(breachOf(e))?.[0]) return", fails: /^serveDurable with cors: an error with the text of a breach .*recorded_not_run/ },
+  { name: "the finding of another instance is the request's", file: "runtime/durable/index.ts", from: "this.findings.get(e as object) === entity && !ofHost(e)", to: "this.findings.has(e as object)", fails: /^serveDurable: the finding of another instance .*recorded_not_run/ },
+  { name: "a finding is not marked", file: "runtime/durable/index.ts", from: "      this.findings.set(se, x);\n", to: "", fails: /^serveDurable: an id on record without its answer is answered .*the step failed/ },
+  { name: "the answers of a pure external are told in a delivery", file: HTTP, from: "{ breach: answeredBreach(d.breach) }", to: "{ breach: d.breach }", fails: /^serveHttp: a pure external that answers two ways is answered .*s3cret/ },
+  { name: "serveHttp gives the text of the engine at a body", file: HTTP, from: "        const its = wordOfBody(e);\n        reply(400, { error: its ?? BODY_FAILED });\n        if (its === undefined) reportTo(opts, e, path, { method: \"POST\", entity, port, event: msg });\n        return;", to: "        reply(400, { error: describeThrown(e) });\n        return;", fails: /^serveHttp: an error of the engine at a body is answered 400 .*s3cret/ },
+  { name: "serveDurable gives the text of the engine at a body", file: HTTP, from: ": {}; } catch (e) { unread(e); return; }", to: ": {}; } catch (e) { reply(400, { error: `the body is not JSON: ${describeThrown(e)}` }); return; }", fails: /^serveDurable: an error of the engine at a body is answered 400 .*s3cret/ },
+  { name: "serveDurable gives the text of the engine at the names of the fields", file: HTTP, from: "values = fieldsOf(p, port, msg, body); } catch (e) { unread(e); return; }", to: "values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the names of the fields is answered 400 .*s3cret/ },
+  { name: "serveDurable gives the text of the engine at the fields of a unit", file: HTTP, from: "different ids\");\n      } catch (e) { unread(e); return; }", to: "different ids\");\n      } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the fields of a unit is answered 400 .*s3cret/ },
+  { name: "an error of the host is the runtime's by its class", file: "runtime/hooks.ts", from: "isA(e, RuntimeErr) && !threw.has(e)", to: "isA(e, RuntimeErr)", fails: /^serveHttp: an instanceKey that throws an error of the runtime's class at the free places is answered 400 .*s3cret/ },
 ];
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-request-faults-")), t0 = Date.now(), i = process.argv.indexOf("--mutations");
@@ -251,13 +393,16 @@ if (i < 0) {
   const H = await import("../src/runtime/http-store.js");
   // (`--all` goes on after a failure; a version before 0.2 has only some of the ways)
   const bad = await play(tmp, H, (m) => "serveDurable" in H || !/durable|cors|authenticate|senders$/i.test(m), process.argv.includes("--all"), process.argv.includes("--whole"));
-  for (const b of bad) console.log(`  FAIL ${b}`);
-  failed = bad.length;
-  if (!failed) console.log("  ok   every request is answered, and the next one is served");
+  const its = await texts(tmp, path.join(VIZ, "src"));
+  for (const b of [...bad, ...its]) console.log(`  FAIL ${b}`);
+  failed = bad.length + its.length;
+  if (!bad.length) console.log("  ok   every request is answered, and the next one is served");
+  if (!its.length) console.log("  ok   no answer has the text of an error of the host, and the operator is told each, once");
 } else {
  const those = MUTATIONS.filter((mu) => !process.argv[i + 1] || mu.name.includes(process.argv[i + 1]));
  // the code with no mutation first: what it fails itself shows nothing of a mutation
- const its = await play(tmp, await import("../src/runtime/http-store.js"), (m) => those.some((mu) => mu.ways(m)), true);
+ const its = await play(tmp, await import("../src/runtime/http-store.js"), (m) => those.some((mu) => mu.ways?.(m)), true);
+ if (those.some((mu) => !mu.ways)) its.push(...await texts(tmp, path.join(VIZ, "src")));
  for (const b of its) console.log(`  FAIL the code with no mutation: ${b}`);
  failed = its.length;
  if (!failed) for (const [n, mu] of those.entries()) {
@@ -268,7 +413,7 @@ if (i < 0) {
   text = text.replace(mu.from, () => mu.to);
   if (mu.name === "the content is made out of the check") text = text.replace("      // (a port whose conversation is not the caller's to name reads", () => "      if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values: JSON.parse(JSON.stringify(values)) as Value[] });\n      // (a port whose conversation is not the caller's to name reads");
   fs.writeFileSync(file, text);
-  const bad = await play(tmp, await import(pathToFileURL(path.join(dir, "runtime/http-store.ts")).href) as Http, mu.ways), meant = !!bad[0] && mu.fails.test(bad[0]);
+  const bad = mu.ways ? await play(tmp, await import(pathToFileURL(path.join(dir, "runtime/http-store.ts")).href) as Http, mu.ways) : await texts(tmp, dir), meant = !!bad[0] && mu.fails.test(bad[0]);
   if (!meant) failed++;
   console.log(meant ? `  ok   mutation '${mu.name}': ${bad[0].slice(0, 260)}` : `  FAIL mutation '${mu.name}' ${bad.length ? `fails, but not as it must (${mu.fails}): ${bad[0].slice(0, 260)}` : "is not noticed"}`);
  }

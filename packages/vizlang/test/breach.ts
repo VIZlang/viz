@@ -527,7 +527,8 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
 {
   // a request whose step throws after a breach: the cause's response, with the same `breach` field as a delivery's
   let hc = 100, mode: "ok" | "throw" = "ok";
-  const srv = await serveHttp(gLined, { clock: () => 1000, counters: { H: () => hc }, externals: { ok: () => { if (mode === "throw") throw new Error("adapter down"); return true; } } }, { peers: {} });
+  const told: string[] = [];
+  const srv = await serveHttp(gLined, { clock: () => 1000, counters: { H: () => hc }, externals: { ok: () => { if (mode === "throw") throw new Error("adapter down"); return true; } } }, { peers: {}, onRequestError: (e) => { told.push((e as Error).message); } });
   const post = (msg: string) => fetch(`${srv.url}/v0/e/cli/${msg}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await (await post("Go")).arrayBuffer();
   hc = 90;
@@ -536,9 +537,9 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   hc = 80; mode = "throw";
   const bad = await post("Beat");
   const badBody = await bad.json() as { outcome?: string; error?: string; breach?: string[] };
-  line(ok.status === 200 && okBody.breach?.length === 1 && bad.status === 500 && badBody.outcome === "error" && badBody.error === "adapter down" && badBody.breach?.length === 1
+  line(ok.status === 200 && okBody.breach?.length === 1 && bad.status === 500 && badBody.outcome === "error" && badBody.error === "the step failed" && told.join("|") === "adapter down" && badBody.breach?.length === 1
     && /moved back by 10/.test(badBody.breach[0]),
-    `a step that throws: 500 as today, with a 'breach' field like a delivery's (${JSON.stringify(badBody)})`);
+    `a step that throws: 500 that does not say what it threw, which onRequestError has once, with a 'breach' field like a delivery's (${JSON.stringify(badBody)}; told ${told.join(" | ")})`);
   await srv.close();
 }
 
@@ -546,9 +547,9 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   // values JSON cannot write, thrown with no breach: the adapter still answers a request, and still reports a timer's
   const cyc: Record<string, unknown> = {}; cyc.self = cyc;
   let throwWhat: unknown = 1n;
-  const errors: Error[] = [];
+  const errors: Error[] = [], told: unknown[] = [];
   let now = 0;
-  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw throwWhat; } } }, { peers: {}, onError: (e) => { errors.push(e); } });
+  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw throwWhat; } } }, { peers: {}, onError: (e) => { errors.push(e); }, onRequestError: (e) => { told.push(e); } });
   const post = (msg: string) => fetch(`${srv.url}/v0/e/cli/${msg}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await (await post("Go")).arrayBuffer();
   const big = await post("Beat");
@@ -558,8 +559,8 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await new Promise((r) => setTimeout(r, 300));
   now = 105;
   await new Promise((r) => setTimeout(r, 300));
-  line(big.status === 500 && /the step threw 1/.test(bigBody.error ?? "") && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
-    `a bigint thrown in a request: 500 (${bigBody.error}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
+  line(big.status === 500 && bigBody.error === "the step failed" && told.length === 1 && told[0] === 1n && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
+    `a bigint thrown in a request: 500 (${bigBody.error}), and onRequestError has it (${told.map(String).join()}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
   await srv.close();
 }
 

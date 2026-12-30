@@ -9,7 +9,7 @@ import { frontendPort, type RPort, type RService, type RType, type Value } from 
 import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
-import { breachOf, hear, isA, line, textsOf } from "./hooks.js";
+import { badMessage, breachOf, hear, isA, line, ofHost, textsOf } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
@@ -234,7 +234,7 @@ export type Safe = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => v
 export function boundary(req: http.IncomingMessage, res: http.ServerResponse, opts: FrontendOptions, answer: (status: number, body: Record<string, unknown>) => void): Safe {
   return (f) => (...a) => {
     try { f(...a); } catch (e) {
-      const bad = isA(e, BadMessage);
+      const bad = badMessage(e);
       try { answer(bad ? 400 : 500, bad ? { error: clip(describeThrown(e)) } : { outcome: "error", error: "the request failed" }); } catch { /* closed below */ }
       if (!res.writableEnded) req.socket.destroy();
       if (bad) return;
@@ -407,7 +407,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         const why = typeof req.headers.reason === "string" ? { reason: req.headers.reason as Reason } : {};
         /** (F9': a report that is none, or names a message otherwise than its delivery did) */
-        const unfit = (e: unknown): boolean => { const c = causeOf(e); if (!broker || !isA(c, BadMessage)) return false; answer(400, { error: clip(describeThrown(c)) }); return true; };
+        const unfit = (e: unknown): boolean => { const c = causeOf(e); if (!broker || ofHost(e) || !badMessage(c)) return false; answer(400, { error: clip(describeThrown(c)) }); return true; };
         const told2 = (d: Delivery) => {
           if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));
           if (d.violation && !told(d.violation)) report(refused(d.violation));

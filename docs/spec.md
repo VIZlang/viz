@@ -2060,7 +2060,14 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
   integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, 64 MiB of it at most and for 30 seconds after the answer at most, and the connection closed after the answer, and after those to the requests before it on that connection, so that the client can read them), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
-  its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
+  its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error).
+  No answer has the text of an error that a function of the host threw (an external predicate, the clock, a counter, `instanceKey`), nor of one of the
+  store: the 500 of such a step is `{"outcome": "error", "error": "the step failed"}`, with its `breach` where the step found some, and the host is told the error,
+  once: to `onRequestError`, by default standard error; `serveDurable` without `authenticate` and `cors` writes an error of the store or of the clock to standard error in every case.
+  What the runtime itself says of the request has its own text there: a message that the port does not take (400), and a refusal of the runtime. An error that a function of the host lets through is the host's, whatever its class: a `BadMessage`
+  of a message that the function itself delivered, say, is not of the request, which gets the 500. A body whose reading fails in the engine (one longer than its longest text, under a `maxBody` that lets it in)
+  is answered 400 `{"error": "the body could not be read"}`, and the host is told. The `breach` in an answer has the text that `onBreach` has, but for a pure external that answered two ways: what it
+  answered is for `onBreach` alone. A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
@@ -2197,7 +2204,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   and nothing of the component changes, when a message of it is deferred (503 with `Retry-After`) or its step is
   refused for a violation (500): `"outcome": "refused"`, with the deliveries up to that message, which is the last and
   gives the status, also when one before it was rejected. So it is when the step of a message throws, but then the unit
-  has no such answer: 500 with `"outcome": "error"`, the `error`, and no `deliveries`, so the answer does not say which
+  has no such answer: 500 with `"outcome": "error"`, the `error` `"the step failed"`, and no `deliveries`, so the answer does not say which
   message it was. In each case what the attempt observed of the clock, the host's
   tz data and the counters may be committed. A peer outside VIZ that gets
   units must do the same: take them in one commit, turn a message away for itself alone, and answer 2xx; one that
