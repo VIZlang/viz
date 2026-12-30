@@ -779,7 +779,7 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
   type W = R & { warnings?: string[]; warning_codes?: { code: string; values: { port: string; fields: string[] } }[] };
   const MIXED = "time[0s..1h], day: Day[0..1]", TWO = "Day[0..1], day: Day[0..1]";
   const wcomp = `component Fold for View per m: MsgKey { on jobs?Job(by) { if ready() { send jobs!Ack } else { send jobs!Nack } } }`;
-  const CASES: [what: string, svc: string, comp: string, warns: false | "instant" | "back", fields?: string][] = [
+  const CASES: [what: string, svc: string, comp: string, warns: false | "instant" | "back", fields?: string, port?: string][] = [
     ["an instant", wsvc("time[0s..1h]", "redeliver on jobs"), wcomp, "instant"],
     ["an instant, with dead_letter", wsvc("time[0s..1h]", "redeliver on jobs, dead_letter 3 on jobs"), wcomp, false],
     ["an instant, on a port with no broker", wsvc("time[0s..1h]", "loss 1 on jobs"), wcomp, false],
@@ -790,16 +790,18 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
     ["a value of a timeline", wsvc("Height[0..10]", "redeliver on jobs", HEIGHT), wcomp, "back"],
     ["an instant and a date", wsvc(MIXED, "redeliver on jobs", DAY), wcomp.replace("Job(by)", "Job(by, day)"), "instant", "Job.by,Job.day"],
     ["two dates", wsvc(TWO, "redeliver on jobs", DAY), wcomp.replace("Job(by)", "Job(by, day)"), "back", "Job.by,Job.day"],
+    ["an instant in a message of the component's side", wsvc("int[0..3]", "redeliver on jobs").replace("message Ack ", "message Ack  message Info(at: time[0s..1h]) ").replace("Working ! Ack", "Working ! Info -> Working  Working ! Ack").replace("external ready(): bool", "external ready(): bool  time { timer lag 1s }"), wcomp, false],
+    ["the second of two ports", wsvc("int[0..3]", "redeliver on jobs, more").replace("provides jobs: Jobs", `provides jobs: Jobs  provides more: Late`).replace("service View", "contract Late { key m: MsgKey  message Job(by: Day[0..1])  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready } }\nservice View").replace("type MsgKey = opaque", `type MsgKey = opaque\n${DAY}`), wcomp.replace(/ }$/, " on more?Job(by) { send more!Ack } }"), "back", "Job.by", "more"],
     ["a value of a timeline whose window reaches back", wsvc("Height[-30..10]", "redeliver on jobs", HEIGHT), wcomp, false],
   ];
   const wrong = (chk: typeof check): string | null => {
-    for (const [what, s, c, warns, fields = "Job.by"] of CASES) {
+    for (const [what, s, c, warns, fields = "Job.by", port = "jobs"] of CASES) {
       const r = chk(s, c) as W, w = r.warnings ?? [], code = r.warning_codes ?? [];
       if (r.result === "error") throw new Error(`${what}: ${errs(r)}`); // (a program that is refused shows nothing, and no mutation is caught by it)
       if (w.length !== (warns ? 1 : 0)) return `${what}: ${w.length} warnings`;
       if (!warns) continue;
-      if (code[0]?.code !== "warning.window_redelivered" || code[0].values.port !== "jobs" || code[0].values.fields.join() !== fields) return `${what}: ${JSON.stringify(code)}`;
-      if (!w[0].includes("dead_letter N on jobs") || w[0].includes("reaches back") !== (warns === "back")) return `${what}: ${w[0]}`;
+      if (code[0]?.code !== "warning.window_redelivered" || code[0].values.port !== port || code[0].values.fields.join() !== fields) return `${what}: ${JSON.stringify(code)}`;
+      if (!w[0].includes(`dead_letter N on ${port}`) || w[0].includes("reaches back") !== (warns === "back")) return `${what}: ${w[0]}`;
     }
     return null;
   };
@@ -820,6 +822,8 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
     { name: "any port is a broker's", file: X, from: "if (!b?.redeliver || b.deadLetter !== undefined) return [];", to: "if (b?.deadLetter !== undefined) return [];" },
     { name: "a window that reaches back is warned of too", file: X, from: " && t.win.lo >= 0)", to: ")" },
     { name: "an instant is not", file: X, from: "(t.k === \"time\" || ((t.k", to: "(((t.k" },
+    { name: "what the component sends is warned of too", file: X, from: ".filter(([m]) => sent.has(m))", to: "" },
+    { name: "only the first port is looked at", file: X, from: "return service.ports.flatMap(({ name, contract: ct }) => {\n    const b = service.broker &&", to: "return service.ports.slice(0, 1).flatMap(({ name, contract: ct }) => {\n    const b = service.broker &&" },
     { name: "a value of a timeline is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"date\" && t.win" },
     { name: "a date is not", file: X, from: "(t.k === \"date\" || t.k === \"timeline\") && t.win", to: "t.k === \"timeline\" && t.win" },
     { name: "the wrong way out for an instant", file: X, from: "all.every((x) => !x.instant) ?", to: "all.length ?" },
@@ -829,6 +833,26 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
     const differs = CASES.filter(([, s, c]) => { const { warnings: _w, warning_codes: _c, ...rest } = check(s, c) as W; const { warnings: _x, warning_codes: _y, ...was } = plain(s, c) as W; return JSON.stringify(rest) !== JSON.stringify(was); });
     line(!differs.length, "the rest of each result is the same with the warning and without");
   });
+}
+
+console.log("[one id on two ports: each has its own record of dedup]");
+{
+  const TWOP = `type MsgKey = opaque
+contract Jobs { key m: MsgKey  message Job  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready } }
+service View { provides jobs: Jobs dedup  provides more: Jobs dedup  faults { redeliver on jobs, more } }`, COMP = "component Fold for View per m: MsgKey { on jobs?Job { send jobs!Ack }  on more?Job { send more!Nack } }";
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-twoports-"));
+  try {
+    const g = await loadGenerated(load(TWOP, COMP), tmp, "twoports") as ConstructorParameters<typeof Runtime>[0];
+    const run = (R: typeof Runtime): string => {
+      const rt = new R(g, { schedule: () => {}, output: () => {} });
+      return ["jobs", "more"].map((p) => { try { const d = rt.receive("e", p, "Job", [], { key: "#k", id: "same", delivery: 1 }); return `${d.outcome} ${d.sent.map((s) => `${s.port}!${s.msg}`).join()}`; } catch { return "throws"; } }).join("; ");
+    };
+    const WANT = "received jobs!Ack; received more!Nack", got = run(Runtime);
+    line(got === WANT, `both messages are taken: ${got}`);
+    await eachMutant([{ name: "the record of another port answers", file: "run/step.ts", from: "n.dd!.find((r) => r.p === i && r.k", to: "n.dd!.find((r) => r.k" }], async (m, _check, from) => {
+      const why = run(((await from("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime); line(why !== WANT, `mutation '${m.name}': ${why === WANT ? "NOT NOTICED" : why}`);
+    });
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 console.log("");

@@ -921,7 +921,7 @@ The verdicts of random programs do not tell the bound from one less; the program
 effect that a program can show, and is not in the list: that the dead letter of a due message costs a `dup` when something stale
 is on its way (that message may always come first).
 
-**To run whole before the pull request**, by hand and on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
+**To run whole before the pull request**, by a push of the commit to a branch `sweep/NAME` (.github/workflows/sweep.yml), or by hand on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
 `src/run/step.ts` (docs/design/item9-proof.md, 11.1). The programs of the first have no broker. The second runs the gates of `test/broker-ledger.ts` on each mutant that a broker's program reaches and the first
 does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.

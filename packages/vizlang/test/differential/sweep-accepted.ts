@@ -401,6 +401,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "room: this.kind[i] !== \"keyed\" -> false",
       "sendConv: late && !c.gu -> true",
       "sendConv: late -> true",
       "passesLate: !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g -> true",
@@ -441,7 +443,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "awaits: !!c.rd -> true",
       "awaits: !c.rd -> false",
       "deliver: bk -> true (2)",
-      "deliver: conv && this.brokerOf(p.name) -> true",
       "deliver: conv -> true (3)",
       "deliver: conv -> true (9)",
       "deliver: this.brokerOf(p.name) -> true",
@@ -453,7 +454,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "ends: !c.rd -> false",
       "forgetsAt: !!bk -> true",
       "forgetsAt: !bk -> false",
-      "room: this.kind[i] !== \"keyed\" -> false",
       "step: this.service.broker -> true",
       "stepConv: !awaits(c) -> false",
       "stepConv: c.rd -> true",
@@ -1219,7 +1219,7 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "no effect", why: "an identity is used once in a state (`freshId`), and a conversation has one record at most of the message that it keeps: each part of the test finds the record alone",
+    class: "no effect", why: "in a search an identity is used once in a state (`freshId`), and a conversation has one record at most of the message that it keeps: each part of the test finds the record alone. In the runtime the host gives the identity, and two ports may have the same: test/brokers.ts holds the port there (\"one id on two ports\")",
     names: [
       "kinds: r.id === c.rd!.id -> true",
       "kinds: r.p === i -> true",

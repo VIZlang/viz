@@ -1,8 +1,9 @@
 name: Sweep
 
 # The two sweeps of the step function (packages/vizlang/test/differential/sweep-rules.ts and sweep-broker.ts): each small
-# defect of a fixed set, one at a time, must be caught by a test or be in the list with its reason. One process takes some
-# twenty hours, so they are no part of the CI: push the commit to a branch `sweep/NAME` before a release, and after a
+# defect of a fixed set, one at a time, in a place that the programs of these tests reach, must be caught or be in the list
+# with its reason. (The log counts those in a place that no program reaches, and those of ELSEWHERE, which other tests
+# hold: neither is run here.) One process takes some twenty hours, so they are no part of the CI: push the commit to a branch `sweep/NAME` before a release, and after a
 # change of the step function or of the tests that hold it.
 on:
   push:

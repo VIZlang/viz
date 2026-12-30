@@ -224,7 +224,7 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   of its key wait. (Not where `dedup` has the record of the message: the copy is answered from it, and a recorded `Ack` ends the message.) Without `dead_letter` that has no end, and the host is not told.
   (A timeline value comes back into its window only if the counter goes back, and is checked before the record.) `viz check` warns of such a port (`warning.window_redelivered`); no verdict changes. It says nothing of
   a date or a timeline value whose window reaches back: that one passes too, only later, so no warning is no proof that a message ends.
-  - Declare `dead_letter N`: the rejected deliveries count, and `p~DeadLetter` tells it.
+  - Declare `dead_letter N`: the rejected deliveries count, and `p~DeadLetter` tells it. (The contract needs the message `Nack` for it.)
   - For a date or a timeline value there is another way: a window that reaches back as far as the broker keeps a message (`Day[-30..1]`),
     and a handler that ends what is too old. The window of an instant cannot start before the arrival.
   - The search chooses an instant or a timeline value again at each delivery. The broker that keeps the value has one of those runs, so
