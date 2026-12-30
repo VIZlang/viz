@@ -172,8 +172,9 @@ service Worker {
   3. each `Ack` leads to the initial state, or to a state that nothing leaves, neither a transition nor a timeout.
 
   The search does not follow everything that a client may still send once the broker is done with its message, so it can miss a run. Programs with a wrong `proved` are
-  known where the first or the third is not kept. For the second alone none is known, and it is not proved that there is none. A
-  violation that is reported is a run of the model, as on any port. *What to do:* use a contract such as `Deliver` of `std/broker.viz`, which has
+  known where the first is not kept. Where only the third is not kept, `proved` counts on a client that waits, after the `Ack`, for the rest of the
+  conversation; a broker that is done with the message does not wait, and what comes when it sends its next message of the key is not looked at. For the second alone no such
+  program is known, and it is not proved that there is none. A violation that is reported is a run of the model, as on any port. *What to do:* use a contract such as `Deliver` of `std/broker.viz`, which has
   all three: send the `Ack` when the work is done, as the last message of the conversation, and give a message that the client sends later a conversation of its
   own, on another port or under another key. With such a contract too, `proved` is about the broker described here, which gives a message up at a `Nack` only, and not
   because no answer comes. `viz check` of 0.1 gives no warning of this; 0.2 is to answer `inconclusive` instead of `proved`
@@ -1107,7 +1108,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field:
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
-  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`, unless it was a 500: that is not kept, and the request is delivered. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
@@ -1117,10 +1118,14 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe integer of at
   least 1 byte, by default 1 MiB, `MAX_BODY`: it is not kept in memory or delivered, and the connection is closed
   after the answer, so a client that is still sending may see it closed before it has read the 413), 404 and 405.
-- An error that a function of the host throws (an external, the clock, a counter, `instanceKey`) is a 500, whatever its class, and its text is not
-  in the answer, which says `the step failed`: it may name a host, a file or a password. The same holds for an external that returns what is no boolean, or, with
-  `checkPure`, two answers: a `violation` whose `message` is `the step failed`. The host is told the text once: by `onViolation` for
-  a violation, if it is given, else in one line on standard error. A peer that sends with `serveHttp` tries again after a 500.
+- An error that a function of the host throws (an external, `clock`, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach`, `schedule`) is a 500, whatever
+  its class, and its text is not in the answer, which says `the step failed`: it may name a host, a file or a password. It is a `violation` with that `message` where
+  `fresh` threw, or an external threw a `RuntimeError`; so is an external that has no implementation, that returns what is no boolean, or that gives two
+  answers under `checkPure`. The host is told the text once: by `onViolation` for a violation, if it is given, else in one line on standard error.
+- A peer that sends with `serveHttp` tries again after a 500. Where `onBreach` or `schedule` threw, the step was already kept, so that try is
+  a second message to the component on a `provides` port without `dedup`; with `dedup`, or on a `requires` port, it is a copy. These two should not throw. On a
+  `requires` port a `Message-Id` is kept only with its step: where the step threw or was refused, the next try is taken. On a `provides` port no answer of 500 is
+  kept for an `Idempotency-Key`, so the next try is taken too. A step that is refused at each try is refused, and told to `onViolation`, each time.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.

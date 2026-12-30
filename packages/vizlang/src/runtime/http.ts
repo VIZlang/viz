@@ -6,7 +6,7 @@
 //   Idempotency-Key  on a provides port: a second request with the same key for the same entity and port is not
 //                    delivered again; the runtime answers with the response of the first one, and the header
 //                    Idempotent-Replayed: true. A client that retries after a timeout therefore never makes the
-//                    component handle its request twice.
+//                    component handle its request twice (an answer of 500 is not kept: the next one is delivered).
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
 //                    second message with an id already handled is answered with the replies recorded for it.
@@ -30,7 +30,7 @@
 // in flight and counts toward the contract's `queue`.
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
-import { ofHost } from "./host.js";
+import { ofHost, textOf } from "./host.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled } from "./index.js";
 
 export interface HttpOptions {
@@ -76,8 +76,6 @@ export const MAX_BODY = 1 << 20;
 const STEP_FAILED = "the step failed";
 /** `text` in one line of a log, with no control character: the entity's name is the client's, and an error's text may have what it sent */
 const oneLine = (text: string): string => text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-/** the text of what a function of the host threw, which may be anything */
-const textOf = (e: unknown): string => { try { return e instanceof Error ? String(e.message) : String(e); } catch { return "an error whose text cannot be read"; } };
 
 /** the cap of the adapter's request bodies: its option `maxBody`, a positive whole number of bytes, or `MAX_BODY` */
 function bodyCap(maxBody: number | undefined): number {
@@ -172,7 +170,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   });
 
-  /** responses kept for Idempotency-Key, per entity, port and key */
+  /** responses kept for Idempotency-Key, per entity, port and key; none of 500 */
   const replies = new Map<string, { status: number; body: string }>();
 
   const server = http.createServer((req, res) => {
@@ -244,7 +242,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       };
       const text = reply(status, body);
       if (hosts && !rt.onViolation) tell(d.violation!.message!);
-      if (slot) replies.set(slot, { status, body: text });
+      // (a refused step changed nothing, and its cause may pass: the next try is a try, as after a step that threw)
+      if (slot && status < 500) replies.set(slot, { status, body: text });
     });
   });
 

@@ -45,7 +45,7 @@ import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, Conv, Event, Msg, Semantics, State, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
-import { ofHost } from "./host.js";
+import { ofHost, textOf } from "./host.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
@@ -288,6 +288,8 @@ export class Runtime {
   private readonly run = crypto.randomUUID().slice(0, 12);
   /** the values `new` gave in the current step: the step function asks again when it runs a handler again */
   private made: Value[] = [];
+  /** what the host's `fresh` threw in the current run of the step function, which makes a violation of it as of the component's own errors */
+  private threw: { e: unknown } | null = null;
   /** the state the current step starts from */
   private current: State | null = null;
 
@@ -306,11 +308,20 @@ export class Runtime {
       entryTimers: entryTimersOf(generated.component.variables),
       ...(generated.component.clocks?.length ? { clocks: generated.component.clocks, epoch: true } : {}),
       ...(generated.component.lines?.length ? { lines: generated.component.lines } : {}),
-      ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= gen(type)) } : {}),
+      ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= this.asked(() => gen(type))) } : {}),
       keepRecords: true,
     });
     this.variables = generated.component.variables;
     this.view = new Renderer(this.sem, this.variables);
+  }
+
+  /** Asks the host for a value of `new`, and notes what it throws. */
+  private asked(gen: () => string): string {
+    try {
+      const v = gen();
+      this.threw = null; // (`gen` may itself have run a step of this runtime)
+      return v;
+    } catch (e) { this.threw = { e }; throw e; }
   }
 
   get service() { return this.sem.service; }
@@ -378,7 +389,7 @@ export class Runtime {
     });
   }
 
-  /** Checks a message and its conversation's key before anything of the host is asked: throws a `BadMessage`, or gives its values. */
+  /** @internal For the HTTP adapter. Checks a message and its conversation's key before anything of the host is asked: throws a `BadMessage`, or gives its values. */
   accepts(port: string, msg: string, values: unknown[], key: string | undefined): Value[] {
     const vals = this.message(port, msg, values);
     if (this.sem.kind[this.port(port)] === "keyed" && (typeof key !== "string" || !key.startsWith("#"))) {
@@ -440,8 +451,13 @@ export class Runtime {
       if (outside) times = { late: true }; else lines = { lines: offs };
     }
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
+    // the ids of this port, where this message added its own: before its step, since the message may come again while that goes on (a
+    // function of the host that delivers), and taken out again if the step is not kept, or the sender's next try would be a copy
+    let added: Map<string, number> | null = null;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
+      // (on a `dedup` port the entry stays: it is only the number of the id, and the record of its replies is in the state)
+      if (!p.provided && !seen.has(opts.id)) added = seen;
       if (seen.has(opts.id)) m.d = 1;
       else seen.set(opts.id, seen.size + 1);
       if (p.dedup) m.id = seen.get(opts.id)!;
@@ -456,7 +472,10 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, lineBreach, outside);
+    const arriving = { port, msg, values: vals, key: kind === "keyed" ? key : undefined, kept: false };
+    try {
+      return this.apply(entity, inst, s, act, now, arriving, before, lineBreach, outside);
+    } finally { if (!arriving.kept) (added as Map<string, number> | null)?.delete(opts.id!); }
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -576,8 +595,8 @@ export class Runtime {
     return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, lineBreach);
   }
 
-  /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, lineBreach: string[] = [], outside = false): Delivery {
+  /** Runs one step on the instance: the message `m` (for its violation report; `kept` is set once the state of its step is the instance's) or a timer or timeout. */
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value; kept: boolean } | null, before: string | undefined, lineBreach: string[] = [], outside = false): Delivery {
     // F6b: the moves back beyond the budget, found when the counters were read (see `observeLines`)
     const breach: string[] = [...lineBreach];
     const withBreach = (d0: Delivery): Delivery => {
@@ -611,7 +630,11 @@ export class Runtime {
     const ext: boolean[] = [];
     this.made = [];
     this.current = s;
-    let r = this.sem.step(s, act, ext);
+    const step = () => {
+      this.threw = null;
+      try { return this.sem.step(s, act, ext); } catch (e) { throw this.threw ? (this.threw as { e: unknown }).e : e; }
+    };
+    let r = step();
     try {
       while (r.k === "need_external") {
         const f = this.opts.externals?.[r.name];
@@ -623,11 +646,11 @@ export class Runtime {
           if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${JSON.stringify(again)} for the same arguments`);
         }
         ext.push(got);
-        r = this.sem.step(s, act, ext);
+        r = step();
       }
     } catch (e) {
       if (!(e instanceof RuntimeErr)) throw e;
-      const v: Violation = { kind: "runtime_error", message: e.message };
+      const v: Violation = { kind: "runtime_error", message: textOf(e.message) };
       ofHost.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
@@ -636,7 +659,9 @@ export class Runtime {
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
     if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
-      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}) };
+      const threw = this.threw as { e: unknown } | null, message = threw ? textOf(threw.e) : r.message;
+      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(message !== undefined ? { message } : {}) };
+      if (threw) ofHost.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
@@ -669,6 +694,7 @@ export class Runtime {
       for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
     }
     inst.state = r.state;
+    if (m) m.kept = true;
     this.prune(inst);
     this.reschedule(entity, inst, act);
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
