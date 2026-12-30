@@ -9,7 +9,7 @@ import { frontendPort, type RPort, type RService, type RType, type Value } from 
 import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
-import { badMessage, breachOf, hear, isA, line, ofHost, textsOf } from "./hooks.js";
+import { badMessage, breachOf, hear, isA, line, ofHost, ownRefusal, textsOf } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
@@ -307,7 +307,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     /** what the runtime threw: its breaches, unless `onBreach` had them, and each error that came with them (rule H);
      *  `cause`, whether the step's own error is one more than its breaches */
     const fault = (e: unknown, error: string, cause = true, [status, headers]: [number, Record<string, string>] = [500, {}]) => {
-      const breach = isA(e, StepError) ? breachOf(e) : undefined, own = causeOf(e);
+      // (a StepError that a function of the host let through is one error of the host)
+      const breach = isA(e, StepError) && !ofHost(e) ? breachOf(e) : undefined, own = causeOf(e);
       if (breach && !told(breach)) report(new StepError(textsOf(breach) ?? []));
       for (const x of errorsOf(e)) if (cause || !breach || x !== own) report(x);
       answer(status, { outcome: "error", error }, headers);
@@ -383,11 +384,11 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           let ev = event;
           try {
             // (F9': the free places are for a sender that may send one of the port's messages)
-            const may = (m: string): boolean => { try { on.authorize(entity, port, m, sender); return true; } catch (e) { if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") return false; throw e; } };
+            const may = (m: string): boolean => { try { on.authorize(entity, port, m, sender); return true; } catch (e) { if (ownRefusal(e) && (e as RuntimeError).code === "runtime.sender_refused") return false; throw e; } };
             for (ev of places ? [[...its.messages.keys()].find(may) ?? [...its.messages.keys()][0]] : u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender);
           } catch (e) {
             if (refusal(e)) return;
-            if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") { answer(403, { code: "runtime.sender_refused", error: `the sender may not use ${port}/${ev}` }); return; }
+            if (ownRefusal(e) && (e as RuntimeError).code === "runtime.sender_refused") { answer(403, { code: "runtime.sender_refused", error: `the sender may not use ${port}/${ev}` }); return; }
             fault(e, "the sender could not be established", false, unsaid);
             return;
           }

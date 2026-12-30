@@ -121,15 +121,19 @@ const heard = new WeakSet<object>();
 export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
 /** what the functions of a host, and the getters of its options, threw: an error that came by one of them is the host's, not the runtime's own */
 const threw = new WeakSet<object>();
+/** what the store of a run threw: the store may be the host's own, whose errors may be of any class. (`ownError` does not ask it: an error of the engine in there, a full stack say, may be the runtime's) */
+const stored = new WeakSet<object>();
+/** an operation of a store, whose errors are marked so: every one that an entry makes goes by here */
+export const asked = <T>(f: () => T): T => { try { return f(); } catch (e) { if (typeof e === "object" && e !== null) stored.add(e); throw e; } };
 /** the options that an adapter or a runtime made over a host's (`optionsOver`): a function of its own there is not the host's */
 const layers = new WeakSet<object>();
 /** an error of the engine, a full stack say, that no function of the host threw: the runtime's own */
 export const ownError = (e: unknown): boolean => isA(e, RangeError) && !threw.has(e);
-/** a refusal by the runtime of what a caller asked: of the message itself (`BadMessage`), or another, whose text a caller may have. Not one that a function of the host threw, whatever its class: it is of what the host asked */
-export const badMessage = (e: unknown): e is BadMessage => isA(e, BadMessage) && !threw.has(e);
-export const ownRefusal = (e: unknown): boolean => isA(e, RuntimeErr) && !threw.has(e);
-/** whether a function of the host threw `e`: an object, since what else is thrown has no mark. The `cause` and the breaches of a `StepError` that it let through are not of the step that called it */
-export const ofHost = (e: unknown): boolean => threw.has(e as object);
+/** a refusal by the runtime of what a caller asked: of the message itself (`BadMessage`), or another, whose text a caller may have. Not one that a function of the host or the store threw, whatever its class: it is of what the host asked */
+export const badMessage = (e: unknown): e is BadMessage => isA(e, BadMessage) && !ofHost(e);
+export const ownRefusal = (e: unknown): boolean => isA(e, RuntimeErr) && !ofHost(e);
+/** whether a function of the host, or the store, threw `e`: an object, since what else is thrown has no mark. The `cause` and the breaches of a `StepError` that it let through are not of the step that called it */
+export const ofHost = (e: unknown): boolean => threw.has(e as object) || stored.has(e as object);
 const applied = (host: object, f: (...a: never[]) => unknown, on: unknown, args: unknown[]): unknown => { try { return Reflect.apply(f, on, args) as unknown; } catch (e) { if (!layers.has(host) && typeof e === "object" && e !== null) threw.add(e); throw e; } };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);

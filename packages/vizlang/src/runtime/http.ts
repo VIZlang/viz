@@ -813,6 +813,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       let entity = "", port = "";
       try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       try { reply(200, runtime.places(entity, port)); } catch (e) {
+        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
         const its = badMessage(e) || ownRefusal(e);
         reply(400, { error: its ? describeThrown(e) : READ_FAILED });
         if (!its) reportTo(opts, e, path, { method: "GET", entity, port, event: PLACES });
@@ -1813,19 +1814,21 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const unarmed = (e: unknown): boolean => closed && runtime.isArmingError(e);
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
+  /** (another run's stop, that a function of the host let through, is an error of the host) */
+  const ended = (e: unknown): boolean => isA(e, RunStopped) && runtime.isStopped;
   const tell = (where: string, e: unknown, own = true) => {
     const room = roomFor();
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(() => `viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !ended(x) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(() => `viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
   const apart = new Apart();
-  const { guarded, within, during } = hookGuard(opts, apart, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
+  const { guarded, within, during } = hookGuard(opts, apart, (e) => ended(e) || isA(e, StoreBreach));
   const told = new Told(guarded);
   /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
   const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const report = (e: unknown, t: Scheduled, room?: Room, comes = false) => {
-    if (!isA(e, RunStopped)) reportOf(opts, t, e, room, comes);
+    if (!ended(e)) reportOf(opts, t, e, room, comes);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -2026,15 +2029,17 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
    *  runtime was given the message (before, a breach is of its sender) */
   const failure = (e: unknown, entity: string): { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined => {
     const cause = causeOf(e);
+    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
+    // (one that a function of the host let through refused what the host asked, and not this request)
+    if (!runtime.isOwn(e, entity)) return undefined;
     if (isA(e, RunStopped)) return "stopped";
     if (isA(e, StaleGeneration)) return { status: 412, body: { outcome: "fenced", error: `a message of generation ${e.generation} of a store whose generation ${e.fence} was taken before` } };
     if (isA(e, OverCapacity)) return { status: 422, body: { outcome: "refused", code: UNIT_OVER_CAPACITY, error: "the unit has more messages than the port keeps ids" } };
     if (isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner) return { status: 503, body: { outcome: "refused", code: e.code, error: "the instance is stored under other rules of a time zone: only another version of the service can go on with it" }, headers: { "retry-after": STORED_RULES_WAIT } };
-    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
     if (isA(e, IdReuse)) return { status: 409, body: { outcome: "rejected", code: "runtime.id_reuse", error: "the id names another request" } };
     if (isA(e, ReceivedBefore)) { unnamedRetry(e); return { status: 409, body: { outcome: "unknown", code: "runtime.received_before", error: "a request with this id was received when the service told its callers apart otherwise than now: it is not run, and what became of the first one is not told" } }; }
     if (runtime.recordedNotRun(e, entity)) return { status: 500, body: { outcome: "error", code: RECORDED_NOT_RUN, error: "the id is on record, and no answer to this request is" } };
-    if (isA(cause, StoreBreach) || isA(cause, Quarantined)) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: isA(cause, Quarantined) || heldBy(cause, "hookFailed") === true };
+    if (runtime.isOwn(cause, entity) && (isA(cause, StoreBreach) || isA(cause, Quarantined))) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: isA(cause, Quarantined) || heldBy(cause, "hookFailed") === true };
     return undefined;
   };
   /** the entry of a request in the new order (item9-proof.md 3.11, 6 to 8): its ids are of its caller, when the host
@@ -2189,38 +2194,39 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       };
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { unread(e); return; }
       const fail = (e: unknown, failed = STEP_FAILED) => {
-        const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
+        // (`mine`: a refusal that a function of the host let through refused what the host asked, and not this request; `word`: so its cause)
+        const cause = causeOf(e), mine = runtime.isOwn(e, entity), word = mine && runtime.isOwn(cause, entity);
+        const stored = mine && isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
         const taken = keyTaken(e, runtime.inner, entity);
-        const refused = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse);
-        const known = refused || isA(e, StepError) || badMessage(e);
-        const cause = causeOf(e);
+        const refused = stored || taken || (mine && (isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse)));
+        const known = refused || (mine && isA(e, StepError)) || badMessage(e), broken = word && isA(cause, StoreBreach);
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not run)
-        const finding = runtime.recordedNotRun(e, entity), mine = !ofHost(e);
+        const finding = runtime.recordedNotRun(e, entity);
         // the answer has the text of the runtime's own refusals; of any other error it says that the step failed, and the host is told the error (`onRequestError`)
-        const its = refused || finding || (mine && badMessage(cause)) || isA(cause, StoreBreach) || isA(cause, Quarantined) || (mine && ownRefusal(cause) && !runtime.isOwedError(cause));
+        const its = refused || finding || broken || (word && (badMessage(cause) || isA(cause, Quarantined) || ownRefusal(cause)));
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach that the host has no `onStoreBreach` for, or whose report to it threw (one
         // of the instance is found once: a later request is refused as of a quarantined one, Q12), any error past the take point (the
         // connection is cut, D-FT-1) or after the answer, and every error the entry's own came with (rule H)
         const mute = begun !== undefined && runtime.takesBegun !== begun;
-        const lined = answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && (heldBy(cause, "hookFailed") === true || !heldBy(opts, "onStoreBreach")));
+        const lined = answered ? !known : mute || runtime.isOwedError(cause) || (broken && (heldBy(cause, "hookFailed") === true || !heldBy(opts, "onStoreBreach")));
         tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, lined);
         if (answered) return;
-        if (isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
-        if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
+        if (mine && isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
+        if (mine && isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
-        if (isA(e, ReceivedBefore) || isA(e, IdReuse)) { const f = failure(e, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
-        if (isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
+        if (mine && (isA(e, ReceivedBefore) || isA(e, IdReuse))) { const f = failure(e, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
+        if (mine && isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` sends it
         // again after longer and longer waits, and loses it only after its `attempts`, if the host set them and no try of it may still be taken (`onLost`)
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: describeThrown(e) }, { "retry-after": STORED_RULES_WAIT }); return; }
         if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }
         const breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
-        if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        if (word && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
         if (finding) { reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach }); return; }
-        if (isA(cause, StoreBreach)) { reply(500, { outcome: "error", error: `the instance '${String(heldBy(cause, "entity"))}' is quarantined after a store breach (Q12)` }); return; }
+        if (broken) { reply(500, { outcome: "error", error: `the instance '${String(heldBy(cause, "entity"))}' is quarantined after a store breach (Q12)` }); return; }
         reply(500, { outcome: "error", error: its ? describeThrown(cause) : failed, ...breach });
         if (!its && !lined) reportTo(opts, cause, path, { method: req.method ?? "", entity, port, event: msg });
       };

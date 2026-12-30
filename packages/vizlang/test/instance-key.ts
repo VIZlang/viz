@@ -675,7 +675,7 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "stored", name: "an instance made gives up its key", file: DUR, from: "      if (inst) m.none = false;\n", to: "" },
   { gate: "pairs", name: "a stored pair is told to no one", file: DUR, from: "for (const [k, names] of pairs) giveNotice(this.opts, pairText(k, names));", to: "" },
   { gate: "overHttp", name: "check 6a and the instance ask for the key apart", file: RT, from: "a ? a.key : this.keyOf(entity)", to: "this.keyOf(entity)" },
-  { gate: "overHttp", name: "serveHttp answers the refusal as an error", file: HTTP, from: "        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }\n", to: "" },
+  { gate: "overHttp", name: "serveHttp answers the refusal as an error", file: HTTP, from: "        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }\n        const cause", to: "        const cause" },
   { gate: "overHttp", name: "serveDurable answers the refusal as an error", file: HTTP, from: "        if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }\n", to: "" },
   { gate: "overHttp", name: "the refusal of another name is this request's", file: HTTP, from: " && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "the refusal of this name by another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy", to: " && heldBy" },

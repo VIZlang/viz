@@ -14,7 +14,12 @@ breaking changes.
   a counter, `instanceKey` or the store threw, which may name a host, a file or a password. Its `error` is now `"the step failed"` (`"the read failed"` for the free places of a broker's port).
   The host is told such an error once, by `onRequestError`, by default on standard error: before, `serveHttp` told nobody. The status, `outcome` and `code` are the same, but for the cases below.
   What the runtime itself says of a request (a bad message, a refusal, a quarantine) keeps its text. A client that read the old text finds it no more.
-  A `BadMessage` that a function of the host lets through is an error of the host: 500, where it was a 400 with its text, and a sender by `serveHttp` sends the message again, where it settled it lost.
+  An error that a function of the host lets through is an error of the host, whatever its class: 500 `"the step failed"`, and the host is told once, with `authenticate` or `cors` too. A function that delivers to another
+  instance or runtime, and lets its refusal through, had the request answered as that refusal: 400 for a `BadMessage`, 412 for a `StaleGeneration`, 409 for an `IdReuse` or a `ReceivedBefore`, 422 for an `OverCapacity`, a
+  closed connection for a `RunStopped`, 503 for an `OtherRules`, and a quarantine that was not of the instance. By the 412 a sender by `serveDurable` stopped its whole run, and by a 400, 409 or 412 one by `serveHttp` settled the message lost;
+  now it is sent again. By a 503 of an `OtherRules` one by `serveDurable` held the unit for good: now it is a failed step as any, tried again and settled lost after its tries. So it is of an error that a store of the host's own throws, whatever its class.
+  The free places of a broker's port without `authenticate` or `cors`, in `serveHttp`, no longer give the host's instance key where it is another instance's: 409 `runtime.instance_key_taken`, as every other request gets, where it was a 400.
+  `serveHttp` with `authenticate` or `cors` told the host such a `StepError` twice, itself and its cause: it is told once, by its cause. `serveDurable` told nobody of another run's `RunStopped` that a hook or a timer's step let through: the host is told.
   The `breach` in an answer no longer has what a `pure` external answered under `checkPure`: it says that it gave two answers, and `onBreach` has the values.
   A body whose reading fails in the engine (longer than its longest text, under a large `maxBody`) is answered 400 `"the body could not be read"`.
 - **`runtime.recorded_not_run` was also given where nothing was on record**, to a step whose error had the same text as its first breach. It follows from the runtime's own finding now.

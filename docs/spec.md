@@ -2064,8 +2064,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   No answer has the text of an error that a function of the host threw (an external predicate, the clock, a counter, `instanceKey`), nor of one of the
   store: the 500 of such a step is `{"outcome": "error", "error": "the step failed"}`, with its `breach` where the step found some, and the host is told the error,
   once: to `onRequestError`, by default standard error; `serveDurable` without `authenticate` and `cors` writes an error of the store or of the clock to standard error in every case.
-  What the runtime itself says of the request has its own text there: a message that the port does not take (400), and a refusal of the runtime. An error that a function of the host lets through is the host's, whatever its class: a `BadMessage`
-  of a message that the function itself delivered, say, is not of the request, which gets the 500. A body whose reading fails in the engine (one longer than its longest text, under a `maxBody` that lets it in)
+  What the runtime itself says of the request has its own text there: a message that the port does not take (400), and a refusal of the runtime. An error that a function of the host lets through, or that a store of its own throws, is the host's, whatever its class: a refusal
+  of a message that the function itself delivered, to another instance or another runtime (a `BadMessage`, a `StaleGeneration`, an `IdReuse`, a quarantine), is not of the request, which gets the 500, never the 400, 409, 412, 422 or 503
+  of that refusal, by which a sender would stop its run or give its message up. Two are this run's own by whatever way they come: its stop, after which nothing is sent, and a store breach that it found of the request's instance. A body whose reading fails in the engine (one longer than its longest text, under a `maxBody` that lets it in)
   is answered 400 `{"error": "the body could not be read"}`, and the host is told. The `breach` in an answer has the text that `onBreach` has, but for a pure external that answered two ways: what it
   answered is for `onBreach` alone. A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw

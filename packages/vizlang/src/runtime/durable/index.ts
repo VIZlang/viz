@@ -66,7 +66,7 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo } from "../hooks.js";
+import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1109,7 +1109,7 @@ export class DurableRuntime {
   }
   /** an operation of the store for the instance `x` (rule O): one that throws leaves x owing, whatever entry made it */
   private ofStore<T>(x: string, f: () => T): T {
-    try { return f(); } catch (e) {
+    try { return asked(f); } catch (e) {
       this.storeError(e);
       this.owe(x);
       throw e;
@@ -1118,6 +1118,9 @@ export class DurableRuntime {
   /** whether `e` is an error of this run's store on one instance, or of its clock: it left the instance owed (rule O), and
    *  the next entry on it recovers it */
   isOwedError(e: unknown): boolean { return this.owedOf(e) !== undefined; }
+  /** whether `e`, which an entry on `entity` threw, is this run's own word on it: no function of the host and no store threw it, whatever its class.
+   *  Its stop, and a store breach that it found of `entity`, are its own by whatever way they came: no nested entry could make them otherwise */
+  isOwn(e: unknown, entity: string): boolean { return this.cuts(e, entity) || !ofHost(e); }
   /** Q10: whether `e` refused the message that `entity` was given since its id, or one of its unit, is on record with no answer to give: it was not
    *  run. (Not one that a function of the host let through: it is of a message that the host gave) */
   recordedNotRun(e: unknown, entity: string): boolean { return this.findings.get(e as object) === entity && !ofHost(e); }
@@ -1754,7 +1757,7 @@ export class DurableRuntime {
     let none = true;
     try {
       // (an error of the store here is the read's alone: x is owed nothing for it, rule O)
-      const D = this.store.read(x);
+      const D = asked(() => this.store.read(x));
       none = false; // (a breach that the check finds is kept)
       this.checkX(x, D);
       none = D.state === null;
