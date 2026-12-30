@@ -2191,8 +2191,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       const enter = (entry: () => Delivery | UnitAnswer): void => {
         const errors: unknown[] = [], where = { method: "POST", entity, port, event: msg };
         let its: Delivery | UnitAnswer | undefined;
-        try { its = within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, where); }
-        for (const d of its ? ("deliveries" in its ? its.deliveries : [its]) : []) tellRefused(opts, told, d, path, where);
+        unreturned.delete(runtime);
+        try { its = within(errors, entry); } finally {
+          // (an entry that throws a hook's error leaves its delivery, as in `take`; read first: the host may take a step as it is told)
+          its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
+          for (const e of errors) reportTo(opts, e, path, where);
+          for (const d of its ? ("deliveries" in its ? its.deliveries : [its]) : []) tellRefused(opts, told, d, path, where);
+        }
       };
       let text: string, body: unknown;
       const unread = (e: unknown) => {
