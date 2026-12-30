@@ -219,6 +219,14 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     that never arrived. One that answers later may still work on a job that was given up when the next one of
     its key comes: that one is rejected, and may be given up without having been received. Without
     the key, `p?Job(b) precedes each p~DeadLetter(b)`, another job with the same `b` can come in between and violate it.
+- **A message whose window has passed.** A message with an instant, a date or a timeline value keeps its value when it comes again. Once an
+  instant or a date has passed its window, each later delivery is rejected (`late` or `window`): no handler runs, and the later messages
+  of its key wait. Without `dead_letter` that has no end, and nobody is told. (A timeline value comes back into its window only if the counter goes back.)
+  - Declare `dead_letter N`: the rejected deliveries count, and `p~DeadLetter` tells it.
+  - For a date or a timeline value there is another way: a window that reaches back as far as the broker keeps a message (`Day[-30..1]`),
+    and a handler that ends what is too old. The window of an instant cannot start before the arrival.
+  - The search chooses an instant or a timeline value again at each delivery. The broker that keeps the value has one of those runs, so
+    what a property says is proved for it. But a goal can be reached only in a run in which the value changed, which no such broker has, and a violation can be such a run.
 - **One answer for a delivery, and none for a message that is over.** Two `Nack`s of one delivery are one. When the broker is done
   with a message, what is still on its way of it says nothing: a late `Ack` or `Nack` has no effect on the next message of its
   key. So a step that sends a `Nack` and then an `Ack` for the same delivery can be proved, with the `Ack` taken by a broker that still has the message. Do not write it for a broker that ends the delivery when it takes the `Nack`: that one refuses the `Ack`, sends the message again, and the breach `ack_refused` or `answer_in_time` says so.
