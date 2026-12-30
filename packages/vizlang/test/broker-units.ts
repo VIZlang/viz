@@ -13,6 +13,7 @@
 //   - and test/broker-room.ts: a step of any kind that finds no room on the broker's queue, for all that the runtime knows, waits.
 //   - and test/broker-torn.ts: a step that an error of the runtime cuts while it is written loses nothing, and leaves nothing stuck.
 //   tsx test/broker-units.ts --mutations [name]
+//   --shard K/N    with --mutations: the K-th of N parts of them; without: all of the test is in the first part, and the others have nothing
 //   tsx test/broker-units.ts --long [seed]  every program on the engine too, two stops, queues of 1,000 and 2,000 messages, and many more crossed runs (an hour)
 import fs from "node:fs";
 import http from "node:http";
@@ -27,12 +28,14 @@ import type * as EngT from "../src/runtime/store/engine/index.js";
 import type * as RunT from "../src/runtime/index.js";
 import type * as HttpT from "../src/runtime/http-store.js";
 import { Emu } from "./durable-engine-fs.js";
+import { partOf } from "./durable-args.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
 import { brokerTorn, comes, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, walkTorn } from "./broker-torn.js";
 
-const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
+const args = process.argv.slice(2), sharded = args.indexOf("--shard"), SHARD = sharded < 0 ? null : args.splice(sharded, 2)[1] ?? "";
+const MUTATE = args.includes("--mutations"), LONG = args.includes("--long"), ONLY = args.find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
 interface Mod { D: typeof DurT; S: typeof StoreT; E: typeof EngT; R: typeof RunT; H: typeof HttpT }
 
@@ -858,18 +861,23 @@ const ALONE: (Mutation & { on: string })[] = ([
   }
   for (const f of held.match(/(?:\.\.\.seen|\b(?:L|rr)\.\w+|\b(?:inflight|gen|due|peer|replies)\b)(?=[,\]])/g)!) ALONE.push({ ...m(`torn alone: what a step writes to a map stays, ${f}`, `of ${held}) heldMap`, `of ${held.replace(f, f.startsWith("...") ? "...[]" : "new Map()")}) heldMap`, IX), on: "walk" });
 }
+const EVERY = [...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE];
+if (SHARD !== null && (ONLY || LONG)) throw new Error("--shard takes a part of the test or of all the mutations, with no name and no --long");
+// (a part that is none is refused with either)
+const mine = SHARD === null ? EVERY.filter((x) => !ONLY || x.name.includes(ONLY)) : partOf(EVERY, SHARD).list, first = SHARD === null || SHARD.startsWith("1/");
+if (MUTATE && !mine.length) throw new Error(`no mutation has the name ${ONLY}`);
 let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http-store.js") };
   if (!MUTATE) {
-    const w = await all(ours, LONG);
+    const w = first ? await all(ours, LONG) : null;
     if (w) { failures++; console.log(`  FAIL ${w}`); }
-  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from, dir) => {
+  } else await eachMutant(mine, async (x, _c, from, dir) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http-store.ts") } as Mod;
     const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "due" ? await dueTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "told" ? await toldTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "owed" ? await owed(false)(mod, tmp) : (x as (typeof ALONE)[number]).on === "stray" ? await strayTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-console.log(failures ? `\n${failures} FAILED` : MUTATE ? "\neach mutation fails" : `\nwhat a step sends to a broker goes one by one: ${CASES.length} programs, ${checks} runs`);
+console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\neach mutation fails: ${mine.length}${SHARD === null ? "" : `, part ${SHARD} of ${EVERY.length}`}` : !first ? "\nnothing here: the test without mutations is in the first part" : `\nwhat a step sends to a broker goes one by one: ${CASES.length} programs, ${checks} runs`);
 process.exit(failures ? 1 : 0);
