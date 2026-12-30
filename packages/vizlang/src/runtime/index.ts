@@ -981,6 +981,8 @@ export class Runtime {
   private readonly run = crypto.randomUUID().slice(0, 12);
   /** the values `new` gave in the current step: the step function asks again when it runs a handler again */
   private made: Value[] = [];
+  /** what the host's `fresh` threw last, and the values made of the step that asked: the step's violation has no more than its `message` */
+  private freshThrew: { made: Value[]; e: unknown } | undefined;
   /** the state the current step starts from */
   private current: State | null = null;
   /** the entry going on for each entity, if any (see `exclusive`) */
@@ -1034,7 +1036,7 @@ export class Runtime {
       // this step's are restored after it, as after an adapter's answer (`apply`)
       ...(gen ? { fresh: (type: string, n: number) => {
         const made = this.made, current = this.current;
-        try { return (made[n] ??= gen(type, made, current!)); } finally { this.made = made; this.current = current; }
+        try { return (made[n] ??= gen(type, made, current!)); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
       } } : {}),
       keepRecords: true,
     });
@@ -2095,8 +2097,9 @@ export class Runtime {
     try {
       r = this.sem.step(s, act, answers, { passed });
     } catch (e) {
-      // only what an answer threw is handled here; anything else the step throws leaves as before
-      if (!isA(e, AnswerStop)) throw e;
+      // only what an answer threw is handled here; anything else the step throws leaves as before (what `fresh` threw, a
+      // null say, where the step could not read it)
+      if (!isA(e, AnswerStop)) throw this.freshThrew?.made === made ? this.freshThrew.e : e;
       if (!isA(e.cause, RuntimeErr)) throw e.cause;
       const v: Violation = { kind: "runtime_error", message: describeThrown(e.cause), ...errorCode(codedOf(e.cause)) };
       if (ofHost(e.cause)) refusing.add(v);
@@ -2130,10 +2133,15 @@ export class Runtime {
       return { outcome: "deferred", reason: "receipt", events: [], sent: [] };
     }
     if (r.k === "violation") {
+      // (what `fresh` threw is the host's, whatever it is: its text is read as that of any other thing thrown, a `where` of it is no line of
+      // the component, and the host is told the refusal)
+      const threw = this.freshThrew?.made === made ? this.freshThrew : undefined;
+      if (threw) { r.message = describeThrown(threw.e); r.where = undefined; }
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       // (only here: a refusal for the clock, or for what an external's adapter did, has another cause, whatever the message is)
       const copy = copyOf.get(this.opts)?.(entity);
       if (copy !== undefined) v.copy = copy;
+      if (threw) refusing.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       this.handsOver(hold);
