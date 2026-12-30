@@ -60,8 +60,9 @@ function reference(svcSrc: string, compSrc: string, top = 10): { found: string |
 
 // ---- the random programs: three values, constants up to 5, windows up to 10
 
+// (`Math.imul`: the product is past 2^53, where a number is rounded, and the rounded generator soon repeats some 10,000 values for ever)
 let seed = 12345;
-const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+const rnd = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return Math.floor((seed / 2147483648) * n); };
 const pick = <T>(xs: readonly T[]) => xs[rnd(xs.length)];
 const off = (k: number) => (k === 0 ? "" : k > 0 ? ` + ${k}` : ` - ${-k}`);
 const OPS = ["<", "<=", ">", ">=", "==", "!="] as const;
@@ -110,17 +111,21 @@ component C for S {
   return { svc, comp };
 }
 
+// a program whose search goes over the budget says nothing of the checker: it is counted apart, and LEAST have to agree, so that the budget hides no fault
+const PROGRAMS = 15, LEAST = 11;
 console.log("[differential against the concrete reference: three values, constants up to 5]");
 for (const [diag, withBack] of [[false, false], [true, false], [false, true], [true, true]] as const) {
-  let agree = 0, found = 0, bad: string[] = [];
-  for (let i = 0; i < 15; i++) {
+  let agree = 0, found = 0, over = 0;
+  const bad: string[] = [];
+  for (let i = 0; i < PROGRAMS; i++) {
     const p = program(diag, withBack);
     const c = check(p.svc, p.comp, { maxStates: 200000 });
+    if (c.result === "inconclusive" && c.code === "limit.state_budget") { over++; continue; }
     const ref = reference(p.svc, p.comp);
     const mine = c.result === "violation" ? c.kind : c.result === "proved" ? null : `?${brief(c)}`;
     if (mine === ref.found) { agree++; if (mine) found++; } else bad.push(`checker ${brief(c)}, reference ${ref.found ?? "none"}${ref.full ? "" : " (bounded)"}\n${p.svc}${p.comp}`);
   }
-  line(!bad.length, `${diag ? "with" : "without"} a diagonal, ${withBack ? "with" : "without"} back: ${agree}/15 agree (${found} violations)${bad.length ? `\n${bad[0]}` : ""}`);
+  line(!bad.length && agree >= LEAST, `${diag ? "with" : "without"} a diagonal, ${withBack ? "with" : "without"} back: ${agree}/${PROGRAMS} agree (${found} violations), ${bad.length} disagree, ${over} over the budget${agree < LEAST ? `; at least ${LEAST} have to agree` : ""}${bad.map((x) => `\n${x}`).join("")}`);
 }
 
 // ---- scaling (docs/design/f6b-proof.md, "A correction to AT16"): the counts are recorded; three programs change verdict

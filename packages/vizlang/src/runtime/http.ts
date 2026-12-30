@@ -44,7 +44,7 @@
 // The sender gets the violation's `kind`, `property`, `code` and `copy` (its own id) only: its message and values, which can come from
 // the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
 // keyed port without Conversation-Key; 404 and 405 for other paths and methods; 500 {"outcome": "error", "error"} for
-// a step that threw, and for a delivery the runtime refused because a step of the same entity was going on (a host
+// a step that threw (what a function of the host or the store threw is told to the host: `error` says that the step failed), and for a delivery the runtime refused because a step of the same entity was going on (a host
 // callback that delivered to it, `runtime.reentrant_delivery`): nothing changed and its Message-Id is not recorded,
 // so a sender's retry (a 5xx is retried) is delivered once the step is done. Requests themselves never nest: a
 // step runs synchronously, and the server takes the next request after it.
@@ -93,7 +93,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, ownError, plain, textsOf, say, toStderr, unkeyed } from "./hooks.js";
+import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, toStderr, unkeyed, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
@@ -172,6 +172,11 @@ class Told {
     return tell && ((entity, x, ...rest) => { this.given.add(x); this.guard(Array.isArray(x) ? "onBreach" : "onViolation", [entity, x, ...rest], () => { tell.call(host, entity, x, ...rest); }); });
   }
 }
+
+/** without `authenticate` and `cors`: a step refused for an error that an external of the host let through goes to `onRequestError`, unless `onViolation` was called with it */
+const tellRefused = (opts: Parameters<typeof reportTo>[0], told: Told, d: Delivery, path: string, where: Parameters<typeof reportTo>[3]): void => {
+  if (d.violation && refusing.has(d.violation) && !told.has(d.violation)) reportTo(opts, new RefusedStep(d.violation), path, where);
+};
 
 /** what an adapter writes of `err` to standard error: a StepError gives its breaches `unkeyed`, and then its cause, if it has one */
 const written = (err: unknown, room?: Room): string => {
@@ -810,7 +815,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const path = (req.url ?? "").split("?")[0], report = REPORT.exec(path), m = report ?? PATH.exec(path);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (m[3] === PLACES && req.method === "GET") {
-      try { reply(200, runtime.places(decodeURIComponent(m[1]), decodeURIComponent(m[2]))); } catch (e) { reply(400, { error: isA(e, URIError) ? "bad path" : describeThrown(e) }); }
+      let entity = "", port = "";
+      try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
+      try { reply(200, runtime.places(entity, port)); } catch (e) {
+        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
+        const its = badMessage(e) || ownRefusal(e);
+        reply(400, { error: its ? describeThrown(e) : READ_FAILED });
+        if (!its) reportTo(opts, e, path, { method: "GET", entity, port, event: PLACES });
+      }
       return;
     }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
@@ -830,7 +842,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
         if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values });
       } catch (e) {
-        reply(400, { error: isA(e, SyntaxError) ? `the body is not JSON: ${describeThrown(e)}` : describeThrown(e) });
+        const its = wordOfBody(e);
+        reply(400, { error: its ?? BODY_FAILED });
+        if (its === undefined) reportTo(opts, e, path, { method: "POST", entity, port, event: msg });
         return;
       }
       // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request; a report is never answered from here)
@@ -848,12 +862,15 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         // the same `breach` field as a delivery's
         if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
         const cause = causeOf(e);
-        const breach = isA(e, StepError) ? { breach: textsOf(breachOf(e)) } : {};
-        if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
-        reply(500, { outcome: "error", error: isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`, ...breach });
+        const mine = !ofHost(e), breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
+        if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        const its = mine && ownRefusal(cause);
+        reply(500, { outcome: "error", error: its ? describeThrown(cause) : STEP_FAILED, ...breach });
+        if (!its) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
         return;
       }
       tellErrors();
+      tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
       const text = reply(status, body, { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
@@ -899,6 +916,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
 }
 
+/** what a caller is told of an error that is not the runtime's word on its request (one of a function of the host, of the disk, of the
+ *  clock): no more, since its text is the operator's, and may name a host, a file or a password */
+const STEP_FAILED = "the step failed", READ_FAILED = "the read failed", BODY_FAILED = "the body could not be read";
+/** what a caller is told of an error met as its body is read: undefined for one of the engine (a body or a field's name longer than its longest text, say) */
+const wordOfBody = (e: unknown): string | undefined => (isA(e, SyntaxError) ? `the body is not JSON: ${describeThrown(e)}` : isA(e, BadMessage) ? describeThrown(e) : undefined);
 /** the code of the 409 to a request on a name with no instance whose key is another instance's (item9-proof.md 3.12), and its body */
 const KEY_TAKEN = "runtime.instance_key_taken";
 export const KEY_TAKEN_ANSWER = { outcome: "rejected", code: KEY_TAKEN, error: "the instance key of this name is another instance's: nothing was run" };
@@ -984,7 +1006,7 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
     // what the sender learns of a refused step: its kind, property and code (see the header), and that its message is a copy beyond the `dup`
     // budget (`Violation.copy`), as `breach` says it of one that was taken; a service that tells its callers apart answers without either
     ...(d.violation ? { violation: { ...peerViolation(d.violation), ...(d.violation.copy !== undefined ? { copy: d.violation.copy } : {}) } } : {}),
-    ...(d.breach ? { breach: d.breach } : {}),
+    ...(d.breach ? { breach: answeredBreach(d.breach) } : {}),
   };
 }
 
@@ -1798,19 +1820,21 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const unarmed = (e: unknown): boolean => closed && runtime.isArmingError(e);
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
+  /** (another run's stop, that a function of the host let through, is an error of the host) */
+  const ended = (e: unknown): boolean => isA(e, RunStopped) && runtime.isStopped;
   const tell = (where: string, e: unknown, own = true) => {
     const room = roomFor();
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(() => `viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !ended(x) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(() => `viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
   const apart = new Apart();
-  const { guarded, within, during } = hookGuard(opts, apart, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
+  const { guarded, within, during } = hookGuard(opts, apart, (e) => ended(e) || isA(e, StoreBreach));
   const told = new Told(guarded);
   /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
   const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const report = (e: unknown, t: Scheduled, room?: Room, comes = false) => {
-    if (!isA(e, RunStopped)) reportOf(opts, t, e, room, comes);
+    if (!ended(e)) reportOf(opts, t, e, room, comes);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -2009,17 +2033,19 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   /** the answer to an error of the runtime that a caller is told by a code, in the new order: nothing of it is of another caller, and
    *  `own`, whether the host is to be told the error itself (else the runtime told it, or it is an answer like another). `entered`: the
    *  runtime was given the message (before, a breach is of its sender) */
-  const failure = (e: unknown, entered: boolean, entity: string): { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined => {
+  const failure = (e: unknown, entity: string): { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined => {
     const cause = causeOf(e);
+    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
+    // (one that a function of the host let through refused what the host asked, and not this request)
+    if (!runtime.isOwn(e, entity)) return undefined;
     if (isA(e, RunStopped)) return "stopped";
     if (isA(e, StaleGeneration)) return { status: 412, body: { outcome: "fenced", error: `a message of generation ${e.generation} of a store whose generation ${e.fence} was taken before` } };
     if (isA(e, OverCapacity)) return { status: 422, body: { outcome: "refused", code: UNIT_OVER_CAPACITY, error: "the unit has more messages than the port keeps ids" } };
     if (isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner) return { status: 503, body: { outcome: "refused", code: e.code, error: "the instance is stored under other rules of a time zone: only another version of the service can go on with it" }, headers: { "retry-after": STORED_RULES_WAIT } };
-    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
     if (isA(e, IdReuse)) return { status: 409, body: { outcome: "rejected", code: "runtime.id_reuse", error: "the id names another request" } };
     if (isA(e, ReceivedBefore)) { unnamedRetry(e); return { status: 409, body: { outcome: "unknown", code: "runtime.received_before", error: "a request with this id was received when the service told its callers apart otherwise than now: it is not run, and what became of the first one is not told" } }; }
-    if (entered && isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === textsOf(breachOf(e))?.[0]) return { status: 500, body: { outcome: "error", code: RECORDED_NOT_RUN, error: "the id is on record, and no answer to this request is" } };
-    if (isA(cause, StoreBreach) || isA(cause, Quarantined)) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: isA(cause, Quarantined) || heldBy(cause, "hookFailed") === true };
+    if (runtime.recordedNotRun(e, entity)) return { status: 500, body: { outcome: "error", code: RECORDED_NOT_RUN, error: "the id is on record, and no answer to this request is" } };
+    if (runtime.isOwn(cause, entity) && (isA(cause, StoreBreach) || isA(cause, Quarantined))) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: isA(cause, Quarantined) || heldBy(cause, "hookFailed") === true };
     return undefined;
   };
   /** the entry of a request in the new order (item9-proof.md 3.11, 6 to 8): its ids are of its caller, when the host
@@ -2136,7 +2162,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         read: (entity, port, read, args, by) => { const r = runtime.read(entity, port, read, args, by); version = r.version; return r.value; },
         version: () => version,
         places: (entity, port) => runtime.places(entity, port),
-        failed: (e, entity) => failure(e, begun !== undefined, entity),
+        failed: (e, entity) => failure(e, entity),
         take: (t) => { begun = runtime.takesBegun; take(t, (status, body, headers) => { reply(status, body, headers, true); }); if (!answered) reply(500, { outcome: "error", error: "the message was not answered" }); },
       });
       return;
@@ -2161,48 +2187,66 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
-      /** the entry of the request, whose hooks' errors go to the host, as in every way to serve */
-      const enter = (entry: () => void): void => {
-        const errors: unknown[] = [];
-        try { within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, { method: "POST", entity, port, event: msg }); }
+      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve */
+      const enter = (entry: () => Delivery | UnitAnswer): void => {
+        const errors: unknown[] = [], where = { method: "POST", entity, port, event: msg };
+        let its: Delivery | UnitAnswer | undefined;
+        unreturned.delete(runtime);
+        try { its = within(errors, entry); } finally {
+          // (an entry that throws a hook's error leaves its delivery, as in `take`; read first: the host may take a step as it is told)
+          its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
+          for (const e of errors) reportTo(opts, e, path, where);
+          for (const d of its ? ("deliveries" in its ? its.deliveries : [its]) : []) tellRefused(opts, told, d, path, where);
+        }
       };
       let text: string, body: unknown;
-      try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${describeThrown(e)}` }); return; }
-      const fail = (e: unknown) => {
-        const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
+      const unread = (e: unknown) => {
+        const its = wordOfBody(e);
+        reply(400, { error: its ?? BODY_FAILED });
+        if (its === undefined) reportTo(opts, e, path, { method: "POST", entity, port, event: msg });
+      };
+      try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { unread(e); return; }
+      const fail = (e: unknown, failed = STEP_FAILED) => {
+        // (`mine`: a refusal that a function of the host let through refused what the host asked, and not this request; `word`: so its cause)
+        const cause = causeOf(e), mine = runtime.isOwn(e, entity), word = mine && runtime.isOwn(cause, entity);
+        const stored = mine && isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
         const taken = keyTaken(e, runtime.inner, entity);
-        const known = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse) || isA(e, StepError) || isA(e, BadMessage);
-        const cause = causeOf(e);
+        const refused = stored || taken || (mine && (isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse)));
+        const known = refused || (mine && isA(e, StepError)) || badMessage(e), broken = word && isA(cause, StoreBreach);
+        // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not run)
+        const finding = runtime.recordedNotRun(e, entity);
+        // the answer has the text of the runtime's own refusals; of any other error it says that the step failed, and the host is told the error (`onRequestError`)
+        const its = refused || finding || broken || (word && (badMessage(cause) || isA(cause, Quarantined) || ownRefusal(cause)));
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach that the host has no `onStoreBreach` for, or whose report to it threw (one
         // of the instance is found once: a later request is refused as of a quarantined one, Q12), any error past the take point (the
         // connection is cut, D-FT-1) or after the answer, and every error the entry's own came with (rule H)
         const mute = begun !== undefined && runtime.takesBegun !== begun;
-        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && (heldBy(cause, "hookFailed") === true || !heldBy(opts, "onStoreBreach"))));
+        const lined = answered ? !known : mute || runtime.isOwedError(cause) || (broken && (heldBy(cause, "hookFailed") === true || !heldBy(opts, "onStoreBreach")));
+        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, lined);
         if (answered) return;
-        if (isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
-        if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
+        if (mine && isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
+        if (mine && isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
-        if (isA(e, ReceivedBefore) || isA(e, IdReuse)) { const f = failure(e, true, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
-        if (isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
+        if (mine && (isA(e, ReceivedBefore) || isA(e, IdReuse))) { const f = failure(e, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
+        if (mine && isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` sends it
         // again after longer and longer waits, and loses it only after its `attempts`, if the host set them and no try of it may still be taken (`onLost`)
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: describeThrown(e) }, { "retry-after": STORED_RULES_WAIT }); return; }
         if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }
-        const breach = isA(e, StepError) ? { breach: textsOf(breachOf(e)) } : {};
-        if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
-        // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not
-        // run) is thrown as a StepError whose cause is the finding itself. A step's own error is another than its breaches
-        if (isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === textsOf(breachOf(e))?.[0]) { reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach }); return; }
-        if (isA(cause, StoreBreach)) { reply(500, { outcome: "error", error: `the instance '${String(heldBy(cause, "entity"))}' is quarantined after a store breach (Q12)` }); return; }
-        reply(500, { outcome: "error", error: isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`, ...breach });
+        const breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
+        if (word && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        if (finding) { reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach }); return; }
+        if (broken) { reply(500, { outcome: "error", error: `the instance '${String(heldBy(cause, "entity"))}' is quarantined after a store breach (Q12)` }); return; }
+        reply(500, { outcome: "error", error: its ? describeThrown(cause) : failed, ...breach });
+        if (!its && !lined) reportTo(opts, cause, path, { method: req.method ?? "", entity, port, event: msg });
       };
-      if (places) { try { reply(200, runtime.places(entity, port)); } catch (e) { fail(e); } return; }
+      if (places) { try { reply(200, runtime.places(entity, port)); } catch (e) { fail(e, READ_FAILED); } return; }
       if (single) {
         let values: Value[];
-        try { values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
+        try { values = fieldsOf(p, port, msg, body); } catch (e) { unread(e); return; }
         let id: string | undefined;
         // (Q8: in durable mode the key is the message id)
         try { const n = namesOf(req.headers, p.provided, false); id = n.id ?? n.idem; } catch (e) { reply(400, { error: describeThrown(e) }); return; }
@@ -2210,7 +2254,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         try { if (fromBroker(runtime.inner.service, port)) send = sendOf(req.headers); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
         if (report) {
           try {
-            enter(() => { runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions); });
+            enter(() => runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions));
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the report was not answered" });
           return;
@@ -2220,7 +2264,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
-            enter(() => { runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
+            enter(() => runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
               ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
@@ -2228,13 +2272,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
                   { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
-            }); });
+            }));
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
         try {
-          enter(() => { runtime.receive(entity, port, msg, values, {
+          enter(() => runtime.receive(entity, port, msg, values, {
             ...(id !== undefined ? { id } : {}), ...key, ...send, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
@@ -2242,7 +2286,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             ack: (d, replayed) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...placesHeader(d.places), ...(replayed || d.replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          }); });
+          }));
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -2258,9 +2302,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
           return { msg: u.message, id: u.id, values: fieldsOf(p, port, u.message, u.fields ?? {}) };
         });
         if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
-      } catch (e) { reply(400, { error: describeThrown(e) }); return; }
+      } catch (e) { unread(e); return; }
       try {
-        enter(() => { runtime.receiveUnit(entity, port, msgs, {
+        enter(() => runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
@@ -2270,7 +2314,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        }); });
+        }));
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });
