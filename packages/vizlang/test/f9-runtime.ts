@@ -1609,12 +1609,12 @@ interface Enqueue { id: string; e: number; n: number; over?: "acknowledged" | "g
   /** the first delivery whose step sent its Ack */ own?: number; /** the broker gave it up while an Ack was on its way */ tired?: true; /** it was sent again after that delivery, so the assumption is false; `seen`: a step or a rejection was made of such a send */ again?: true; seen?: true }
 /** What is wrong in one walk: a breach of a sound broker; a dead letter of a message that was not given up, or one more than it was; one that nobody is told of; a job that runs again after its `Ack` settled; an enqueue that ends as
  *  acknowledged and never ran, without a notice */
-async function walk(U: Under, c: Walk, seed: number): Promise<string | null> {
+async function walk(U: Under, c: Walk, seed: number, rounded = false): Promise<string | null> {
   const faults = [`redeliver on jobs, dead_letter ${c.N} on jobs`, c.loss && `loss ${c.loss} on jobs`, c.dup && "dup 9 on jobs", c.reorder && "reorder 9 on jobs"].filter(Boolean).join(", ");
   const h = await inProcess(U, { faults, ...(c.regret ? { back: "P", regret: true as const } : {}), ...(c.loose ? { loose: true as const } : {}), ...(c.dedup ? { dedup: true } : {}) }, seed % 2 === 0);
-  if (!c.twice) return alone(h, c, seed).all();
+  if (!c.twice) return alone(h, c, seed, rounded).all();
   // (two keys, each with its own broker's queue, take turns on one port)
-  const two = ["#k", "#l"].map((key, n) => alone(ofKey(h, key), c, 2 * seed + n));
+  const two = ["#k", "#l"].map((key, n) => alone(ofKey(h, key), c, 2 * seed + n, rounded));
   for (let n = 0, over = [false, false]; n < 900 && !over.every(Boolean); n++) { const k = over[0] || (!over[1] && (n * 7 + seed) % 5 < 2) ? 1 : 0; over[k] = !(await two[k].next()); }
   return two[0].wrong() ?? two[1].wrong();
 }
@@ -1628,9 +1628,10 @@ function ofKey(h: Host, key: string): Host {
     async settle(how) { const a = mine.shift()!, k = h.answers.indexOf(a); h.answers.unshift(...h.answers.splice(k, 1)); await h.settle(how); pull(); },
     data() { const d = h.data!() as InstanceData | null; return (!d ? null : { ...d, state: { ...d.state, cv: d.state.cv!.map((cs) => cs.filter((x) => x.k === key)) } }) as never; } };
 }
-function alone(h: Host, c: Walk, seed: number): { next(): Promise<boolean>; all(): Promise<string | null>; wrong(): string | null } {
+function alone(h: Host, c: Walk, seed: number, rounded: boolean): { next(): Promise<boolean>; all(): Promise<string | null>; wrong(): string | null } {
   let s = seed * 7919;
-  const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, pick = (n: number) => Math.floor(rnd() * n);
+  // (`Math.imul`: the product is past 2^53, where a number is rounded, and the rounded generator soon repeats some 10,000 values for ever)
+  const rnd = () => (s = ((rounded ? s * 1103515245 : Math.imul(s, 1103515245)) + 12345) & 0x7fffffff) / 0x7fffffff, pick = (n: number) => Math.floor(rnd() * n);
   const log: string[] = [];
   let made = 0, held: Enqueue | null = null, wrong: string | null = null, loss = c.loss === "any" ? Infinity : c.loss ?? 0, unanswered = false, copies = 0;
   const all: Enqueue[] = [], sends: { q: Enqueue; n: number; rec?: string; copy?: true }[] = [], reports: Enqueue[] = [], letters = new Map<string, number>(), at: Enqueue[] = [];
@@ -2251,7 +2252,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
 
 /** the walks of each kind */
 const RUNS = 150;
-/** runs past the first `RUNS` that found a fault: each is played with its walk */
+/** runs that found a fault, past the first `RUNS` of the rounded generator that the walks had then: each is played with its walk, drawn as it was */
 const FOUND: Record<string, number[]> = { "a Nack and then an Ack, dead_letter 1": [193], "a Nack and then an Ack, with copies": [161] };
 let failures = 0;
 const list = MUTATE ? scripts : part(scripts.filter((x) => !ONLY || x.name.includes(ONLY)));
@@ -2267,8 +2268,8 @@ try {
    if (SHARD === null || SHARD.startsWith("1/")) {
     for (const c of WALKS.filter((x) => !ONLY || `walk: ${x.name}`.includes(ONLY))) {
       const all: string[] = [];
-      const runs = [...Array.from({ length: RUNS }, (_, k) => k + 1), ...FOUND[c.name] ?? []];
-      for (const k of runs) { const w = await walk(OURS, c, k); if (w) all.push(`run ${k}: ${w}`); }
+      const runs = [...Array.from({ length: RUNS }, (_, k) => [k + 1, false] as const), ...(FOUND[c.name] ?? []).map((k) => [k, true] as const)];
+      for (const [k, rounded] of runs) { const w = await walk(OURS, c, k, rounded); if (w) all.push(`run ${k}: ${w}`); }
       made0.checks += runs.length;
       if (all.length) failures++;
       console.log(`  ${all.length ? "FAIL" : "ok  "} walk: ${c.name}${all.length ? `: ${all.length} of ${RUNS} runs\n       ${all[0].slice(0, 1500)}` : ""}`);

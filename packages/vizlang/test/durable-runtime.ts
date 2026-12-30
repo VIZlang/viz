@@ -5182,10 +5182,14 @@ async function randomReceivers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     ["keyed", `type K = opaque\ncontract C { key k: K  ${loop.replace("B -> I", "B -> E")} }\nservice S { provides cli: C max 1 }`, "component X for S { on cli[k]?A { }  on cli[k]?B { } }", true],
   ];
   let seed = 1;
-  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  // (`Math.imul`: the product is past 2^53, where a number is rounded, and the rounded generator soon repeats some 10,000 values for ever)
+  const rnd = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  // what the runs have to meet, each kind of copy: they are drawn until they have, four times as many at most
+  const RUNS = b === "engine" ? 10 : 60, LEAST = b === "engine" ? { fenced: 1, same: 10, finding: 1 } : { fenced: 5, same: 10, finding: 10 };
   for (const [kind, svc, comp, keyed] of kinds) {
     const gen = await generatedFor(mod, load(svc, comp), `late-random-${kind.split(" ")[0]}`), wrong: string[] = [], met = { fenced: 0, same: 0, finding: 0 };
-    for (let run = 1; run <= (b === "engine" ? 10 : 60); run++) {
+    const enough = () => met.fenced >= LEAST.fenced && met.same >= LEAST.same && met.finding >= LEAST.finding;
+    for (let run = 1; run <= RUNS || (!enough() && run <= 4 * RUNS); run++) {
       seed = run * 7919;
       const be = backendOf(mod, b), horizon = 1 + rnd(3), log: string[] = [], sends: Record<string, number> = { SA: 1, SB: 1 };
       let g = 0, dr!: DurT.DurableRuntime, br: string[] = [];
@@ -5222,7 +5226,7 @@ async function randomReceivers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (crash) { start(); log.push("started again"); }
       }
     }
-    f.ok(!wrong.length && met.fenced > (b === "engine" ? 0 : 4) && met.same > 9 && met.finding > (b === "engine" ? 0 : 9), `[${b}] random receivers on a port that ${kind}: each late copy is fenced, or answered as the first time, or a finding (${JSON.stringify(met)}; ${wrong.length} wrong: ${wrong[0] ?? "none"})`);
+    f.ok(!wrong.length && enough(), `[${b}] random receivers on a port that ${kind}: each late copy is fenced, or answered as the first time, or a finding (${JSON.stringify(met)}; ${wrong.length} wrong: ${wrong[0] ?? "none"})`);
   }
 }
 
