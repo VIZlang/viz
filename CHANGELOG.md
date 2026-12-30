@@ -33,7 +33,7 @@ breaking changes.
 - **An error that `fresh` threw could be told to nobody.** With neither `onViolation`, `authenticate` nor `cors`, a request's step refused for it was answered 500 `violation`, and the host heard nothing. `onRequestError` is told, once, as for an
   external. `onViolation` has the text of what was thrown, also of a string or a symbol, and a thrown `null` is told as `null`; before, the text was missing or was that of an error of the runtime. A `RuntimeError` with a `message` or a `where` that JSON cannot
   write was answered `"outcome": "error"` by `serveDurable` and told twice; it is a `violation` as the others, 500 as before, and told once.
-  An `undefined` that `fresh` or an external throws was told twice by `serveDurable`, once as an error of the runtime; it is told once, as what it is.
+  An `undefined` that an external throws was told twice by `serveDurable`, or to nobody at a unit of messages, and one that `fresh` throws was told as an error of the runtime. Each is told once, as what it is.
 - **The stop of the run was told as a request's error.** With `authenticate` or `cors`, `serveDurable` gave this run's own stop to `onRequestError` when an entry made by a function of the host met it. It is told no more, as without them.
 - **`runtime.recorded_not_run` was also given where nothing was on record**, to a step whose error had the same text as its first breach. It follows from the runtime's own finding now.
 - **An error of the runtime itself in the middle of a step could leave the instance half written, in process.** After a full stack, say, `Runtime` and `serveHttp` went on with a
@@ -1792,7 +1792,7 @@ breaking changes.
   (`VIZ_SELFCHECK_SHARE=1`, which any test run can set) and checks that every step leaves its input unchanged; results
   are byte-identical. On the built checker, 905,237 states take 35.1 s instead of 42.0 s.
 
-- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation):
+- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation; in 0.1.4 a refused message is taken at the sender's next try too):
   - the sender of the message gets the violation's `kind`, `property` and `code` only. Its message and values, which
     can come from the component's state, go to the runtime's `onViolation` only;
   - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
@@ -2010,7 +2010,7 @@ breaking changes.
     checks are the model's. A reading more than 2^53 - 1 from the first one, and a step that would store a timeline
     value beyond 2^53 - 1 as an absolute number, are refused (the step throws; over HTTP a 500). The wire format and
     `viz gen`'s output do not change.
-- The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
+- (In 0.1.4 too.) The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
   500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
   responses of steps the runtime took are kept now; the retry is delivered.
 - The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
