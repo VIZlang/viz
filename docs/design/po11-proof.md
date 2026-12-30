@@ -66,6 +66,9 @@ report alone, and with it, for both, which carry the same list.
   `receive` throws a `StepError`, the response is the one its `cause` gets today (status 400 for a `BadMessage`,
   500 with `"outcome": "error"` otherwise), plus a `breach` field with the list, the same field as a `Delivery`'s.
   (A `BadMessage` is thrown before any monitor runs, so it never comes with a list; the rule covers it anyway.)
+  Since 0.2 two things are left out of that answer, and only of it: what a pure external answered, where it gave two
+  answers (the breach says that it did, and `onBreach` has the values); and the cause and the list of an error that a
+  function of the host let through, which are not of this step (500, `"the step failed"`, and the host is told).
 - *Its own timers* (`fire` and `timeout`, which the adapter calls itself). A non-empty `breach` of a `Delivery`,
   and the list of a `StepError`, go to the runtime's `onBreach` when the host set it (the runtime already called
   it), and otherwise to the adapter's `onError`, or to standard error when that is not set either. Independently,
