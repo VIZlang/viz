@@ -3,9 +3,12 @@
 // `in` whether a name is a variable: an enum value of such a name was read as the function of that name, was equal to
 // nothing, and the branch behind it was never explored, so the result could be a false `proved`.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
+import { Runtime } from "../src/runtime/index.js";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { eachMutant, type Mutation } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -61,28 +64,82 @@ for (const [what, program] of programs) {
   line(r.result === "error" && /^'__proto__' cannot name (an enum value|a variable); use another name$/.test(r.errors![0].message), `${what}: '__proto__' is refused (${r.errors?.[0].message ?? show(r)})`);
 }
 
-// the examples and the cases of conformance, each of their names replaced in turn: by a name of JavaScript, and by one that nothing has
-{
+/** The examples and the cases of conformance, each of their names replaced in turn: by a name of JavaScript, and by one that nothing has. */
+function renamed(c: typeof check, only?: readonly string[]): { runs: number; programs: number; differ: string[] } {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const folders = ["examples", "test/conformance/cases"].flatMap((base) => fs.readdirSync(path.join(root, base)).map((d) => path.join(root, base, d)))
-    .filter((d) => fs.existsSync(path.join(d, "service.viz")) && fs.existsSync(path.join(d, "component.viz")));
-  const states = 500, summary = (r: R): string => (r.result === "error" ? `error: ${r.errors![0].message}` : show(r));
-  let runs = 0; const small = new Set<string>(), differ: string[] = [];
+    .filter((d) => fs.existsSync(path.join(d, "service.viz")) && fs.existsSync(path.join(d, "component.viz")) && (!only || only.includes(path.basename(d))));
+  const summary = (r: R): string => (r.result === "error" ? `error: ${r.errors![0].message}` : `${show(r)}: ${(r.steps ?? []).map((s) => (s.act as { type?: string } | undefined)?.type ?? "").join(" ")}`);
+  let runs = 0; const programs = new Set<string>(), differ: string[] = [];
   for (const d of folders) {
-    // (without the comments; a file with one of the names already is not renamed, as two names could become one)
-    const [s, c] = ["service.viz", "component.viz"].map((f) => fs.readFileSync(path.join(d, f), "utf8").replace(/\/\/.*$/gm, ""));
-    const base = of(check, [s, c]);
-    if (base.result === "error" || base.result === "inconclusive" || base.states! > states || /\b(toString|constructor)\b/.test(s + c)) continue;
-    for (const x of new Set((s + c).match(/[A-Za-z_]\w*/g))) {
-      const put = (y: string) => [s, c].map((text) => text.replace(new RegExp(`(?<![\\w"/])${x}(?![\\w"/])`, "g"), y)) as [string, string];
-      const other = summary(of(check, put("zq9")));
+    // without the comments; and a name of JavaScript that is there already gives way, as two names could become one
+    const [s, k] = ["service.viz", "component.viz"].map((f) => fs.readFileSync(path.join(d, f), "utf8").replace(/\/\/.*$/gm, "").replace(/\b(toString|constructor)\b/g, "zq_$1"));
+    const base = of(c, [s, k]);
+    if (base.result === "error" || base.result === "inconclusive" || base.states! > 1100) continue; // (1,015 states: `collections`, which compares enum values)
+    for (const x of new Set((s + k).match(/[A-Za-z_]\w*/g))) {
+      const put = (y: string) => [s, k].map((text) => text.replace(new RegExp(`(?<![\\w"/])${x}(?![\\w"/])`, "g"), y)) as [string, string];
+      const other = summary(of(c, put("zq9")));
       if (other.startsWith("error")) continue; // a word of the language, or a name of the library
-      runs++; small.add(d);
-      const y = runs % 2 ? "toString" : "constructor", r = summary(of(check, put(y)));
+      const y = ++runs % 2 ? "toString" : "constructor", r = summary(of(c, put(y)));
+      programs.add(d);
       if (r !== other) differ.push(`${path.basename(d)}, ${x} as ${y}: ${r}, and not ${other}`);
     }
   }
-  line(runs > 300 && !differ.length, `${runs} names of ${small.size} programs, each replaced by one of JavaScript: the result is the same${differ.length ? `; but ${differ.slice(0, 5).join("; ")}` : ""}`);
+  return { runs, programs: programs.size, differ };
+}
+{
+  const { runs, programs, differ } = renamed(check);
+  line(runs > 500 && !differ.length, `${runs} names of ${programs} programs, each replaced by one of JavaScript: the result is the same${differ.length ? `; but ${differ.slice(0, 5).join("; ")}` : ""}`);
+}
+
+// the runtime: an external with such a name that the host did not give is missing, as any other. Every object has a function of that
+// name, which gave the answer in its place: `hasOwnProperty` said false, and the step was taken
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-js-names-"));
+  const g = async (n: string) => loadGenerated(load(`contract C {
+  message A(x: int[0..1])
+  message R
+  protocol { initial I  I ? A -> P  P ! R -> I }
+}
+service S {
+  provides p: C
+  external ${n}(x: int[0..1]): bool
+}
+`, `component M for S {
+  on p?A(x) { if ${n}(x) { }  send p!R }
+}
+`), dir, `m_${n}`);
+  const told = (rt: Runtime, values: number[] = [1]): string => { const d = rt.receive("e", "p", "A", values) as { outcome: string; violation?: { message?: string } }; return `${d.outcome}${d.violation ? `: ${d.violation.message}` : ""}`; };
+  for (const n of ["other", "hasOwnProperty", "toString", "constructor", "__proto__"]) {
+    const m = await g(n), asked: unknown[] = [];
+    const none = [undefined, {}].map((externals) => told(new Runtime(m, { externals: externals as never })));
+    line(none.every((r) => r === `violation: no implementation of the external predicate '${n}'`), `an external '${n}' that the host does not give: ${[...new Set(none)].join(" / ")}`);
+    const own = told(new Runtime(m, { externals: { [n]: (x: unknown) => { asked.push(x); return true; } } }));
+    class Host { }
+    Object.defineProperty(Host.prototype, n, { value: (x: unknown) => { asked.push(x); return false; } });
+    const method = told(new Runtime(m, { externals: new Host() as never }));
+    line(own === "received" && method === "received" && asked.length === 2, `an external '${n}' that is a function of the object, or a method of its class: it is asked (${own}, ${method}, ${asked.length} calls)`);
+  }
+  // the counter of a timeline is a function of the host by its name too
+  for (const n of ["Other", "toString", "constructor"]) {
+    const m = await loadGenerated(load(`type ${n} = timeline
+contract C {
+  message A
+  message R
+  protocol { initial I  I ? A -> P  P ! R -> I }
+}
+service S { provides p: C }
+`, `component M for S {
+  var at: ${n}
+  on p?A { at = now(${n})  send p!R }
+}
+`), dir, `t_${n}`);
+    let said = "";
+    try { said = told(new Runtime(m, { counters: {} }), []); } catch (e) { said = (e as Error).message; }
+    line(said === `the runtime has no counter for timeline ${n} (RuntimeOptions.counters)`, `a timeline '${n}' whose counter the host does not give: ${said}`);
+    line(told(new Runtime(m, { counters: { [n]: () => 7 } }), []) === "received", `a timeline '${n}' with its counter: the message is received`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 const mutations: (Mutation & { engine?: "bdd"; name: string })[] = [
@@ -92,6 +149,9 @@ const mutations: (Mutation & { engine?: "bdd"; name: string })[] = [
 await eachMutant(mutations, (m, mutated) => {
   const p = programs[0][1]("toString"), r = of(mutated, p, (m as { engine?: "bdd" }).engine);
   line(r.result === "proved", `mutation "${m.name}": the program that deadlocks is ${r.result}, so the checks above would fail`);
+  if (m.file !== "check/impl.ts") return;
+  const { differ } = renamed(mutated, ["collections", "enum-tostring"]);
+  line(differ.length > 0, `mutation "${m.name}": so would the names of the examples (${differ[0] ?? "no program differs"})`);
 });
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

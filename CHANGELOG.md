@@ -72,7 +72,7 @@ the proof of 0.1 could be false.
 | `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
 | A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
 | An enum value named as a member of JavaScript objects, such as `toString`, assigned or compared | violation `runtime_error`, or a `deadlock` that is not there | its real result | the name was read as a variable |
-| `now(D)`, where no variable, entry or field has a date type | violation `runtime_error`, "internal error: now(D) without its date clock" | its result | |
+| `now(D)`, where no variable, entry or field has a date type | it could be a violation `runtime_error`, "internal error: now(D) without its date clock" | its result | |
 | A message with a field of a `duration` type, in a service without `time` | internal error | its result | |
 | A program with opaque values, dates without `time`, or `duration` values, with `--engine bdd` | an error, or an internal error | its result | the engine takes more programs |
 | A set of integers too deep for `--engine bdd` | `inconclusive` | can have a result | the engine needs less stack and memory |
@@ -264,6 +264,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 
 - A proof on a port with a broker could be false: see the first table above.
 - A proof could be false in a program with an enum value named as a member of JavaScript objects, such as `toString`: a comparison with it was always false.
+- An external, or a timeline, named `toString`, `constructor` or `hasOwnProperty`, with no function of that name in your `externals` or `counters`: the function that every object
+  has was asked, so a step could be taken on an answer that nobody gave. It is a `runtime_error` now, as for any other name.
 - The false errors of the second table: such an enum value, `duration` fields, `now(D)` with no date elsewhere, and more than 12 externals.
 - Some counterexamples ended in an internal error, "the counterexample cannot be replayed". They are now shown: with a pure external, or
   with entries of a map or a set that cannot be told apart.
