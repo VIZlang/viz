@@ -329,7 +329,8 @@ export interface HandOff {
    *  the next one leave: `why`, for the host; `seen`, the answering runs of those tries, each judged as with `done`; and `bare`, whether an answer of
    *  one carried no verified fencing headers (by default, when `seen` names none). A later message of the peer may settle the unit then (3.5): its receiver went on
    *  as if it had the messages, and nobody hands them again. The runtime tells the host so (`onNotice`), and of a transport that does not set it, or sets what is not of this
-   *  form, nothing. Of a unit handed again it is there from the start, where every attempt before was turned away */
+   *  form, nothing. Of a unit handed again it is there from the start, where every attempt before was turned away; the runtime keeps their `seen` and `bare` itself, so a transport
+   *  names those of its own tries only. Of a unit that an attempt before left without it, the host is told nothing */
   away?: { why: string; seen?: Peer[]; bare?: boolean };
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
    *  settled lost only when no other attempt may have reached the receiver, 3.5), `unknown` (the transport gave up
@@ -685,8 +686,10 @@ interface Pub {
   /** the unit (its keys) whose copies a commit counted for a hand-off not made since (the store threw after that commit):
    *  its next hand-off is the one counted (its breach is owed as any committed one is: rule O) */
   counted?: { keys: RecordKey[] };
-  /** `HandOff.away` as the attempts of the unit before the one being made left it; and what `binds` said of the port as that one was made */
-  away?: HandOff["away"];
+  /** what the attempts of the unit before the one being made left (`lastAway`; null: one of them was not said to be turned away); the same of an attempt that ended with nothing on its
+   *  way, whose unit is handed next as if for the first time; and what `binds` said of the port as the last one was made */
+  away?: AwayTries | null;
+  unsent?: { keys: RecordKey[]; away: AwayTries | null | undefined };
   binds?: boolean;
   /** the hand-off in flight is of a unit that no attempt before it can have sent */
   first?: true;
@@ -720,12 +723,20 @@ interface Capture { told: Told[]; copy?: () => string | undefined; out: Outbound
 
 /** item 9 (item9-proof.md 3.13): whether the stored instance has an id on record under its caller */
 const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | undefined)?.callers === true;
-/** `HandOff.away` of the unit of `p`: of its last attempt, or, while the copies of the next one are counted, of those before. A transport of the host may set anything: what is not of
- *  its form counts as not set, so that no mistake there keeps the instance from the peer's message */
-const lastAway = (p: Pub): HandOff["away"] => {
-  const a = p.h ? p.h.away : p.away;
+/** That each try of a unit so far was turned away (`HandOff.away`), with what says so: `seen`, of each store that answered one, the oldest run that did, and `bare`, whether an answer carried
+ *  no verified fencing headers. Each is judged when the unit is settled, and not before: by then a run may be stale, or the port bound, that was not when the answer came */
+interface AwayTries { why: string; seen: { store: string; generation: number }[]; bare: boolean }
+/** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted).
+ *  A transport of the host may set anything: what is not of its form counts as not set, so that no mistake there keeps the instance from the peer's message */
+const lastAway = (p: Pub): AwayTries | undefined => {
+  const was = p.away ?? undefined;
+  if (!p.h || p.away === null) return was;
+  const a = p.h.away;
   if (typeof a?.why !== "string" || (a.bare !== undefined && typeof a.bare !== "boolean")) return undefined;
-  return a.seen === undefined || (Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation))) ? a : undefined;
+  if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation)))) return undefined;
+  const seen = new Map<string, number>();
+  for (const { store, generation } of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
+  return { why: a.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || (a.bare ?? !a.seen?.length) };
 };
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
@@ -2749,7 +2760,7 @@ export class DurableRuntime {
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
     // an entry already settled; the stop records of the runs below the hold lift it (O2 (b), `stopLifts`)
     const strays = new Map<string, string>(), settledBy = this.settledBy(D, P.inst, inst, o.sent ?? [], strays).filter((k) => !(o.settles ?? []).includes(k));
-    const away = o.input ? this.wentOn(x, D, P, settledBy) : undefined;
+    const away = o.input ? this.wentOn(x, D, P, fence, settledBy) : undefined;
     // (a unit settled lost stays here until a commit after its telling)
     const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : []), ...(away ? [{ id: c, ...away }] : [])];
     let payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}), ...(inst?.broker ? { needs: ["inst.broker"] } : {}) };
@@ -2886,14 +2897,15 @@ export class DurableRuntime {
 
   /** 3.5: of the messages `keys`, which the step of a peer's message settles as received before it, what the host is told where each try of their unit was turned away, as its transport says
    *  (`HandOff.away`): nobody hands them again. Nothing where an attempt has no answer, and may have arrived (`m.unknown`; an earlier run's is such a one); nor where an answer of these
-   *  tries asserts nothing by now: one of a run of the receiver that is stale (R3), or one without verified headers on a port bound since (11.2). Nor of a part of the unit while its
+   *  tries asserts nothing by now: one of a run of the receiver that is stale (R3; by `fence`, which has the run that sent this message), or one without verified headers on a port
+   *  bound since (11.2; a message of the peer binds none). Nor of a part of the unit while its
    *  attempt goes on for the rest: the next try carries that part too, and it may arrive (an attempt that a VIZ receiver deferred is over, and only the rest is handed) */
-  private wentOn(x: string, D: Snapshot, P: Payload, keys: readonly RecordKey[]): Omit<Lost, "id"> | undefined {
+  private wentOn(x: string, D: Snapshot, P: Payload, fence: Record<string, number>, keys: readonly RecordKey[]): Omit<Lost, "id"> | undefined {
     const m = this.mem(x), es = keys.map((k) => D.records.get(k) as OutboxEntry), p = es.length ? m.pubs.get(queueKey(es[0].queue)) : undefined, away = p && lastAway(p);
     if (!p || !away || keys.some((k) => !p.unit.includes(k) || m.unknown.has(k))) return undefined;
     if (p.busy && D.state?.man.live.some((e) => e.kind === "outbox" && e.status === "unsettled" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;
-    const { port } = p.queue, { why, seen = [], bare = !seen.length } = away;
-    if (seen.some((a) => a.generation < (own(P.fence, a.store) ?? 0)) || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;
+    const { port } = p.queue, { why, seen, bare } = away;
+    if (seen.some((a) => a.generation < (own(fence, a.store) ?? 0)) || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;
     return { ids: es.map((e) => messageOf(e).id), port, why: `${why}, and its peer then sent what it may send only after it took ${es.length === 1 ? "it" : "them"}: the peer broke its contract`, rejected: true };
   }
 
@@ -3173,9 +3185,9 @@ export class DurableRuntime {
       // the attempt is reserved before the count and π1: a wake nested there finds the publisher busy, and hands nothing
       p.busy = true;
       p.unit = u.keys;
-      // (the answers of the attempts before were judged as each was settled)
-      const left = rest ? lastAway(p) : undefined;
-      p.away = left && { why: left.why, bare: false };
+      // (what turned the attempts before away is kept whole: it is judged when the unit is settled)
+      p.away = rest ? lastAway(p) ?? null : p.unsent?.keys.some((k) => u.keys.includes(k)) ? p.unsent.away : undefined;
+      p.unsent = undefined;
       p.binds = binds;
       p.token = ++this.tokens;
       p.handing = true;
@@ -3241,7 +3253,7 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         ...(this.binding(P, u.queue.port, binds) ? { bound: true as const } : {}),
-        ...(p.away ? { away: p.away } : {}),
+        ...(p.away ? { away: { ...p.away, seen: p.away.seen.map((a) => ({ ...a })) } } : {}),
         live: () => this.goesOn(x, p, token),
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => { try { this.answered(x, p, token, how, from, seen, bare); } catch (e) { if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e; } },
@@ -3558,7 +3570,7 @@ export class DurableRuntime {
     if (given === "unsent") {
       // (3.5) nothing left this run. Of a unit that no earlier attempt can have sent, the next hand-off is the first; of another, what was counted for this one stands
       p.busy = false;
-      if (p.first) { p.unit = []; p.heard = undefined; } else p.counted = { keys: [...p.unit] };
+      if (p.first) { p.unsent = { keys: p.unit, away: lastAway(p) ?? (p.away && null) }; p.unit = []; p.heard = undefined; } else p.counted = { keys: [...p.unit] };
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }
