@@ -5,14 +5,12 @@ the rules it must keep and the network faults it must survive. An agent writes t
 every state that the component can reach, and gives a proof or the exact steps that break a rule.
 
 This package has the checker, the `viz` command and the runtime for the generated TypeScript. It has no dependencies.
-**Preview, 0.x**: the language and the output may still change, and every change is in the
-[changelog](https://github.com/VIZlang/viz/blob/main/CHANGELOG.md).
+**Preview, 0.2.0**: in 0.x the language and the output may still change, and every change is in the
+[changelog](https://github.com/VIZlang/viz/blob/main/CHANGELOG.md). If you used 0.1, run `viz gen` again for each component,
+and read "Upgrading from 0.1" there.
 
-## The problem
-
-Agents write code faster than anyone can review it. Tests sample a few runs, and the bugs that matter between services
-(a message out of order, a lost reply, a retry that charges twice) hide in the runs that nobody sampled. VIZ looks at
-all of them.
+Tests sample a few runs, and the bugs that matter between services (a message out of order, a lost reply, a retry that charges
+twice) hide in the runs that nobody sampled. VIZ looks at all of them.
 
 ## Install
 
@@ -124,6 +122,7 @@ repeated:
 | `internal_error` | 4 | a bug in the checker; please report it |
 
 The output is one JSON object, the same on every run and every machine, so an agent can read it and try again.
+Each error and each limit has a stable `code`.
 
 ## Run what you checked
 
@@ -147,8 +146,7 @@ const { url } = await serveHttp(generated, {}, {
 console.log(`listening on ${url}`);
 ```
 
-Run it as any TypeScript in a project of ES modules (`"type": "module"` in its `package.json`), for example with
-[tsx](https://www.npmjs.com/package/tsx): `npx tsx server.ts`.
+Run it in a project of ES modules (`"type": "module"`), with [tsx](https://www.npmjs.com/package/tsx) for example: `npx tsx server.ts`.
 
 A message is `POST /v0/{entity}/{port}/{Message}`, with one JSON key for each field:
 
@@ -156,10 +154,8 @@ A message is `POST /v0/{entity}/{port}/{Message}`, with one JSON key for each fi
 curl -X POST http://localhost:8080/v0/order-1/cli/Authorize -H "Idempotency-Key: 1" -d '{"amount": 20}'
 ```
 
-A message that the protocol does not allow gets a 409, and a body over 1 MiB a 413. `serveHttp` keeps its state in memory: it
-does not outlive the process.
-
-`serveDurable` (0.2) keeps the state in a folder. What was answered is there after a crash, and a repeated request gets its answer:
+A message that the protocol does not allow gets a 409, and a body over 1 MiB a 413. `serveHttp` keeps its state in memory.
+`serveDurable` keeps it in a folder. What was answered is there after a crash, and a repeated request gets its answer:
 
 ```ts
 // durable.ts
@@ -185,15 +181,18 @@ serves a folder; set whatever runs yours not to start it again on exit code 2. A
 error says what to mend first. More is in the
 [language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md), "A service that keeps its state in a folder".
 
-`viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service.
+`viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service. Both adapters refuse a contract with
+`request`, for now: such a component runs in process, with `Runtime` of `vizlang/runtime`.
 
 ## What you can describe
 
 - **Protocols and rules**: who may say what, and when; what must come before what; what must be reachable.
 - **Faults**: messages that are lost, late, out of order or repeated.
-- **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`). A proof needs a contract that ends with
-  the `Ack`, as `Deliver` of `std/broker.viz` does; with another one the answer can be `inconclusive`, and says why.
-- **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving (0.2).
+- **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`). A proof needs a
+  contract that ends with the `Ack`, as `Deliver` of `std/broker.viz` does. The adapter to your broker is yours to write, and
+  `assumes` in the result lists what it must do.
+- **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving.
+- **Frontends**: what a client may read, and who may send.
 - **Many instances**: one for each order, room or account, with maps and sets of a declared size.
 - **Checks outside the service**: a fraud check or a permission, with either answer.
 
@@ -202,14 +201,15 @@ Each of the [examples](https://github.com/VIZlang/viz/tree/main/examples) has a 
 ## What it does not promise
 
 A proof is about the model: the component, against peers that keep their contracts, with the faults that you declare.
-What the language does not cover yet is in the
-[known limitations](https://github.com/VIZlang/viz/blob/main/docs/limitations.md).
+What is not covered yet, and what each proof assumes, is in
+[limitations.md](https://github.com/VIZlang/viz/blob/main/docs/limitations.md).
 
 ## Links
 
 - [Getting started](https://github.com/VIZlang/viz/blob/main/docs/guide/getting-started.md)
 - [Language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md)
 - [Examples](https://github.com/VIZlang/viz/tree/main/examples): deadlines, retries, queues, calendar dates, time zones, bookings
+- [What comes next](https://github.com/VIZlang/viz/blob/main/docs/design/roadmap-0.3-0.4.md): a symbolic backend with an own solver (0.3), and a native queue, log and cache (0.4)
 - [Issues](https://github.com/VIZlang/viz/issues)
 
 License: Apache-2.0.
