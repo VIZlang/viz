@@ -73,6 +73,21 @@ const lost = (own: string[], args: string[], how: "closed" | "middle" | "both" |
     done(`exit ${status}, stderr ${lines.length === 0 ? "empty" : `${lines.length} line${lines.length === 1 ? "" : "s"}: ${lines.at(/^node:/.test(lines[0]!) ? 0 : -1)}`}`);
   });
 });
+/** A run with stdout a file that takes at most `most` bytes of one write, and `room` bytes in all, as a disk that is nearly
+ *  full: a write takes what there is room for and says how much, and only the next one fails. */
+const parts = `--import=data:text/javascript,${encodeURIComponent(`import fs from "node:fs";
+const own = fs.writeSync, most = Number(process.env.MOST); let room = Number(process.env.ROOM);
+fs.writeSync = (fd, b, off = 0, len = b.length - off, ...more) => {
+  if (fd !== 1) return own(fd, b, off, len, ...more);
+  if (room <= 0) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  const n = own(1, b, off, Math.min(len, most, room)); room -= n; return n;
+};`)}`;
+const intoFile = (own: string[], args: string[], room: number, most: number): { status: number | null; text: string; stderr: string } => {
+  const p = path.join(tmp, "taken.txt"), fd = fs.openSync(p, "w");
+  const r = spawnSync(process.execPath, [...own, ...args], { encoding: "utf8", stdio: ["ignore", fd, "pipe"], env: { ...process.env, NODE_OPTIONS: parts, ROOM: String(room), MOST: String(most) } });
+  fs.closeSync(fd);
+  return { status: r.status, text: fs.readFileSync(p, "utf8"), stderr: r.stderr };
+};
 
 const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
@@ -263,12 +278,12 @@ console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = fu
       line(r.status === 1 && r.stdout.length > 1_500_000 && (text.length ? r.stdout.startsWith("violation: ") : JSON.parse(r.stdout).steps.length > 1400), `a counterexample longer than any string${text.length ? ", --text" : ""}: ${cut(r)}`);
     }
     if (name === "src") {
-      const root = path.join(tmp, "one-string"), from = "for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) console.log(piece);";
+      const root = path.join(tmp, "one-string"), from = "for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) print(`${piece}\\n`);";
       fs.cpSync(path.join(pkgDir, "src"), path.join(root, "src"), { recursive: true });
       fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(root, "package.json"));
       const cli = path.join(root, "src", "cli.ts"), code = fs.readFileSync(cli, "utf8");
       if (code.split(from).length !== 2) throw new Error(`mutation one-string: the text to replace occurs ${code.split(from).length - 1} times in cli.ts`);
-      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("console.log(piece);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
+      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("print(`${piece}\\n`);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
         fs.writeFileSync(cli, code.replace(from, () => to));
         const r = long([tsx, cli], []);
         line(r.status === 4 && r.stdout.includes("Invalid string length"), `mutation 'the result is printed as one string${what}': ${cut(r)}`);
@@ -334,6 +349,19 @@ console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = fu
     const got = await lost(own, [...args], "both");
     line(got === "exit 2, stderr empty", `${what}, a reader of stdout and stderr that closes at once: ${got}`);
   }
+  // stdout is a file: one that has room for only a part, and one that takes each write in parts and has room for all
+  for (const [what, args] of commands) {
+    const all = run(args);
+    if (all.stdout.length <= 100) continue; // --version, and what --text gives for a file: all of it fits
+    const r = intoFile(own, args, 100, 1e9);
+    line(r.status === 2 && r.text === all.stdout.slice(0, 100) && r.stderr === "viz: cannot write the output: ENOSPC\n", `${what}, a file with room for 100 of ${all.stdout.length} bytes: exit ${r.status}, ${r.text.length} written, stderr ${JSON.stringify(r.stderr.slice(0, 60))}`);
+    const q = intoFile(own, args, Infinity, 70);
+    line(q.status === all.status && q.text === all.stdout && q.stderr === all.stderr, `${what}, a file that takes 70 bytes of a write: exit ${q.status}, ${q.text.length} of ${all.stdout.length} written`);
+  }
+  // stdout closed from the start arrives as the null device (Node opens it there, or the shell): nothing tells it from `> /dev/null`
+  const shut = spawnSync("sh", ["-c", '"$0" "$@" >&-', process.execPath, ...own, "check", service, silent], { encoding: "utf8" });
+  if (shut.error) console.log(`  note: no 'sh' here (${(shut.error as NodeJS.ErrnoException).code}): stdout closed from the start is not tested`);
+  else line(shut.status === 1 && shut.stdout === "" && shut.stderr === "", `stdout closed from the start: the exit code of the result, ${shut.status}, and stderr ${JSON.stringify(shut.stderr.slice(0, 60))}`);
   // (more than one piece of `pieces`: a reader on Windows may get the whole of one write at once, and then nothing is cut)
   const long = ["run", "--seed", "1", "--steps", "4000", service, good], middle = await lost(own, long, "middle");
   const whole = spawnSync(process.execPath, [...own, ...long], { encoding: "utf8", maxBuffer: 1e9 });

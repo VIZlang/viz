@@ -24,8 +24,10 @@ In short:
 
 1. Run `viz check` again on each program, and first on those with a broker (`redeliver`, `dead_letter`).
 2. Run `viz gen` again on each component. A module of 0.1 does not start in the runtime of 0.2.
-3. If you use `serveHttp`, read "What `serveHttp` does now". A message that gets no answer is no longer given up after three tries.
-4. If you read the JSON output, read "The output of the commands". Keys are added, and none is taken away.
+3. If you use `serveHttp`, read "What `serveHttp` does now". A message that gets no answer is no longer given up after three tries,
+   and `close()` ends the tries.
+4. If you read the JSON output, read "The output of the commands". Keys are added. One thing is taken away: `enabled` of `viz run` no longer lists
+   the checker's own `tick`.
 
 If you come from 0.1.0 to 0.1.3, read the entries up to 0.1.4 too. They repair false proofs and faults of `serveHttp`.
 
@@ -33,12 +35,15 @@ If you come from 0.1.0 to 0.1.3, read the entries up to 0.1.4 too. They repair f
 
 A program with none of the forms below, and with no case under "Fixed", keeps its result, its count of states and its counterexample.
 
-**From `proved` to another result.** Each of these can turn a check that passed into one that fails.
+**From `proved` to another result.** Each of these can turn a check that passed into one that fails. Where the new result is a violation or a `deadlock`,
+the proof of 0.1 could be false.
 
 | Your program | 0.1 | 0.2.0 | Why, and what to do |
 |---|---|---|---|
 | `never p~DeadLetter`, and one counter of tries for all the jobs | proved | violation | another job can use up the tries. Count for each key, as `examples/queue-worker` does now |
-| `never p~DeadLetter`, and as much `loss` as the broker has deliveries, or a contract with `Nack -> Done` | proved | violation | `dead_letter N` counts what the broker sends, and not each `Nack` |
+| `never p~DeadLetter`, and `loss` on the port. One loss is enough where the worker uses its other tries: `loss 1` in `examples/queue-worker` | proved | violation | `dead_letter N` counts what the broker sends, and not each `Nack`: a delivery that is lost counts, and so does one that follows a lost `Ack`. If your broker loses nothing, take `loss` out. Else such a job can come: handle the dead-letter queue, and leave the property out |
+| `never p~DeadLetter`, and a contract with `Nack -> Done` | proved | violation | the same count: after that `Nack` the broker sends again |
+| `never p~DeadLetter`, `dedup` on the port, and a worker that answers `Nack` | proved | violation | the broker sends the job again, and the record answers it with the same `Nack`: the handler does not run, and the try counts. Take `dedup` off the port |
 | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Send the `Ack` in the step that takes the message |
 | `p?Job(b) precedes each p~DeadLetter(b)`, with no key; or with the key, and a worker that answers in a later step | proved | violation | another job can come between. Write it for each key, `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)`, and answer in the step that takes the message |
 | A property about the next job of a key, such as the fields of its dead letter, and a worker that sends the `Ack` in a later step | proved | violation | the broker can take that `Ack` while the worker has the job again, and then send the next one. Send the `Ack` in the step that takes the message |
@@ -48,6 +53,7 @@ A program with none of the forms below, and with no case under "Fixed", keeps it
 | `redeliver`, a contract in which only the component can send first, and a `goal` that needs a job | proved | `unreachable_goal` | the broker sends a job only where the contract lets it open the conversation |
 | `dead_letter` without `redeliver` on the port | a result | error `type.dead_letter_needs_redeliver` | add `redeliver` |
 | `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
+| An enum value named as a member of JavaScript objects, such as `toString` or `constructor`, compared in a handler | proved | its real result, such as a `deadlock` | the comparison was always false, so the proof could be false |
 | `loss -1` or `dup -1` | proved, or an internal error | error `type.negative_fault_budget` | give the most faults of a run, or `loss any` |
 | One name for two parameters of a handler: `on p?M(x, x)` | a result | error `type.duplicate_param` | the last field won in silence. Give each its name |
 | One name twice in the event of a `count` or of a `goal` | a result | error `type.duplicate_bind` | the same |
@@ -59,13 +65,14 @@ A program with none of the forms below, and with no case under "Fixed", keeps it
 
 | Your program | 0.1 | 0.2.0 | Why |
 |---|---|---|---|
-| A handler run that needs more than 12 results of externals | violation `runtime_error` | another violation, or `inconclusive` with `limit.external_calls`, exit code 3 | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call |
+| A handler run that needs more than 12 results of externals | violation `runtime_error` | another violation, or `inconclusive` with `limit.external_calls`, exit code 3 | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call. The same holds with `--engine bdd` |
 | `never p~Refused` on a port with a broker | violation | proved, or a fault that comes later | the broker sends only where the port has a place |
 | Two answers for one delivery, and a property about `p~DeadLetter` | violation | a violation some steps later, a `deadlock`, or `inconclusive` where the second answer follows an `Ack` | they are one answer, the first that the broker takes |
 | A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
 | `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
 | A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
-| An enum value named as a member of JavaScript objects, such as `toString` | violation `runtime_error` | its real result | the name was read as a variable |
+| An enum value named as a member of JavaScript objects, such as `toString`, assigned or compared | violation `runtime_error`, or a `deadlock` that is not there | its real result | the name was read as a variable |
+| `now(D)`, where no variable, entry or field has a date type | violation `runtime_error`, "internal error: now(D) without its date clock" | its result | |
 | A message with a field of a `duration` type, in a service without `time` | internal error | its result | |
 | A program with opaque values, dates without `time`, or `duration` values, with `--engine bdd` | an error, or an internal error | its result | the engine takes more programs |
 | A set of integers too deep for `--engine bdd` | `inconclusive` | can have a result | the engine needs less stack and memory |
@@ -93,7 +100,7 @@ come for a service that is not `durable`, which it did not in 0.1.
 - **A usage error and a file error print an object on stdout too**: `"result": "usage_error"` or `"file_error"`. In 0.1 stdout was empty.
   The text stays on stderr, and the exit code is still 2.
 - **The exit code is 2 when the output cannot be written in full**, whatever the result. It was the code of the result, or 1. If a script with
-  `pipefail` sends the output to a program that may close it early, such as `head`, write it to a file first.
+  `pipefail` sends the output to a program that can close it early, such as `head`, write it to a file first.
 - **A whole number of an `ordered` type is a string from 2^53 on**: `"9007199254740993000"`, where 0.1 wrote a number. This holds for traces,
   and for the messages that a component sends. Both forms are read.
 - **`viz run`:** a `runtime_error` has `where`. `enabled` no longer lists the checker's own `tick`. In a program with two
@@ -107,7 +114,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `viz gen` reads its module back and compares it with the component, rule by rule. If they differ it writes nothing, and ends with
   `gen.validation_failed` and exit code 4. That is a fault of `viz gen`, and we ask you to report it.
 - The new module does what `viz check` and `viz run` do in cases where that of 0.1 did not: integers beyond 2^53 in between, `-0`,
-  an ordered value set to none, and which of two errors of one expression comes first.
+  an ordered value set to none, and which of two errors of one expression comes first. An argument of an external beyond 2^53 - 1 is a `runtime_error`:
+  in 0.1 your function was called with it.
 
 #### What `serveHttp` does now
 
@@ -117,17 +125,25 @@ come for a service that is not `durable`, which it did not in 0.1.
   connection the message is sent again, after waits that double up to 128 times `retryDelay`. The next messages of that conversation wait,
   and `idle()` waits too. After three tries `onNotice` is told, where `onLost` was called in 0.1. A step that the receiver refuses each
   time (500) is so tried without end. With `attempts`, a message ends only if no try can still be taken. `settleMessage(id, as, reason)` ends a wait by hand.
+- **`close()` ends the tries.** In 0.1 the tries that were left were still made after it. Now a message that waits for its next try, and each one behind it
+  on its queue, is lost, and `onLost` is told. `idle()` before it is no way out while the peer is down, since it waits without end. So give `idle()` a time limit of
+  your own, then call `close()`, and keep what `onLost` is given: its text says when a try may still be taken. Or use `serveDurable`, which keeps such messages
+  in its folder and sends them after the next start. A step that you run in process after `close()` sends nothing either, and `onLost` is told.
 - **One queue is sent one message at a time, in order.** In 0.1 each message was sent at once. A port with `key exchange` is one queue.
-- **A 401, 403, 404 or another 4xx that is no answer of the protocol is a loss**, told to `onLost`. In 0.1 it counted as delivered, and
-  nobody was told.
+- **A 401, 403, 404, 413, 422 or another 4xx that is no answer of the protocol is a loss**, told to `onLost`. In 0.1 it counted as delivered, and
+  nobody was told. **408, 425 and a plain 429 are no loss**: the message is sent again, as after a 5xx. In 0.1 they counted as delivered too. Without `attempts` they never
+  reach `onLost`: `onNotice` is told after three tries, and the queue and `idle()` wait.
 - **Redirects are not followed.** A 307 or 308 is a loss. After another 3xx the message is sent again. Give `peers` the final URL.
-- **A 503 that says `deferred` is no try.** The message is sent again when the receiver asks (`Retry-After`).
+- **A 503 that says `deferred` is no try.** The message is sent again when the receiver asks (`Retry-After`), for as long as it says so, also with `attempts`.
+- **A message that a contract timeout of the component discarded is sent no more**, and so is one that you settle with `runtime.settle`. In 0.1 all its
+  tries were made, and `onLost` was then called.
 
 *When it receives:*
 
-- **An `Idempotency-Key` used for another request is answered 409**, `runtime.id_reuse`. In 0.1 the second request got the first answer
-  and was not delivered.
-- **A `Message-Id` alone names a retry on a `provides` port too.** Its second request gets the first response. In 0.1 it ran again.
+- **An `Idempotency-Key` used for another request is answered 409**, `runtime.id_reuse`, or 400 if that is no message of the port. In 0.1 the second
+  request got the first answer and was not delivered.
+- **A `Message-Id` alone names a retry on a `provides` port too**, once its message was taken (200). Its second request gets the first response, of which
+  the last 1,024 of each port of an instance are kept. In 0.1 it ran again.
 - **A request with both headers and two values is answered 400.**
 - **503 is a new answer** (`deferred`, with `Retry-After`): the service cannot take the message yet. Send it again.
 - **`POST {base}/v0/{entity}/{port}` takes several messages in one request**: those that one step of a durable service sent on one queue. In 0.1 it was a 404,
@@ -141,13 +157,13 @@ come for a service that is not `durable`, which it did not in 0.1.
 
 *What the host is told:*
 
-- **An error of your `schedule`, `unschedule`, `onBreach` or `onOccurrences` after the step was taken no longer gives a 500.** The sender gets
+- **An error of your `schedule`, `unschedule` or `onBreach` after the step was taken no longer gives a 500.** The sender gets
   the answer of the step. `onRequestError` gets the error, with the first one as its `cause`.
 - `onRequestError` gets each error of a function of the host, by default on standard error.
 - A refused step of a timer goes to `onError` as a `RefusedStep`. A clock that throws no longer ends the process: the timer is tried again.
 - `serveHttp` rejects when it cannot listen. In 0.1 the promise stayed open, and the error had no handler.
 - `onLost` is called in a later turn of the event loop. `idle()` and `close()` resolve after it. A request under way can hold `close()` for
-  `timeout`.
+  `timeout`. An `onLost` that throws ended the process in 0.1. Its error is now written to standard error.
 
 <!-- OPEN: the change after #177 (answers to a unit that are too large, a message that is refused again and again). What it changes for a user of 0.1 comes here,
      and what it adds under "Durable runtime" below. -->
@@ -155,12 +171,22 @@ come for a service that is not `durable`, which it did not in 0.1.
 #### `new Runtime`, in your own process
 
 - **`outcome` has new values:** `deferred` (send it again later), and `pending`, `ignored`, `dead_letter` and `ended` for the new forms.
+- **On a port with `dead_letter`, `receive` needs `id` and `delivery`**: the message's id, and the broker's count of its sends of that message, from 1.
+  Without them it throws a `BadMessage`.
+- **`tick` throws a `ClockWentBack` when the clock reads less than at the last step or `tick` of the instance**, as `receive` and `fire` do. In 0.1 it gave its result.
+  A host that calls `tick` again and again with `Date.now` meets it when the clock of the machine is set back. Nothing is changed: catch it, and call again later.
+- **Two names of one instance are refused.** In a component with `per`, a call for `#a` where `a` is there throws an `InstanceKeyTaken`,
+  `runtime.instance_key_taken`. In 0.1 they were two instances.
+- **What your `schedule`, `unschedule`, `output` or `onBreach` throws comes at the end of the call**, when every other message is handed over and every other timer armed.
+  In 0.1 it cut them off, and they were lost. So the error does not say that the message was not taken: `rt.takenDespite(entity, error)` gives its delivery if
+  it was.
 - **A delivery to an entity from inside a step of the same entity throws** `runtime.reentrant_delivery`. In 0.1 one of the two steps could be
   lost. Deliver after the call returns.
 - **Settle a message by `m.ref ?? m.id`.** A copy from a `dedup` record now has the id of the first message. `settle(entity, port, id, how)`
   takes `"taken"` (the default) or `"lost"`.
-- **Each breach is told once.** `tick` calls `onBreach` too, and then without a delivery. A step that throws after it found a breach throws a
-  `StepError`, with the first error as its `cause`.
+- **Each breach is told once**, so a second `tick` no longer gives it again. `tick` calls `onBreach` too, and then without a delivery. A step that throws after
+  it found a breach throws a `StepError`, with the first error as its `cause`. A step outside the range of the dates, and two answers of a pure external under
+  `checkPure`, are breaches too.
 - Your functions are called as methods of the object that you gave, so `this` is that object. A list with a hole is a `BadMessage`.
 
 ### Added
@@ -212,7 +238,9 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `authenticate` gives each request its sender, and `cors` lets pages of named origins call. Both adapters have them.
   [Spec](docs/spec.md#over-http).
 - `onNotice`, `onRequestError`, `settleMessage` and `RefusedStep`. The header `Viz-Contract` lets a client see that it was made for another
-  contract.
+  contract. `peers` is read at each try, so a receiver can move while messages wait for it.
+- `runtime.exportInstance` gives the state of an instance, and `runtime.importInstance` takes the instance out or puts that state back. The spec says what must hold
+  first. [Spec](docs/spec.md#generating-code-and-running-it).
 
 **Tools**
 
@@ -225,6 +253,7 @@ come for a service that is not `durable`, which it did not in 0.1.
   time is about twice as fast. States, order and results are the same. [Without time](docs/design/item11-encoding.md),
   [with time](docs/design/item11-timed.md).
 - `--engine bdd` is faster and takes less memory where its sets of integers are large.
+- A long counterexample with time comes sooner: one of 1,085 steps took 21 s, and takes 0.4 s.
 - A step takes time linear in what its handler does. It was more with large maps and sets. [Proof](docs/design/po9-proof.md).
 - The runtime runs a `for` in the order of the collection, as before. The spec now promises it.
 - `examples/queue-worker` counts the tries for each job. The checker finds a violation in its component of 0.1.
@@ -234,16 +263,23 @@ come for a service that is not `durable`, which it did not in 0.1.
 **Checker**
 
 - A proof on a port with a broker could be false: see the first table above.
-- The two false errors of the second table (`toString`, `duration` fields), and the false `runtime_error` past 12 externals.
+- A proof could be false in a program with an enum value named as a member of JavaScript objects, such as `toString`: a comparison with it was always false.
+- The false errors of the second table: such an enum value, `duration` fields, `now(D)` with no date elsewhere, and more than 12 externals.
 - Some counterexamples ended in an internal error, "the counterexample cannot be replayed". They are now shown: with a pure external, or
   with entries of a map or a set that cannot be told apart.
 - A start with decimals of ms, or in the last unit of the range of dates, is shown as the run has it.
+- A result longer than the longest string of Node.js, some 540 million characters, ended in an internal error. It is printed.
 
 **Commands**
 
-- **An output that is cut has exit code 2 in every command**, and one line on stderr. When the reader closed the pipe (`viz gen … | head`), `viz gen`
-  ended in a stack trace with 1, the code of a violation. `viz check` and `viz run` said nothing, and gave the code of their result: 0 for a
-  proof that nobody could read. The same holds for a file that takes no write. [Spec](docs/spec.md#checker-output)
+- **An output that is cut has exit code 2 in every command**, and one line on stderr. When the reader closed the pipe before the end, as `head` does in
+  `viz run --seed 1 --steps 1000 … | head`, `viz check` and `viz run` said nothing, and gave the code of their result: 0 for a proof that nobody could read.
+  `viz gen` ended in a stack trace with 1, the code of a violation. The same holds for a file that takes no write, or only a part of one: when a disk became full,
+  the file was cut, with the code of the result. What is still in the pipe when its reader closes is lost with no word. [Spec](docs/spec.md#checker-output)
+
+**Generated code**
+
+- A module with a timer that starts at a date and an offset, such as `start T at day_start(now(H)) + 16`, did not pass `tsc --strict`.
 
 **Runtime and `serveHttp`**
 
@@ -251,6 +287,8 @@ come for a service that is not `durable`, which it did not in 0.1.
   The runtime now follows what the peer must have taken. A step can still be refused so, in fewer cases
   ([docs/limitations.md](docs/limitations.md)). [Proof](docs/design/durable-l0.md).
 - Two messages of one queue could arrive in the wrong order.
+- An instance on a keyed port got slower with each conversation that had ended.
+- `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity.
 - `dedup` could forget a record too soon, so that a copy ran its handler again. A pure external could be asked again.
 - A timeline could take a step that the checker does not have, with counters near 2^53.
 - An `async` function of the host that rejects no longer ends the process. A `retryDelay` or `timeout` over 2^31 - 1 ms works.

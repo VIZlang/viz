@@ -1711,10 +1711,15 @@ A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, a
 written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
 
 **An output that cannot be written in full** ends every command with 2, whatever its result, and one line on stderr: `viz: cannot write the
-output: EPIPE`. It is so when the reader closes the pipe before the end (`viz gen … | head`), and when stdout is a file that takes no write.
+output: EPIPE`. It is so when the reader closes the pipe before the end, as `head` does in `viz run --seed 1 --steps 1000 … | head`, and when stdout is a
+file that takes no write, or only a part of it (a disk that becomes full).
 The code is that of a file that cannot be written, and not that of the result: to a caller that has not the whole output, 0 would say that all is
-well, and 1 that the component has a violation. A pipe tells the error only for what is written after its reader closed. So a short output, written
-before that, has the code of its result, even if nobody read it.
+well, and 1 that the component has a violation. In two cases nothing tells the command that its output is lost, so the code is that of the result:
+
+- *What is still in the pipe when its reader closes.* A pipe gives the error only for what is written after that. So a short output that nobody read, as
+  that of `viz gen … | head` can be, or the end of a long one, is lost with no word.
+- *A stdout that is closed from the start* (`>&-`). The command finds the null device in its place, as with `> /dev/null`, where nobody wants the output, and
+  nothing tells the two apart. It prints nothing.
 
 `--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen` and `viz openapi`) prints the same result as
 text for people, with the same exit code; the JSON stays the default.
@@ -1989,7 +1994,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
   runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
   pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`. A clock
-  that reads less than the instance's last instant is refused, by a tick with nothing changed; by a step too, but the
+  that reads less than the instance's last instant is refused (the call throws a `ClockWentBack`), by a tick with nothing changed; by a step too, but the
   step has looked at the host's tz data first ("Named zones"): what it found is kept and reported, and nothing else
   changes. Outside the ranges of the date clocks, before them included, the reading is not compared with that instant:
   the tick returns the breach `outside_date_range`, and a step is refused with it. `unschedule` tells the host that a
@@ -2246,7 +2251,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
   it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in
   flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, those that `onLost` sent meanwhile included, so a host
-  may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
+  may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. `idle` before `close` waits without end while a peer is down: a host that has to end gives it a time limit of its own, and keeps what `onLost` is given.
+  (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
 
 In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
 an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;

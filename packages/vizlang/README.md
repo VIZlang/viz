@@ -118,7 +118,7 @@ repeated:
 | `violation` | 1 | a rule is broken; `steps` has the run, and `viz run --trace` replays it. For a `goal` that no run reaches there is no run to show |
 | `error` | 2 | the text of a file is not right: its syntax or its types |
 | `usage_error`, `file_error` | 2 | the command is not right, or a file cannot be read or written |
-| any, cut | 2 | the output could not be written in full, for example in `viz gen … \| head`; stderr says so |
+| any, cut | 2 | the output could not be written in full, for example when `head` closes the pipe in `viz run --seed 1 --steps 1000 … \| head`; stderr says so |
 | `inconclusive` | 3 | a limit was met first; this says nothing about the component |
 | `internal_error` | 4 | a bug in the checker; please report it |
 
