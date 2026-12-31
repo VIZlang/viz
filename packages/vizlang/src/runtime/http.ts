@@ -30,6 +30,13 @@
 // Its `Ack` and `Nack` go out with Answers-Id, Answers-Delivery, Answers-Enqueue, Answers-Receipt and Answers-Stale. The broker answers 200, 200
 // {"outcome": "unknown"} for a message that it does not have, or 410 for an answer that it refuses: the message is still there.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
+//   POST {base}/v0/{entity}/{port}   body: {"messages": [{"message", "id", "fields"}, ...]}
+//                    a unit: the messages that one step of a peer sent on one queue, as `serveDurable` hands them (durable-l0.md, L0-F27). They are taken in
+//                    their order as one step of the instance (`Runtime.receiveUnit`). 200 {"outcome": "taken", "deliveries"}, with the answer to each
+//                    message, one that is rejected or refused too; or nothing of it is taken: 503 "deferred", or 500 "refused". Each answer is kept under the id of its message.
+//                    A unit with a message that is not on record before one that is: 500 `runtime.recorded_not_run`, on a provides port without a broker.
+// A message of a durable runtime (`Viz-Store`, `Viz-Generation` and an id) is answered 200 with its outcome also where a client gets 409 or 429, and
+// that answer is kept: such a sender settles by the body.
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state", "error"}: the message is outside the component's protocol in its state, or, with no "state", an instant, a
 // date or a timeline value of it is outside its window, which "error" says; 429 {"outcome": "refused"}: an opening
@@ -92,7 +99,7 @@ import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, ownStore, unreturned, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type ReportOptions, type UnitAnswer } from "./durable/index.js";
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
+import { UNIT_PATH, boundary, contentOf, fromDurable, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, unitAnswered, unitNames, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
 import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, toStderr, unkeyed, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
@@ -812,8 +819,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       lastOf(req, res, text, headers);
       return text;
     };
-    const path = (req.url ?? "").split("?")[0], report = REPORT.exec(path), m = report ?? PATH.exec(path);
-    if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
+    const path = (req.url ?? "").split("?")[0], report = REPORT.exec(path), single = report ?? PATH.exec(path), m = single ?? UNIT_PATH.exec(path);
+    if (!m) { reply(404, NOT_FOUND); return; }
     if (m[3] === PLACES && req.method === "GET") {
       let entity = "", port = "";
       try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
@@ -827,36 +834,32 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
     readBody(req, maxBody, safe, () => { reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }); }, (raw) => {
-      let entity: string, port: string, msg: string;
-      try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
+      let entity: string, port: string, msg = "";
+      try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
+      if (!single && runtime.service.broker?.[port]?.deadLetter !== undefined) { reply(404, noUnits(port)); return; }
       const ckey = req.headers["conversation-key"];
       let names: ReturnType<typeof namesOf>, send: ReturnType<typeof sendOf> = {};
       const broker = fromBroker(runtime.service, port);
-      try { names = namesOf(req.headers, p.provided, runtime.comesOnce(port)); if (broker) send = sendOf(req.headers); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
-      const { id: mid } = names;
-      let values: Value[], content = "";
+      try { names = single ? namesOf(req.headers, p.provided, runtime.comesOnce(port)) : {}; if (broker && single) send = sendOf(req.headers); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
+      const { id: mid } = names, durable = !report && mid !== undefined && fromDurable(req.headers), by = report ? {} : durable ? unitNames(mid, p.provided) : names;
+      let values: Value[] = [], content = "", msgs: { msg: string; values: Value[]; id: string; content: string }[] = [];
       try {
-        const text = raw.toString("utf8");
-        values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
-        if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values });
+        const text = raw.toString("utf8"), body = (text.trim() ? JSON.parse(text) : {}) as unknown, hash = (x: { msg: string; values: Value[] }) => contentOf(runtime, port, null, x);
+        if (single) {
+          values = fieldsOf(p, port, msg, body);
+          if (names.retry !== undefined || durable) content = hash({ msg, values });
+        } else msgs = messagesOf(p, port, body).map((x) => ({ ...x, content: hash(x) }));
       } catch (e) {
         const its = wordOfBody(e);
         reply(400, { error: its ?? BODY_FAILED });
         if (its === undefined) reportTo(opts, e, path, { method: "POST", entity, port, event: msg });
         return;
       }
-      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request; a report is never answered from here)
-      const { was, keep } = kept(JSON.stringify([entity, port]), report ? {} : names, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null, content);
-      // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
-      if (was && !(broker && mid !== undefined && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }, was.other))) { reply(was.status, was.body, was.headers); return; }
-      let d: Delivery;
       const errors: unknown[] = [], tellErrors = () => { for (const e of errors) reportTo(opts, e, (req.url ?? "").split("?")[0], { method: "POST", entity, port, event: msg }); };
-      try {
-        const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
-        d = within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of)));
-      } catch (e) {
+      /** the answer to an entry that threw `e` */
+      const threw = (e: unknown): void => {
         tellErrors();
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
@@ -867,13 +870,33 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const its = mine && ownRefusal(cause);
         reply(500, { outcome: "error", error: its ? describeThrown(cause) : STEP_FAILED, ...breach });
         if (!its) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
+      };
+      if (!single) {
+        const key = typeof ckey === "string" ? { key: ckey } : {};
+        let a: ReturnType<typeof unitAnswered>;
+        try {
+          a = unitAnswered(runtime, kept, { entity, port, msgs, ...key, by: [] }, broker,
+            { body: (d, of) => deliveryBody(d, port, of), status: statusOf, run: (rest) => within(errors, () => runtime.receiveUnit(entity, port, rest, key)) });
+        } catch (e) { threw(e); return; }
+        tellErrors();
+        for (const d of a.met) tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
+        reply(a.status, a.body, a.headers);
         return;
       }
+      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request; a report is never answered from here)
+      const { was, keep } = kept(JSON.stringify([entity, port]), by, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null, content);
+      // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
+      if (was && !(broker && mid !== undefined && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }, was.other))) { reply(durable && !was.other ? 200 : was.status, was.body, was.headers); return; }
+      let d: Delivery;
+      try {
+        const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
+        d = within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of)));
+      } catch (e) { threw(e); return; }
       tellErrors();
       tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
-      const text = reply(status, body, { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
+      const text = reply(durable && (status === 409 || status === 429) ? 200 : status, body, { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
       if (!(broker && noStep(d))) keep(d, status, text);
     });
   };
@@ -947,6 +970,22 @@ function fieldsOf(p: { contract: { messages: Map<string, { fields: { name: strin
     return o[f.name] as Value;
   });
 }
+
+/** The messages of a unit from its body, each with its id: `{"messages": [{"message", "id", "fields"}, ...]}` */
+function messagesOf(p: Parameters<typeof fieldsOf>[0], port: string, body: unknown): { msg: string; values: Value[]; id: string }[] {
+  const o = body as { messages?: unknown };
+  if (!o || typeof o !== "object" || Array.isArray(o) || !Array.isArray(o.messages) || !o.messages.length) throw new BadMessage('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
+  const msgs = o.messages.map((e: unknown, k: number) => {
+    const u = e as { message?: unknown; id?: unknown; fields?: unknown };
+    if (!u || typeof u !== "object" || typeof u.message !== "string" || typeof u.id !== "string" || !u.id) throw new BadMessage(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
+    return { msg: u.message, id: u.id, values: fieldsOf(p, port, u.message, u.fields ?? {}) };
+  });
+  if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
+  return msgs;
+}
+/** the answers to a path that is none, and to a unit on a port with `dead_letter` (it has no count of a broker's sends, which that port needs: f9-redelivery-proof.md, 9.8 and B7 in 9.12) */
+const NOT_FOUND = { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" };
+const noUnits = (port: string) => ({ error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/{port}/{message}` });
 
 /** F9', what `deadLetter` needs of a report: `Reason` is why the message ended ("limit" if it is not there). The runtime checks both */
 type ReportNamed = Parameters<Runtime["deadLetter"]>[4];
@@ -1393,8 +1432,6 @@ export interface DurableHttp {
   ended: Promise<Ended>;
 }
 
-const UNIT_PATH = /^\/v0\/([^/]+)\/([^/]+)$/;
-
 /** The sender's fencing headers of a request, as the runtime takes them; a string (the reason, answered 400) when they are malformed. */
 function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation?: number; echo?: Peer } | string {
   const one = (n: string) => { const v = h[n]; return typeof v === "string" ? v : undefined; };
@@ -1796,7 +1833,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         if (r.from) seen.push(r.from);
         lastBare = !r.from;
         const code = codeOf(r);
-        last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
+        // (L0-F28 of durable-l0.md: such a peer answers each message alone with 200, so the number alone does not say what is wrong)
+        const oneByOne = !r.from && h.messages.length > 1 && (r.status === 404 || r.status === 405) ? "; a receiver that takes one message in each request, and has no path for a unit of several, answers so" : "";
+        last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}${oneByOne}`;
       }
       lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
@@ -2169,7 +2208,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     }
     const path = (req.url ?? "").split("?")[0];
     const report = REPORT.exec(path), single = report ?? PATH.exec(path), places = single?.[3] === PLACES && req.method === "GET", unit = single ? null : UNIT_PATH.exec(path);
-    if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
+    if (!single && !unit) { reply(404, NOT_FOUND); return; }
     if (req.method !== "POST" && !places) { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
     readBody(req, maxBody, safe, () => reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }), (raw) => {
       if (dropped()) { req.socket.destroy(); return; }
@@ -2181,8 +2220,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (instanceTooLong(entity)) { reply(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
-      // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md, 9.8 and B7 in 9.12)
-      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/{port}/{message}` }); return; }
+      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, noUnits(port)); return; }
       const sender = peerOf(mq);
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
@@ -2292,17 +2330,8 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         return;
       }
       // a unit: every message with its id, in order
-      let msgs: { msg: string; values: Value[]; id: string }[];
-      try {
-        const o = body as { messages?: unknown };
-        if (!o || typeof o !== "object" || Array.isArray(o) || !Array.isArray(o.messages) || !o.messages.length) throw new BadMessage('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
-        msgs = o.messages.map((e: unknown, k: number) => {
-          const u = e as { message?: unknown; id?: unknown; fields?: unknown };
-          if (!u || typeof u !== "object" || typeof u.message !== "string" || typeof u.id !== "string" || !u.id) throw new BadMessage(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
-          return { msg: u.message, id: u.id, values: fieldsOf(p, port, u.message, u.fields ?? {}) };
-        });
-        if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
-      } catch (e) { unread(e); return; }
+      let msgs: ReturnType<typeof messagesOf>;
+      try { msgs = messagesOf(p, port, body); } catch (e) { unread(e); return; }
       try {
         enter(() => runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),

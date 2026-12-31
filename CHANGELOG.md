@@ -26,9 +26,19 @@ breaking changes.
   proportion of messages each way in every loop, which holds after one timeout and for a contract of at most 33
   states. The search has one bound for all the contracts of a service, about 0.1 s. With `--timing`, `ms` counts it.
   The wait itself is still open.
+- **`Runtime.receiveUnit(entity, port, messages, { key, sender })`** takes the messages that one step of a peer sent on one queue, in their order and as one: each is taken, rejected or
+  refused as if it came alone, no other entry comes between two of them, and the host is given what they made once the last one is in. A message that is deferred, or whose
+  step is refused, turns the whole unit away. `unitDespite(entity, error)` is for it what `takenDespite` is for a message. A host with a transport of its own that hands such messages together
+  calls it, and not `receive` for each (docs/spec.md, "Generating code and running it").
 
 ### Fixed
 
+- **Two messages of one step were lost where their receiver was served by `serveHttp`.** `serveDurable` hands the messages that one step sends on one queue in one request, `POST {base}/v0/{entity}/{port}`. `serveHttp` answered it 404, so the
+  sender settled all of them lost after three tries, with a notice. `serveHttp` now takes such a unit, with and without `authenticate` or `cors`: 200 `"taken"` with the outcome of each message in `deliveries`,
+  503 `"deferred"` or 500 `"refused"` where nothing of it was taken, and a retry from its record (L0-F27 of docs/design/durable-l0.md). A service served by 0.1.x still has no path for a unit: upgrade it before its peer sends several messages in one step
+  from `serveDurable`. The sender's notice now says that a 404 or a 405 to a unit can mean such a peer. `viz openapi` describes the path for `serveHttp` too. Another method than POST there is 405, where it was 404, and the `error` of a 404 names the path.
+- **A message of a durable service that `serveHttp` turned away was tried three times, and told as lost.** A message with the headers `Viz-Store` and `Viz-Generation` and an id gets 200, with its outcome in the body, where it was rejected (409)
+  or refused past `max` (429), and that answer is kept under its id. The sender then settles it at once, and tells its host why it was not taken. Every other client gets the 409 and the 429 as before.
 - **A job could come again without end, though its work was done.** On a port with `redeliver` and `dedup`, an `Ack` that the component sends in a later step is now kept with the
   record of the message. If the broker did not take it and sends the message again, it gets that `Ack` again. A program that `viz check` gave a `deadlock` for this
   can be proved now. `answer_in_time` is listed in `assumes` for such ports, and the runtime tells that breach also where the broker sends a message once more

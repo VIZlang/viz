@@ -60,7 +60,7 @@
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
 import { type Places, type Reason, noStep } from "../broker.js";
-import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value, type Violation } from "../index.js";
+import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type UnitAnswer, type Value, type Violation } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
@@ -339,11 +339,7 @@ export interface HandOff {
  *  The unit stays in flight and is handed again, as with `unknown`, and `onUnknown` hears of it; but it was no attempt, so the next one is no copy for its sake */
 export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred" | "absent" | "kept" | "unsent";
 
-/** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (in one commit, each of its
- *  messages received, rejected or refused as its delivery says) or refused (none of it committed: a message of it was
- *  deferred, or its step was refused for a violation). `turned`, of a unit refused: the delivery that turned it away,
- *  which the answer to the unit is for (one before it may be a rejection, which turns nothing else away) */
-export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[]; turned?: Delivery }
+export type { UnitAnswer } from "../index.js";
 
 /** The options of a delivery: its id, its conversation's key, its store (a VIZ sender, for D2's holds), who sends it on a port
  *  with `from` (`sender`, as the host authenticated it), whether it is

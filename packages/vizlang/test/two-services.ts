@@ -9,9 +9,10 @@
 //   - a message that arrives is never a violation;
 //   - nothing waits that need not: the number of deferrals is the recorded one;
 //   - a unit is its messages (L0-F16): the walk of the durable runtime, which takes the messages of one step in one commit,
-//     is step by step the walk of the runtime in memory given the same messages one after the other.
-// The walks are over the runtime in memory, the durable runtime, and, fewer, over serveHttp and serveDurable, where the
-// network between the two holds each request, and each answer, until the walk lets it go.
+//     is step by step the walk of the runtime in memory given the same messages one after the other; and so is that of the runtime in
+//     memory given each unit as one (`Runtime.receiveUnit`).
+// The walks are over the runtime in memory, the durable runtime, a pair with one end on each, both ways round, and, fewer, over serveHttp and
+// serveDurable, and a pair with one end on each, where the network between the two holds each request, and each answer, until the walk lets it go.
 //   tsx test/two-services.ts [--seeds N]   (N programs in place of the usual number, each on both runtimes)
 //   tsx test/two-services.ts --seed K      (one program alone, with its text and what happened)
 //   tsx test/two-services.ts --mutations   (the runtime with rules of 6.7 undone: each must fail)
@@ -33,10 +34,10 @@ if (argv.length > (MUTATE ? 1 : 2) || (argv.length && !MUTATE && !(Number.isSafe
   console.error("usage: tsx test/two-services.ts [--seeds N | --seed K | --mutations]");
   process.exit(2);
 }
-const SEEDS = many || 90, UNITS = Math.ceil(SEEDS / 2), WALKS = 16, DURABLE = 4, STEPS = 40, OVER_HTTP = 6;
+const SEEDS = many || 90, UNITS = Math.ceil(SEEDS / 2), WALKS = 16, DURABLE = 4, MIXED = 2, STEPS = 40, OVER_HTTP = 6;
 /** the messages, and units, that the walks have deferred, all in all: four times in each way to run it that the walk "a unit
  *  rejected in part, and deferred" is played. No other walk has one: nothing waits that need not */
-const DEFERRED = 20;
+const DEFERRED = 40;
 
 const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
 
@@ -403,9 +404,14 @@ function fire(rts: Rt[], alarms: Scheduled[][], now: number, way: [Unit[], Unit[
   return fired;
 }
 
-/** both ends in this process: `how` is the runtime of each; `grouped`, the one in memory, with the messages of a step on a
- *  queue given one after the other, and the next ones of the queue once they are settled, as the durable one hands them */
-function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "memory" | "grouped" | "durable", p: Program): Pair {
+/** the ways to run a pair in this process: the runtime of each end; `grouped`, the one in memory, with the messages of a step on a
+ *  queue given one after the other, and the next ones of the queue once they are settled, as the durable one hands them; `units`, the same with
+ *  the messages of a step given as one (`Runtime.receiveUnit`); and `mixed`, the end 0 or 1 in memory and the other one durable */
+type Here = "memory" | "grouped" | "durable" | "units" | "mixed0" | "mixed1";
+/** the ways to serve a pair over HTTP: `mixed`, the end 0 or 1 by `serveHttp` and the other one by `serveDurable` */
+type Served = "serveHttp" | "serveDurable" | "mixedHttp0" | "mixedHttp1";
+function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], pairOf: Here, p: Program): Pair {
+  const kind = (e: number) => (pairOf === "units" ? "grouped" : pairOf === "mixed0" || pairOf === "mixed1" ? (Number(pairOf.at(-1)) === e ? "memory" : "durable") : pairOf);
   const way: [Unit[], Unit[]] = [[], []], now = { t: 1000 }, notices: string[] = [], alarms: Scheduled[][] = [[], []];
   const rts: Rt[] = [];
   const drop = (e: number, u: Unit) => { way[e].splice(way[e].indexOf(u), 1); };
@@ -414,6 +420,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
   const busy = new Map<string, Unit>(), sentAt = new Map<Unit, { step: number; ms: Outbound[] }>();
   for (const e of [0, 1]) {
     const o = { clock: () => now.t, schedule: (t: Scheduled) => { alarms[e].push(t); }, onNotice: (x: string) => { notices.push(x); } };
+    const how = kind(e);
     if (how === "grouped") {
       const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
         if (m.port !== "cli") return;
@@ -423,7 +430,9 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
           settle: () => { if (busy.get(q) === u) busy.delete(q); step++; for (const id of u.ids) rt.settle("e", "cli", id); },
           come: () => {
             step++;
-            const ds = sentAt.get(u)!.ms.map((x) => said(rts[1 - e].receive("e", "cli", x.msg, x.values, { id: x.id, ...(x.key !== undefined ? { key: x.key } : {}) })));
+            const { ms } = sentAt.get(u)!;
+            const d = pairOf === "units" && ms.length > 1 ? unitSaid((rts[1 - e] as unknown as InstanceType<Code["Runtime"]>).receiveUnit("e", "cli", ms, ms[0].key !== undefined ? { key: ms[0].key as string } : {})) : undefined;
+            const ds = d !== undefined ? [d] : ms.map((x) => said(rts[1 - e].receive("e", "cli", x.msg, x.values, { id: x.id, ...(x.key !== undefined ? { key: x.key } : {}) })));
             if (ds.includes("deferred")) return "deferred";
             // (one that a timeout discarded holds back nothing: the queue is that of the next conversation)
             if (!u.old) busy.set(q, u);
@@ -438,7 +447,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
       const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
         if (m.port !== "cli") return;
         const u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], settle: () => { rt.settle("e", "cli", m.id); },
-          come: () => { const d = said(rts[1 - e].receive("e", "cli", m.msg, m.values, { id: m.id, ...(m.key !== undefined ? { key: m.key } : {}) })); if (d !== "deferred") drop(e, u); return d; } };
+          come: () => { const d = said(rts[1 - e].receive("e", "cli", m.msg, m.values, { id: m.id, ...(kind(1 - e) === "durable" ? { ack: () => {} } : {}), ...(m.key !== undefined ? { key: m.key } : {}) })); if (d !== "deferred") drop(e, u); return d; } };
         way[e].push(u);
       } } as never);
       rts.push(rt as never);
@@ -474,7 +483,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
 /** The two ends over HTTP: each is served, and sends to a proxy that holds the request until the walk lets it come, and the
  *  answer until it lets the settlement come. An answer that defers goes back at once, with no pause asked for. What a
  *  contract timeout discarded it gives up (502, at each try), so that the sender goes on, and may let come later. */
-async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how: "serveHttp" | "serveDurable", p: Program): Promise<Pair> {
+async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], pairOf: Served, p: Program): Promise<Pair> {
   const way: [Unit[], Unit[]] = [[], []], url = ["", ""], now = { t: 1000 }, notices: string[] = [], alarms: Scheduled[][] = [[], []], proxies: http.Server[] = [], hs: { runtime: unknown; close(): Promise<void> }[] = [];
   /** the units that came, whose answer the walk holds: the next one of their queue waits for it */
   const held: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
@@ -524,6 +533,7 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
   };
   for (const e of [0, 1]) {
     const o = { clock: () => now.t, schedule: (t: Scheduled) => { alarms[e].push(t); }, onNotice: (x: string) => { notices.push(x); } }, peers = { cli: await proxy(e) };
+    const how = pairOf === "mixedHttp0" || pairOf === "mixedHttp1" ? (Number(pairOf.at(-1)) === e ? "serveHttp" : "serveDurable") : pairOf;
     const h = how === "serveHttp" ? await serveHttp(gens[e] as never, o as never, { peers, retryDelay: 1, onLost: () => {} }) : await serveDurable(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, peerAuth: "none", peers, retryDelay: 1, onBreach: () => {} } as never);
     hs.push(h as never);
     url[e] = (h as { url: string }).url;
@@ -850,7 +860,7 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[]> {
 
 /** `net`: only a walk over HTTP shows it; `slow`: `rallied` is what must show it */
 type Edit = { from: string; to: string; file?: "http.ts" | "durable/index.ts" };
-/** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
+/** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts; a unit in memory, and one whose answer is lost: test/unit-receive.ts, test/unit-http.ts) */
 const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   ...[true as const, undefined].map((slow) => ({ name: `a message of the peer that came may still come again (L0-F23)${slow ? ", over HTTP" : ""}`, slow, edits: [{ from: "joined(u, [m]) : this.peerMore(i, most);", to: "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);" }] })),
   { name: "a message waits while any is in flight (L0-F12)", edits: [{ from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "!held.length" }] },
@@ -867,6 +877,9 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   { name: "a timeout of the peer discards nothing that it sent (L0-F18)", edits: [{ from: ".filter((e) => this.peerEnds(i, e)) : []);", to: ".filter((e) => !i && !e) : []);" }] },
   { name: "a timeout drops what every conversation has in flight", edits: [{ from: "      inst.inflight.delete(qk);\n", to: "      for (const x of inst.inflight.keys()) inst.inflight.set(x, []);\n" }] },
   { name: "a unit deferred is answered for the message rejected in it (L0-F16)", net: true, edits: [{ from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }", file: "http.ts" }] },
+  { name: "a unit in memory ends at a message rejected in it (L0-F16)", edits: [{ from: "if (d.outcome === \"deferred\" || d.outcome === \"violation\") break;", to: "if (d.outcome === \"deferred\" || d.outcome === \"violation\" || d.outcome === \"rejected\") break;" }] },
+  { name: "serveHttp has no route for a unit (L0-F16)", net: true, edits: [{ from: "m = single ?? UNIT_PATH.exec(path);", to: "m = single!;", file: "http.ts" }] },
+  { name: "serveHttp answers a message of a durable sender that it turned away with 409 (L0-F16)", net: true, edits: [{ from: "durable && (status === 409 || status === 429) ? 200 : status, body", to: "status, body", file: "http.ts" }] },
   { name: "serveHttp sends the exchanges of a port on queues of their own", net: true, edits: [{ from: "oneQueue.has(o.port) ? null : o.key ?? null", to: "o.key ?? null", file: "http.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
   { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "if (tell) tell.call(rt, text); else line(() => `viz runtime: ${text}`);", to: "if (tell) tell.call(rt, text);", file: "http.ts" }] },
@@ -891,6 +904,8 @@ const t0 = performance.now(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-t
 let failures = 0;
 const spent: Record<string, number> = {};
 const made = new Map<string, unknown[]>();
+const HERE: readonly Here[] = ["memory", "grouped", "durable", "units", "mixed0", "mixed1"], SERVED: readonly Served[] = ["serveHttp", "serveDurable", "mixedHttp0", "mixedHttp1"];
+const isServed = (how: Here | Served): how is Served => (SERVED as readonly string[]).includes(how);
 /** Plays the written walks, then the seeds; with `first`, stops at the first failure and gives it. */
 async function play(code: Code, first: boolean, seeds: number[], overNet: boolean): Promise<string | null> {
   const programs = [...(one ? [] : WRITTEN), ...seeds.map((n) => program(n)), ...seeds.filter((n) => one || n <= UNITS).map((n) => program(n, true))];
@@ -903,19 +918,19 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
     stats.programs++;
     // (an adapter hands a message on once the one before it is answered: of the programs with a contract timeout, those
     // whose walk asks for no more are played over HTTP, with the walk's clock and timers, as a host may give its own)
-    const wire = overNet && !(p as { local?: true }).local && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
+    const wire = overNet && !(p as { local?: true }).local && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? SERVED : [];
     last = p.name;
-    /** the walks of `grouped`, by their number: those of the durable runtime are the same */
+    /** the walks of `grouped`, by their number: those of the durable runtime, and of the one in memory given units, are the same */
     const each: string[] = [];
-    for (const how of ["memory", "grouped", "durable", ...wire] as const) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "durable" || how === "grouped" ? DURABLE : 1); w++) {
-      const t1 = performance.now(), trail: string[] = [], http = how === "serveHttp" || how === "serveDurable";
+    for (const how of [...HERE, ...wire]) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "mixed0" || how === "mixed1" ? MIXED : isServed(how) ? 1 : DURABLE); w++) {
+      const t1 = performance.now(), trail: string[] = [], http = isServed(how);
       let wrong: string | null, pair: Pair | undefined;
       stats.walks++;
       if (http) stats.http++;
-      try { pair = http ? await overHttp(code, gens, how, p) : inProcess(code, gens, how, p); wrong = await walk(pair, p, w + 977 * (stats.programs + 1), script, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; } finally { await pair?.close(); spent[how] = (spent[how] ?? 0) + performance.now() - t1; }
+      try { pair = isServed(how) ? await overHttp(code, gens, how, p) : inProcess(code, gens, how, p); wrong = await walk(pair, p, w + 977 * (stats.programs + 1), script, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; } finally { await pair?.close(); spent[how] = (spent[how] ?? 0) + performance.now() - t1; }
       const steps = trail.join("; ");
       if (how === "grouped") each[w] = steps;
-      if (!wrong && how === "durable" && steps !== each[w]) wrong = `a unit is not its messages one after the other: with those, ${each[w]}`;
+      if (!wrong && (how === "durable" || how === "units") && steps !== each[w]) wrong = `a unit is not its messages one after the other: with those, ${each[w]}`;
       if (!wrong) continue;
       if (first) return `${p.name}, ${how}: ${wrong}`;
       failures++;

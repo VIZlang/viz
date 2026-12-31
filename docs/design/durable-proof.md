@@ -1164,8 +1164,9 @@ The runtime runs with real peers and a real network. The theorems hold for every
   in `deliveries`; any other answer says that it took none of the unit. Theorem 1' needs the one commit. The rest is
   E2 of durable-l0.md for a unit, so every theorem needs it: a peer that refuses a unit whole for one of its messages
   loses the others, which its state takes, and the sender's host has a notice of the unit settled `lost`
-  (durable-l0.md, L0-F16). A VIZ receiver does all of it, by the unit receipt (3.7). For a peer outside VIZ it
-  is named. The sender's unit hand-off alone does not give it: one request and one answer for the unit do not stop a
+  (durable-l0.md, L0-F16). A VIZ receiver does all of it: one with a store by the unit receipt (3.7), and one in memory as one step of the instance
+  (`Runtime.receiveUnit`, durable-l0.md L0-F27), whose crash leaves none of its instances. For a peer outside VIZ it
+  is named, and one that takes one message in each request does not keep it (L0-F28, open). The sender's unit hand-off alone does not give it: one request and one answer for the unit do not stop a
   receiver that takes the messages in separate steps from taking `e1`, crashing before `e2`, and taking `e1` again
   when the unit is retried.
 - **EA6, the runtime is the only source of copies** (Theorem 1' only; the owner's decision). On a port where the

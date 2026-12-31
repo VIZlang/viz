@@ -90,7 +90,7 @@ function hosted(mod: Mod, gen: never, durable: boolean): Host {
       return d;
     };
     return { ...base, receive: (port, msg, o) => run(() => rt.receive(E, port, msg, [], { ...o, key: E } as never)),
-      unit: () => { throw new Error("a unit is the durable runtime's"); },
+      unit: (port, msg, id) => run(() => { const a = rt.receiveUnit(E, port, [{ msg, values: [], id: `${id}a` }, { msg, values: [], id: `${id}b` }], { key: E }); return a.turned ?? a.deliveries[0]; }),
       fire: (t) => run(() => ("timer" in t ? rt.fire(E, t.timer, t.generation, t.key) : rt.timeout(E, t.port, t.msg, t.generation, t.key))) };
   }
   const store = new mod.S.MemoryStore();
@@ -220,7 +220,7 @@ async function notLost(mod: Mod, by: "log" | "unit" | "cut" | "schedule", durabl
   try {
     if (by === "log") D!.settleUnit(E, { unit: hands[0].unit, as: "taken", reason: "seen at the broker", log: () => { throw new Error("the disk is full"); } });
     // (the first makes a step, the second is no message of the port: nothing of the unit is kept)
-    else if (by === "unit") { const a = D!.receiveUnit(E, "idle", [{ msg: "Step", values: [], id: "a" }, { msg: "Step", values: [1], id: "b" }] as never, { key: E } as never); threw = a.outcome; }
+    else if (by === "unit") { const a = rt.receiveUnit(E, "idle", [{ msg: "Step", values: [], id: "a" }, { msg: "Step", values: [1], id: "b" }] as never, { key: E } as never); threw = a.outcome; }
     else if (by === "cut") {
       // (in process: as the timer is to be given to the host, which does not get it)
       const f = durable ? "exportInstance" : "hand", on = mod.R.Runtime.prototype as unknown as Record<string, unknown>, was = on[f];
@@ -437,7 +437,7 @@ service S { provides a: D max 1 dedup faults { redeliver on a ${order === "reord
 export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string | null; runs: number }> {
   let runs = 0;
   for (const kind of KINDS) for (const way of WAYS) for (const how of ["process", "durable", "restarted"] as const) {
-    if ((how === "restarted" && way.name === "in order") || kind === (how === "process" ? "unit" : "request")) continue;
+    if ((how === "restarted" && way.name === "in order") || (kind === "request" && how !== "process")) continue;
     runs++;
     const bad = await oneKind(mod, kind, way, how, tmp);
     if (bad) return { bad, runs };
@@ -450,7 +450,7 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
     [4, [[], [], [5, 4], []], "received,received,received,deferred receipt"], [4, [[], [], [0, 1], []], "received,received,received,deferred receipt"], [4, [[], [], [0, 1, 2, 3], []], "received,received,received,received"],
   ] as [number, number[][], string][]) { runs++; const bad = await shownOutOfOrder(mod, order, queue, settled, want, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step", "error"] as const) { runs++; const bad = await notStored(mod, by, tmp); if (bad) return { bad, runs }; }
-  for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
+  for (const [by, durable] of [["log", true], ["unit", true], ["unit", false], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
   for (const host of HOSTS) for (const by of ["settlement", "step"] as const) { runs++; const bad = await refusedTimer(mod, host, by, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step"] as const) { runs++; const bad = await oneRefused(mod, by, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "operator", "step", "kept step"] as const) { runs++; const bad = await cutEnd(mod, by, tmp); if (bad) return { bad, runs }; }

@@ -1286,7 +1286,7 @@ of the model.
   sent again it is the same message, on its way for longer (below, "`M` comes and is not taken").
 - *What must still be known for that.* The id: past `retention` (the bounds that a host sets on the ids), past the last
   64 records of a `dedup` port, or past the last 1,024 responses that `serveHttp` keeps for each port of an instance (and, with
-  `authenticate`, each sender), a copy or a late retry is a new message to the runtime. That breaks E4 on every port, in
+  `authenticate`, each sender), a copy or a late retry is a new message to the runtime. (The answers of one unit are dropped together, and a unit of which a part is still on record runs none of its messages twice: L0-F27.) That breaks E4 on every port, in
   order or not. (With none of `authenticate`, `cors`, a read or a sender, the 1,024 are those under a `Message-Id` alone, and every response under an
   `Idempotency-Key` is kept: OI-31 of item9-proof.md is open.)
 - *`M` comes and is not taken* (rejected, refused past `max`, late, outside its window). Nothing is written on a queue
@@ -1591,9 +1591,10 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   same entity, port and conversation key is answered from the responses kept (`keptAnswers`) and never reaches the runtime: a copy that is not
   in `ρ` (E4). A `Message-Id` alone does the same for a message that was taken, on a port where no second one comes (`comesOnce`). Only a step the runtime took is kept under the key: the 500 of a refused step (a violation) and the 503
   of a deferred message (T4', T4'') are not, as the 500 of a thrown step is not, so the sender's retry is delivered
-  again, as the header says. (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and
+  again, as the header says. A unit becomes one `receiveUnit`, with the ids of its messages, and each of its answers is kept, whatever it
+  says, as is that of a single message of a durable sender (L0-F27). (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and
   a retry with the same key got it without delivery; after a violation the theorem is cut, so L0 did not depend on it.)
-  A message deferred by T4' or T4'' is answered 503 with `Retry-After: 1`, which the sender retries.
+  A message deferred by T4' or T4'' is answered 503 with `Retry-After: 1`, which the sender retries, and so is a unit that one of its messages turns away for that.
 - **Outgoing.** `output` hands each message to its queue's publisher (one per entity, port and, on a keyed port,
   conversation; the exchanges of a `key exchange` port are one queue): the first message of an idle queue is POSTed at
   once (with no peer URL, it settles inside `output`, as before), a later one waits until the one before it settled. A
@@ -3540,7 +3541,7 @@ what they send is given out after the commit, which the model allows: a message 
 likes. So the commit is `k` steps of the model with no other step between them. That is a run of it, and `α` holds at
 its end. Of a unit turned away, no action is in `ρ`. ∎ The deliveries of a unit in test/durable-l0.ts are compared
 with the model's message by message, and test/two-services.ts compares each walk of the durable runtime with that of
-the same messages one after the other.
+the same messages one after the other, and with that of the units given to the runtime in memory (L0-F27).
 
 **Another peer.** EA5 of durable-proof.md says what a peer outside VIZ does with a unit: it takes it in one commit,
 each message as its contract says and a rejected one for itself alone, and answers 2xx; any other answer says that
@@ -3559,10 +3560,92 @@ receiver takes it, once upgraded, or the operator settles it (`settleUnit`, whic
 unit names). An upgrade of the sender is a restart, so the first unit of each queue at that time is such a one: upgrade
 the receiver first. A sender of a version before reads the 200 of an upgraded
 receiver as the unit taken, and settles it, which is right; but it does not read what became of each message, so its
-host has no notice of the ones rejected.
+host has no notice of the ones rejected. A receiver served by `serveHttp` of a version before L0-F27 has no path for a unit at all: L0-F28.
 
 **What it costs.** Nothing on the wire but the status of an answer to a unit, and nothing in the store. No verdict,
 state count or counterexample changes: no part of the checker is touched.
+
+### L0-F27. A receiver served by `serveHttp` took no unit (closed)
+
+**What.** `serveDurable` hands the messages that one step puts on one queue as one request, `POST {base}/v0/{entity}/{port}`
+(L0-F16). `serveHttp` had no such path, for a host with `authenticate` or `cors` or for one without, and answered 404. A 404 proves
+that a try was not taken, so the sender settled the whole unit `lost` after its tries (3 by default), and its host had the notice that says so.
+Each of the messages alone was taken. Beside it was a second one: `serveHttp` answered a single message of a durable
+sender, when it was rejected or refused past `max`, with 409 or 429. That sender reads the outcome in the body of a 200
+(L0-F16, point 2), so it tried the message three times, and settled it `lost`, or kept it in flight for good if an earlier run may have handed it.
+
+**Reproduction.** Two services that `viz check` proves, with no `loss`: the durable one sends M and N in one step, to a port that
+the other provides, or to one that the other requires, and the other is served by `serveHttp`. Three requests, three 404, two messages lost
+(test/unit-http.ts, `cut`, with no cut).
+
+**Consequence.** As in L0-F16: a message lost that the contract says is taken.
+
+**Fixed.** Four points.
+
+1. *The runtime in memory takes a unit* (`Runtime.receiveUnit`). It makes the steps on a copy of the instance, by a runtime
+   of the unit's own: the same runtime, but for what belongs to the instance and to the entry, and for its host, in whose place
+   a list keeps what each step gives. When the last step is made, the copy takes the instance's place, and the host is given
+   what is on the list, in the order of the steps. When a message is deferred, or its step is refused or throws, nothing of the unit is left but
+   what was observed (PO11: `observed`, as for a unit that the durable runtime refuses) and, for a deferral past the bound of a queue, that the peer sent it (L0-F11).
+   *Why not `receive` for each message.* Where all of them are taken, the steps would be the same, as test/two-services.ts shows. But a later message can be deferred, or its step refused, when those before it are taken already. A part of the unit
+   would then be taken, which no answer to a unit can say (L0-F16, point 1), so its sender would hand all of it again. And the bounds of a deferral would count what the unit's own messages left, against section 6.7, "A unit".
+   *What the copy shares with the runtime.* Every field that counts for the whole runtime is the runtime's own: the ids given, the values of `new`, the claims of
+   the instance keys, which notices were told. So nothing is made twice or told twice. test/unit-receive.ts has the list of all the fields, and fails for one that is not on it.
+2. *`serveHttp` has the path*, in both of its handlers, with the answers of L0-F16. One word differs: a unit that is deferred
+   says `"deferred"` at the top, and not `"refused"`. An answer of `serveHttp` has no fencing headers, and a 503 without them proves to the sender that its unit was not taken only by that word (6.6).
+3. *The record* is of each message, under its id, whatever became of it, also on a port that the component requires. Its sender settles by
+   the first answer, so a message that was rejected is not judged again when that answer is lost on its way.
+4. *A single message of a durable sender* (it has the fencing headers and an id) is a unit of one, as in `serveDurable`: 200 with its outcome, on
+   record under its id. Any other client gets the 409 or the 429 as before, to the byte.
+
+**Why it is the model's.** The argument of L0-F16, with the moment at which the copy takes the instance's place where that one has the commit. Every
+entry on the instance is refused from the first message to that moment, one that a function of the host makes included
+(`exclusive`), and a read there finds the instance before the unit. So no other step comes between two of the unit's, and nothing that they sent is
+given out before the last. A process that ends loses the instance and all of its records together, as at any other step.
+
+**A unit that is on record in part: no message runs twice.** The rest of it runs, in its order. A port that the component requires keeps the id of each message that it took (`seen`), and a broker's port has it in its ledger. So
+there a message that ran is known, whatever is on record. On any other port the record decides. A message is put on record when it is taken, rejected or refused past `max`, and its answer is dropped only once 1,024 others came after it, the
+oldest first. The answers of the messages that ran in one unit are dropped together (`keptAnswers`), so a port keeps fewer than 1,024 answers and those of one unit more. Let `m1` to `mk` be a unit of which some are on record.
+
+- *With nothing dropped*, a message that is not on record was never taken. It runs now for the first time.
+- *`mj` is not on record, and `mi`, before it, is.* Had `mj` run in the same unit as `mi`, both would be on record or neither. Had it run in another one, it ran after `mi`: a sender keeps the order of its queue
+  (E2), and hands a message only once the one before it is settled, or together with it. Then its answer is younger than that of `mi`, and still there. So `mj` was never taken, whatever was dropped.
+- *`mj` is not on record, and `mi`, after it, is.* By the same order `mj` was answered before `mi`, and that answer was dropped. It must not run again, so nothing of the unit runs, and the answer is 500 `runtime.recorded_not_run`:
+  what became of the unit is not known, which is what that code says.
+- *None is on record.* The unit is new, or all of its answers were dropped. The second is the bound that a message alone has too (section 6.4b, "What must still be known for that"). Without `authenticate`, `cors`, a read or a sender, no
+  answer to a durable sender is dropped on a port that the component provides (OI-31 of item9-proof.md).
+
+`serveDurable` refuses such a unit instead (Q10: 500 `runtime.recorded_not_run`, with a breach). There the messages of a unit are on record from one commit, with one answer, so none of it can be answered for a part. No VIZ sender hands
+one, to either adapter: a unit has the same messages at each try, or, once a reply settled its first ones, the last of them. A client may: it sends a message, and then the same one with the next. Here each message has an answer of its own, so that client gets it, and the next one runs.
+
+**Its size.** A unit is one body. One over the receiver's `maxBody` is answered 413, by either adapter: nothing of it is taken, and the sender settles all of it `lost` after its
+tries, with the notice that says so and names the 413. So the receiver's `maxBody` has to be above the largest unit, not only above the largest message (docs/spec.md says so).
+
+**What it costs.** One copy of the instance for each unit, whatever the number of its messages: its size, with the ids that it has seen. A unit of 1,000 messages took 159 ms on an instance
+that knew 20,000 ids, and the same messages alone 140 ms. For a message that comes alone nothing changes. No verdict, state count or counterexample changes.
+
+**Tests.** test/unit-receive.ts: the unit against the durable runtime and against the same messages one by one; a function of the host that calls the runtime at each point where it is called; what is told once; counters, dates and
+time zones of a unit that is refused; the cost. test/unit-http.ts: the answers of the two adapters to the same requests; the answers of a client that is no durable runtime, to the byte; a unit on record in part, with records dropped; a
+connection that is cut before the request, before the answer and within it, on both kinds of ports; a unit over `maxBody`. Each with its mutations. test/two-services.ts plays each walk with units in memory and with `serveDurable` at one end and `serveHttp` at the other.
+
+### L0-F28. A peer that takes one message in each request gets no unit (open)
+
+**What.** EA5 of durable-proof.md names what a peer outside VIZ does with a unit. A peer that was written for one message in each request, or a VIZ service that `serveHttp` of a version before L0-F27 serves, has no path for one, and
+answers 404 or 405. `serveDurable` then settles the messages `lost` after its tries, each time that a step sends several on one queue. Its host is told: the notice says that such an answer to a unit can mean such a peer. No option of the sender avoids it.
+
+**Consequence.** Messages are lost, never in silence, for as long as the peer is as it is.
+
+**Solution (not built).** An option of `serveDurable` for each port, which says that its peer takes one message in each request. The step then marks each message that it puts on a queue of that port as a unit of its own (`alone` at STEP), as it does
+on a port with `redeliver`, and each is handed once the one before it is settled. What is still to be made:
+
+- *The argument.* That a peer has a part of a step is a run of the model, whose peer takes the messages of a step one by one. But L5 of durable-proof.md is closed by the unit: with one message at a time a copy can come before a later message of its step. For
+  a peer that knows its copies by their ids (EA4) it changes nothing. For one that acts on them it is a breach, told as on a port with `redeliver` (Q1 as amended), or the option asks for a peer of the first kind.
+- *The messages that are in the store when the option is set*: they go as the run that wrote them would have handed them, in one unit, and the option helps only those after them, or the queue runs empty first.
+- *The tests*: a peer of one message in each request at the other end of the walks, a crash at each point of such a queue, and a mutation for the mark.
+
+The other ways were not taken. To hand the messages one by one after a 404 would guess at its cause, which may be another (a wrong `base`, a proxy), and would give one message two names. To hand every message alone, for every peer, opens L5 again for all.
+
+**Until then** the peer gets the path (it takes the messages of the list in one transaction, in their order, and answers 200), or the VIZ service at that end is upgraded first, or the component sends one message on that port in each step.
 
 ## 8. The bounded check (G7)
 
@@ -3825,7 +3908,7 @@ services on the two ends of one contract, each the peer of the other, and either
 asks that every message on its way is taken, rejected or refused once all the others are; that a message leaves the
 messages in flight only once it reached the other end, or a contract timeout of its own service ended the conversation
 it was sent in, and no other; that a message that arrives is never a violation; and that the number of deferrals is the
-recorded one: 20, all of one walk, in which a unit that is rejected in part comes four times to a port that is full,
+recorded one: 40, all of one walk, played ten ways, in which a unit that is rejected in part comes four times to a port that is full,
 and is taken once there is room. Over HTTP the walk asks for the status 503 of each. The walks written by hand are
 those of L0-F12, of L0-F13 with each budget and without one, of L0-F14 for a timeout and for `max`, of L0-F17, where
 what the first conversation sent comes after the timeout, after the next message, in a later step, or never, with `key
@@ -3835,17 +3918,18 @@ the others are over 90 seeds, a third of the keyed contracts with a
 contract timeout, half of these at the end that opens, whose handler opens the key again, and 45 seeds of programs
 whose steps send up to three messages: units. *A unit is its messages* (L0-F16): each walk of the durable runtime is
 played on the runtime in memory too, which gets the messages of each unit one after the other, and the two must be the
-same step by step, with the same outcome for every message. In all: 106 programs, 2,161 walks, 6,381 messages received,
-850 rejected, 46 refused, 599 timeouts that fired, 34 discarded messages that never came, 176 units of several messages,
-38 of them with one taken and one not, 58 of the walks over `serveHttp` and `serveDurable`, where the network between
-the two holds each request and each answer as long as it likes. About 100 seconds; `--seeds N` plays more. L0-F15 is
+same step by step, with the same outcome for every message. They must also be the same as the walk in which the runtime in memory takes each unit as one (`receiveUnit`), and as
+those with the durable runtime at one end and the one in memory at the other, in process and over HTTP (L0-F27). In all: 108 programs, 2,974 walks, 9,200 messages received,
+1,359 rejected, 121 refused, 1,010 timeouts that fired, 55 discarded messages that never came, 326 units of several messages,
+73 of them with one taken and one not, 116 of the walks over `serveHttp` and `serveDurable`, where the network between
+the two holds each request and each answer as long as it likes. About 150 seconds; `--seeds N` plays more. L0-F15 is
 played too, in its two ways, as an open item: the test fails if one no longer ends in its wait. Both adapters are
 checked to pause before they send a deferred message again, and `serveHttp` to write a notice to standard error where
 the host gives no `onNotice`. `--mutations` undoes the rules one at a time (no take, the wait at `max + 1` entries, no
 timeout and no `max` of the peer, a unit refused whole, a unit cut at the message rejected, a side that goes on past a
 timeout, an answer of a unit discarded that settles the next one, a timeout that drops the messages of every
 conversation, the discarded messages before the next ones, a peer that tells exchanges apart, a timeout of the peer that
-discards nothing, a unit deferred that is answered for the message rejected in it, the exchanges of a port on queues of
+discards nothing, a unit deferred that is answered for the message rejected in it, a unit in memory that ends at a rejected message, no path for a unit in `serveHttp`, a 409 for a message of a durable sender, the exchanges of a port on queues of
 their own, no pause, no notice): each fails.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by

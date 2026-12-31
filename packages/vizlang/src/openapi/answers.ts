@@ -3,7 +3,7 @@
 // gives today. Those of a port with request clauses (a reply, 202 `pending`, `runtime.key_reuse`) come with M3-3, which gives them;
 // those of retention by age (a deferral with `retry_in`, `runtime.unit_over_capacity`) with M3-5, until when no host can turn it on.
 export type AdapterName = "serveHttp" | "serveDurable";
-/** What is asked for: a message, a read, a unit of messages (`serveDurable`); of a broker's port (F9', docs/design/f9-redelivery-proof.md,
+/** What is asked for: a message, a read, a unit of messages; of a broker's port (F9', docs/design/f9-redelivery-proof.md,
  *  section 9) the report of a message that it ended, and the places that are free; `path`: a request that names none of them */
 export type Asked = "message" | "read" | "unit" | "report" | "places" | "path";
 /** What a client may conclude (3.6). `definite`: this request was taken, or it was not, as the row says; `transient`: it was not taken yet,
@@ -31,7 +31,7 @@ export interface AnswerRow {
 const POSTS = ["message", "unit"] as const, ALL = ["message", "read", "unit", "report", "places"] as const;
 const ERROR = { error: "always" } as const, D = { first: "definite", retry: "definite" } as const, BEFORE = { first: "definite", retry: "unknown" } as const;
 const LATER = { first: "transient", retry: "transient" } as const, NOBODY = { first: "unknown", retry: "unknown" } as const;
-const DURABLE = { only: "serveDurable" } as const;
+const DURABLE = { only: "serveDurable" } as const, MEMORY = { only: "serveHttp" } as const;
 /** what became of a message: the rows of a message alone, and in a unit the members of `deliveries` */
 export const DELIVERIES: readonly AnswerRow[] = [
   { status: 200, to: ["message"], outcome: "received", when: "the message was taken", ...D },
@@ -47,7 +47,7 @@ export const DELIVERIES: readonly AnswerRow[] = [
 ];
 /** A VIZ peer's message (a request with the fencing headers and an id) is a unit of one, whose answer is a 200 also when the message is not taken:
  *  what became of it is in the body (durable-l0.md, L0-F16) */
-const OF_PEERS: readonly AnswerRow[] = DELIVERIES.filter((r) => r.status === 409 || r.status === 429).map((r) => ({ ...r, ...DURABLE, status: 200, when: `to a VIZ peer, ${r.when}` }));
+const OF_PEERS: readonly AnswerRow[] = DELIVERIES.filter((r) => r.status === 409 || r.status === 429).map((r) => ({ ...r, status: 200, when: `to a VIZ peer, ${r.when}` }));
 export const ANSWERS: readonly AnswerRow[] = [
   ...DELIVERIES, ...OF_PEERS,
   // (F9': a message that is over at its broker, and what a report of the end of one is answered)
@@ -59,9 +59,11 @@ export const ANSWERS: readonly AnswerRow[] = [
   { status: 200, to: ["report"], broker: true, outcome: "ignored", reason: "before_upgrade", when: "nothing changed: whether the end of this message was told before the service was upgraded cannot be known, and its host is told of the report", ...D },
   { status: 200, to: ["places"], broker: true, more: { places: "always", at: "always" }, when: "how many messages the port has places for, and the number of the instance's step that this is after: of two answers the one with the greater at counts", ...D },
   { status: 200, to: ["read"], more: { read: "always", value: "always", version: "always" }, when: "the value of the read, and the version of the state it is of", ...D },
-  { status: 200, to: ["unit"], ...DURABLE, outcome: "taken", more: { deliveries: "always" }, when: "the unit is answered: each of its messages has its own outcome in deliveries, in their order, and one or all of them may not have been taken", ...D },
-  { status: 500, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the step of the last one in deliveries was refused, and the state is as before", ...D },
+  { status: 200, to: ["unit"], outcome: "taken", more: { deliveries: "always" }, when: "the unit is answered: each of its messages has its own outcome in deliveries, in their order, and one or all of them may not have been taken", ...D },
+  { status: 500, to: ["unit"], outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the step of the last one in deliveries was refused, and the state is as before", ...D },
   { status: 503, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken yet: the last one in deliveries is deferred", ...LATER },
+  // (with no fencing header of its own in the answer: a VIZ peer reads there that the unit was not taken by the word alone)
+  { status: 503, to: ["unit"], ...MEMORY, outcome: "deferred", more: { deliveries: "always" }, when: "no message of the unit was taken yet: the last one in deliveries is deferred", ...LATER },
   // refusals before anything of the instance is read (checks 1 to 7 of 3.4): of this attempt alone
   { status: 400, to: [...ALL, "path"], more: ERROR, when: "the request does not have the form described here, or gives the key of another conversation than the instance's", ...BEFORE },
   { status: 401, to: ALL, code: "runtime.unauthenticated", more: ERROR, when: "the host does not know the sender of the request", ...BEFORE },
@@ -78,6 +80,7 @@ export const ANSWERS: readonly AnswerRow[] = [
   { status: 409, to: POSTS, ...DURABLE, outcome: "unknown", code: "runtime.received_before", more: ERROR, when: "a request with this id was received when the service told its callers apart otherwise than now", ...NOBODY },
   { status: 412, to: POSTS, ...DURABLE, outcome: "fenced", more: ERROR, when: "the request is of an earlier run of the VIZ peer that sent it: this attempt was not taken, and one before it may have been", ...BEFORE },
   { status: 500, to: POSTS, ...DURABLE, outcome: "error", code: "runtime.recorded_not_run", more: ERROR, when: "the id of the request is on record, and what became of it is not", ...NOBODY },
+  { status: 500, to: ["unit"], ...MEMORY, outcome: "error", code: "runtime.recorded_not_run", more: ERROR, when: "nothing ran: a message of the unit is on record, and one before it is not, which may have been taken before", ...NOBODY },
   { status: 500, to: ALL, outcome: "error", more: ERROR, when: "an error of the service or of its host", ...NOBODY },
   { status: 503, to: ALL, ...DURABLE, outcome: "refused", code: "runtime.tz_stored_mismatch", more: ERROR, when: "the instance is stored under other rules of a time zone, and waits for a version of the service that has them", ...LATER },
   { status: 503, to: ALL, ...DURABLE, outcome: "error", more: ERROR, when: "to a VIZ peer: the host could not say who it is", ...LATER },

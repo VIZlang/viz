@@ -575,7 +575,8 @@ of messages, whoever sends it, is answered 200 with the outcome of each message 
 was taken (durable-l0.md, L0-F16). A deferred message or a refused step turns the whole unit away, with the 503 or the
 500 of that message, which is the last one in `deliveries`. A step that throws does too, with the row 500 `error`,
 which has no `deliveries`. A VIZ peer's message (fencing headers and an id) is a unit
-of one: its 409 or 429 is a 200 with the same body. Each of these outcomes has the class of its row above.
+of one: its 409 or 429 is a 200 with the same body. Both adapters answer so. Of a unit that waits, `serveHttp` says `"outcome": "deferred"`, and `serveDurable` `"refused"`
+(durable-l0.md, L0-F27); and `serveHttp` has one row more, 500 `runtime.recorded_not_run`, `unknown`, for a unit with a message on record after one that is not. Each of these outcomes has the class of its row above.
 
 ### 3.7 The durable mode
 
@@ -811,7 +812,7 @@ that M3 is split into.
 6. *A retry on `serveHttp`.* The responses kept for `Idempotency-Key` are kept by sender, whatever `authenticate` gave, on a
    port with `from` or without: the same key from another sender is another request, never answered with the first one's response. The key names one request: with another message or
    content it is 409 `runtime.id_reuse` (it would else be told that a request was taken which never ran). They are the last
-   1,024 of each sender on each instance's port, so no caller can push out another's response. `Message-Id` is the runtime's id
+   1,024 of each sender on each instance's port, so no caller can push out another's response. Those of one unit are dropped together, so that none is on record without the others (durable-l0.md, L0-F27). `Message-Id` is the runtime's id
    within a sender, so that no caller's message is taken for a copy of another's. *That is all that holds of it*: how many ids and `dedup`
    records the runtime remembers is counted for the port, all senders together, so the messages of one caller can make it forget the id
    of another's, whose late retry by `Message-Id` alone is then run a second time (OI-22). A retry by `Idempotency-Key` is not touched by it.
@@ -1499,7 +1500,7 @@ when the number reads back to the same value (`12.5`, `0.1`), else the decimal s
 `Runtime.message` keeps its own writing of the same rules, and checks a message again when it is taken: the gate compares the two,
 refusal text by refusal text. What the document left open was decided so, by the project's principles:
 
-1. *One adapter.* `serveHttp` and `serveDurable` do not take the same requests (a unit, two ids of one request, the fencing
+1. *One adapter.* `serveHttp` and `serveDurable` do not take the same requests (two ids of one request, the fencing
    headers) nor give the same answers, so a description is of one of them, named in `x-viz-adapter`: `--adapter`, by default
    `serveDurable` for a service declared `durable`, else `serveHttp`.
 2. *A program that the adapter does not start has no description* but the error `gen.openapi_not_served`: today a port with
@@ -1509,7 +1510,7 @@ refusal text by refusal text. What the document left open was decided so, by the
    other when the host gives `authenticate` or `cors`. For the others the handler of 0.1 answers, whose acceptance does not change
    (3.9, 1). The description says so (`x-viz-adapter.when`, and `info.description`). That handler takes the form of every request that the description
    takes, and more (tested as an inclusion): OI-28.
-4. *The path of a unit* is described for `serveDurable`, which takes one from any client.
+4. *The path of a unit* is described for both adapters, which take one from any client (`serveHttp` since L0-F27 of durable-l0.md).
 5. *A date's texts.* `parseUnit` reads more than the printed form: a leading `@`, no time at midnight, no seconds at a whole
    minute, no ms at a whole second, and the ms without their last zeros. π covers exactly these. It is built as a tree of blocks (years,
    days, hours, minutes, seconds, ms), where blocks whose units fall alike share one expression: 9,999 years of days take 897
@@ -1519,7 +1520,7 @@ refusal text by refusal text. What the document left open was decided so, by the
    `false`, an ordered value is a string of δ; each parameter once and no other. OpenAPI's reading of a query value by its type is looser
    (`+1`, `1.0`), so the rule `query` states the form.
 7. *The rules* are `target` (9), `path-encoding`, for `serveDurable` `entity-size` (OI-30), `body-size`, `body-json` (UTF-8, no byte order mark, whatever the `Content-Type`; a body
-   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, `one-id` when the component provides a port, and for `serveDurable` `unit-ids` and `fencing-headers`; `dates`
+   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, `one-id` when the component provides a port, `unit-ids`, and for `serveDurable` `fencing-headers`; `dates`
    when it is needed. Each has the requests it is of, the part it reads, its data, and the status of its refusal, which the gate checks too.
 8. *An `ordered` integer of 2^53 or more* (OI-29 (c)). The rule that 6.8 had first refused each one written as a number, and it lost messages
    between two VIZ services: `ordOut` wrote some as numbers (`9007199254740994`, `1e21`), both adapters send a component's messages with it, and the sender
@@ -1547,7 +1548,7 @@ refusal text by refusal text. What the document left open was decided so, by the
 12. *What the requests cannot show* the gate asks of the text: the parameters and the body of each operation, and whether they are needed, are compared with the program, since a header that is not described
    is passed over, and one that is told as not needed is refused by a rule all the same. The class of each answer (`first_attempt`, `retry`) is compared with 3.6, and each refusal is also given to a request that was taken before.
 13. *The answer to a unit* is described by the rule of 3.6, "Units, and a VIZ peer's message", and the gate plays it: units with a message rejected, or refused past `max`, before and after one that is taken, deferred or refused for a
-   violation, sent by a client and by a VIZ peer. The status must be 200, or the one that the rows of a message alone give for the last message of `deliveries`; and the description has no row for a unit that none of these answers is, so one that says 409 for a
+   violation, sent by a client and by a VIZ peer, to each adapter. The status must be 200, or the one that the rows of a message alone give for the last message of `deliveries`; and the description has no row for a unit that none of these answers is, so one that says 409 for a
    unit is found, as an adapter that gives it is.
 
 ### 6.9 PO19
