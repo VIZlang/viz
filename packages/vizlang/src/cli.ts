@@ -104,7 +104,8 @@ serveDurable for a service declared 'durable', else serveHttp); a service that
 the adapter does not start is an error ("code": "gen.openapi_not_served").
 
 Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
-error, unreadable file, bad trace, usage), 3 inconclusive (a limit was met: the
+error, unreadable file, bad trace, usage, or an output that could not be written in
+full, whatever the result: "viz gen ... | head"), 3 inconclusive (a limit was met: the
 state budget, the runs of one step, the 12 external results of a run, or another
 that "reason" names), 4 internal error (a bug in the checker: "result": "internal_error" on
 stdout, details on stderr; or viz gen refusing a module its validator rejects:
@@ -129,6 +130,21 @@ function version(): string {
 class Exit {
   constructor(readonly code: number) {}
 }
+
+/** Whether the output is lost: the reader closed the pipe (`viz gen … | head`), or the file takes no write. The exit code
+ *  is then 2, as for a file that cannot be written: 0, 1 and 3 would tell a verdict that nobody could read in full. */
+let lost = false;
+function outputLost(e: unknown): void {
+  if (lost) return;
+  lost = true;
+  process.exitCode = 2; // (for an error that comes after the end of `main`)
+  console.error(`viz: cannot write the output: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+}
+// The error of a write comes as an event, for a pipe and for a file. With no listener here, that of process.stdout.write
+// ends the process with a stack trace and exit code 1, and so does that of console.log once a thread has started
+// (--workers); without threads console.log says nothing. stderr may be the same pipe (`2>&1 | head`): nothing can be told then.
+process.stdout.on("error", outputLost);
+process.stderr.on("error", () => {});
 
 /** `--text` (item 10): the output as text for people, rendered from the same object. */
 let textMode = false;
@@ -370,4 +386,4 @@ function internalError(e: unknown): number {
 
 const [cmd, ...args] = process.argv.slice(2);
 // (without a top-level `await`, which a copy of the sources that is no ES module cannot have)
-main(cmd, args).catch((e: unknown) => (e instanceof Exit ? e.code : internalError(e))).then((code) => { process.exitCode = code; });
+main(cmd, args).catch((e: unknown) => (e instanceof Exit ? e.code : internalError(e))).then((code) => { process.exitCode = lost ? 2 : code; });

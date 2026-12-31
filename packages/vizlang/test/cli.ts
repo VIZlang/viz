@@ -1,6 +1,6 @@
 // CLI test: usage, --help, --version, exit codes, unreadable files, and the same output from the TypeScript
 // sources (through tsx) and from the build (dist/cli.js, when it exists).
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,11 +52,27 @@ const usageError = (stdout: string): boolean => {
     return j.result === "usage_error" && /^usage\./.test(j.code ?? "") && j.version === pkg.version && typeof j.message === "string";
   } catch { return false; }
 };
-const runners: [string, (args: string[]) => Run][] = [
-  ["src", (args) => spawnSync(process.execPath, [tsx, path.join(pkgDir, "src", "cli.ts"), ...args], { encoding: "utf8" })],
-];
-if (fs.existsSync(dist)) runners.push(["dist", (args) => spawnSync(process.execPath, [dist, ...args], { encoding: "utf8" })]);
+const viz: [string, string[]][] = [["src", [tsx, path.join(pkgDir, "src", "cli.ts")]]];
+if (fs.existsSync(dist)) viz.push(["dist", [dist]]);
 else console.log("  note: dist/cli.js not built, only the sources are tested (run `npm run build` first to test the build)");
+const runners = viz.map(([name, own]): [string, (args: string[]) => Run] => [name, (args) => spawnSync(process.execPath, [...own, ...args], { encoding: "utf8" })]);
+/** A run whose output is lost: "closed", stdout is a pipe whose reader closes before anything is written; "middle", the
+ *  reader closes after the first piece it reads; "both", as "closed", and stderr with it (`2>&1 | head`); "file", stdout
+ *  is a file that is open for reading only. The exit code of the run, and its stderr. */
+const lost = (own: string[], args: string[], how: "closed" | "middle" | "both" | "file"): Promise<string> => new Promise((done, fail) => {
+  const fd = how === "file" ? fs.openSync(service, "r") : undefined;
+  const p = spawn(process.execPath, [...own, ...args], { stdio: ["ignore", fd ?? "pipe", "pipe"] });
+  let stderr = "";
+  p.stderr!.setEncoding("utf8").on("data", (d: string) => { stderr += d; });
+  if (how === "closed" || how === "both") p.stdout!.destroy();
+  if (how === "both") p.stderr!.destroy();
+  if (how === "middle") p.stdout!.once("data", () => p.stdout!.destroy());
+  p.on("error", fail).on("close", (status) => {
+    if (fd !== undefined) fs.closeSync(fd);
+    const lines = stderr.split(/\r?\n/).filter((l) => l !== "");
+    done(`exit ${status}, stderr ${lines.length === 0 ? "empty" : `${lines.length} line${lines.length === 1 ? "" : "s"}: ${lines.at(/^node:/.test(lines[0]!) ? 0 : -1)}`}`);
+  });
+});
 
 const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
@@ -302,6 +318,26 @@ console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = fu
   line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable" &&
     (unw as { version?: string }).version === pkg.version && `viz: ${(unw as { message?: string }).message}\n` === unwritable.stderr && (unw as { file?: string }).file === path.join(tmp, "no-such-dir", "x.ts"),
     `unwritable --out: "result": "file_error", exit 2 (${unwritable.stderr.trim().slice(0, 40)})`);
+  // an output that is lost: exit 2, never the code of a verdict that nobody could read, and one line on stderr
+  const own = viz.find(([n]) => n === name)![1];
+  // (with threads, Node pipes the stdout of each into the one of the process, and takes the silence of console.log away)
+  const threads = ["check", "--workers", "2", ...["service.viz", "component.viz"].map((f) => path.join(cases, "faults", f))];
+  const commands: [string, string[]][] = [["check, proved", ["check", service, good]], ["check --workers 2, proved", threads], ["check, a violation", ["check", service, silent]], ["check --text", ["check", "--text", service, good]],
+    ["run --seed", ["run", "--seed", "1", service, good]], ["gen", ["gen", service, good]], ["gen --json", ["gen", "--json", service, good]], ["openapi", ["openapi", service, good]],
+    ["openapi --text", ["openapi", "--text", service, good]], ["--help", ["--help"]], ["--version", ["--version"]]];
+  const told = /^exit 2, stderr 1 line: viz: cannot write the output: [A-Z]+$/;
+  for (const how of ["closed", "file"] as const) for (const [what, args] of commands) {
+    const got = await lost(own, args, how);
+    line(told.test(got), `${what}, ${how === "closed" ? "a reader that closes at once" : "a file that takes no write"}: ${got}`);
+  }
+  for (const [what, args] of [["check --workers 2, proved", threads], ["gen", ["gen", service, good]], ["--help", ["--help"]]] as const) {
+    const got = await lost(own, [...args], "both");
+    line(got === "exit 2, stderr empty", `${what}, a reader of stdout and stderr that closes at once: ${got}`);
+  }
+  // (more than one piece of `pieces`: a reader on Windows may get the whole of one write at once, and then nothing is cut)
+  const long = ["run", "--seed", "1", "--steps", "4000", service, good], middle = await lost(own, long, "middle");
+  const whole = spawnSync(process.execPath, [...own, ...long], { encoding: "utf8", maxBuffer: 1e9 });
+  line(whole.status === 0 && whole.stdout.length > 1_200_000 && told.test(middle), `a reader that closes in the middle of ${whole.stdout.length} characters: ${middle}`);
   outputs[name] = [ok.stdout, bad.stdout, err.stdout, small.stdout, replayed.stdout, fresh.stdout, seeded.stdout, gen.stdout];
 }
 if (outputs.dist) line(JSON.stringify(outputs.src) === JSON.stringify(outputs.dist), "the build and the sources print the same results, byte for byte");

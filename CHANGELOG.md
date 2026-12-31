@@ -92,6 +92,8 @@ come for a service that is not `durable`, which it did not in 0.1.
   <!-- OPEN: whether a row `kept_until_answered` comes into `assumes`. If it does, name it here. -->
 - **A usage error and a file error print an object on stdout too**: `"result": "usage_error"` or `"file_error"`. In 0.1 stdout was empty.
   The text stays on stderr, and the exit code is still 2.
+- **The exit code is 2 when the output cannot be written in full**, whatever the result. It was the code of the result, or 1. If a script with
+  `pipefail` sends the output to a program that may close it early, such as `head`, write it to a file first.
 - **A whole number of an `ordered` type is a string from 2^53 on**: `"9007199254740993000"`, where 0.1 wrote a number. This holds for traces,
   and for the messages that a component sends. Both forms are read.
 - **`viz run`:** a `runtime_error` has `where`. `enabled` no longer lists the checker's own `tick`. In a program with two
@@ -166,7 +168,7 @@ come for a service that is not `durable`, which it did not in 0.1.
 - **Requests, reads and senders** for the port of a frontend. A contract says which reply answers a request and by when (`request`), and what
   a client may read (`read`). A service says who may send and read (`from`, `allow`). `viz check` proves the deadlines. Reads and senders
   are served by both adapters. Programs with `request` run in process only, and both adapters refuse them.
-  [Spec](docs/spec.md#requests-reads-and-senders-01), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
+  [Spec](docs/spec.md#requests-reads-and-senders-02), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
 
 **Dates and zones**
 
@@ -232,6 +234,12 @@ come for a service that is not `durable`, which it did not in 0.1.
 - Some counterexamples ended in an internal error, "the counterexample cannot be replayed". They are now shown: with a pure external, or
   with entries of a map or a set that cannot be told apart.
 - A start with decimals of ms, or in the last unit of the range of dates, is shown as the run has it.
+
+**Commands**
+
+- **An output that is cut has exit code 2 in every command**, and one line on stderr. When the reader closed the pipe (`viz gen … | head`), `viz gen`
+  ended in a stack trace with 1, the code of a violation. `viz check` and `viz run` said nothing, and gave the code of their result: 0 for a
+  proof that nobody could read. The same holds for a file that takes no write. [Spec](docs/spec.md#checker-output)
 
 **Runtime and `serveHttp`**
 

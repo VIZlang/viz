@@ -19,18 +19,18 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | code | meaning | values | rule |
 |---|---|---|---|
 | `syntax.add_form` | An 'add' without 'to' and a set. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `syntax.allow_form` | An entry of 'allow' without 'by' and its senders. | `found` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `syntax.allow_form` | An entry of 'allow' without 'by' and its senders. | `found` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `syntax.always_product` | A term of 'always' multiplied by something other than a constant. |  | [properties](spec.md#properties) |
 | `syntax.always_term` | A term of 'always' that is not an integer, count, sum, first or last. | `found` | [properties](spec.md#properties) |
 | `syntax.bang_not` | '!' used to negate: the language writes 'not'. |  | [component](spec.md#component) |
-| `syntax.bare_enum` | An enum written alone instead of as a type declaration. |  | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `syntax.bare_enum` | An enum written alone instead of as a type declaration. |  | [types](spec.md#types) |
 | `syntax.broker_needs_ports` | A broker clause that does not name its ports. |  | [brokers-01](spec.md#brokers-01) |
 | `syntax.date_form` | A date literal is not written @YYYY-MM-DD or @YYYY-MM-DDTHH:MM. |  | [dates-01](spec.md#dates-01) |
 | `syntax.date_needs_zone` | A date type without its offset from UTC, or its zone. |  | [dates-01](spec.md#dates-01) |
 | `syntax.date_type_form` | A date type not written 'date UNIT in FIRST .. LAST zone OFFSET'. |  | [dates-01](spec.md#dates-01) |
 | `syntax.duplicate_clause` | A clause that may appear once, written twice. | `clause` | [spec](spec.md) |
 | `syntax.duration_too_large` | A duration is above the largest, 2^47 ms. | `text` | [time-01](spec.md#time-01) |
-| `syntax.empty_range` | A range whose upper bound is below its lower bound. | `lo`, `hi` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `syntax.empty_range` | A range whose upper bound is below its lower bound. | `lo`, `hi` | [types](spec.md#types) |
 | `syntax.empty_window` | A window whose upper bound is below its lower bound. |  | [time-01](spec.md#time-01) |
 | `syntax.expected_after_body` | The parser expected 'never', 'until', 'respond' or 'for' after 'after …'. | `found` | [properties](spec.md#properties) |
 | `syntax.expected_comparison` | The parser expected a comparison after the first term of 'always'. | `found` | [properties](spec.md#properties) |
@@ -51,7 +51,7 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | `syntax.expected_timer_start` | The start of the timer of an entry without 'after D' or 'at E'. |  | [instants-and-timers-in-entries](spec.md#instants-and-timers-in-entries) |
 | `syntax.expected_token` | The parser expected a given word or symbol here. | `expected`, `found` | [spec](spec.md) |
 | `syntax.first_needs_each` | 'first' without 'precedes each'. |  | [properties](spec.md#properties) |
-| `syntax.int_needs_range` | An int type without its range int[min..max]. |  | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `syntax.int_needs_range` | An int type without its range int[min..max]. |  | [types](spec.md#types) |
 | `syntax.integer_too_large` | An integer literal is beyond 2^53 - 1, the largest exact integer. | `text` | [arithmetic-01](spec.md#arithmetic-01) |
 | `syntax.invalid_date` | A date literal names a day or a time that does not exist. |  | [dates-01](spec.md#dates-01) |
 | `syntax.map_needs_max` | A map type without its capacity 'max N'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
@@ -62,7 +62,7 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | `syntax.offset_out_of_range` | An offset that is not an offset from UTC (hours above 14 or minutes above 59). |  | [dates-01](spec.md#dates-01) |
 | `syntax.queue_below_one` | A 'queue' below 1. |  | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `syntax.remove_form` | A 'remove' written neither 'remove m[k]' nor 'remove e from s'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `syntax.request_clause_form` | A request clause without 'within D' or without 'else' and the timeout reply. | `found` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `syntax.request_clause_form` | A request clause without 'within D' or without 'else' and the timeout reply. | `found` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `syntax.set_needs_max` | A set type without its capacity 'max N'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `syntax.timeline_budget_form` | A budget of moves back not written 'back R max N'. |  | [timelines-01](spec.md#timelines-01) |
 | `syntax.timeline_budget_zero` | A budget of moves back with R or N below 1. | `R`, `N` | [timelines-01](spec.md#timelines-01) |
@@ -134,7 +134,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.duplicate_broker_fault` | 'redeliver' or 'dead_letter' written twice on one port. | `port` | [brokers-01](spec.md#brokers-01) |
 | `type.duplicate_contract` | A contract declared twice. | `contract` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.duplicate_duration` | A duration repeated in a duration type. |  | [time-01](spec.md#time-01) |
-| `type.duplicate_enum_value` | A value repeated in one enum. | `value` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.duplicate_enum_value` | A value repeated in one enum. | `value` | [types](spec.md#types) |
 | `type.duplicate_external` | An external declared twice. | `external` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.duplicate_fault_budget` | A port with two budgets of the same fault. | `port` | [faults](spec.md#faults) |
 | `type.duplicate_fault_port` | A port named twice in one fault. | `port` | [faults](spec.md#faults) |
@@ -148,7 +148,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.duplicate_property` | A property declared twice. | `property` | [properties](spec.md#properties) |
 | `type.duplicate_timeout` | A state with two timeouts for the same message. | `state` | [time-01](spec.md#time-01) |
 | `type.duplicate_transition` | A state with two transitions for the same message. | `state` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
-| `type.duplicate_type` | A type declared twice with different definitions. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.duplicate_type` | A type declared twice with different definitions. | `type` | [types](spec.md#types) |
 | `type.duplicate_variable` | A variable declared twice. | `variable` | [component](spec.md#component) |
 | `type.duration_equality_only` | Durations compared by an operator other than == and !=. |  | [time-01](spec.md#time-01) |
 | `type.duration_needs_instant` | A duration added to something other than an instant. |  | [time-01](spec.md#time-01) |
@@ -159,7 +159,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.entry_timer_as_value` | An entry timer read as a value. | `map`, `field` | [instants-and-timers-in-entries](spec.md#instants-and-timers-in-entries) |
 | `type.entry_timer_at_date` | An entry timer started at a date. |  | [instants-and-timers-in-entries](spec.md#instants-and-timers-in-entries) |
 | `type.entry_timer_without_handler` | An entry timer that has no handler. | `map`, `timer` | [instants-and-timers-in-entries](spec.md#instants-and-timers-in-entries) |
-| `type.enum_value_not_unique` | An enum value that already belongs to another enum of the file. | `value` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.enum_value_not_unique` | An enum value that already belongs to another enum of the file. | `value` | [types](spec.md#types) |
 | `type.event_bind_count` | An event that binds more names than the message has fields. | `message`, `expected`, `found` | [properties](spec.md#properties) |
 | `type.event_direction` | An event written with the direction opposite to the component's. | `port`, `message` | [properties](spec.md#properties) |
 | `type.external_argument_count` | A call of an external with the wrong number of arguments. | `external`, `expected`, `found` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
@@ -187,7 +187,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.instant_form` | An instant stored that is not 'now', 'now ± D' or a copy. |  | [time-01](spec.md#time-01) |
 | `type.instant_offset` | '+' or '-' after an instant without a duration. | `op` | [time-01](spec.md#time-01) |
 | `type.instant_one_offset` | Two durations added to one instant. |  | [time-01](spec.md#time-01) |
-| `type.key_fresh` | 'key fresh' in a contract without request clauses (RR6). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.key_fresh` | 'key fresh' in a contract without request clauses (RR6). | `contract` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `type.key_hidden` | A key written on a port whose contract hides it ('key exchange'). | `port`, `contract` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_named_as_message` | A contract key with the name of a message of the contract. | `name` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_needs_for_each` | An event written port[k] in a property without 'for each k:'. | `port`, `key` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
@@ -223,29 +223,29 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.outside_e4` | A program outside engine E4 (--engine bdd), which refuses it: check it without --engine. |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |
 | `type.per_key_not_opaque` | The key of a 'per' component that is not an opaque type. | `type` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.per_port_key` | A 'provides' port of a 'per' component that is not keyed by the instance key. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
-| `type.read_definition` | A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3). | `read` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.read_impure` | The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1). | `read`, `construct` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.read_key` | A read event written with a conversation's key: a read is of the component's whole state. | `port`, `read` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.read_type` | A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2). | `read`, `type` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.read_definition` | A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3). | `read` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.read_impure` | The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1). | `read`, `construct` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.read_key` | A read event written with a conversation's key: a read is of the component's whole state. | `port`, `read` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.read_type` | A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2). | `read`, `type` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `type.refused_has_no_fields` | A '~Refused' event that binds fields. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.refused_needs_max` | A '~Refused' event on a port without 'max'. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.reorder_on_order_none` | 'reorder' on a port whose contract has 'order none'. | `port`, `contract` | [faults](spec.md#faults) |
 | `type.reserved_field_name` | A map field named '__proto__'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `type.reserved_name` | A component variable or an enum value named '__proto__', or a port named 'loc', 'portByName' or '__proto__'. | `name` | [names](spec.md#names) |
-| `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types](spec.md#types) |
 | `type.round_div_mode` | 'round_div' whose third argument is not a rounding mode. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `type.rr_alternation` | In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3). | `state`, `message` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6). | `port`, `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_request_clause` | A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1). | `message`, `rule` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_state_mixed` | In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2). | `state` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_timeout_or_idempotent` | A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.rr_alternation` | In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3). | `state`, `message` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6). | `port`, `contract` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.rr_request_clause` | A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1). | `message`, `rule` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.rr_state_mixed` | In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2). | `state` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.rr_timeout_or_idempotent` | A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4). | `contract` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `type.send_arg_count` | A send that passes a different number of values than the message has fields. | `message`, `expected`, `found` | [component](spec.md#component) |
 | `type.send_instant` | A send of a message with a field that is an instant. | `field`, `message` | [time-01](spec.md#time-01) |
 | `type.send_needs_key` | A send on a keyed port without the key of the conversation. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.send_received_message` | A send of a message that the component receives on the port. | `message`, `port` | [component](spec.md#component) |
-| `type.sender_type` | 'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1). | `port`, `type` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.sender_unlisted` | A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2). | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.sender_value` | A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends). | `port`, `value` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.sender_type` | 'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1). | `port`, `type` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.sender_unlisted` | A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2). | `port`, `event` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `type.sender_value` | A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends). | `port`, `value` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `type.service_count` | The files do not declare exactly one service. | `found` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.set_not_map` | A set used as a map. | `variable` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `type.sum_needs_integers` | 'sum' over an expression that is not an integer. | `found` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
@@ -269,7 +269,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.timer_handler_on_port` | A timer handler 'on p { … }' on the name of a port. | `timer` | [time-01](spec.md#time-01) |
 | `type.timer_is_port` | A timer with the name of a port. | `name` | [component](spec.md#component) |
 | `type.timer_without_handler` | A timer that has no handler. | `timer` | [time-01](spec.md#time-01) |
-| `type.type_alias` | A type declared as an alias of another type. |  | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.type_alias` | A type declared as an alias of another type. |  | [types](spec.md#types) |
 | `type.tz_release` | The service states a release of the tz database other than the one this version of viz has. | `stated`, `release` | [named-zones](spec.md#named-zones) |
 | `type.undeclared_message` | A message used in the protocol or in 'idempotent' that the contract does not declare. | `message`, `contract` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.unknown_contract` | A port of a contract that is not declared. | `contract` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
@@ -278,7 +278,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.unknown_port` | A port name that the service does not declare. | `port` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.unknown_runtime_event` | A '~' event that the runtime does not emit. | `port`, `event` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.unknown_timer` | A timer that the component does not declare. | `timer` | [time-01](spec.md#time-01) |
-| `type.unknown_type` | A type name that is not declared. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.unknown_type` | A type name that is not declared. | `type` | [types](spec.md#types) |
 | `type.unknown_variable` | A variable that the component does not declare. | `variable` | [component](spec.md#component) |
 | `type.unknown_zone` | A date type names a zone that the release does not have, or a name that only links to another zone. | `zone`, `release` | [named-zones](spec.md#named-zones) |
 | `type.window_needs_date_or_timeline` | A window on a type that is neither a date nor a timeline type. | `type` | [the-clock-of-dates](spec.md#the-clock-of-dates) |
@@ -297,19 +297,19 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.adapter_not_boolean` | An external predicate's implementation returned something other than a boolean. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
-| `runtime.callers_unnamed` | serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same. | `entity`, `instances` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.callers_unnamed` | serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same. | `entity`, `instances` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `runtime.contract_mismatch` | A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.contract_mismatch` | A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded. |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
 | `runtime.division_by_zero` | A division or a remainder by zero. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet. | `port` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instance_key_taken` | An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP. | `entity`, `key` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `runtime.key_reuse` | A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.key_reuse` | A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
@@ -318,14 +318,14 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
 | `runtime.ordered_none` | An operation on an ordered value that is none. |  | [ordered-values-01](spec.md#ordered-values-01) |
-| `runtime.origin_refused` | A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.origin_refused` | A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded. |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.out_of_range` | An integer assigned, stored or sent outside the range of its type. |  | [values](spec.md#values) |
 | `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth "none", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
-| `runtime.received_before` | A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.received_before` | A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told. |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.recorded_not_run` | A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
-| `runtime.rr_needs_durable` | serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.rr_needs_durable` | serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process. | `port` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.store_damaged` | serveDurable was given a folder whose store is damaged ('why' says where): a part of what was acknowledged cannot be read. Nothing is run, and what is there is kept as it is. | `folder`, `why` | [a-service-that-keeps-its-state-in-a-folder](spec.md#a-service-that-keeps-its-state-in-a-folder) |
 | `runtime.store_format` | serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and no file of that version is changed: it runs it. | `folder`, `stored`, `known` | [a-service-that-keeps-its-state-in-a-folder](spec.md#a-service-that-keeps-its-state-in-a-folder) |
 | `runtime.store_in_use` | serveDurable was given a folder that a live process serves ('pid', with the 'generation' of its run, when they are known). Nothing is run, and that process goes on. | `folder`, `pid`, `generation` | [a-service-that-keeps-its-state-in-a-folder](spec.md#a-service-that-keeps-its-state-in-a-folder) |
@@ -340,7 +340,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
 | `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
-| `runtime.unauthenticated` | A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.unauthenticated` | A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded. |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
@@ -357,7 +357,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | `limit.e4_resources` | Engine E4's integer sets grew beyond its bounds (BDD nodes, depth). |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |
 | `limit.external_calls` | A handler run needs more than 12 external results: the search cuts it (D6). |  | [actions](spec.md#actions) |
 | `limit.ordered_combinations` | The orders of a message's ordered fields against the values present are more than the state budget. |  | [ordered-values-01](spec.md#ordered-values-01) |
-| `limit.read_arguments` | The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `limit.read_arguments` | The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each. |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `limit.state_budget` | The search found more states than its budget (--max-states). |  | [search](spec.md#search) |
 | `limit.step_runs` | One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger. |  | [what-the-checker-explores-with-collections](spec.md#what-the-checker-explores-with-collections) |
 | `limit.timeline_zones` | A limit of the timeline zones of 0.1. |  | [timelines-01](spec.md#timelines-01) |
@@ -423,7 +423,7 @@ In `"result": "generated"` of viz gen --json, `"result": "refused"` of viz gen, 
 | code | meaning | values | rule |
 |---|---|---|---|
 | `gen.described` | viz openapi described the service. |  | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |
-| `gen.frontend_forms` | viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `gen.frontend_forms` | viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them. | `port` | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `gen.named_zones` | Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
 | `gen.openapi_not_served` | viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers. | `port`, `adapter` | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |

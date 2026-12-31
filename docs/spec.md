@@ -28,11 +28,11 @@ A port may not be named `loc`, `portByName` or `__proto__` (`type.reserved_name`
 port name (the broker's freedoms), and there `loc` is a source position, `portByName` the index of the ports, and
 `__proto__` a prototype.
 
-## Types (only three forms of data)
+## Types
 
-The three forms below are the base of every program. A type can also be an instant or a `duration` ("Time"), a `date`
+Three forms are the base of every program. A type can also be an instant or a `duration` ("Time"), a `date`
 ("Dates"), an `ordered` value or a `timeline`, each with its own section; maps and sets hold several values ("Maps, sets
-and loops"). The heading keeps its first words, since the errors of `viz check` name it in `rule`.
+and loops").
 
 ```
 type Qty   = int[0..3]           // bounded: integer with a range
@@ -1137,9 +1137,7 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
 - **In the generated code and the runtime.** Values are whole numbers of the counter, which the runtime reads once
   per step (see "Timelines" under the runtime below); a move back beyond the budget is an assumption breach.
 
-## Requests, reads and senders (0.1)
-
-These forms are new in 0.2. The heading keeps its number, since the errors of `viz check` name it in `rule`.
+## Requests, reads and senders (0.2)
 
 The forms a frontend's port needs: a contract says which reply answers which request and within what time, what the
 client may read of the component's state, and a service says who may send and read. The design and its proofs are in
@@ -1516,7 +1514,7 @@ With the 0.1 faults (see "Faults"), rules 6 to 8 use the budget of their kind th
   on a `dedup` port, a copy can be told apart: one that arrives before its original is the message, and the
   original, still in flight, becomes the copy. Elsewhere nothing tells the two apart: the copy is one more message,
   and the original keeps its place among the `queue` messages until it arrives.
-- **Requests, reads and senders (0.1).** A port with a request/response contract changes rules 4 and 5.4, and the client
+- **Requests, reads and senders (0.2).** A port with a request/response contract changes rules 4 and 5.4, and the client
   of a contract with reads has one more action (`{"type": "read", "port", "read", "values"}`): see "Requests, reads and
   senders".
 - **Loss on a `requires` port.** If the network loses an original whose copy is still in flight, the copy is the
@@ -1641,7 +1639,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 `viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
-usage error), 3 for `inconclusive` (a limit was met, which `reason` and `code` name: the state budget, the runs of one step, a handler run that was cut, …) and 4 for an internal error (a bug in
+usage error, an output that cannot be written), 3 for `inconclusive` (a limit was met, which `reason` and `code` name: the state budget, the runs of one step, a handler run that was cut, …) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
 byte, on every run and every machine; `--timing` adds `ms`, the time the check took, after `transitions`
 (proof), `states` (violation) or `max_states` (inconclusive).
@@ -1707,6 +1705,13 @@ code units at that place with `text`. A runtime error has `code` and `values` af
 
 A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, and a file that cannot be read or
 written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
+
+**An output that cannot be written in full** ends every command with 2, whatever its result, and one line on stderr: `viz: cannot write the
+output: EPIPE`. It is so when the reader closes the pipe before the end (`viz gen … | head`), and when stdout is a file that takes no write.
+The code is that of a file that cannot be written, and not that of the result: to a caller that has not the whole output, 0 would say that all is
+well, and 1 that the component has a violation. A pipe tells the error only for what is written after its reader closed. So a short output, written
+before that, has the code of its result, even if nobody read it.
+
 `--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen` and `viz openapi`) prints the same result as
 text for people, with the same exit code; the JSON stays the default.
 
@@ -1772,7 +1777,7 @@ of 4 ms would fire with one of 1 ms. An `advance` or an offset of the trace that
 On a keyed port every `act` but `read` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
 conversations and instances").
 
-Exit codes: 0 when the run stops, 1 for a violation, 2 for an error (as for `viz check`, and a trace that
+Exit codes: 0 when the run stops, 1 for a violation, 2 for an error (as for `viz check`, with an output that cannot be written, and a trace that
 cannot happen), 3 for `inconclusive`, 4 for an internal error.
 
 ## Generating code and running it
