@@ -227,6 +227,8 @@ async function play(tmp: string, H: Http, only: (m: string) => boolean, all = fa
 }
 
 const SECRET = "connect ECONNREFUSED postgres://app:s3cret@10.0.0.7/db";
+/** whether a timer of the process calls this: the stack says so, read whole */
+const byTimer = (): boolean => { const was = Error.stackTraceLimit; Error.stackTraceLimit = Infinity; try { return /\b_onTimeout\b/.test(new Error().stack!); } finally { Error.stackTraceLimit = was; } };
 /** What a client and the operator are told of an error at a request, by each adapter of the code in `dir`, the plain handler and the one of `cors` */
 async function texts(tmp: string, dir: string): Promise<string[]> {
   const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href) as Promise<Any>;
@@ -249,6 +251,8 @@ service S { provides cli: C  provides jobs: J max 2  external ok(): bool  extern
       const o = { peers: {}, ...(cors ? CORS : {}), ...(hooked ? { onRequestError: (e: unknown) => { told.push(R.describeThrown(e)); } } : {}) };
       const h = durable ? await H.serveDurable(g, { store, generation: 1, peerAuth: "none", horizon: 1, ...host, ...o }) : await H.serveHttp(g, host, o);
       const mode = `${durable ? "serveDurable" : "serveHttp"}${cors ? " with cors" : ""}${hooked ? "" : ", no onRequestError"}`, port = (h.server.address() as net.AddressInfo).port;
+      /** the clock throws once, at the request. A timer that the adapter holds (T, of an hour) looks at the clock too, first some 200 ms after it was armed: a look between here and the request would take the error, and the request would be taken */
+      const clockThrows = (made: () => unknown) => () => { clock = () => { if (byTimer()) return 1000; clock = () => 1000; throw made(); }; };
       let n = 0;
       /** one request while `set` holds, which is answered `want` and told `times`; then the same is taken */
       const one = async (what: string, set: () => void, want: [number, string], times = 1, target = "/v0/e/cli/M", text = "{}") => {
@@ -270,8 +274,8 @@ service S { provides cli: C  provides jobs: J max 2  external ok(): bool  extern
       await one("an external that throws", () => { ok = throws(new Error(SECRET)); }, step);
       await one("an external that throws a text", () => { ok = throws(SECRET); }, step);
       await one("an external that throws an object", () => { ok = throws({ url: SECRET }); }, step);
-      await one("a clock that throws", () => { clock = () => { clock = () => 1000; throw new Error(SECRET); }; }, step);
-      await one("a clock that throws an error of the runtime's class", () => { clock = () => { clock = () => 1000; throw new R.RuntimeError(SECRET); }; }, step);
+      await one("a clock that throws", clockThrows(() => new Error(SECRET)), step);
+      await one("a clock that throws an error of the runtime's class", clockThrows(() => new R.RuntimeError(SECRET)), step);
       // (the free places of a name with no instance: its key is the host's)
       const read = '{"outcome":"error","error":"the read failed"}';
       await one("an instanceKey that throws at the free places", () => { key = throws(new Error(SECRET)); }, durable || cors ? [500, read] : [400, '{"error":"the read failed"}'], 1, `/v0/p${n}/jobs/~places`);
@@ -314,7 +318,7 @@ service S { provides cli: C  provides jobs: J max 2  external ok(): bool  extern
       height -= 3;
       const parts = `"breach":["L moved back by 3, from ${height + 3} to ${height}; the timeline has no moves back"]}`;
       await one("a step whose cause is another's Quarantined", () => { ok = throws(new D.Quarantined(SECRET)); }, cors ? step : [500, `{"outcome":"error","error":"the step failed",${parts}`]);
-      if (durable) await one("a clock that lets an OtherRules through", () => { clock = () => { clock = () => 1000; throw new R.OtherRules(SECRET, h.runtime.inner, {}); }; }, step);
+      if (durable) await one("a clock that lets an OtherRules through", clockThrows(() => new R.OtherRules(SECRET, h.runtime.inner, {})), step);
       for (const [name, made] of durable ? refusals : []) {
         height -= 3; sink = throws(made()); lines.length = told.length = 0;
         const r = await plain(`k${n++}`), its = [...told, ...lines].filter((x) => x.includes("s3cret")).length;

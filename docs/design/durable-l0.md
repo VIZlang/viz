@@ -129,7 +129,7 @@ empty); the others (`discarded`, `rejected`, `replayed`) are **invisible**.
 
 The runtime's state for `x` is the `Instance` of `Runtime.instances` (none before the first entry), plus, outside it,
 the transport's messages and the host's scheduled firings. An `Instance` holds `state` (a `State`), `inflight`,
-`seen`, `exch`, `gen`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`, and `tz` since item 4), and `origin`, the counters' first readings (L0-F7's fix).
+`seen`, `exch`, `gen`, `genTop`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`, and `tz` since item 4), and `origin`, the counters' first readings (L0-F7's fix).
 Only `state` is the model's; the rest is the runtime's bookkeeping, and six invariants tie it to `state`. Each holds after every entry
 returns (or throws), by induction over the entries of section 2.3.
 
@@ -148,7 +148,7 @@ returns (or throws), by induction over the entries of section 2.3.
   sets an `ev` to the initial state only when it is final. The peer's protocol state is kept outside `state`, in
   `peer` (I6), as configurations of the explanations.
 - **I3 (in flight is the queue).** For every queue from the component, `inflight.get(qkey)` lists one id per message
-  of the queue in `state`, in the same order. Base: both empty. Step: `apply`'s `emit` appends one id per message the
+  of the queue in `state`, in the same order; `prune` takes out a queue with no message, and one that is not there reads as empty. Base: both empty. Step: `apply`'s `emit` appends one id per message the
   step appended to the end of the queue (the `!` events give the sends in order, `sendPlain` and `sendConv` push at
   the end; a replay's copies are the queue's new tail, counted by `fresh`); `settleIn` removes the id at index `k` and
   the message at the same index of the same queue; `lazyReceipt` removes messages at some indexes of the queue of
@@ -1556,7 +1556,8 @@ next transition `t`:
   not the conversation's stays, as in the model: the ids seen and the `dedup` records. What a unit counts
   (`Instance.unit`) is not stored, and is read anew at each try. The durable runtime keeps the hand-off of each queue
   outside the instance (`Pub`, and the waits between tries of the HTTP adapter): its hold, and what was heard of its
-  tries, are of the entries of one unit, so none holds the unit after it (section 6.7, "A unit").
+  tries, are of the entries of one unit, so none holds the unit after it (section 6.7, "A unit"). It lets go of a `Pub`
+  whose units are all settled, and of its wait (durable-proof.md, 3.5).
 - **T8, `tick`.** At a clock that went back it is T9: thrown, with nothing changed, so `now - α.now` below is not
   negative. Outside the date ranges it keeps the state, and `ρ` takes no action. Otherwise `tickIn` sets `now` and `dk`
   as `passTime` would, and commits the state: `ρ` takes `advance(now - α.now)`. `advance` is enabled unless a deadline
@@ -1578,7 +1579,21 @@ next transition `t`:
 state arms (`tm`, `armedEntries`, each conversation's `te` with the timeouts of its `mv` in `cto`), with a new
 generation when its deadline changed or it just fired, and disarms the rest with a new generation. So `inst.gen`
 holds, for each timer, a generation that the host has been asked to fire at the deadline the state holds, and every
-older generation is stale (T6). A timer the model has armed is scheduled; one it has not is not. ∎
+older generation is stale (T6). A timer the model has armed is scheduled; one it has not is not.
+
+The names of plain timers are few. The timeout of a conversation and the timer of an entry are named with its key, so
+`reschedule` lets such a name go once its timer is not armed: it leaves `gen`, and `genTop` becomes the highest of
+`genTop` and its generation. A name that is not in `gen` begins at `genTop + 1`, or at 1 where nothing was let go.
+
+*Lemma GT (a name let go).* The generations of one name, in the order in which the host is asked for them, only grow, and a
+firing of a generation asked for before the name's last disarming is stale. Proof. While a name is in `gen`, each arming
+and each disarming adds 1 to its generation. When it is let go at the generation `g`, `genTop` is at least `g`, and
+`genTop` is never lowered, so its next generation is above `g`, and above all that were asked for under it. Between the
+two, `gen` holds no generation for it, and a firing of any is stale; one for which the host gives no generation is
+stale too (`timerGen` and `timeoutGen` give `NaN`, which equals nothing). `genTop` is stored and read with `gen`, and a step that is
+undone, or a unit that is refused, puts both back as they were: what it had asked for, the host was never given. ∎
+
+The lemma asks nothing of the numbers of two names: only a name's own are compared.
 
 ### 6.6 The HTTP adapter
 
@@ -1610,11 +1625,37 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   6.7; L0-F15 for the case left). A receiver that asks for no pause (`Retry-After: 0`) gets one of 100 ms all the same,
   in both adapters, so that a message is not sent again and again without a stop. `serveDurable` does the same towards
   a receiver that sends no fencing headers, inside the hand-off: the answer proves that the unit was not taken, so what
-  follows is no copy. A message that a later one of the peer settled (the lazy receipt), once a try of it may have
+  follows is no copy. There a message of the peer that says that it has the unit settles it all the same, though each try was deferred or refused: by the contract that message is a
+  receipt (a peer that sends it without having taken the unit breaks the contract), and the commit of its step has settled the unit. So the unit is not sent again, also after a restart, and a peer that in truth does not have it never gets it. That is not silent: the
+  commit writes it, and the host is told which messages were turned away and are not handed again (durable-proof.md 3.5): once in a run, and again after a restart if no commit of the instance came since.
+  In `serveHttp`, a message that a later one of the peer settled (the lazy receipt), once a try of it may have
   come, and one that a contract timeout discarded are not POSTed again; a try of the discarded one in flight goes on to
   its end, and a new conversation with the same key waits for that: a delay of the network, which the model has. A
   settlement is processed only after the answer reaches this process, while the peer may already have acted; the lazy
   receipt (section 3) covers that window (L0-F1).
+  *Open: a deferral that asks for a long time.* A peer that defers a message, and then goes on with the conversation all the same, breaks its contract: it said that
+  it did not take the message. `serveHttp` sends that message on when the peer asked, as the last paragraph says, since no try of it may have come, and until then
+  it keeps the message and a timer. So these waits are needed: with none, the message would not arrive. But the peer says how
+  long, and nothing bounds that, so a peer that does this in each conversation, and asks for a year, makes the memory of `serveHttp` grow. (`serveDurable` lets such a wait go, since there the peer's
+  later message settles the deferred one. So it keeps nothing, but the peer never gets the message, and what holds until this is closed is that the host is told.) Ways to close it: (a) both adapters have a longest wait, after which the message is sent again whatever
+  time the peer asked for; (b) the peer's later message ends the wait in `serveHttp` too, and the message is lost, as `onLost` then tells. Recommended: (a), which loses no message.
+  *Then, for `serveDurable`:* a unit of which each try was turned away counts as not handed, as one of which each attempt was `unsent` does (durable-proof.md 3.5). The peer's later message settles
+  nothing of it, and it is sent when the peer asked. That is the better end state, since it loses no message. It needs (a) first: without a longest wait, `serveDurable` would keep the message and its timer for as long as the peer asks, as `serveHttp` does.
+  *What the host is not told until then.* Nothing is said where the runtime cannot tell that every try was turned away: the peer's later message came while a request was still under way, whose answer refuses the unit afterwards; the
+  tries were of a run before this one; a try had no answer; the store could not be read just as the refusal came, so that its attempt counts as one with no answer; or an answer of one says nothing by now, since the run of the receiver
+  that gave it is stale (the message that settles the unit may itself be of the newer run), or since it came without fencing headers on a port that a VIZ peer has bound since. The unit is settled in each of these too, and is not sent again.
+  *Open: a peer's message that comes while its receiver cannot be reached.* Where no connection was made, nothing arrived, but the host is not told when the peer's message then settles the unit before a first attempt that reached the receiver was over: the adapter does not set
+  `away` for a try with no connection, and the runtime takes such an attempt as not made. The way to close it: the adapter says it, as it does of a request that cannot be built, and the runtime keeps the unit of that attempt until the next one.
+  *Open: a part of a unit that is settled while the attempt goes on.* Of a unit of X and Y that was turned away, the peer's later message may settle X alone. The attempt goes on for Y, and its next try carries both, as the first did, so the peer may take X then. So the host
+  is told nothing of X. It is not told either where no next try comes, since a further message of the peer settles Y in the same pause (then it is told of Y), or since the run ends (the next run hands Y alone); and then X is not sent again.
+  A 503 of a VIZ receiver, or its 403 `runtime.peer_unauthenticated`, ends the attempt: only Y is handed again, and the host is told of X at once. *The better end state* is the same
+  for every refusal: the attempt ends when a part of its unit is settled, only the rest is handed, and the host is told at once. It needs two things first. A unit handed again to a receiver that sends no fencing headers is counted as a copy, and the breach of the
+  port's `dup` budget that follows would be false, since each try was turned away: such a unit must go uncounted. And the new attempt must go on with the pause and the count of the tries of the one before it, or a peer gets a try at once, and more than `attempts` of them.
+  *Open: a message of a unit that its receiver took without it, told only when the answer comes first.* The receiver of a unit of X and Y answers 200, with Y taken and X turned away for good (L0-F16). When that answer comes first, it
+  settles the unit, and the host is told of X. When the peer's next message comes before the answer, that message settles X and Y and ends the attempt, and the answer to an attempt that is over is not heard, unless it is `fenced`: the host is
+  not told of X. X is sent once in both orders. Ways to close it: (a) a `taken` answer that comes after its attempt is over is heard for the messages that it turns away, and for nothing else. It is judged as any answer is (one of a stale run of the receiver, or one
+  without fencing headers on a port that a VIZ peer binds, says nothing), and a run that ends before the answer comes tells nothing; (b) the commit that settles X and Y also keeps, until the answer comes, that a request of them was under way, so that the next run can
+  tell the host that it does not know. Recommended: (a), with a test of each order.
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 
@@ -2024,6 +2065,10 @@ U+0005 is one message, and as many times as it is there is how many there are at
   on the queue is refused as `queue_full`, which no run of the model gives. (Run on one store: 6 messages in flight and
   a timer due. The version before refuses the timer, and once they have settled it takes it at its next start; this
   version takes it at once.) So going back is safe once the queues have drained.
+  It does not know `genTop` either, and drops it at its next commit. The timeout of a conversation then begins at 1 again. Only a firing that the
+  host kept from before could meet that number, for the same key: `serveHttp` and `serveDurable` keep none past their own end, and a host with a scheduler of its
+  own drops what it has of the instance as it goes back. (Coming from an older version asks nothing: it left each name in `gen`, with its generation, and the
+  first step of this one takes them to `genTop`.)
 
 **What changes for a user.** `deferred` with `receipt` becomes rare: past `C` only. `queue` bounds what a peer that
 keeps the contract has not taken, not what is waiting for its settlement: that can be more, up to the bound above.

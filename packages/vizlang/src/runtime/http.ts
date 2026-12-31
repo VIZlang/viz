@@ -1125,7 +1125,8 @@ export function scheduledName(t: Scheduled): string {
 //     only (a 412 of a VIZ receiver: fenced; without its fencing headers, outside "none", a refusal; any other answer,
 //     a redirect included, which is not followed, does not take it); a 503 or a 403 `runtime.peer_unauthenticated` of a
 //     VIZ receiver defers it, outside the tries (below), and so does a 503 `deferred` without fencing headers on a port
-//     not bound to a VIZ peer, inside the hand-off; it is answered
+//     not bound to a VIZ peer, inside the hand-off (while each try was turned away, a later message of the peer that settles
+//     the unit all the same has it not sent again, and the host is told: `HandOff.away`); it is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, or a 3xx of it
 //     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
@@ -1655,6 +1656,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       try { on = !closed && h.live(); } catch { req.destroy(); end("unsent"); return; }
       if (!on) { end("stopped"); req.destroy(); return; }
       gone = true;
+      h.away = undefined;
       req.end(bytes);
     };
     req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
@@ -1700,18 +1702,17 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
   /** by queue: how often the tries of the unit handed there threw each error (`tellsNth`) */
   const threw = new Map<string, { unit: string; n: Map<string, number> }>();
-  const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
+  const queueOf = (h: Pick<HandOff, "entity" | "queue">) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
   const settledWith = (h: HandOff) => `the unit is ${h.unit} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
-   *  reported, once per unit in a run */
-  const backoff = (h: HandOff, why: string): number => {
+   *  reported, once per unit in a run (`tell`: once the wait is armed, since the host may settle the unit from there) */
+  const backoff = (h: HandOff, why: string): { ms: number; tell: string | undefined } => {
     const q = queueOf(h), { unit } = h;
     let r = rounds.get(q);
     if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
     const first = Math.max(1, retryDelay), wait = first * 2 ** Math.min(r.n, DOUBLINGS);
-    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run); ${settledWith(h)}`);
-    return wait;
+    return { ms: wait, tell: ++r.n !== 2 ? undefined : `a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run); ${settledWith(h)}` };
   };
 
   const refusedWhy = (last: string) => `every try of it was refused or never written (${last}), and it is not settled lost, since an earlier attempt of it may have reached its receiver (Lemma U of durable-proof.md)`;
@@ -1744,6 +1745,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
+      // each try so far was turned away, so none can have arrived (`HandOff.away`): how the last one was, and whether the answer of one carried no verified fencing headers
+      let naked = false;
+      const turned = (how: string, bare: boolean, by = seen) => { naked ||= bare; h.away = { why: `it was turned away at each try (${how})`, seen: by, bare: naked }; };
       for (let k = 0; k < attempts; k++) {
         if (k) {
           if (!h.live()) return;
@@ -1757,6 +1761,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
         // no copy (Q16). A bound port takes no such answer (below)
         while (r && typeof r === "object" && r.bare && !bound && isDeferral(r.status, textOf(r))) {
+          turned("the last answer 503, deferred", true);
           // (the attempt may be over since the request left, or be in the pause: no answer is given)
           if (!h.live()) return;
           await pauses.of(deferralDelay(r), h);
@@ -1766,6 +1771,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
         // settles nothing, as at a crash): no answer is given
         if (r === "stopped" || closed) return;
+        if (r === "unwritten") h.away ??= { why: `it was sent at no try (${last})`, bare: false };
         if (r === "unwritten") continue; // nothing was sent: as with no peer URL, this try reached no receiver
         // a try with no answer may have reached the receiver: the next try would be a copy, which only the runtime's
         // publisher hands, once it has counted it (4.7, Q16). So the outcome is unknown now, and the adapter wakes the
@@ -1790,6 +1796,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         if (r.from && (r.status === 503 || (r.status === 403 && codeOf(r) === PEER_UNAUTHENTICATED))) {
           if (r.status === 403) notice(`${where}: the receiver (store '${r.from.store}') could not authenticate this store (403 ${PEER_UNAUTHENTICATED}): check the peerAuth keys of both sides; the unit stays in flight, and is handed again`);
           deferrals.set(h, r.status === 503 ? deferralDelay(r) : retryDelay);
+          turned(r.status === 503 ? "the last answer 503, deferred" : `the last answer 403 ${PEER_UNAUTHENTICATED}`, false, [...seen, r.from]);
           done("deferred", r.from);
           return;
         }
@@ -1837,6 +1844,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // (L0-F28 of durable-l0.md: such a peer answers each message alone with 200, so the number alone does not say what is wrong)
         const oneByOne = !r.from && h.messages.length > 1 && (r.status === 404 || r.status === 405) ? "; a receiver that takes one message in each request, and has no path for a unit of several, answers so" : "";
         last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}${oneByOne}`;
+        turned(last, lastBare);
       }
       lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
@@ -2000,7 +2008,11 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       recall(h);
       const l = lasting.get(h);
       if (l === undefined) wait(h, retryDelay, h.hold(true));
-      else if (l !== "held") { const release = h.hold(); wait(h, backoff(h, l.why), release); }
+      else if (l !== "held") {
+        const { ms, tell } = backoff(h, l.why);
+        wait(h, ms, h.hold());
+        if (tell !== undefined) notice(tell);
+      }
       opts.onUnknown?.(x, h);
     },
     onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },
@@ -2012,7 +2024,18 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
-  }), internal);
+  }), {
+    ...internal,
+    // (each conversation whose unit was deferred or refused, or threw, and was settled another way, would leave its counts, and its wait until that passed. The wait's wake was
+    // to hand that unit again: what the instance owes has a wake of its own, `rewake`, and each other queue's unit its own wait)
+    emptied: (entity, queue) => {
+      const q = queueOf({ entity, queue });
+      rounds.delete(q);
+      threw.delete(q);
+      waits.get(q)?.end();
+      waits.delete(q);
+    },
+  });
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
   front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,

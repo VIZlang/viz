@@ -76,18 +76,18 @@ for (const args of [["--part", "none"], ["--part"], ["general"], ["--part", "gen
 for (const [args, want] of [[["--shard", "5/4"], "--shard takes a part K/N"], [["--shard", "1/4", "--no-mutants"], "a part of the whole suite"], [["--shard", "x"], "--shard takes"]] as const) { const [code, out] = run([path.join(root, "packages", "vizlang", "test", "durable-runtime.ts"), "--quick", ...args]); line(code === 1 && out.includes(want), `refused: durable-runtime.ts ${args.join(" ")}`); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-ci-parts-"));
 try {
-  // a copy of the scripts over tests of its own: both parts run what is theirs, and the first failure ends a part
+  // a copy of the scripts over tests of its own: both parts run what is theirs, and a failure does not end a part
   const put = (f: string, s: string): void => { fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true }); fs.writeFileSync(path.join(tmp, f), s); }, pkgOf = (dir: string): { scripts: Record<string, string> } => JSON.parse(fs.readFileSync(path.join(root, dir, "package.json"), "utf8")) as { scripts: Record<string, string> };
   for (const f of ["scripts/ci-parts.ts", "scripts/test-commands.ts", "packages/vizlang/test/durable-args.ts"]) put(f, fs.readFileSync(path.join(root, f), "utf8"));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(tmp, "node_modules"), "junction");
   const say = (s: string, code = 0): string => `console.log("ran ${s}", process.argv.slice(2).join(" ")); process.exit(${code});\n`, of = (part: string): [number | null, string] => { const [code, out] = run(["scripts/ci-parts.ts", "--part", part], tmp); return [code, out.split("\n").filter((l) => /^(ran|FAILED)/.test(l)).join("|")]; }, top = pkgOf("."), viz = (test: string): string => JSON.stringify({ type: "module", scripts: { test } });
   put("package.json", JSON.stringify({ type: "module", scripts: { ...top.scripts, "test:examples": "tsx test/c.ts", "test:replay": "tsx test/d.ts", "test:conformance": "tsx test/e.ts --http" } }));
   put("packages/vizlang/package.json", viz("tsx test/a.ts && tsx test/durable-runtime.ts --quick && tsx test/b.ts"));
-  for (const f of ["a", "b", "durable-runtime"]) put(`packages/vizlang/test/${f}.ts`, say(f));
+  for (const f of ["a", "b", "durable-runtime"]) put(`packages/vizlang/test/${f}.ts`, say(f, f === "b" ? 1 : 0));
   put("test/c.ts", say("c")); put("test/d.ts", say("d", 3)); put("test/e.ts", say("e"));
   const got = [of("general"), of("durable-runtime-2")];
-  const right = JSON.stringify(got) === JSON.stringify([[1, "ran a |ran b |ran c |ran d |FAILED: .: test/d.ts"], [0, "ran durable-runtime --quick --shard 2/4"]]);
-  line(right, `a part runs its tests in their order, and ends at the first that fails${right ? "" : `; not so: ${JSON.stringify(got)}`}`);
+  const right = JSON.stringify(got) === JSON.stringify([[1, "ran a |ran b |ran c |ran d |ran e --http|FAILED: packages/vizlang: test/b.ts, .: test/d.ts"], [0, "ran durable-runtime --quick --shard 2/4"]]);
+  line(right, `a part runs all its tests in their order, and names each that failed${right ? "" : `; not so: ${JSON.stringify(got)}`}`);
   const refused = (scripts: Record<string, string>, test = "tsx test/a.ts"): string => { put("package.json", JSON.stringify({ scripts: { ...top.scripts, ...scripts } })); put("packages/vizlang/package.json", viz(test)); return says(() => testCommands(tmp)); };
   line(refused({ check: "npm test" }).includes("the script 'check' is not the one") && refused({ pretest: "x" }).includes("package.json: pretest") && refused({}, "tsx test/a.ts && node b.js").includes("not 'tsx") && refused({}, "tsx 'test/a.ts'").includes("shell syntax"), "a script that goes another way, a hook, and a command that is not a plain tsx are refused");
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

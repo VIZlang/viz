@@ -976,6 +976,7 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    between two of them loses all the same.) A message of the unit that the receiver was seen to take is not named as lost.
    *A message that its receiver rejected*, or refused past `max`, in a unit that it took (durable-l0.md, L0-F16) is told the same way: the settlement `taken` puts these of the unit in the list, marked `rejected`, with what the receiver said of the last one,
    and the notice says that the receiver did not take them, and that they are settled and not handed again. A receiver outside VIZ whose 2xx answer has no such body says nothing of them, and there is no notice.
+   So is *a message that its receiver turned away at each try*, and that a later message of the peer settles all the same (durable-proof.md 3.5): the commit of that step puts it in the list, marked `rejected`.
    Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
 3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
    learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.

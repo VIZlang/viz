@@ -579,11 +579,11 @@ const wireId = (inFlight: string) => inFlight.replace(/~r[0-9a-f-]{12}\.\d+$/, "
 interface Undo { inst: Instance; was: Omit<Instance, Observed>; ledger?: Omit<Ledger, "told">; log: Log }
 type Observed = "made" | "past" | "origin" | "outside" | "tz" | "obs" | "rules";
 function undoOf(inst: Instance): Undo {
-  const { state, steps, unit, unasked, inflight, seen, exch, gen, due, late, lagged, peer, replies, dropped, rr, broker: L } = inst;
+  const { state, steps, unit, unasked, inflight, seen, exch, gen, genTop, due, late, lagged, peer, replies, dropped, rr, broker: L } = inst;
   for (const m of [inflight, gen, due, peer, replies, ...seen, ...(rr ? [rr.x, rr.pend] : []), ...(L ? [L.kept, L.work, L.ans, L.done, L.dead, L.rest, L.past] : [])]) heldMap(m);
   inst.state = { ...state, ...(state.cv ? { cv: [...state.cv] } : {}), ...(state.dd ? { dd: [...state.dd] } : {}) };
   return {
-    inst, log: [], was: { state, steps, unit, unasked, inflight, seen, exch: [...exch], gen, due, late, lagged, peer, replies, dropped, rr, broker: L } satisfies { [F in Exclude<keyof Instance, Observed>]-?: unknown },
+    inst, log: [], was: { state, steps, unit, unasked, inflight, seen, exch: [...exch], gen, genTop, due, late, lagged, peer, replies, dropped, rr, broker: L } satisfies { [F in Exclude<keyof Instance, Observed>]-?: unknown },
     ...(L ? { ledger: { kept: L.kept, work: L.work, ans: L.ans, done: L.done, dead: L.dead, holes: L.holes, rest: L.rest, past: L.past, at: L.at, seq: L.seq, from: L.from } satisfies { [F in Exclude<keyof Ledger, "told">]-?: unknown } } : {}),
   };
 }
@@ -779,6 +779,9 @@ interface Instance {
   exch: (string | null)[];
   /** with time: the generation of each timer, and of each timeout (by "port|key|msg") */
   gen: Map<string, number>;
+  /** the highest generation of a name that `gen` holds no more: a conversation, or an entry, whose timer is not armed. One armed after that
+   *  begins above it, so that a firing of before is never the one that is due (none: no name was let go) */
+  genTop?: number;
   /** what was scheduled, by the same names */
   due: Map<string, Scheduled>;
   /** the owed timed responses already reported late (to `onViolation`; a run without it adds none), as "property|instant of the trigger", while owed (at most one for
@@ -866,6 +869,8 @@ export interface InstanceData {
   seen: [string, number][][];
   exch: (string | null)[];
   gen: [string, number][];
+  /** `Instance.genTop` */
+  genTop?: number;
   due: [string, Scheduled][];
   late: string[];
   origin: number[] | null;
@@ -906,7 +911,7 @@ function dataOf(i: Instance): InstanceData {
   return JSON.parse(JSON.stringify({
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
-    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
+    ...(i.genTop ? { genTop: i.genTop } : {}), ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
     ...(i.rr ? { rr: exchangesData(i.rr) } : {}), ...(i.broker ? { broker: ledgerData(i.broker) } : {}), ...(i.peer.size ? { sides: SIDES } : {}),
   })) as InstanceData;
 }
@@ -921,7 +926,7 @@ function instanceOf(d: InstanceData): Instance {
     state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
     late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
     ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(tz.length ? { tz } : {}), replies: new Map(x.replies),
-    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
+    ...(x.genTop ? { genTop: x.genTop } : {}), ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
     ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),
     ...(x.broker ? { broker: ledgerOf(x.broker) } : {}),
   };
@@ -2162,14 +2167,15 @@ export class Runtime {
     return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
-  /** the generation of timer `timer` (of conversation `key`, for an entry timer) the instance holds */
-  private timerGen(inst: Instance, timer: string, key: Value | undefined): number | undefined {
-    return inst.gen.get(key !== undefined && timer.includes(".") ? `${timer}|${JSON.stringify(key)}` : timer);
+  /** the generation of timer `timer` (of conversation `key`, for an entry timer) the instance holds. (None: NaN, which equals nothing, so
+   *  that a firing of a name let go is stale, also from a host that gives no generation) */
+  private timerGen(inst: Instance, timer: string, key: Value | undefined): number {
+    return inst.gen.get(key !== undefined && timer.includes(".") ? `${timer}|${JSON.stringify(key)}` : timer) ?? NaN;
   }
   /** the generation of the contract timeout `msg` on `port` (conversation `key`, on a keyed port) */
-  private timeoutGen(inst: Instance, port: string, msg: string, key: Value | undefined): number | undefined {
+  private timeoutGen(inst: Instance, port: string, msg: string, key: Value | undefined): number {
     const i = this.port(port);
-    return inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`);
+    return inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`) ?? NaN;
   }
 
   /** A contract timeout of `entity` fires: on `port` (conversation `key`, on a keyed port), it delivers `msg`. */
@@ -2541,7 +2547,7 @@ export class Runtime {
     const fired = this.firedName(act), waits = new Set(this.waiting(entity));
     for (const [name, w] of want) {
       if (inst.due.get(name)?.at === w.at && name !== fired && !inst.unasked?.has(name) && !waits.has(name)) continue; // still scheduled, as it was
-      const g = (inst.gen.get(name) ?? 0) + 1;
+      const g = (inst.gen.get(name) ?? inst.genTop ?? 0) + 1;
       inst.gen.set(name, g);
       const t = { ...w.t, generation: g };
       inst.due.set(name, t);
@@ -2554,6 +2560,8 @@ export class Runtime {
       inst.gen.set(name, (inst.gen.get(name) ?? 0) + 1);
       drops.push(t);
     }
+    // the names of conversations and of entries have no end: one whose timer is not armed is let go, and what is armed later begins above it
+    for (const [name, g] of [...inst.gen]) if (name.includes("|") && !inst.due.has(name)) { inst.genTop = Math.max(inst.genTop ?? 0, g); inst.gen.delete(name); }
     // (until the host has it, each of them is due and armed by nobody. So is one that the host's `schedule` refused by throwing: each step of the instance asks again)
     if (asks.length || inst.unasked?.size) inst.unasked = new Set([...(inst.unasked ?? []), ...asks.map((x) => x.name)].filter((name) => want.has(name)));
     return { asks, drops };
@@ -4131,6 +4139,8 @@ export class Runtime {
     this.sem.ports.forEach((_p, i) => {
       if (this.sem.kind[i] === "exchange" && !s.cv![i].some((c) => c.o === 1)) inst.exch[i] = null;
     });
+    // (a queue with nothing in flight is one that is not there: without this, an instance would keep a name for each conversation it ever had)
+    for (const [qk, ids] of [...inst.inflight]) if (!ids.length) inst.inflight.delete(qk);
     for (const qk of [...inst.peer.keys()]) {
       if (inst.broker?.rest.has(qk)) continue;
       const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i];
