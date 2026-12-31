@@ -201,7 +201,7 @@ for (const [name, run] of runners) {
   }
   // viz openapi
   const described = run(["openapi", service, good]), api = JSON.parse(described.stdout) as { openapi?: string; "x-viz-adapter"?: { name?: string }; paths?: object };
-  line(described.status === 0 && api.openapi === "3.1.0" && api["x-viz-adapter"]?.name === "serveHttp" && JSON.stringify(Object.keys(api.paths ?? {})) === '["/v0/{entity}/cli/Ping"]', "openapi prints the description of the service, exit 0");
+  line(described.status === 0 && api.openapi === "3.1.0" && api["x-viz-adapter"]?.name === "serveHttp" && JSON.stringify(Object.keys(api.paths ?? {})) === '["/v0/{entity}/cli/Ping","/v0/{entity}/cli"]', "openapi prints the description of the service, exit 0, with the path of a message and of a unit");
   line(run(["openapi", service, good]).stdout === described.stdout, "openapi prints the same description, byte for byte, on a second run");
   const apiOut = path.join(tmp, `openapi-${name}.json`), apiFile = run(["openapi", "--adapter=serveDurable", "--out", apiOut, service, good]);
   line(apiFile.status === 0 && apiFile.stdout === "" && Object.keys((JSON.parse(fs.readFileSync(apiOut, "utf8")) as { paths: object }).paths).includes("/v0/{entity}/cli"), "openapi --adapter serveDurable --out FILE writes the file, with the path of a unit");

@@ -3599,8 +3599,8 @@ the other provides, or to one that the other requires, and the other is served b
    record under its id. Any other client gets the 409 or the 429 as before, to the byte.
 
 **Why it is the model's.** The argument of L0-F16, with the moment at which the copy takes the instance's place where that one has the commit. Every
-entry on the instance is refused from the first message to that moment, one that a function of the host makes included
-(`exclusive`), and a read there finds the instance before the unit. So no other step comes between two of the unit's, and nothing that they sent is
+entry on the instance is refused from the first message to that moment, one that a function of the host makes included, and so is a `read`
+(`exclusive`). `snapshot`, `exportInstance` and `version` are no entries: they give the instance as it was before the unit. So no other step comes between two of the unit's, and nothing that they sent is
 given out before the last. A process that ends loses the instance and all of its records together, as at any other step.
 
 **A unit that is on record in part: no message runs twice.** The rest of it runs, in its order. A port that the component requires keeps the id of each message that it took (`seen`), and a broker's port has it in its ledger. So
@@ -3611,7 +3611,8 @@ oldest first. The answers of the messages that ran in one unit are dropped toget
 - *`mj` is not on record, and `mi`, before it, is.* Had `mj` run in the same unit as `mi`, both would be on record or neither. Had it run in another one, it ran after `mi`: a sender keeps the order of its queue
   (E2), and hands a message only once the one before it is settled, or together with it. Then its answer is younger than that of `mi`, and still there. So `mj` was never taken, whatever was dropped.
 - *`mj` is not on record, and `mi`, after it, is.* By the same order `mj` was answered before `mi`, and that answer was dropped. It must not run again, so nothing of the unit runs, and the answer is 500 `runtime.recorded_not_run`:
-  what became of the unit is not known, which is what that code says.
+  what became of the unit is not known, which is what that code says. The sender holds the unit for the rest of its run, and tells its host, as for that answer of a durable receiver (durable-op6.md 11.5). On a port
+  bound to a VIZ peer an answer of `serveHttp` is none, this one too.
 - *None is on record.* The unit is new, or all of its answers were dropped. The second is the bound that a message alone has too (section 6.4b, "What must still be known for that"). Without `authenticate`, `cors`, a read or a sender, no
   answer to a durable sender is dropped on a port that the component provides (OI-31 of item9-proof.md).
 
@@ -3621,11 +3622,21 @@ one, to either adapter: a unit has the same messages at each try, or, once a rep
 **Its size.** A unit is one body. One over the receiver's `maxBody` is answered 413, by either adapter: nothing of it is taken, and the sender settles all of it `lost` after its
 tries, with the notice that says so and names the 413. So the receiver's `maxBody` has to be above the largest unit, not only above the largest message (docs/spec.md says so).
 
+*The answer has a size too (open).* It has the delivery of each message, with the values of its events and of what it sent, so it can be larger than the unit. (With `authenticate`, `cors`, a read or a sender it has the outcome of each message and little more.) The sender reads an answer up to its own `maxBody`, and of a larger one it has the status and the headers alone:
+
+- a 200 settles the unit `taken`, which is right, but the messages that were rejected in it, or refused past `max`, are not told to the host (`rejections`): that notice is lost;
+- a 503 of `serveHttp` cannot be known for a deferral, whose proof is the word in the body. The outcome is `unknown`: the unit is handed again after each `retryDelay`, each time counted as a copy (4.7 of durable-proof.md), with a breach once the port has no `dup` left, and is never settled `lost`. With a 503 of `serveDurable` this does not
+  happen without keys, since its headers say whose it is; with keys an answer that is not read whole does not verify, and is none (durable-op6.md 11.2).
+
+The answer to a message alone is large only when the message was taken, and then there is nothing to tell. The way to close it: (a) an answer to a unit that was turned away has, of the messages before the one that turned it, the outcome alone, since nothing of
+them was kept; (b) the sender reads an answer to a unit up to the size of its own request and a constant, where that is more than its `maxBody`; with (a) and (b) such an answer is read, unless what the last delivery says is itself above that constant; (c) of a 200 that is still too large, the host is told that what became of each message was not read. Until then,
+the sender's `maxBody` has to be above the largest answer to a unit of its.
+
 **What it costs.** One copy of the instance for each unit, whatever the number of its messages: its size, with the ids that it has seen. A unit of 1,000 messages took 159 ms on an instance
 that knew 20,000 ids, and the same messages alone 140 ms. For a message that comes alone nothing changes. No verdict, state count or counterexample changes.
 
 **Tests.** test/unit-receive.ts: the unit against the durable runtime and against the same messages one by one; a function of the host that calls the runtime at each point where it is called; what is told once; counters, dates and
-time zones of a unit that is refused; the cost. test/unit-http.ts: the answers of the two adapters to the same requests; the answers of a client that is no durable runtime, to the byte; a unit on record in part, with records dropped; a
+time zones of a unit that is refused; the cost. test/unit-http.ts: the answers of the two adapters to the same requests; the answers of a client that is no durable runtime, to the byte; a unit on record in part, with records dropped, and what its sender does when nothing of it can run; a
 connection that is cut before the request, before the answer and within it, on both kinds of ports; a unit over `maxBody`. Each with its mutations. test/two-services.ts plays each walk with units in memory and with `serveDurable` at one end and `serveHttp` at the other.
 
 ### L0-F28. A peer that takes one message in each request gets no unit (open)

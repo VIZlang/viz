@@ -195,6 +195,7 @@ export function unitAnswered(rt: Runtime, kept: ReturnType<typeof keptAnswers>, 
     const text = was ? was.body : JSON.stringify(on.body(d!, m.msg));
     bodies.push(text);
     if (d && a!.outcome === "taken" && !(broker && noStep(d))) keep(d, on.status(d), text);
+    if (d && d === a!.turned) break; // (one after it may be on record: the message that turned the unit away is the last one that is told)
   }
   const late = a?.turned?.outcome === "deferred";
   return {

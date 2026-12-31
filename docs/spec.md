@@ -1904,7 +1904,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   - `{ outcome: "taken", deliveries }` has the delivery of each message. One that is rejected, or refused past `max`, is turned away for itself, and the next one follows it.
   - `{ outcome: "refused", deliveries, turned }`: a message was deferred, or its step refused for a violation. It is `turned`, the last of `deliveries`, and nothing
     of the unit is kept but what was observed (the counters, the dates, the breaches told). So it is when a step throws, and then the error is thrown. The same unit may be given again, whole.
-  - Until the step of the last message is made, `rt.read` and `rt.snapshot` give the instance as it was before the unit, and the host is given no message, timer or report of a step. Then it is given all of them, in the order of the steps.
+  - Until the step of the last message is made, `rt.snapshot`, `rt.exportInstance` and `rt.version` give the instance as it was before the unit. `rt.read` is refused (`runtime.reentrant_delivery`), as within any step. The host is given no message, timer or report of a step.
+    Then it is given all of them, in the order of the steps.
   - Each message has an `id`, and no two the same one; on a port with a broker it may have `delivery`, `enqueued` and `receipt` too. `key` and `sender` are of the whole unit. A port with request clauses takes none. The instance is copied once for each unit, not for each message.
   - `rt.unitDespite(entity, error)` is for a unit what `takenDespite` is for a message ("A function of the host that fails"): the answer of a unit that was taken, though a function of the host called after it threw.
 
@@ -2148,6 +2149,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     is 409 `runtime.id_reuse`, and nothing runs.
   - *Its size.* A unit is one body: one over `maxBody` is 413, and nothing of it is taken. Its sender settles all its messages lost
     after its tries, and tells its host with `onNotice`. So give a receiver a `maxBody` above the largest unit that a step of its peer can send, not only above the largest message.
+    The answer has a size too: it has what each message did, with the values. A durable sender reads an answer up to its own `maxBody`. Of a 200 that is larger it settles the unit as taken, and its host
+    is not told which of the messages were rejected or refused. A larger 503 `"deferred"` does not tell it that the unit was not taken: it hands the unit again after each `retryDelay`, each time as a copy (a breach, with no `dup` left), and never settles it lost. So give the
+    sender a `maxBody` above the largest answer to a unit of its. (Open, with the way to close it: docs/design/durable-l0.md, L0-F27, "Its size".)
   - A port with `dead_letter` takes none (404: a unit has no place for the count of each delivery).
 - **A message of a durable runtime**, which its headers `Viz-Store` and `Viz-Generation` show, is answered 200 with what became of it in the
   body, also when it was rejected or refused past `max`, and that answer is kept under its id. Such a sender settles its message by that body; by the 409 or the 429
@@ -2312,7 +2316,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
   `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
-  An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
+  An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500, which `serveHttp` gives too, with no such headers (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with

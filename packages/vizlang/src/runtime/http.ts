@@ -1795,14 +1795,15 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         }
         // D-FT-1: a VIZ receiver's 500 runtime.recorded_not_run says that it has recorded ids of the unit and has no
         // record to answer it from (Q10): no proof that the unit was not taken, so the outcome is unknown (the attempt was
-        // answered with the peer's headers all the same: Q16's `heard`), and it is reported
-        if (r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {
+        // answered with the peer's headers all the same: Q16's `heard`), and it is reported. A `serveHttp` says it too, of a unit of several
+        // messages (L0-F27 of durable-l0.md), with no fencing headers: its word is taken as that of its 503 is, on a port not bound to a VIZ peer (a bound one took it for no answer, above)
+        if ((r.from || r.bare) && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {
           // such a record never comes back, so no later answer can differ: the unit is held, not handed again in this
           // run (a hand-off of it would only be counted, or run again once its ids leave the ids kept, OP-4)
-          notice(`${where}: the receiver (store '${r.from.store}') has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost); ${settledWith(h)}`);
+          notice(`${where}: the receiver${r.from ? ` (store '${r.from.store}')` : ""} has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost); ${settledWith(h)}`);
           h.hold();
           lasting.set(h, "held");
-          done("unknown", r.from, undefined, false);
+          done("unknown", r.from, undefined, !r.from);
           return;
         }
         // a unit, of one message too, is taken in one commit or not at all: only a 2xx answer takes it, and says of each

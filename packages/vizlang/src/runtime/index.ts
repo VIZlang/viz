@@ -1228,7 +1228,7 @@ export class Runtime {
    *
    * The host calls it once for a unit. If it gave the messages one by one and one of them was deferred, or its step refused, those before it would be taken: its sender, which has one answer for all of
    * them, gives all of them again. A function of the host that is called for one of the messages (an external, `fresh`, the clock) does not count on the ones before it being taken: the unit may still be refused.
-   * What it calls back on the instance is refused (`exclusive`), and `snapshot` and `read` tell it of the instance before the unit.
+   * What it calls back on the instance is refused, `read` too (`exclusive`); `snapshot`, `exportInstance` and `version` tell it of the instance before the unit.
    */
   receiveUnit(entity: string, port: string, msgs: readonly UnitMessage[], opts: { key?: string; sender?: Value } = {}): UnitAnswer {
     const i = this.port(port), p = this.sem.ports[i];

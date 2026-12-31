@@ -114,13 +114,13 @@ service S { provides cli: Cli max 2 }`, "component C for S { on cli[k]?A { send 
 const ALL: [string, string] = [`type K = opaque
 type L = timeline
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
-contract Cli { key c: K  message Go  message Set  message Bad  message Out(k: K)  message No  message Off  queue 9
+contract Cli { key c: K  message Go  message Set  message Bad  message Out(k: K)  message No  message Off  read Many: int[0..99]  queue 9
   protocol { initial I  I ? Go -> I  I ? Set -> I  I ? Bad -> I  I ! Out -> I  I ? No -> K  K ? No -> K  I ? Off -> I } }
 contract B { message Ping(k: K)  queue 9  protocol { initial I  I ? Ping -> I } }
 service S { provides cli: Cli  requires b: B  external ok(): bool  time { timer lag 10ms }
   property soon: after cli?Set respond cli?Off within 20ms
   property few: at_most 1 cli?Bad }`,
-`component C for S per c: K { var n: int[0..99] = 0  var d: Day  var h: L  var k: K  timer t  timer u
+`component C for S per c: K { var n: int[0..99] = 0  var d: Day  var h: L  var k: K  timer t  timer u  read Many = n
   on cli?Go { if ok() { n = n + 1 }  d = now(Day)  h = now(L)  k = new  start t after 50ms  cancel u  send cli!Out(k)  send b!Ping(k) }
   on cli?Set { start u after 20ms }  on cli?Bad { n = n + 1 }  on cli?No { }  on cli?Off { }  on t { n = 0 }  on u { } }`];
 const DAY = Date.parse("2027-01-02T23:59:59.000Z");
@@ -146,6 +146,7 @@ function before(h: Host): void {
 const ENTRIES: Record<string, (rt: Any) => unknown> = {
   receive: (rt) => say(rt.receive("e", "cli", "Go", [], { id: "in" })), receiveUnit: (rt) => sayUnit(rt.receiveUnit("e", "cli", msgs([["Go", "in1"], ["Go", "in2"]]))),
   fire: (rt) => say(rt.fire("e", "u", 1)), tick: (rt) => json(rt.tick("e")), settle: (rt) => { rt.settle("e", "b", rt.snapshot("e").in_flight.b?.[0] ?? "none"); return "settled"; },
+  read: (rt) => json(rt.read("e", "cli", "Many")),
 };
 /** what a reader finds of the instance */
 const READS: Record<string, (rt: Any) => unknown> = { snapshot: (rt) => rt.snapshot("e"), exportInstance: (rt) => rt.exportInstance("e"), version: (rt) => rt.version("e") };

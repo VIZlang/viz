@@ -1643,7 +1643,9 @@ next run handed it again). It is item 9's row for the same answer (item9-proof.m
 settled `lost`, and is **not handed again in this run**: a record that left the horizon does not come back, so no later
 answer differs, and another hand-off would only be counted as a copy, or run the unit a second time once its ids leave
 the ids kept (OP-4). The answer is reported (`onNotice`), so once per unit in a run, and the queue waits behind the
-unit; the next run hands it once more. For Q16 the attempt was answered with the peer's verified headers. Every other
+unit; the next run hands it once more. For Q16 the attempt was answered with the peer's verified headers.
+(`serveHttp` gives the same answer to a unit of which a later message is on record, and an earlier one is not (L0-F27 of durable-l0.md), with no fencing headers. On a port that is not bound the sender
+holds the unit by that word too, and tells its host. Its records are dropped after 1,024 others, so a unit that was handed on and on would in the end run whole.) Every other
 500 of a VIZ receiver stays a refusal as built: it is given only for an input not past its take point (D-FT-1), and it
 proves that of its own attempt only: a receiver that fails before it reads its index says nothing of an earlier attempt,
 so such a 500 does not settle a unit an earlier run handed.

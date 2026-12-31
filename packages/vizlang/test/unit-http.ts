@@ -308,6 +308,19 @@ async function records(code: Code, f: Fails): Promise<void> {
   }
 }
 
+/** a port that the component requires, on which the step of M is refused */
+const TURNS: [string, string] = ["contract C { message M  message N  queue 3  protocol { initial I  I ! M -> I  I ! N -> I } }\nservice S { requires c: C }", "component X for S { var n: int[0..1] = 1  on c?M { n = n + 1 }  on c?N { } }"];
+/** The message that turns a unit away is the last one that its answer has, whatever is on record of those after it */
+async function turned(code: Code, f: Fails): Promise<void> {
+  for (const front of [false, true]) {
+    const s = await served(code, "serveHttp", await program("turns", ...TURNS), front ? { authenticate: () => "SA" } : {}), got: string[] = [];
+    try {
+      for (const ms of [[["N", "1"]], [["M", "2"], ["N", "1"]], [["N", "1"], ["M", "2"]], [["N", "1"], ["N", "3"]]] as M[][]) { const a = await s.ask("POST", "/v0/e/c", { ...VIZ, "content-type": "application/json" }, unit(...ms)), b = JSON.parse(a.text) as { outcome: string; deliveries: { outcome: string }[] }; got.push(`${a.status} ${b.outcome}: ${b.deliveries.map((d) => d.outcome).join("+")}`); }
+      f.ok(json(got) === json([TAKEN(1), "500 refused: violation", "500 refused: received+violation", TAKEN(2)]), () => `${front ? "a host that tells its callers apart" : "a plain host"}: a message, a unit whose first message is turned away before it, one whose last is, and one that is taken: ${json(got)}`);
+    } finally { await s.close(); }
+  }
+}
+
 // ---------------------------------------------------------------- a connection that is cut
 
 /** what goes between two services: each request, by its number, comes to its receiver or not, and its answer whole, half or not at all; the connection is cut then */
@@ -404,11 +417,45 @@ async function apart(code: Code, f: Fails): Promise<void> {
   }
 }
 
-const GATES = { same, clients, records, cut, large, apart };
+/** A unit whose second message is on record at its receiver, and not the first: nothing of it runs (`records`), and no later answer says more. Its sender keeps it, hands it no more in its run, whatever wakes it,
+ *  and tells its host once how the wait ends. `other`: a 500 that does not say so is no reason to hold the unit */
+async function held(code: Code, f: Fails): Promise<void> {
+  const { from: mine, to: its } = PAIR(true), pause = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); });
+  for (const front of [false, true]) for (const other of [false, true]) {
+    const to = await served(code, "serveHttp", await program("held-to", ...its), front ? { authenticate: () => "SA" } : {}), what = `${front ? "a host that tells its callers apart" : "a plain host"}${other ? ", another 500 first" : ""}`;
+    let asked = 0;
+    // (the first try brings its receiver the second message alone, and gets no answer; or it gets a 500 of another server, and its receiver nothing)
+    const peer = nodeHttp.createServer((q, w) => { const parts: Buffer[] = []; q.on("data", (x: Buffer) => parts.push(x)); q.on("end", () => { void (async () => {
+      const text = Buffer.concat(parts).toString(), first = asked++ === 0;
+      if (first && other) { w.writeHead(500, { "content-type": "application/json" }).end('{"outcome":"error","error":"no"}'); return; }
+      const a = await to.ask("POST", q.url!, { "content-type": "application/json", "viz-store": String(q.headers["viz-store"]), "viz-generation": String(q.headers["viz-generation"]) }, first ? json({ messages: (JSON.parse(text) as { messages: unknown[] }).messages.slice(1) }) : text);
+      if (first) q.socket.destroy(); else w.writeHead(a.status, { "content-type": "application/json" }).end(a.text);
+    })().catch(() => { q.socket.destroy(); }); }); }); // (a sender that hands on and on has a request under way when the two are closed)
+    await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", go); });
+    const from = await served(code, "serveDurable", await program("held-from", ...mine), { peers: { c: `http://127.0.0.1:${(peer.address() as AddressInfo).port}` }, retryDelay: 5 }, { copies: () => false });
+    const flight = () => Object.values(from.rt.snapshot("e").in_flight as Record<string, string[]>).flat().length;
+    try {
+      await from.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
+      for (let k = 0; k < 400 && asked < 2; k++) await pause(10);
+      await pause(150); // (some thirty hand-offs, for a sender that made one after each `retryDelay`)
+      from.rt.wake("e");
+      await pause(30);
+      if (other) { f.ok(asked === 2 && flight() === 0 && !from.told.length && to.rt.snapshot("e").variables.seen === 5, () => `${what}: ${asked} requests, ${flight()} in flight, the receiver has ${json(to.rt.snapshot("e").variables)}, and the host is told ${json(from.told)}`); continue; }
+      const unit = /500 runtime\.recorded_not_run.*the unit is (\S+) \(its messages: .*settleUnit/.exec(from.told[0] ?? "")?.[1];
+      f.ok(asked === 2 && flight() === 2 && from.told.length === 1 && unit !== undefined && to.rt.snapshot("e").variables.seen === 0, () => `${what}: ${asked} requests, ${flight()} in flight, the receiver has ${json(to.rt.snapshot("e").variables)}, and the host is told ${json(from.told.slice(0, 3))}`);
+      if (unit !== undefined) from.rt.settleUnit("e", { unit, as: "taken", reason: "a test", log: () => {} });
+      f.ok(flight() === 0, () => `${what}: ${flight()} in flight once the operator settled ${String(unit)}`);
+      f.said = from.told[0] ?? "";
+    } finally { await from.close(); await to.close(); peer.closeAllConnections(); await new Promise<void>((go) => { peer.close(() => { go(); }); }); }
+  }
+}
+
+const GATES = { same, clients, records, turned, cut, held, large, apart };
 type Gate = keyof typeof GATES;
 const WHAT: Record<Gate, string> = {
   same: "serveHttp answers a unit as serveDurable does, tells its host the same and leaves the same", clients: "a client that is no durable runtime is answered as before, to the byte; a durable sender with 200, and from its record",
-  records: "a unit that is on record in part: the rest runs, and no message runs again", cut: "a connection that is cut: the unit is taken once, in its order, and nobody is told of a loss or a copy", large: "a unit larger than its receiver takes is lost whole, and its sender is told",
+  records: "a unit that is on record in part: the rest runs, and no message runs again", turned: "the message that turns a unit away is the last one of its answer", cut: "a connection that is cut: the unit is taken once, in its order, and nobody is told of a loss or a copy", large: "a unit larger than its receiver takes is lost whole, and its sender is told",
+  held: "a unit of which its receiver has a later message on record, and not an earlier one: it is handed once, and the sender's host is told how the wait ends",
   apart: "a peer that has no path for a unit: the sender's host is told what its answer can mean",
 };
 
@@ -434,10 +481,13 @@ const MUTATIONS: Mu[] = [
   mu("records", "http-frontend.ts", "a message with no record runs before one that has one", "  if (provided && !broker && rest.length && its.slice(its.indexOf(rest[0])).some((x) => x.was)) return { status: 500, body: UNIT_NOT_RUN, headers: {}, met: [] };\n", ""),
   mu("records", "http-frontend.ts", "an id with another content is no reason to refuse a unit", "  if (its.some((x) => x.was?.other)) return { status: 409, body: UNIT_REUSE, headers: {}, met: [] };\n", ""),
   mu("records", "http-frontend.ts", "a unit that is on record in part runs whole", "return { m: { msg, values, id }, was: again ? undefined : was, keep };", "return { m: { msg, values, id }, was: again || (was && !was.other && !u.msgs.every((x) => kept(place, unitNames(x.id, provided), conv, x.content, unit).was)) ? undefined : was, keep };"),
+  mu("turned", "http-frontend.ts", "what is on record after the message that turned the unit away is told too", "    if (d && d === a!.turned) break;", ""),
   mu("large", "http.ts", "a body over the limit is read all the same", "readBody(req, maxBody, safe, () => { reply(413", "readBody(req, Infinity, safe, () => { reply(413"),
   mu("apart", "http.ts", "a host is not told what a 404 to a unit can mean", "!r.from && h.messages.length > 1 && (r.status === 404 || r.status === 405) ?", "false ?"),
   mu("apart", "http.ts", "a host is told so of a message alone too", "!r.from && h.messages.length > 1 && (r.status === 404", "!r.from && (r.status === 404"),
   mu("apart", "http.ts", "a host is told so of every answer", "h.messages.length > 1 && (r.status === 404 || r.status === 405) ?", "h.messages.length > 1 ?"),
+  mu("held", "http.ts", "a unit that serveHttp cannot answer is handed again for ever", "if ((r.from || r.bare) && r.status === 500 && codeOf(r)", "if (r.from && r.status === 500 && codeOf(r)"),
+  mu("held", "http.ts", "every 500 with no fencing headers holds its unit", "&& r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "&& r.status === 500 && (r.bare || codeOf(r) === RECORDED_NOT_RUN)) {"),
   mu("cut", "http-frontend.ts", "the answers of a unit are not kept", "if (d && a!.outcome === \"taken\" && !(broker && noStep(d))) keep(", "if (!d) keep("),
 ];
 
