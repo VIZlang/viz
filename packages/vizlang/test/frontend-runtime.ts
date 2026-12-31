@@ -1249,7 +1249,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "rangeEnd", name: "each refusal is reported", file: RT, from: "if (!rr.end.includes(name)) {", to: "if (true) {" },
   { gate: "rangeEnd", name: "a stretch that never ends", file: RT, from: "{ if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }", to: "return null;" },
   { gate: "rangeEnd", name: "A9 is not absorbed by its count", file: RT, from: "/^A[2359]\\|/", to: "/^A[235]\\|/" },
-  { gate: "senders", name: "the sender is not asked of a message", file: RT, from: "this.sender(entity, \"receive\", p, `?${msg}`, opts.sender);", to: "void 0;" },
+  { gate: "senders", name: "the sender is not asked of a message", file: RT, from: "    if (p?.from) {\n      this.message(port, msg, values);\n      this.sender(entity, \"receive\", p, `?${msg}`, opts.sender);", to: "    if (p?.from) {\n      this.message(port, msg, values);" },
   { gate: "senders", name: "the sender is not asked of a read", file: RT, from: "if (p.from) this.sender(entity, \"read\", p, `@${read}`, opts.sender);", to: "if (p.from) void 0;" },
   { gate: "senders", name: "allow is not checked", file: RT, from: "if (!this.sem.allowed(p, ev, [sender!])) throw", to: "if (false) throw" },
   { gate: "senders", name: "allow is checked for another event of the port", file: RT, from: "this.sem.allowed(p, ev, [sender!])", to: "this.sem.allowed(p, ev[0] === \"@\" ? \"@Sum\" : ev, [sender!])" },

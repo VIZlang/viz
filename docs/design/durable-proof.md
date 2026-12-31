@@ -546,10 +546,16 @@ transport says (`HandOff.away`) lets the host know: that each try so far was tur
 that settles `u` then writes its messages in the list `lost`, with `rejected`, which means there what it means for a message that the receiver rejected or refused: not taken, and not handed again. So Lemma N, below, holds of it too, and an older version that reads the payload tells the same words.
 Nothing is written where an attempt of `u` is in `unknown` (an earlier run's is), where an answer of these tries is of a stale run of the receiver (R3), or came without verified fencing headers on a port that is bound now (11.2 of durable-op6.md): each of these asserts nothing.
 Each answer is judged so at the commit that settles `u`, whatever was found when it came: by the fence that this commit writes, which has the run that sent the message, and by the binding of the state that it reads, since a message of the peer binds no port. Both may have changed since the answer came.
+Line 7 judges the answers of a unit that it settles `lost` by the fence of before its commit. There it is a refusal of `u` itself that raises the fence, so by the one after it a unit refused by a run of the receiver, and then by the next run, would be `unknown`, and never settled `lost`, though each try of it was refused.
+Here it is a message that says that the peer has `u`: the run that sent it may have what an older run turned away, so the notice, which says that the peer broke its contract, rests only on words that no newer run outdates.
 So the runtime keeps what turned the attempts before the last one away, also those of an attempt that then made no connection: of each store the oldest run, since a fence above any run of it is above that one, and whether an answer came without headers.
 Where an attempt before was not said to be turned away, nothing is written. Nor where the message settles a part of `u` while the attempt goes on for the rest: the next
 try carries that part too, so it may still arrive. (An attempt that a VIZ receiver deferred is over, and only the rest is handed again: there that part is written.) What a transport sets that is not of the form of `away` counts as not set. Nor after a contract
 timeout, which is no word of the peer, and which a component may reach with a peer that keeps its contract: `u` is not handed again then either, and the component has the timeout. The better end state is an open item (durable-l0.md 6.6).
+
+*Open: a refusal by a run that is stale by then.* Both rules ask more than the proof needs. With keys, and under NR, a verified refusal proves that no VIZ receiver takes the try that it answers, whichever run gave it (Lemma AT (b), durable-op6.md 11.4).
+So a unit each try of which was refused so could be settled `lost` in both orders: where the instance hears of the newer run after the refusal of the older one, as today, and where it has heard of it before. There its outcome is `unknown` today, and no later refusal settles it: nothing is lost,
+and the unit waits until its receiver takes it, or the operator settles it. The notice could be given for such refusals too. The way to close it: line 7 and the notice judge a refusal whose signature verified (`Peer.verified`) by Lemma AT, and any other one by R3, as now.
 
 What `serveDurable` keeps by the queue goes with the publisher: the refusals of a unit, the errors of its tries, and the wait of 11.5 with its
 timer. That timer's wake was to hand the unit that is settled. The wake for what `x` owes is another one (3.9), and each other queue has its own wait.
@@ -1209,8 +1215,9 @@ The runtime runs with real peers and a real network. The theorems hold for every
   in `deliveries`; any other answer says that it took none of the unit. Theorem 1' needs the one commit. The rest is
   E2 of durable-l0.md for a unit, so every theorem needs it: a peer that refuses a unit whole for one of its messages
   loses the others, which its state takes, and the sender's host has a notice of the unit settled `lost`
-  (durable-l0.md, L0-F16). A VIZ receiver does all of it, by the unit receipt (3.7). For a peer outside VIZ it
-  is named. The sender's unit hand-off alone does not give it: one request and one answer for the unit do not stop a
+  (durable-l0.md, L0-F16). A VIZ receiver does all of it: one with a store by the unit receipt (3.7), and one in memory as one step of the instance
+  (`Runtime.receiveUnit`, durable-l0.md L0-F27), whose crash leaves none of its instances. For a peer outside VIZ it
+  is named, and one that takes one message in each request does not keep it (L0-F28, open). The sender's unit hand-off alone does not give it: one request and one answer for the unit do not stop a
   receiver that takes the messages in separate steps from taking `e1`, crashing before `e2`, and taking `e1` again
   when the unit is retried.
 - **EA6, the runtime is the only source of copies** (Theorem 1' only; the owner's decision). On a port where the
