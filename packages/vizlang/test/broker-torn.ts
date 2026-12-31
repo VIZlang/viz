@@ -684,7 +684,7 @@ export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp
       if (did.join() !== `received,received,undefined,received,${followed ? 2 : 1},received` || inFlight(rt) !== 0 || told.length !== 1 || !told[0].includes("of 'e' on 'ev'")) return { bad: `${at}: the entries answer ${did.join(", ")}, ${inFlight(rt)} are in flight, and the host is told ${JSON.stringify(told)}`, runs };
       rt.stop();
     }
-    // where they fill the queue nothing is sent behind them, so the host settles each: as lost alone, for no run handed it
+    // where they fill the queue nothing is sent behind them, so the host settles each: as lost alone, for no run handed it (it may wake the instance as it writes the line of it)
     {
       runs++;
       const full = await loadGenerated(load(STRAY[0].replace("queue 9", "queue 1"), STRAY[1]), tmp, "stray1"), store = new mod.S.MemoryStore(), notices: string[] = [], logs: string[] = [], units: Any[] = [];
@@ -694,7 +694,7 @@ export async function strayTorn(mod: Pick<CrossMod, "D" | "S"> & { H: Any }, tmp
       inner.receive = (...a: unknown[]) => ({ ...take.apply(inner, a), sent: [] }); rt.settledBy = () => [];
       rt.receive("e", "i", "Go", [], { id: "1" }); rt.stop(); rt = open(2);
       const [id] = rt.payload("e").inst.inflight[0][1] as string[], did: string[] = [];
-      const send = (k: string) => { try { did.push(rt.receive("e", "i", "Go", [], { id: k }).outcome); } catch (e) { did.push(`threw ${(e as Error).message}`); } }, settle = (as: string, unit = id) => { try { rt.settleUnit("e", { unit, as, reason: "r", log: (l: string) => { logs.push(l); } }); did.push("settled"); } catch (e) { did.push((e as Error).message.includes("it is settled as 'lost'") ? "lost alone" : "not a unit"); } };
+      const send = (k: string) => { try { did.push(rt.receive("e", "i", "Go", [], { id: k }).outcome); } catch (e) { did.push(`threw ${(e as Error).message}`); } }, settle = (as: string, unit = id) => { try { rt.settleUnit("e", { unit, as, reason: "r", log: (l: string) => { logs.push(l); rt.wake("e"); } }); did.push("settled"); } catch (e) { did.push((e as Error).message.includes("it is settled as 'lost'") ? "lost alone" : "not a unit"); } };
       send("2"); rt.receive("e", "i", "Tick", [], { id: "3" }); settle("taken"); settle("lost", "e:other:1"); settle("lost"); settle("lost"); send("4");
       if (did.join() !== "violation,lost alone,not a unit,settled,not a unit,received" || units.length !== 1 || logs.length !== 1 || !logs[0].includes(id) || notices.filter((n) => n.includes(`settleUnit('e', { unit: '${id}', as: 'lost'`)).length !== 1) return { bad: `a queue of one that a message in no entry fills: ${did.join(", ")}; ${units.length} units handed, logged ${JSON.stringify(logs)}, told ${JSON.stringify(notices)}`, runs };
       rt.stop();

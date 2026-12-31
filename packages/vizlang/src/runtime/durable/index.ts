@@ -146,8 +146,9 @@ export const AGED_MAX = 2 ** 48;
 /** The internal options of the durable runtime, taken by its constructor beside `DurableOptions` (3.2). Not part of
  *  `DurableOptions` (nor of `DurableHttpOptions`), and this module is reached by no export path of the package: until
  *  item 9's M3 builds OI-11's expiry check, retention by age is set by the gate `retention` alone, never by a host.
- *  `aged`: the ports with retention by age (provides ports, with or without `dedup`) */
-export interface InternalOptions { aged?: Record<string, AgedPort> }
+ *  `aged`: the ports with retention by age (provides ports, with or without `dedup`). `emptied`: for `serveDurable`, called where the runtime
+ *  lets go of the publisher of a queue, every unit of it settled, so that what the adapter counts for the queue goes with it; it throws nothing */
+export interface InternalOptions { aged?: Record<string, AgedPort>; emptied?: (entity: string, queue: Queue) => void }
 /** The internal entry of `serveDurable` (../http.ts): the internal options of the runtime it makes for the options
  *  object `opts` it is given, when this map holds them (the gate `retention` sets it; a host has no way to it) */
 export const internalOf = new WeakMap<object, InternalOptions>();
@@ -631,6 +632,8 @@ interface Mem {
   pumps: number;
   /** a payment is arming and reporting: an entry the host takes from its callbacks does not drop the mark */
   paying: boolean;
+  /** the publisher of each of its queues that had a unit to hand since the last turn of all of them (`pumpAll`), by the queue */
+  pubs: Map<string, Pub>;
 }
 
 /** Q7: how much less than the monotonic clock the wall clock may advance between two readings with no notice. A clock that
@@ -642,8 +645,6 @@ const SLEW = 1 / 8, GRAIN = 50;
 
 /** A publisher (3.5), per instance and queue. */
 interface Pub {
-  /** its instance */
-  x: string;
   queue: Queue;
   /** a unit handed and not yet settled */
   busy: boolean;
@@ -789,7 +790,6 @@ export class DurableRuntime {
   /** the store's id, read after the run's fence (the store gives it then) */
   private sid = "";
   private readonly mems = new Map<string, Mem>();
-  private readonly pubs = new Map<string, Pub>();
   private readonly cap = new Map<string, Capture>();
   /** the instances whose exclusive window is held, and the settlements that wait for it */
   private readonly held = new Map<string, { over: boolean }>();
@@ -841,8 +841,10 @@ export class DurableRuntime {
    *  put here (`const old = opts.externals.ok; opts.externals.ok = () => old()`) is a function of the host in each: a promise that it returns and
    *  that rejects is told by both */
   readonly opts: DurableOptions;
+  private readonly emptied: InternalOptions["emptied"];
   constructor(readonly generated: Generated, opts: DurableOptions, internal: InternalOptions = {}) {
     this.opts = calledSafely(opts);
+    this.emptied = internal.emptied;
     // item 9: this runtime does not run request clauses yet
     checkModuleVersion(generated);
     refuseClauses(generated.service);
@@ -927,7 +929,7 @@ export class DurableRuntime {
   /** whether an attempt may have handed the message `id` of `x`: one of this run did, or one of an earlier run may have. Not one that answered `unsent` and was the first: nobody has it */
   private mayHave(x: string, id: string): boolean {
     const heads = this.heads.get(x), h = heads?.get(id);
-    return !heads || (!!h && (this.mem(x).unknown.has(h.key) || (this.pubs.get(`${x}\u0000${h.q}`)?.unit.includes(h.key) ?? false)));
+    return !heads || (!!h && (this.mem(x).unknown.has(h.key) || (this.mem(x).pubs.get(h.q)?.unit.includes(h.key) ?? false)));
   }
   /** the instance `x` as the store has it in `D`, for an entry that may take messages off or settle them */
   private importFrom(x: string, D: Snapshot, P: Payload, still = false): void {
@@ -1276,7 +1278,7 @@ export class DurableRuntime {
   }
   private mem(x: string): Mem {
     let m = this.mems.get(x);
-    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), unknown: new Set(), lost: new Map(), lostTold: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
+    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), unknown: new Set(), lost: new Map(), lostTold: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false, pubs: new Map() }));
     return m;
   }
 
@@ -2948,11 +2950,20 @@ export class DurableRuntime {
     });
   }
 
-  private pub(x: string, qk: string, queue?: Queue): Pub {
-    const k = `${x}\u0000${qk}`;
-    let p = this.pubs.get(k);
-    if (!p) this.pubs.set(k, (p = { x, queue: queue ?? (JSON.parse(qk) as Queue), busy: false, unit: [], token: 0, handing: false }));
+  private pub(x: string, qk: string): Pub {
+    const { pubs } = this.mem(x);
+    let p = pubs.get(qk);
+    if (!p) pubs.set(qk, (p = { queue: JSON.parse(qk) as Queue, busy: false, unit: [], token: 0, handing: false }));
     return p;
+  }
+  /** lets go of the publishers of `x` that have nothing to hand and no attempt under way: `qs` are the queues with an unsettled entry in the read just made. All that such a one
+   *  knows is of the entries of units that are settled, and no entry comes back. (Each conversation that ever was would keep one, with the last messages it handed.) An entry
+   *  that a function of the host took from a turn of it finds the turn over, by its token; not while the window of `x` is held: `operatorSteps` has the publisher of its unit then */
+  private idle(x: string, qs: readonly string[]): void {
+    const { pubs } = this.mem(x);
+    if (this.holding(x)) return;
+    const live = new Set(qs);
+    for (const [qk, p] of pubs) if (!p.busy && !p.handing && !live.has(qk)) { this.over(p); pubs.delete(qk); this.emptied?.(x, p.queue); }
   }
 
   /** line 14 of STEP: what `x` owes (rule O), then the publisher of every queue of `x` with an unsettled entry, then the
@@ -2970,6 +2981,7 @@ export class DurableRuntime {
     this.pay(x, keep);
     if (this.stopped || m.quarantined) { this.rethrow(errs); return; }
     const qs = this.queuesNow(x);
+    this.idle(x, qs);
     const marks = m.marks;
     m.pumps++;
     try {
@@ -3274,7 +3286,7 @@ export class DurableRuntime {
   }
   /** the same for every queue of `x`, or of every instance */
   private endAll(x?: string): void {
-    for (const p of this.pubs.values()) if (x === undefined || p.x === x) this.end(p);
+    for (const [y, m] of this.mems) if (x === undefined || y === x) for (const p of m.pubs.values()) this.end(p);
   }
 
   /**

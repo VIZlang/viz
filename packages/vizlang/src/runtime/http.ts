@@ -1663,7 +1663,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
   /** by queue: how often the tries of the unit handed there threw each error (`tellsNth`) */
   const threw = new Map<string, { unit: string; n: Map<string, number> }>();
-  const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
+  const queueOf = (h: Pick<HandOff, "entity" | "queue">) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
   const settledWith = (h: HandOff) => `the unit is ${h.unit} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
@@ -1972,7 +1972,11 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
-  }), internal);
+  }), {
+    ...internal,
+    // (each conversation whose unit was refused, or threw, and was settled another way, would leave its counts)
+    emptied: (entity, queue) => { const q = queueOf({ entity, queue }); rounds.delete(q); threw.delete(q); },
+  });
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
   front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,

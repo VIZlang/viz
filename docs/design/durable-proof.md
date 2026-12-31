@@ -330,8 +330,13 @@ rebuild it (lemma L2):
   form takes safe integers only; `B + E` is at most that `ξ`, since `B` is a dropped commit's `τ + σ̂_c`, its `τ` a
   reading not above the floor and its `σ̂_c` at most `σ̂`);
 - `exch`: the exchange id of each `key exchange` port;
-- `gen`: the generation of each timer and timeout (`due` is rebuilt from `state` and `gen` by `reschedule`);
-- `inflight`: per queue, the outbox keys of the unsettled messages, in queue order;
+- `gen`: the generation of each timer and timeout (`due` is rebuilt from `state`, `gen` and `genTop` by `reschedule`). The
+  timeout of a conversation and the timer of an entry of a map have a name of their own, with the key, so there is no end
+  of these names. Such a name leaves `gen` once its timer is not armed;
+- `genTop`: the highest generation of a name that left `gen` so (absent: none did). A name that is not in `gen` begins
+  above it (section 6.5 of durable-l0.md, "Timers and their generations", has the proof that no firing of before is taken
+  for the timer of a later conversation);
+- `inflight`: per queue, the outbox keys of the unsettled messages, in queue order. A queue with none has no entry;
 - `rules`, of a program with a clock in a named zone only: the hash of the rules that each such clock reads, with its
   type, zone and release (item4-proof.md 5.8). The instance keeps the list of the module that took its last step, and a
   run whose module has another list takes no step on it (3.7);
@@ -508,6 +513,15 @@ the attempt is as if it had not been made: when it was the first one that any ru
 gives no copies and no breach.
 *Why that is safe.* A copy is a second message that a receiver can take, and an `unsent` attempt gave it none, so the copies are those of the attempts that are left, which line 3 counts as before. No rule reads such an attempt: line 7 is not reached, so `unsent` settles nothing, neither for Lemma U nor for the verdict on the answers to one message (L5 of f9-redelivery-proof.md 9.4), which goes by settlements alone. It does not put `u` in `unknown`, so a `lost` that comes later can settle `u`, rightly, since the
 earlier attempt reached nobody; and it takes nothing out of `unknown` either, where an attempt before it did reach somebody. The rules that read "handed" (the lazy receipt, and those of f9-redelivery-proof.md 9.4) leave `u` out while each attempt of it was `unsent`, in this run. That is exact: such an attempt reached nobody, so no peer has `u`, and no run of the model in which the peer took it has these inputs. A message of the peer that would show its receipt all the same is one of a peer that broke its contract. After a restart the first unit counts as handed, since what the stopped run did is not known. A request that was written, in whole or in part, is never `unsent`: from the moment that the connection is there the answer is `unknown`.
+
+A publisher is of the run's memory, and there is no end of the queues, one for each conversation. So the turn that wakes
+the publishers of `x` (line 14 of STEP, a wake) first lets go of each that is free and has nothing to hand in the `D` just read. All that it knew
+(the copies counted, the hold, what was heard of its attempts) is of units that are settled, and no entry comes back. Its last
+attempt is over then: a turn of the same publisher that waits for a function of the host, `copies` say, finds that it is, and hands nothing; what the
+queue has by then is of the publisher made after it. While an entry has the window of `x`, none is let go, since the operator's
+settlement (11.5 of durable-op6.md) compares the attempt of one. One whose attempt has no answer yet stays until it has one, also where a lazy receipt
+settled its unit: the answer can still say that the run is fenced. What `serveDurable` counts by the queue (the refusals of a unit, the errors of its
+tries) goes with the publisher.
 
 Line 8 is a loop, and not a call from inside the settlement: a transport that answers at once does not fill the stack with one call for each unit. If something throws out of a hand-off all the same (a full stack of the host's), the publisher is free at the next entry, and the unit's outcome is `unknown`.
 
@@ -1312,7 +1326,7 @@ crash. That is the whole reason a crash is a delay.
   generated handlers compute the interpreter's observation; po17-proof.md, 1.6) and `apply`, which commits `r.state`
   (case T12 of durable-l0.md, section 2.3).
 - **L2 (the payload is complete).** Every field of `Instance` that a later entry reads is in the payload (3.2), or is
-  a function of it: `due` is what `reschedule` computes from `state` and `gen`. Proof: by inspection of `Instance`
+  a function of it: `due` is what `reschedule` computes from `state`, `gen` and `genTop`. Proof: by inspection of `Instance`
   and its readers in `index.ts` (`receiveIn`, `apply`, `reschedule`, `prune`, `settleIn`, `fire`, `timeout`, `tick`,
   `observeLag`, `forgetLag`, `observeRange`, `observeLines`); `made` and `current` live only within one step. The
   runtime's counter `seq` and its prefix `run` make the ids of new messages and exchanges; they are not in the
@@ -1359,7 +1373,9 @@ crash. That is the whole reason a crash is a delay.
   - `j < m` otherwise: no run of the model has it there, since rule 7 puts it after `em`. It is the case that (a) of
     Theorem 1' leaves out.
 - **L6 (timers).** After a restart, `reschedule` arms the same timers and timeouts, with the same deadlines, as were
-  armed before the crash: both are functions of the committed state and `gen` (L2). A firing delayed by the crash is
+  armed before the crash: both are functions of the committed state, `gen` and `genTop` (L2). A firing that the host
+  still has of a timer dropped before the crash is stale after it too, also where its name has left `gen`: `genTop` is
+  stored with it. A firing delayed by the crash is
   `advance` then `timer` (or `timeout`) in the model while it is within the lag; beyond it, the invariant of the
   model forbids the `advance`, and the runtime reports A1 (PO11) instead, which ends the theorem's prefix.
 - **L7 (one chain per instance).** Under SA2 and SA1, the state records of an instance that ever were current form a
@@ -2550,6 +2566,7 @@ amplification. Reported, not promised (the design's step 9).
 | `owes` | what a run owes after an error, in `test/durable-runtime.ts`, on the reference store and on the engine: every kind of entry (a message, a retry from the index, a finding, a deferral, a violation, a unit, a unit refused whole, a timer, a timeout, a tick, a wake, a count beyond the budget, each answer of a settlement, the restart), the store throwing once at each of its operations and the clock at each of its readings, then one next entry of each kind that pays: judged at its end, before any other, by the test's own reading of the store, it has armed, reported and handed all that is owed; then the same timers, breaches, hand-offs (none in flight handed again, each marked `again` or not) and state as in the run without the error; the entries are listed from the runtime's code. A payment from a state a later run fenced, or an older one, gives nothing; an error of the host in a payment reaches it whatever the entry throws; a restart whose store goes back on one instance recovers the others; an entry that meets several errors gives each; a publisher cut by a callback of the host leaves its unit owed; an entry that makes no operation and reads no clock fails the gate; a 412 whose stop record cannot be written is told; a clock whose reading is refused; what `onOwed` is told. A mutation for each place that marks or pays | rule O (3.9), rule H, Q12, F3, Q7 |
 | `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host a retry calls, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart, each seen to be made; the instance has two queues, whose peers take nothing meanwhile. Over five `retryDelay`s each wake has a cause of its own a `retryDelay` before it (a mark, or the last attempt of a queue), no unit is handed again sooner but by a step taken, the firings are no more than the payments, and the calls are bounded, for each round of an entry or a wake, by what one round makes; the units' outcomes unknown, alone and with each kind of error that marks, also over forty `retryDelay`s with each wait lengthened by up to half at random, so that no two causes keep falling together: a wake for each unknown hand-off fails there every time; a cell in which what fails is never called says why, and once the failure ends all that is owed is given, by the committed state. A mutation for each pause removed, and for each halved | rule O (3.9) |
 | `room` | what a step with one large message holds, in `test/durable-runtime.ts`, on the reference store and on the engine: the heap in use after a collection at each read of the instance, in lengths of the message: after the commit, not what the commit wrote, nor the kept texts of the snapshot it was computed from (5.6); at a hand-off, not the reads before it |
+| `ended` | what is kept of a conversation that ended (3.2, 3.5), in `test/durable-runtime.ts`, on the reference store and on the engine, and in process: what is stored of an instance is as large after 300 conversations, each with a contract timeout and the timer of an entry, as after 30, and the run has no publisher for them; the same key four times, a firing of each earlier generation at every point, in one run, over restarts, after a refused unit and in a runtime that took the instance over: discarded, and nothing changed, also with no generation; a publisher let go within its own turn; over HTTP, a peer that refuses a message and goes on, and tries that throw: no map of the adapter grows; a mutation for each | 3.2, 3.5, L6 |
 | `edges` | 3.9 (4) in `test/durable-runtime.ts`, on the reference store and on the engine: every callback but `onError`, taking an entry at every call, over the runtime and over HTTP, their calls counted; a `binds` that throws, at a hand-off or at a settlement, or that takes an entry; one error thrown by the clock and then by the store; answers given again at every read; and single cases of rules O and H and of 11.5: a quarantine, a stop, a commit or a timer's restart from within a callback, a timeout and a replayed copy that hand a paused unit; a mutation for each | rules O and H, 11.5, Q12 |
 | `errors` | 3.9, in `test/durable-runtime.ts`, on the reference store and on the engine, over the runtime and over HTTP: errors with 100,000 causes and one fewer, in a circle, or without end, errors that cannot be read (getters that throw, a revoked proxy), also at a request and a timer of either adapter, the readings of an error that holds 100,000 others, counted, and an error let through by an entry of another runtime; a mutation for each | rule H |
 | `error-bounds` | the two bounds of rule H (3.9), in `test/durable-runtime.ts`, on the reference store: what is read and written of plain objects in chains, shared, wide or beside long messages, counted; a step's own error, or what came with an error, beside a list that takes the whole bound or an error without end; lists that hold only themselves, are empty or stop half way; the text of wide objects, of lists JSON cannot write and of messages that are objects; the reports of one timer's step; an error thrown again with a `hostError` of its own; a NaN, a -0 and a function thrown; a mutation for each | rule H |
@@ -2736,10 +2753,14 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   for the 0.1 runtime and the durable one alike: `Instance.replies` keeps the ids by record, a replay sends its copies
   with them, and `prune` drops them with their record; the mutation `replay-new-ids` of `test:durable-runtime`
   (G6) restores the old behaviour and fails its gate F1.
-- **F2. Every per-instance table is in memory**: the state, `seen`, `exch`, `gen`, `inflight`, the ledgers. Known
+- **F2. Every per-instance table is in memory**: the state, `seen`, `exch`, `gen`, `genTop`, `inflight`, the ledgers. Known
   (docs/limitations.md); the payload of 3.2 is the list that must move to the store. `seen` of a `dedup` port grows
   without bound in 0.1 (every id ever received is kept to number the ids); the durable runtime bounds it with Q10's
   horizon.
+  Open: a run also keeps the id of each breach that it reported, for as long as it lasts, so that none is reported twice (3.9). This grows with
+  the breaches found, not with the conversations. Ways to close it: an id leaves once its breach has left the payload, where nothing can find
+  the same breach again (a finding of the peer has an id made of its message, and can come again); or the ids of findings have the horizon of the
+  index of 3.4, and one that comes after it is reported again.
 - **F3. Breaches across a crash** (OP-3). PO11 restated with M4b-1 (po11-proof.md section 9).
 - **F4. The HTTP adapter's `Idempotency-Key` cache** (`replies` in `serveHttp`) is in memory, and is keyed apart from
   the message id. In durable mode a restart forgets it, and a retry of a request whose step committed is delivered

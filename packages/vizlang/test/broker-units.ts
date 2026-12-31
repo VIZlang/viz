@@ -412,7 +412,7 @@ service S { provides jobs: D max 2 faults { redeliver on jobs } }`, `component C
     let open = false, calls = 0, on = false, where = "", cut: true | undefined;
     const hands: DurT.HandOff[] = [], x = await run(4, (h) => { if (open) h.done("taken"); else hands.push(h); });
     x.job();
-    const inner = x.rt as unknown as Record<string, unknown> & { pubs: Map<string, { cut?: true; handing: boolean }> }, [pub] = inner.pubs.values(), own = Object.getPrototypeOf(x.rt) as object;
+    const inner = x.rt as unknown as Record<string, unknown> & { mems: Map<string, { pubs: Map<string, { cut?: true; handing: boolean }> }> }, [pub] = [...inner.mems.values()].flatMap((m) => [...m.pubs.values()]), own = Object.getPrototypeOf(x.rt) as object;
     Object.defineProperty(pub, "cut", { get: () => cut, set: (y: true | undefined) => { if (y) seen.add(pub.handing ? "a hand-off" : "an answer"); cut = y; } });
     for (const [f, { value }] of Object.entries(Object.getOwnPropertyDescriptors(own))) if (f !== "constructor" && typeof value === "function")
       inner[f] = function (this: unknown, ...a: unknown[]) { if (on && ++calls === n) { on = false; where = f; throw new RangeError("here"); } return (value as (...a: unknown[]) => unknown).apply(this, a); };
@@ -756,6 +756,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
   ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
   ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
+  ["the highest generation let go by a step that is undone is kept", "exch: [...exch], gen, genTop, due,", "exch: [...exch], gen, due,", "a contract timeout"],
   ["the number of the newest id seen outlives the step that gave it", "  for (const seen of inst.seen) tops.delete(seen);\n", "", "a message on a dedup"],
   ["the ledger of a broker is not put back", "  if (ledger) back(", "  if (false) back(", "per key: a second"],
   ["the copies of the maps are not put in their place", "inst.seen = was.seen.map(asWas)", "inst.seen = was.seen", "ids kept are full"],
@@ -801,6 +802,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["an error of the runtime that cuts an entry outside the writing of its step leaves nothing owed", "(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn", "stray", "runtime/durable/index.ts"],
   ["an error of the runtime that is not of the stack, as it writes a step, leaves nothing owed", "if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", "", "stray", "runtime/durable/index.ts"],
   ["a message in no entry that fills its queue is settled by nobody", "strays.get(id);\n    if (on === undefined) return undefined;", "strays.get(id);\n    if (on === undefined || on) return undefined;", "stray", "runtime/durable/index.ts"],
+  ["the operator's command on a message in no entry is refused once the host wakes the instance in it", "    if (this.holding(x)) return;\n    const live", "    const live", "stray", "runtime/durable/index.ts"],
   ["a message in no entry is settled as taken", "if (stray && as === \"taken\") throw", "if (stray && !as) throw", "stray", "runtime/durable/index.ts"],
   ["an error of the host that comes again with one of the engine is told each time", "if ((comes || ownError(e)) && !tellsCut", "if (ownError(e) && !tellsCut", "stray", HT],
   ["a breach whose telling an error of the runtime cuts is never told", "if (ownError(e)) m.reported.delete(b.id); throw e;", "throw e;", "stray", "runtime/durable/index.ts"],

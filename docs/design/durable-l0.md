@@ -129,7 +129,7 @@ empty); the others (`discarded`, `rejected`, `replayed`) are **invisible**.
 
 The runtime's state for `x` is the `Instance` of `Runtime.instances` (none before the first entry), plus, outside it,
 the transport's messages and the host's scheduled firings. An `Instance` holds `state` (a `State`), `inflight`,
-`seen`, `exch`, `gen`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`, and `tz` since item 4), and `origin`, the counters' first readings (L0-F7's fix).
+`seen`, `exch`, `gen`, `genTop`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`, and `tz` since item 4), and `origin`, the counters' first readings (L0-F7's fix).
 Only `state` is the model's; the rest is the runtime's bookkeeping, and six invariants tie it to `state`. Each holds after every entry
 returns (or throws), by induction over the entries of section 2.3.
 
@@ -148,7 +148,7 @@ returns (or throws), by induction over the entries of section 2.3.
   sets an `ev` to the initial state only when it is final. The peer's protocol state is kept outside `state`, in
   `peer` (I6), as configurations of the explanations.
 - **I3 (in flight is the queue).** For every queue from the component, `inflight.get(qkey)` lists one id per message
-  of the queue in `state`, in the same order. Base: both empty. Step: `apply`'s `emit` appends one id per message the
+  of the queue in `state`, in the same order; `prune` takes out a queue with no message, and one that is not there reads as empty. Base: both empty. Step: `apply`'s `emit` appends one id per message the
   step appended to the end of the queue (the `!` events give the sends in order, `sendPlain` and `sendConv` push at
   the end; a replay's copies are the queue's new tail, counted by `fresh`); `settleIn` removes the id at index `k` and
   the message at the same index of the same queue; `lazyReceipt` removes messages at some indexes of the queue of
@@ -1556,7 +1556,8 @@ next transition `t`:
   not the conversation's stays, as in the model: the ids seen and the `dedup` records. What a unit counts
   (`Instance.unit`) is not stored, and is read anew at each try. The durable runtime keeps the hand-off of each queue
   outside the instance (`Pub`, and the waits between tries of the HTTP adapter): its hold, and what was heard of its
-  tries, are of the entries of one unit, so none holds the unit after it (section 6.7, "A unit").
+  tries, are of the entries of one unit, so none holds the unit after it (section 6.7, "A unit"). It lets go of a `Pub`
+  with nothing to hand (durable-proof.md, 3.5).
 - **T8, `tick`.** At a clock that went back it is T9: thrown, with nothing changed, so `now - α.now` below is not
   negative. Outside the date ranges it keeps the state, and `ρ` takes no action. Otherwise `tickIn` sets `now` and `dk`
   as `passTime` would, and commits the state: `ρ` takes `advance(now - α.now)`. `advance` is enabled unless a deadline
@@ -1578,7 +1579,21 @@ next transition `t`:
 state arms (`tm`, `armedEntries`, each conversation's `te` with the timeouts of its `mv` in `cto`), with a new
 generation when its deadline changed or it just fired, and disarms the rest with a new generation. So `inst.gen`
 holds, for each timer, a generation that the host has been asked to fire at the deadline the state holds, and every
-older generation is stale (T6). A timer the model has armed is scheduled; one it has not is not. ∎
+older generation is stale (T6). A timer the model has armed is scheduled; one it has not is not.
+
+The names of plain timers are few. The timeout of a conversation and the timer of an entry are named with its key, so
+`reschedule` lets such a name go once its timer is not armed: it leaves `gen`, and `genTop` becomes the highest of
+`genTop` and its generation. A name that is not in `gen` begins at `genTop + 1`, or at 1 where nothing was let go.
+
+*Lemma GT (a name let go).* The generations of one name, in the order in which the host is asked for them, only grow, and a
+firing of a generation asked for before the name's last disarming is stale. Proof. While a name is in `gen`, each arming
+and each disarming adds 1 to its generation. When it is let go at the generation `g`, `genTop` is at least `g`, and
+`genTop` is never lowered, so its next generation is above `g`, and above all that were asked for under it. Between the
+two, `gen` holds no generation for it, and a firing of any is stale; one for which the host gives no generation is
+stale too (`timerGen` and `timeoutGen` give `NaN`, which equals nothing). `genTop` is stored and read with `gen`, and a step that is
+undone, or a unit that is refused, puts both back as they were: what it had asked for, the host was never given. ∎
+
+The lemma asks nothing of the numbers of two names: only a name's own are compared.
 
 ### 6.6 The HTTP adapter
 
@@ -2023,6 +2038,10 @@ U+0005 is one message, and as many times as it is there is how many there are at
   on the queue is refused as `queue_full`, which no run of the model gives. (Run on one store: 6 messages in flight and
   a timer due. The version before refuses the timer, and once they have settled it takes it at its next start; this
   version takes it at once.) So going back is safe once the queues have drained.
+  It does not know `genTop` either, and drops it at its next commit. The timeout of a conversation then begins at 1 again. Only a firing that the
+  host kept from before could meet that number, for the same key: `serveHttp` and `serveDurable` keep none past their own end, and a host with a scheduler of its
+  own drops what it has of the instance as it goes back. (Coming from an older version asks nothing: it left each name in `gen`, with its generation, and the
+  first step of this one takes them to `genTop`.)
 
 **What changes for a user.** `deferred` with `receipt` becomes rare: past `C` only. `queue` bounds what a peer that
 keeps the contract has not taken, not what is waiting for its settlement: that can be more, up to the bound above.
