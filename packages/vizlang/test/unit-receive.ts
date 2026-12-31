@@ -331,6 +331,37 @@ service S { provides cli: Cli  property few: never cli?Bad }`, "component C for 
   f.ok(sent.length === 9 && sent.every((o) => tried.includes(o.id.slice(o.id.indexOf(":")))), () => `${sent.length} messages are sent: ${json(sent)}`);
 }
 
+/** A function of the host that is called within the first entry on an instance may ask for that instance (`snapshot`), which is then made there, with a key that `instanceKey` may give otherwise at each call; it may ask for
+ *  another one of the same key; and it may throw. Whatever comes of the entry, each key that is taken is that of an instance that is there, and each instance has its own */
+async function claims({ R }: Code, f: Fails): Promise<void> {
+  const g = await program("claims", `type Id = opaque
+contract C { key k: Id  message A  message B  queue 2  protocol { initial I  I ? A -> I  I ? B -> I } }
+service S { provides c: C  external look(): bool  time { timer lag 1000ms } }`, "component X for S per k: Id { var bad: int[0..1] = 0  timer t  on c?A { if look() { bad = 0 }  start t after 5ms }  on c?B { bad = bad + 1  if bad > 0 { bad = bad + 1 } }  on t { } }");
+  let runs = 0;
+  const met = new Set<string>();
+  const KEYS: Record<string, (e: string, n: number) => string> = { "one key for each name": (e) => `#${e}`, "another key at each call": (_e, n) => `#${n}`, "one key for all": () => "#s" };
+  const FROM: Record<string, [good: unknown, wrong: unknown]> = { look: [true, 7], clock: [1_000, NaN], instanceKey: ["", 7] };
+  const ASKS: Record<string, (rt: Any) => unknown> = { "asks for the instance": (rt) => rt.snapshot("e"), "asks for another": (rt) => rt.snapshot("f"), "gives another a message": (rt) => rt.receive("f", "c", "A", [], { id: "f" }), "gives another a unit": (rt) => rt.receiveUnit("f", "c", msgs([["A", "f1"], ["A", "f2"]])), "asks nothing": () => 0 };
+  for (const [keys, key] of Object.entries(KEYS)) for (const from of Object.keys(FROM)) for (const at of [1, 2, 3]) for (const then of ["", "throws", "gives what is wrong"]) for (const [asks, ask] of Object.entries(ASKS)) for (const what of ["A", "AA", "AB", "B", "one A", "one B"]) {
+    let n = 0, calls = 0, on = true;
+    const call = (place: string, good: unknown): Any => {
+      if (!on || from !== place || ++calls !== at) return good;
+      on = false;
+      met.add(`${place} ${at}`);
+      quiet(() => ask(rt));
+      if (then === "throws") throw new Error("the host is down");
+      return then ? FROM[place][1] : good;
+    };
+    const none = () => {}, rt: Any = new R.Runtime(g, { output: none, schedule: none, unschedule: none, onViolation: none, onBreach: none, onNotice: none, clock: () => call("clock", 1_000), externals: { look: () => call("look", true) }, instanceKey: (e: string) => call("instanceKey", key(e, ++n)) } as Any);
+    const d = quiet(() => (what.startsWith("one ") ? say(rt.receive("e", "c", what[4], [], { id: "0" })) : sayUnit(rt.receiveUnit("e", "c", msgs([...what].map((m, k): M => [m, `${k}`]))))));
+    runs++;
+    const taken = [...rt.owners].flatMap(([k, es]: [string, string[]]) => es.map((e) => `${e} ${k}`)).sort().join(), are = [...rt.instances].map(([e, i]: [string, Any]) => `${e} ${i.state.ik as string}`).sort().join();
+    f.ok(taken === are, () => `${keys}: ${from}, at its call ${at}, ${asks}${then ? ` and ${then}` : ""}, within ${what.startsWith("one ") ? `the message ${what[4]}` : `a unit of ${[...what].join()}`} (${d.got ?? `it throws ${short(d.threw)}`}): the instances are ${are || "none"}, and the keys that are taken ${taken || "none"}`);
+  }
+  f.ok(met.size >= 5, () => `the host is asked at ${[...met].join()} alone`);
+  f.said = `${runs} runs, at ${met.size} places`;
+}
+
 // ---------------------------------------------------------------- the messages of a unit, and those before it
 
 /** What a unit's own messages send, and the conversations that they leave, hold back none of it, and what comes after it waits: by the messages in flight (rule 3 of L0-F13), and by the conversations (rule 4) */
@@ -466,12 +497,13 @@ async function cost({ R }: Code, f: Fails): Promise<void> {
   f.said = `${N} messages, on an instance that has seen ${SEEN} ids: ${best.unit.toFixed(1)} ms in a unit, ${best.one.toFixed(1)} ms one by one`;
 }
 
-const GATES = { fields, notices, hooks, seen, names, marks, ownAnswer, shown, asOne, formed, cost };
+const GATES = { fields, notices, hooks, seen, names, claims, marks, ownAnswer, shown, asOne, formed, cost };
 type Gate = keyof typeof GATES;
 const WHAT: Record<Gate, string> = {
   fields: "each field of a Runtime is on the list, and the runtime of a unit has of its own what the list says", notices: "a notice is told as often for units as for single messages",
   hooks: "a unit in the hands of its host: nothing leaves, and nobody sees a part of it, before all of it is taken", seen: "what a refused unit observed stays observed: what the host is told, and what is left, are those of the durable runtime",
-  names: "ids, values of 'new' and instance keys", marks: "what a unit's own messages leave holds back none of it, and holds back what comes next", ownAnswer: "a unit's own answers have reached nobody",
+  names: "ids, values of 'new' and instance keys", claims: "a key is taken as long as an instance has it, whatever a function of the host asks for within an entry",
+  marks: "what a unit's own messages leave holds back none of it, and holds back what comes next", ownAnswer: "a unit's own answers have reached nobody",
   shown: "what a unit shows of the broker is told once, and only when it is taken", asOne: "a unit is its messages one by one", formed: "what is no unit is refused before anything runs", cost: "a unit makes one copy of its instance",
 };
 
@@ -500,7 +532,11 @@ const MUTATIONS: Mu[] = [
   mu("names", "an id is given again after a unit that was refused", "[\"seq\", \"given\",", "[\"given\","),
   mu("names", "an id of a unit is given again after another step was cut", "[\"seq\", \"given\",", "[\"seq\","),
   mu("names", "the values of 'new' of a unit's steps are those of another step", "\"given\", \"made\", \"current\"", "\"given\", \"current\""),
-  mu("names", "a refused unit keeps the key of an instance that it did not make", "else if (!this.instances.has(entity)) this.freeKey(entity, tried.state.ik);", ""),
+  mu("names", "a refused unit keeps the key of an instance that it did not make", "    this.freeKey(entity, tried.state.ik);\n", ""),
+  mu("claims", "a refused unit keeps the key of its own instance where another one is there", "    this.freeKey(entity, tried.state.ik);\n", "    if (!this.instances.has(entity)) this.freeKey(entity, tried.state.ik);\n"),
+  mu("claims", "the key of an instance that a unit put another in the place of stays taken", "    this.freeKey(entity, there);\n", ""),
+  mu("claims", "a unit that made no instance frees the key of the one that is there", "[this, this.self()].some(", "[this].some("),
+  mu("claims", "a key that is no text stays taken", "if (key === undefined || [this", "if (typeof key !== \"string\" || [this"),
   mu("marks", "the messages of a unit are not marked as its own", "{ ...m, ...opts, unit: true }", "{ ...m, ...opts }"),
   mu("marks", "the mark of a unit stays after it", "    delete inst.unit;\n", ""),
   mu("ownAnswer", "a unit's own answer has reached the peer", "!made.ids.has(id) && this.handed(x, id)", "this.handed(x, id)"),

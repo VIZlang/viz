@@ -124,8 +124,8 @@ export function namesOf(headers: http.IncomingHttpHeaders, provided: boolean, on
 /** Whether a request has the fencing headers of a durable runtime (`Viz-Store`, `Viz-Generation`). The adapters in memory check nothing by them: such a sender settles
  *  its message by the `outcome` in the body of a 200, so it gets that for a message that was turned away too (L0-F16), and its answer is kept (`unitNames`) */
 export const fromDurable = (h: http.IncomingHttpHeaders): boolean => typeof h["viz-store"] === "string" && h["viz-store"] !== "" && typeof h["viz-generation"] === "string" && /^[1-9][0-9]*$/.test(h["viz-generation"]);
-/** The names of a message of a durable runtime, in a unit or alone: its answer is kept under its id whatever it says, on a port that the component requires
- *  too. That sender gives the message again until it has an answer, and what it settles by is what became of it the first time */
+/** The names of a message of a durable runtime, in a unit or alone: its answer is kept under its id, a rejection and a refusal past `max` too, on a port that the component requires
+ *  too (not where its unit was turned away, nor, on a port with a broker, where it made no step: `noStep`). That sender gives the message again until it has an answer, and what it settles by is what became of it the first time */
 export const unitNames = (id: string, provided: boolean): Names => (provided ? { idem: id, retry: id } : { retry: id, always: true });
 /** what `keptAnswers` keeps an answer under (`namesOf`); `always`: not the answer of a message that was taken alone */
 interface Names { idem?: string; retry?: string; always?: true }
@@ -163,6 +163,9 @@ export function keptAnswers(keys: boolean) {
     };
   };
 }
+/** What the entry `run` gave, or what it took where it threw all the same (`despite`: `Runtime.takenDespite`, `unitDespite`): its step was committed, and what threw came after that. So the answer is the one of the message,
+ *  or of the unit, and is kept: with another one the sender would send it again, and it would run twice. `tell` has the error */
+export const answerOf = <T>(run: () => T, despite: (e: unknown) => T | undefined, tell: (e: unknown) => void): T => { try { return run(); } catch (e) { const took = despite(e); if (took === undefined) throw e; tell(e); return took; } };
 /** the answers kept of one request: how many of them are kept still */
 interface KeptUnit { n: number }
 
@@ -171,10 +174,13 @@ const UNIT_REUSE = { outcome: "rejected", code: "runtime.id_reuse", error: "the 
 const UNIT_NOT_RUN = { outcome: "error", code: "runtime.recorded_not_run", error: "a later message of the unit is on record, and one before it is not: it may have been taken before, with an answer that is kept no longer. Nothing was run" };
 /** A unit as an adapter in memory has it once its checks are passed: its messages, each with the hash of what it asks (`contentOf`), and `by`, its caller where the host is asked for it */
 export interface UnitAsked { entity: string; port: string; msgs: { msg: string; values: Value[]; id: string; content: string }[]; key?: string; by: Value[]; sender?: Value }
+/** The deliveries as the answer to a unit has them, each given by `body`. Of a unit that was turned away nothing was kept of the messages before the one that turned it, and the answer has the outcome alone of each: so it is no
+ *  longer than the unit, but for what it says of the last (durable-l0.md, L0-F27, "Its size") */
+export const toldOf = <T>(ds: readonly Delivery[], turned: boolean, body: (d: Delivery, k: number) => T): (T | { outcome: Delivery["outcome"] })[] => ds.map((d, k) => (turned && k < ds.length - 1 ? { outcome: d.outcome } : body(d, k)));
 /**
  * The answer of an adapter in memory to a unit (durable-l0.md, L0-F16). A message on record is answered from there, and the others run, in their order, as one unit (`Runtime.receiveUnit`, called by `run`): then each has
  * its answer on record, under its id. With each on record the answer is that of a retry. Nothing runs where an id names another request; nor, on a `provides` port, where a message with no record comes before one that has
- * one: the sender keeps the order, so that message was taken, and its answer dropped (`KEPT`), and it would run twice. A port that the component requires knows its copies by their ids (`Instance.seen`), and one
+ * one: a sender that keeps the order had that one taken before, with an answer that was dropped (`KEPT`), and it would run twice. (Of a client that puts a new one there nothing is known here: it gets the same answer.) A port that the component requires knows its copies by their ids (`Instance.seen`), and one
  * with a broker by the ledger. `met`: the deliveries that ran, for what the host is told of them
  */
 export function unitAnswered(rt: Runtime, kept: ReturnType<typeof keptAnswers>, u: UnitAsked, broker: boolean, on: { body: (d: Delivery, msg: string) => unknown; status: (d: Delivery) => number; run: (rest: UnitMessage[]) => UnitAnswer }): { status: number; body: string | Record<string, unknown>; headers: Record<string, string>; met: Delivery[] } {
@@ -193,7 +199,8 @@ export function unitAnswered(rt: Runtime, kept: ReturnType<typeof keptAnswers>, 
     const d = was ? undefined : ran.shift();
     if (!was && !d) break; // (the unit ended before it)
     const text = was ? was.body : JSON.stringify(on.body(d!, m.msg));
-    bodies.push(text);
+    // (as `toldOf`, which has no message that is on record)
+    bodies.push(a?.turned && d !== a.turned ? JSON.stringify({ outcome: d ? d.outcome : (JSON.parse(text) as { outcome: string }).outcome }) : text);
     if (d && a!.outcome === "taken" && !(broker && noStep(d))) keep(d, on.status(d), text);
     if (d && d === a!.turned) break; // (one after it may be on record: the message that turned the unit away is the last one that is told)
   }
@@ -361,11 +368,14 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     /** what the runtime threw: its breaches, unless `onBreach` had them, and each error that came with them (rule H);
      *  `cause`, whether the step's own error is one more than its breaches */
     const fault = (e: unknown, error: string, cause = true, [status, headers]: [number, Record<string, string>] = [500, {}]) => {
+      tellAll(e, cause);
+      answer(status, { outcome: "error", error }, headers);
+    };
+    const tellAll = (e: unknown, cause = true) => {
       // (a StepError that a function of the host let through is one error of the host)
       const breach = isA(e, StepError) && !ofHost(e) ? breachOf(e) : undefined, own = causeOf(e);
       if (breach && !told(breach)) report(new StepError(textsOf(breach) ?? []));
       for (const x of errorsOf(e)) if (cause || !breach || x !== own) report(x);
-      answer(status, { outcome: "error", error }, headers);
     };
 
     /** a refusal of the runtime that has an answer of its own (`serveDurable`): given, and what came with it told to the host */
@@ -484,7 +494,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           let a: ReturnType<typeof unitAnswered>;
           try {
             a = unitAnswered(runtime, kept, { entity, port, msgs: msgs.map((x, k) => ({ msg: x.msg, values: x.values, id: x.id!, content: contents[k] })), ...(key !== undefined ? { key } : {}), by }, !!broker,
-              { body: bodyOf, status: statusOf, run: (rest) => runtime.receiveUnit(entity, port, rest, { ...who, ...(key !== undefined ? { key } : {}) }) });
+              { body: bodyOf, status: statusOf, run: (rest) => answerOf(() => runtime.receiveUnit(entity, port, rest, { ...who, ...(key !== undefined ? { key } : {}) }), (e) => runtime.unitDespite(entity, e), tellAll) });
           } catch (e) { if (!unfit(e) && !other(e)) fault(e, "the step failed"); return; }
           a.met.forEach(told2);
           answer(a.status, a.body, a.headers);
@@ -497,7 +507,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         let d: Delivery;
         try {
           const of = { ...who, ...(named !== undefined ? { id: named } : {}), ...(key !== undefined ? { key } : {}), ...send };
-          d = ended ? runtime.deadLetter(entity, port, event, values, { ...of, ...why } as Parameters<Runtime["deadLetter"]>[4]) : runtime.receive(entity, port, event, values, of);
+          d = answerOf(() => (ended ? runtime.deadLetter(entity, port, event, values, { ...of, ...why } as Parameters<Runtime["deadLetter"]>[4]) : runtime.receive(entity, port, event, values, of)), (e) => runtime.takenDespite(entity, e), tellAll);
         } catch (e) {
           if (!unfit(e) && !other(e)) fault(e, "the step failed");
           return;

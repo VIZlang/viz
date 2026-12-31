@@ -634,7 +634,7 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "inProcess", name: "a pair is told with the names as they are", file: RT, from: "if (pair.length && !settling) line(", to: "if (pair.length && !settling) toStderr(" },
   { gate: "races", name: "the key is claimed after the clock", file: RT, from: "        if (key !== undefined) this.ownKey(entity, key);\n        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);", to: "        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);\n        if (key !== undefined) this.ownKey(entity, key);" },
   { gate: "races", name: "an entry that the clock cut keeps its claim", file: RT, from: "catch (e) { if (mine) this.freeKey(entity, key); throw e; }", to: "catch (e) { throw e; }" },
-  { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || this.instances.get(entity)?.state.ik === key) return;", to: ") return;" },
+  { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || [this, this.self()].some((rt) => rt.instances.get(entity)?.state.ik === key)) return;", to: ") return;" },
   { gate: "races", name: "an inner entry that the clock cut frees the claim of the outer", file: RT, from: "catch (e) { if (mine) this", to: "catch (e) { this" },
   { gate: "races", name: "the instance made from the clock is replaced", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "" },
   { gate: "races", name: "a key freed from the clock is not tested again", file: RT, from: "if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }", to: "if (key !== undefined) this.ownKey(entity, key);" },

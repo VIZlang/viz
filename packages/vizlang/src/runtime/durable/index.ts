@@ -66,7 +66,7 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo } from "../hooks.js";
+import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, takesNotices } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -722,19 +722,26 @@ const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | un
 /** That each try of a unit so far was turned away (`HandOff.away`), with what says so: `seen`, of each store that answered one, the oldest run that did, and `bare`, whether an answer carried
  *  no verified fencing headers. Each is judged when the unit is settled, and not before: by then a run may be stale, or the port bound, that was not when the answer came */
 interface AwayTries { why: string; seen: { store: string; generation: number }[]; bare: boolean }
-/** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted).
- *  A transport of the host may set anything: what is not of its form, or throws as it is read, counts as not set, so that no mistake there keeps the instance from the peer's message */
+/** What the transport of `h` says of the tries of this attempt. A transport of the host may set anything: what is not of its form, or throws as it is read, counts as not set, so that no mistake there keeps the instance
+ *  from the peer's message. Each field is read once, since a getter may say another thing the next time */
+const saidAway = (h: HandOff): AwayTries | undefined => {
+  try {
+    const said = h.away;
+    if (!said) return undefined;
+    const { why, seen, bare } = said as Partial<Record<keyof AwayTries, unknown>>, runs = seen === undefined ? [] : Array.isArray(seen) && Array.from(seen as Peer[], ({ store, generation }) => ({ store, generation }));
+    if (typeof why !== "string" || (bare !== undefined && typeof bare !== "boolean")) return undefined;
+    if (!runs || !runs.every((s) => typeof s.store === "string" && Number.isSafeInteger(s.generation))) return undefined;
+    return { why, seen: runs, bare: bare ?? !runs.length };
+  } catch { return undefined; } // (a `seen` with a hole in it, or a getter that threw)
+};
+/** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted) */
 const lastAway = (p: Pub): AwayTries | undefined => {
   const was = p.away ?? undefined;
   if (!p.h || p.away === null) return was;
-  try {
-    const a = p.h.away;
-    if (typeof a?.why !== "string" || (a.bare !== undefined && typeof a.bare !== "boolean")) return undefined;
-    if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation)))) return undefined;
-    const seen = new Map<string, number>();
-    for (const { store, generation } of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
-    return { why: a.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || (a.bare ?? !a.seen?.length) };
-  } catch { return undefined; } // (a `seen` with a hole in it, which `every` passes over, or a getter that threw)
+  const its = saidAway(p.h), seen = new Map<string, number>();
+  if (!its) return undefined;
+  for (const { store, generation } of [...(was?.seen ?? []), ...its.seen]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
+  return { why: its.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || its.bare };
 };
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
@@ -1438,7 +1445,7 @@ export class DurableRuntime {
     } catch (e) { if (ownError(e)) m.reported.delete(b.id); throw e; }
   }
   /** a notice, on standard error where the host takes none */
-  private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
+  private says(text: string): void { if (takesNotices(this.opts)) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
     if (b.notice !== undefined) { this.says(`'${x}': ${b.notice}`); return; }
@@ -2899,11 +2906,11 @@ export class DurableRuntime {
    *  (`HandOff.away`): nobody hands them again. Nothing where an attempt has no answer, and may have arrived (`m.unknown`; an earlier run's is such a one); nor where an answer of these
    *  tries asserts nothing by now: one of a run of the receiver that is stale (R3; by `fence`, which has the run that sent this message), or one without verified headers on a port
    *  bound since (11.2; a message of the peer binds none). Nor of a part of the unit while its
-   *  attempt goes on for the rest: the next try carries that part too, and it may arrive (an attempt that a VIZ receiver deferred is over, and only the rest is handed) */
+   *  attempt goes on for the rest: the next try carries that part too, and it may arrive (an attempt that a VIZ receiver deferred is over, and only the rest is handed; and none has begun while the copies of the next are counted) */
   private wentOn(x: string, D: Snapshot, P: Payload, fence: Record<string, number>, keys: readonly RecordKey[]): Omit<Lost, "id"> | undefined {
     const m = this.mem(x), es = keys.map((k) => D.records.get(k) as OutboxEntry), p = es.length ? m.pubs.get(queueKey(es[0].queue)) : undefined, away = p && lastAway(p);
     if (!p || !away || keys.some((k) => !p.unit.includes(k) || m.unknown.has(k))) return undefined;
-    if (p.busy && D.state?.man.live.some((e) => e.kind === "outbox" && e.status === "unsettled" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;
+    if (p.busy && p.h && D.state?.man.live.some((e) => e.kind === "outbox" && e.status === "unsettled" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;
     const { port } = p.queue, { why, seen, bare } = away;
     if (seen.some((a) => a.generation < (own(fence, a.store) ?? 0)) || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;
     return { ids: es.map((e) => messageOf(e).id), port, why: `${why}, and its peer then sent what it may send only after it took ${es.length === 1 ? "it" : "them"}: the peer broke its contract`, rejected: true };

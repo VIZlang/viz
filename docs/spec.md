@@ -1864,7 +1864,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   not waited for (but for `authenticate`), and a rejection is written to standard error with the function's name and what it was called
   about: it changes nothing of the step. What a function called after the step committed throws (`schedule`, `unschedule`, `output`,
   `onOccurrences`, `onBreach`) changes nothing of it either: the rest of the step's work is done, every other message handed and timer
-  armed. How the host learns of that error depends on the call:
+  armed. An option that is a getter, and throws as it is read, is a function that throws. How the host learns of that error depends on the call:
   - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
     written to standard error. An error that throws as it is read (a getter, a proxy, a list of breaches with functions of its own) is told with a text that says so, and changes nothing else. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
     gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
@@ -2140,21 +2140,28 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   - *The answer* is 200 `"taken"`, with the answer to each message in `deliveries`: a message that is rejected, or refused past
     `max`, is turned away for itself alone, so whoever sends a unit reads each. A message that is deferred, or whose step is
     refused for a violation, turns the whole unit away, and is the last one in `deliveries`: 503 `"deferred"` with `Retry-After: 1`, or 500
-    `"refused"`. (By the word `"deferred"` a durable sender knows that the unit was not taken: an answer of this adapter has no
-    fencing headers. `serveDurable`, whose answers have them, says `"refused"` there.)
-  - *A retry.* The answer to each message is kept under its id, whatever it is, on a port that the component requires too. A unit whose messages are all on record is
+    `"refused"`. Nothing was kept of the messages before it, so of each of them the answer has the `outcome` alone.
+  - *What a durable sender concludes from these words.* An answer of this adapter has no fencing headers, so the sender knows by the words that nothing was taken: `"deferred"`, of a unit and of a message alone; and in a 500 `"refused"`, of a unit
+    whose last delivery is a violation, and `"violation"`, of a message alone. (`serveDurable`, whose answers have the headers, says `"refused"` of a unit in both cases.) The next try is then no copy, no breach of `dup` is told, and nothing is
+    settled lost. A message that is deferred is sent again when the receiver asks. One whose step was refused is sent again after `retryDelay`, and then after waits that double, up to 1,024 times that, for as long as it is refused, and its queue waits behind it. The third such
+    answer is told to the sender's host by `onNotice`, once for a unit in a run, with the name of the unit: `settleUnit` ends the wait. The word of a 500 is taken only on a port on which no durable receiver has answered by then. Anywhere else, and for any other
+    500 (`"error"`, of a step that threw, too), the outcome is not known: the unit is handed again as one that may have come, and counted.
+  - *A retry.* Of a unit that is taken, the answer to each message is kept under its id, also of one that was rejected or refused past `max`, and on a port that the component requires too. (On a port with a broker, one that made no step is not kept: `"ignored"`, `"refused"`, or an answer of the port's own record. Sent again, that message is asked of the port again, and may be taken then.)
+    Of a unit that is turned away no answer is kept: sent again, it runs again, and may be taken. A unit whose messages are all on record is
     answered from there, with `Idempotent-Replayed: true`. Of one that is on record in part, the rest runs, in its order. The answers of one unit are dropped together, so none of
-    them is on record while another's was dropped. On a `provides` port without a broker, a message that is not on record, before one that is, was taken before, since a sender keeps the order of its messages:
-    then nothing runs, and the answer is 500 `runtime.recorded_not_run`. An id that is on record for another message or content
+    them is on record while another's was dropped. On a `provides` port without a broker, a message that is not on record, before one that is, may have been taken before, and its answer dropped: a sender that keeps the order of its messages sent it first.
+    So nothing runs, and the answer is 500 `runtime.recorded_not_run`, also to a client that puts a new message before one on record. An id that is on record for another message or content
     is 409 `runtime.id_reuse`, and nothing runs.
   - *Its size.* A unit is one body: one over `maxBody` is 413, and nothing of it is taken. Its sender settles all its messages lost
     after its tries, and tells its host with `onNotice`. So give a receiver a `maxBody` above the largest unit that a step of its peer can send, not only above the largest message.
-    The answer has a size too: it has what each message did, with the values. A durable sender reads an answer up to its own `maxBody`. Of a 200 that is larger it settles the unit as taken, and its host
-    is not told which of the messages were rejected or refused. A larger 503 `"deferred"` does not tell it that the unit was not taken: it hands the unit again after each `retryDelay`, each time as a copy (a breach, with no `dup` left), and never settles it lost. So give the
-    sender a `maxBody` above the largest answer to a unit of its. (Open, with the way to close it: docs/design/durable-l0.md, L0-F27, "Its size".)
+    The answer to a unit that is taken has what each message did, with the values, so it can be larger than the unit. A durable sender reads an answer up to its own `maxBody`, or up to 64 KiB more than the body of its request, where that is more. So it
+    reads each answer of a unit that was turned away, unless what the last delivery says is itself larger than that. Of a larger 200 the status settles the unit as taken, and `onNotice` tells the host that what became of each message was not read (of a message alone,
+    such an answer says that it was taken): a larger `maxBody` of the sender reads it. With `peerAuth` keys an answer that is not read whole cannot be verified, so it is none: the unit is handed again, and
+    `onNotice` tells each such answer. (What is left open, and the way to close it: docs/design/durable-l0.md, L0-F27, "Its size".)
+    *What bounds the memory.* The sender has one request under way for each queue that has a message to send, and keeps of its answer no more than that: whatever a receiver sends, the answers take at most `maxBody` for each such queue, or 64 KiB more than the sender itself sent there.
   - A port with `dead_letter` takes none (404: a unit has no place for the count of each delivery).
 - **A message of a durable runtime**, which its headers `Viz-Store` and `Viz-Generation` show, is answered 200 with what became of it in the
-  body, also when it was rejected or refused past `max`, and that answer is kept under its id. Such a sender settles its message by that body; by the 409 or the 429
+  body, also when it was rejected or refused past `max`, and that answer is kept under its id (on a port with a broker not one that made no step, as in a unit). Such a sender settles its message by that body; by the 409 or the 429
   it would send the message again, and settle it lost. Every other client gets the 409 and the 429. The adapter
   checks nothing by the two headers: it has no store, and no run of a sender is fenced off here.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
@@ -2288,7 +2295,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the unit, and `onNotice` tells its host of the messages that the receiver turned away. *A unit is refused whole*,
   and nothing of the component changes, when a message of it is deferred (503 with `Retry-After`) or its step is
   refused for a violation (500): `"outcome": "refused"`, with the deliveries up to that message, which is the last and
-  gives the status, also when one before it was rejected. So it is when the step of a message throws, but then the unit
+  gives the status, also when one before it was rejected. Of each message before it the answer has the `outcome` alone, since nothing of it was kept. So it is when the step of a message throws, but then the unit
   has no such answer: 500 with `"outcome": "error"`, the `error` `"the step failed"`, and no `deliveries`, so the answer does not say which
   message it was. In each case what the attempt observed of the clock, the host's
   tz data and the counters may be committed. A peer outside VIZ that gets
@@ -2319,7 +2326,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   takes `away` off (`undefined`) as it sends the next try. If a later message of the peer settles the unit then, the runtime tells the host by `onNotice` which messages nobody hands again. With no `away`, of this attempt or of one before, it tells nothing of that. It keeps what the attempts before said, and judges every answer when the unit is settled: one of a run that is stale by then says nothing.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
-  again in that run, and its queue waits). `serveHttp` gives that 500 too, with no such headers: its unit waits so where it has several messages, and no durable receiver has answered on its port. A unit that an earlier attempt may have handed is never settled lost: while
+  again in that run, and its queue waits). `serveHttp` gives that 500 too, with no such headers: its unit waits so where it has several messages, and no durable receiver has answered on its port. There the 500 of a `serveHttp` that refused a step (`"refused"` of a unit, `"violation"` of a message alone) proves that it took nothing, as its 503 `"deferred"` does (its section, above). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
   `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the

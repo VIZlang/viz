@@ -1191,7 +1191,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["      p.busy = false;\n      const tell = this.opts.onDeferred;", "      p.busy = false;\n      p.heard = { unit: p.unit.join(), ok: true, ...(from ? { store: from.store } : {}) };\n      const tell = this.opts.onDeferred;"]] },
   // review of M4c's code (PR #87, round 1): each fails the gate peer-auth
   { name: "peer-answer-cap-16mib", what: "11.2: the sender keeps an answer of up to 16 MiB to verify (a signed 2 MiB answer, over its maxBody, taken)", file: HTTP,
-    edits: [["  const answerCap = maxBody;\n", "  const answerCap = 16 << 20;\n"]] },
+    edits: [["=> Math.max(maxBody, asked + ANSWER_ROOM);", "=> Math.max(16 << 20, asked);"]] },
   { name: "peer-header-untravelled", what: "11.2: a signed header value HTTP does not carry as it is sent (a Conversation-Key with a trailing space: read trimmed, 403, handed again for ever)", file: HTTP,
     edits: [["    if (odd) {\n      notice(", "    if (odd && false) {\n      notice("]] },
   { name: "peer-storeid-untravelled", what: "11.2: serveDurable started with a store id HTTP does not carry as it is (no answer of it verifies)", file: HTTP,
@@ -1255,7 +1255,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-answers-for-its-first-rejection", what: "L0-F16: a unit that is deferred, or a violation, after a message of it was rejected is answered 409", file: HTTP,
     edits: [["a.turned ? statusOf(a.turned) : 500; }", "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }"]] },
   { name: "unit-rejections-unread", what: "L0-F16: the HTTP sender does not read what became of each message of a unit taken: its host is not told of one rejected", file: HTTP,
-    edits: [["{ h.words = undefined; rejections(r, h); }", "{ h.words = undefined; }"]] },
+    edits: [["          rejections(r, h);\n", ""]] },
   { name: "unit-rejections-of-the-first", what: "L0-F16: the HTTP sender reads the outcome of the first message of a unit for each of them", file: HTTP,
     edits: [["includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }]", "includes(ds[0]?.outcome as string) ? [{ id: m.id, d: ds[0]! }]"]] },
   { name: "unit-rejection-without-cause", what: "L0-F16: the notice of a message not taken does not name the cause that the receiver gives", file: HTTP,
@@ -1295,7 +1295,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recorded-not-run-uncoded", what: "Q10: the 500 to a request with a recorded id and no record not told from a refusal", file: HTTP,
     edits: [["if (finding) {", "if (false) {"]] },
   { name: "recorded-not-run-refusal", what: "D-FT-1: the sender takes a 500 runtime.recorded_not_run as a proof that the unit was not taken (a unit the receiver took settled lost)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (false) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (false) {"]] },
   { name: "unit-deferral-no-retry-after", what: "11.5: a deferred unit of several messages answered without Retry-After (but for retention by age)", file: HTTP,
     edits: [["{ ...(late ? retryAfterOf(late) : {})", "{ ...(wait ? retryAfterOf(wait) : {})"]] },
   { name: "peer-key-private", what: "11.2: a private key given for a peer in peerAuth.peers taken (its public key derived)", file: HTTP,
@@ -1462,7 +1462,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-pause-outlives", what: "serveDurable: a pause between the tries of a unit goes on after its attempt is over", file: HTTP,
     edits: [["of.ended = () => { over = true; cut(); };", "of.ended = () => {};"]] },
   { name: "http-deferral-pause-after-end", what: "serveDurable: the pause a deferral asks for begins though the attempt was over before that answer", file: HTTP,
-    edits: [["          if (!h.live()) return;\n          await pauses.of(deferralDelay(r), h);", "          await pauses.of(deferralDelay(r), h);"]] },
+    edits: [["          if (!h.live()) return;\n          if (refused) {", "          if (refused) {"]] },
   { name: "http-retry-pause-after-end", what: "serveDurable: the pause before the next try begins though the attempt was over before the last answer", file: HTTP,
     edits: [["          if (!h.live()) return;\n          await pauses.of(retryDelay, h);", "          await pauses.of(retryDelay, h);"]] },
   { name: "owed-zero-by-bits", what: "rule O: a clock that throws -0 not known by the 0 a set gives back for it", file: DUR,
@@ -1478,7 +1478,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-try-after-end", what: "serveDurable: a request is made for the next try of an attempt that ended in the pause", file: HTTP,
     edits: [["if (closed || !h.live()) return;\n        let r", "if (closed) return;\n        let r"]] },
   { name: "http-deferred-try-after-end", what: "serveDurable: a request is made after a deferral for an attempt that ended in the pause", file: HTTP,
-    edits: [["await pauses.of(deferralDelay(r), h);\n          if (closed || !h.live()) return;", "await pauses.of(deferralDelay(r), h);\n          if (closed) return;"]] },
+    edits: [["else await pauses.of(deferralDelay(r), h);\n          if (closed || !h.live()) return;", "else await pauses.of(deferralDelay(r), h);\n          if (closed) return;"]] },
   { name: "operator-attempt-lives-again", what: "OU: the attempt the operator ended live again once a later one of its queue is ended (its tries go on after its settlement)", file: DUR,
     edits: [["if (this.stopped || m.quarantined || p.token !== token) return false;", "if (this.stopped || m.quarantined || (p as { over?: number }).over === token) return false;"], ["if (of.its) this.over(of.p);", "if (of.its) { (of.p as { over?: number }).over = of.p.token; this.over(of.p); }"]] },
   { name: "operator-next-a-copy", what: "4.7: the unit after one an earlier run may have handed, settled before this run hands it, counted as a copy", file: DUR,
@@ -1539,15 +1539,15 @@ const MUTATIONS: Mutation[] = [
   { name: "refused-unheld", what: "11.5: a unit its receiver goes on refusing handed at every wake of a step, whatever its wait", file: HTTP,
     edits: [["wait(h, ms, h.hold());", "wait(h, ms, () => {});"]] },
   { name: "refused-silent", what: "11.5: a unit its receiver goes on refusing, which no refusal settles, not reported to the operator", file: HTTP,
-    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n > 0 ? undefined"]] },
+    edits: [["if (++r.n < at || r.told) return", "if (++r.n) return"]] },
   { name: "refused-each-round", what: "11.5: a unit its receiver goes on refusing reported at each round", file: HTTP,
-    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n < 2 ? undefined"]] },
+    edits: [["if (++r.n < at || r.told) return", "if (++r.n < at) return"]] },
   { name: "step-error-coded", what: "D-FT-1: the error of a step not taken answered with the code runtime.recorded_not_run", file: HTTP,
     edits: [["if (finding) {", "if (isA(cause, Error)) {"]] },
   { name: "refusal-500-unknown", what: "D-FT-1: every 500 of a VIZ receiver taken as recorded_not_run (a unit it refuses never settled)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (r.from && r.status === 500) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (r.from && r.status === 500) {"]] },
   { name: "recorded-not-run-none", what: "a 500 runtime.recorded_not_run read only with keys (under peerAuth \"none\" the unit settled lost)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
   { name: "wake-rearmed-once", what: "a wake that fails twice is armed again once", file: HTTP,
     edits: [["    wake(entity, retryDelay, () => { again.delete(entity); });\n", "    wake(entity, retryDelay, () => {});\n"]] },
   { name: "wakes-pile-up", what: "each failed wake of an instance armed again on its own (one for each queue, without a bound)", file: HTTP,
@@ -1717,11 +1717,11 @@ const MUTATIONS: Mutation[] = [
   { name: "away-judged-at-the-next", what: "6.6: which runs turned the attempts before away, and whether with headers, is forgotten as the next one is made", file: DUR,
     edits: [["p.away = rest ? lastAway(p) ?? null :", "p.away = rest ? ((left) => left && { ...left, seen: [], bare: false })(lastAway(p)) ?? null :"]] },
   { name: "away-runs-of-the-last", what: "6.6: of a unit handed again, the runs that turned its last attempt away are judged alone", file: DUR,
-    edits: [["of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set", "of a.seen ?? []) seen.set"]] },
+    edits: [["of [...(was?.seen ?? []), ...its.seen]) seen.set", "of its.seen) seen.set"]] },
   { name: "away-newest-run", what: "6.6: of the runs of one store that turned the unit away, the newest is judged", file: DUR,
     edits: [["seen.set(store, Math.min(generation, seen.get(store) ?? generation));", "seen.set(store, Math.max(generation, seen.get(store) ?? generation));"]] },
   { name: "away-bare-of-the-last", what: "6.6, 11.2: of a unit handed again, only whether its last attempt was answered without headers is judged", file: DUR,
-    edits: [["bare: was?.bare === true || (a.bare ?? !a.seen?.length) };", "bare: a.bare ?? !a.seen?.length };"]] },
+    edits: [["bare: was?.bare === true || its.bare };", "bare: its.bare };"]] },
   { name: "away-record-lent", what: "6.6: the transport has the runtime's own record of the attempts before, and may empty it", file: DUR,
     edits: [["{ away: { ...p.away, seen: p.away.seen.map((a) => ({ ...a })) } }", "{ away: p.away }"]] },
   { name: "away-unsent-forgotten", what: "6.6: the tries of an attempt whose last one made no connection are forgotten", file: DUR,
@@ -1731,23 +1731,27 @@ const MUTATIONS: Mutation[] = [
   { name: "away-unsaid-before", what: "6.6: the host is told of a unit of which an attempt before was not said to be turned away", file: DUR,
     edits: [["p.away = rest ? lastAway(p) ?? null :", "p.away = rest ? lastAway(p) :"]] },
   { name: "away-any-why", what: "6.6: what a transport sets is read whatever its `why` is, and a step that the store took nothing of throws", file: DUR,
-    edits: [["if (typeof a?.why !== \"string\" || (a.bare", "if (!a || (a.bare"]] },
+    edits: [["if (typeof why !== \"string\" || (bare !==", "if ((bare !=="], ["return { why, seen: runs,", "return { why: why as string, seen: runs,"]] },
   { name: "away-any-bare", what: "6.6: what a transport sets is read whatever its `bare` is", file: DUR,
-    edits: [["if (typeof a?.why !== \"string\" || (a.bare !== undefined && typeof a.bare !== \"boolean\")) return undefined;", "if (typeof a?.why !== \"string\") return undefined;"]] },
+    edits: [["if (typeof why !== \"string\" || (bare !== undefined && typeof bare !== \"boolean\")) return undefined;", "if (typeof why !== \"string\") return undefined;"], ["bare: bare ?? !runs.length };", "bare: (bare as boolean | undefined) ?? !runs.length };"]] },
   { name: "away-any-seen", what: "6.6: what a transport sets is read whatever its `seen` is, and the step throws at each try", file: DUR,
-    edits: [["  if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))) return undefined;\n", ""]] },
+    edits: [["    if (!runs || !runs.every((s) => typeof s.store === \"string\" && Number.isSafeInteger(s.generation))) return undefined;\n    return { why, seen: runs, bare: bare ?? !runs.length };", "    return { why, seen: runs as Peer[], bare: bare ?? !(runs as Peer[]).length };"]] },
   { name: "away-any-run-seen", what: "6.6: an answering run of no store, or of no generation, is read as one", file: DUR,
-    edits: [["(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))", "(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => !!s))"]] },
+    edits: [["if (!runs || !runs.every((s) => typeof s.store === \"string\" && Number.isSafeInteger(s.generation))) return undefined;", "if (!runs) return undefined;"]] },
   { name: "away-any-throw", what: "6.6: what a transport sets throws as it is read (a hole in its `seen`, a getter), and the step throws with it, at each try", file: DUR,
     edits: [["  } catch { return undefined; } // (a `seen` with a hole", "  } catch (e) { throw e; } // (a `seen` with a hole"]] },
+  { name: "away-read-twice", what: "6.6: what a transport sets is judged, and then read again as it is told: a getter that says another thing then makes the step throw", file: DUR,
+    edits: [["return { why, seen: runs,", "return { why: h.away!.why, seen: runs,"]] },
   { name: "away-of-a-part-that-goes-on", what: "6.6: the host is told that a message is not handed again whose next try is to come, with the rest of its unit", file: DUR,
-    edits: [["    if (p.busy && D.state?.man.live.some((e) => e.kind === \"outbox\" && e.status === \"unsettled\" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;\n", ""]] },
+    edits: [["    if (p.busy && p.h && D.state?.man.live.some((e) => e.kind === \"outbox\" && e.status === \"unsettled\" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;\n", ""]] },
   { name: "away-of-a-part-unsaid", what: "6.6: the host is not told of a part of a unit of which only the rest is handed again", file: DUR,
-    edits: [["if (p.busy && D.state?.man.live.some(", "if (D.state?.man.live.some("]] },
+    edits: [["if (p.busy && p.h && D.state?.man.live.some(", "if (D.state?.man.live.some("]] },
+  { name: "away-of-a-part-as-counted", what: "6.6: the host is not told of a part of a unit settled while the copies of the next hand-off, which is of the rest alone, are counted", file: DUR,
+    edits: [["if (p.busy && p.h && D.state?.man.live.some(", "if (p.busy && D.state?.man.live.some("]] },
   { name: "away-under-way", what: "6.6: the adapter says that a message was turned away while a request of it is under way", file: HTTP,
     edits: [["      h.away = undefined;\n", ""]] },
   { name: "away-deferred-unsaid", what: "6.6: the adapter does not say that a receiver without fencing headers deferred the message", file: HTTP,
-    edits: [["          turned(\"the last answer 503, deferred\", true);\n", ""]] },
+    edits: [["          turned(refused ? ", "          if (refused) turned(refused ? "]] },
   { name: "away-deferred-by-viz-unsaid", what: "6.6: the adapter does not say that a VIZ receiver deferred the message, or could not authenticate this service", file: HTTP,
     edits: [["          turned(r.status === 503 ? \"the last answer 503, deferred\" : `the last answer 403 ${PEER_UNAUTHENTICATED}`, false, [...seen, r.from]);\n", ""]] },
   { name: "away-refused-unsaid", what: "6.6: the adapter does not say that a try was refused", file: HTTP,
@@ -1911,7 +1915,7 @@ const MUTATIONS: Mutation[] = [
   { name: "restart-started-early", what: "Lemma U: the restart takes entries once its first instance is checked (one taken from the report of a store breach meets an instance with no note)", file: DUR,
     edits: [["      healthy.push(x);\n", "      healthy.push(x);\n      this.started = true;\n"]] },
   { name: "refused-told-once-a-run", what: "11.5: of the units a run goes on handing to receivers that refuse them, only the first is told to the operator", file: HTTP,
-    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n !== 2 || (rounds as { told?: boolean }).told || !((rounds as { told?: boolean }).told = true) ? undefined"]] },
+    edits: [["if (++r.n < at || r.told) return", "if (++r.n < at || (rounds as { told?: boolean }).told) return"], ["    r.told = true;\n", "    (rounds as { told?: boolean }).told = true;\n"]] },
   { name: "dot-segment-signed", what: "11.2: a hand-off of an instance named \"..\" written, with keys, to the path its URL normalizes to", file: HTTP,
     edits: [["if (dotSegment(o.entity)", "if (dotSegment(o.entity) && auth.mode === \"none\""]] },
   { name: "leap-second-short", what: "11.5: a leap second read as the second before it", file: HTTP,
@@ -2283,7 +2287,7 @@ const MUTATIONS: Mutation[] = [
   { name: "hooks-kept-over", what: "each hook of the host but onViolation and onBreach read once by a runtime made over the host's options", file: "runtime/hooks.ts",
     edits: [["  const mine =", "  const kept = new Map<PropertyKey, unknown>();\n  const mine ="], ["const v = Reflect.get(host, k) as unknown;", "if (!kept.has(k) || k === \"onViolation\" || k === \"onBreach\") kept.set(k, Reflect.get(host, k)); const v = kept.get(k);"]] },
   { name: "http-onbreach-read-once", what: "onBreach read once by serveHttp", file: HTTP,
-    edits: [["get onBreach() { return told.by(rt, rt.onBreach); },", "onBreach: told.by(rt, rt.onBreach),"]] },
+    edits: [["get onBreach() { return told.by(rt, hookOf(\"onBreach\")); },", "onBreach: told.by(rt, rt.onBreach),"]] },
   { name: "http-schedule-read-once", what: "schedule read once by serveHttp", file: HTTP,
     edits: [["{ const arms = rt.schedule; if", "{ if"], ["  const given = optionsOver(rt, {", "  const arms = rt.schedule;\n  const given = optionsOver(rt, {"]] },
   { name: "externals-read-once", what: "the object of the externals read once by the durable runtime", file: DUR,
@@ -2365,7 +2369,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-bare-unknown", what: "serveDurable takes the deferral of a receiver without fencing headers for no answer: each hand-off after it is counted as a copy", file: HTTP,
     edits: [["while (r && typeof r === \"object\" && r.bare", "while (false && r && typeof r === \"object\" && r.bare"]] },
   { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
-    edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
+    edits: [["while (r && typeof r === \"object\" && r.bare && !bound) {", "while (r && typeof r === \"object\" && r.bare) {"]] },
   { name: "http-close-never-ends", what: "serveHttp: the promise of a close never resolves when a message waited for its next try, though it is settled", file: HTTP,
     edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["      await idle();\n    },", "      await idle();\n      while (held) await aTurn();\n    },"]] },
   { name: "durable-close-never-ends", what: "serveDurable: the promise of a close never resolves when a message waited for its next try", file: HTTP,
@@ -16916,6 +16920,8 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // (set by mistake, not of its form: as if it were not set, and the peer's message is taken)
       ...([null, "turned away", {}, { why: 1 }, { why: Symbol("s") }, { why, bare: "no" }, { why, seen: null }, { why, seen: "S" }, { why, seen: [undefined] }, { why, seen: new Array(1) }, { why, seen: [{ store: "S" }] }, { why, seen: [{ generation: 5 }] }, { why, seen: [S5, { store: "S", generation: 5.5 }] }, { get why() { throw new Error("no why"); } }, { why, get seen() { throw new Error("no seen"); } }] as unknown[])
         .map((a, i): Row => [`not of its form (${i + 1})`, false, (h) => { h.away = a as DurT.HandOff["away"]; }]),
+      // (a getter that says another thing the second time: what is told is what was judged)
+      ...((): unknown[] => { let k = 0, j = 0; return [{ get why() { return k++ ? Symbol("s") : why; } }, { why, seen: [{ store: "S", get generation() { return j++ ? 4 : 5; } }] }]; })().map((a, i): Row => [`read once (${i + 1})`, true, (h) => { h.away = a as DurT.HandOff["away"]; }]),
     ];
     for (const [how, tells, act, more] of rows) {
       const notes: string[] = [], due: RtT.Scheduled[] = [];
@@ -16987,17 +16993,20 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // (a reply that settles the first message of a unit only. The attempt goes on with both, so nothing is said; one that a VIZ receiver deferred is over, and the second is handed alone)
     const parts: string[] = [];
-    for (const how of ["the attempt goes on", "deferred"] as const) {
+    for (const how of ["the attempt goes on", "deferred", "deferred, and the reply comes from the report of the copies of its next hand-off"] as const) {
       notes.length = 0;
-      const p = runOf(part, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, go) => { release = go; } });
+      const counted = how.startsWith("deferred,");
+      let took: string | undefined;
+      const p = runOf(part, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, go) => { release = go; }, copies: () => counted, onBreach: () => { took ??= p.take("be", "Rep"); } });
       p.take("cli", "Go");
       const h = p.hands[0]!, ids = h.messages.map((m) => m.id);
       h.away = { why, seen: [S5] };
-      if (how === "deferred") h.done("deferred", S5);
-      const got = p.take("be", "Rep"), told = lines(notes).join(" | "), live = h.live();
+      if (how !== "the attempt goes on") h.done("deferred", S5);
+      if (counted) { release(); p.dr.wake("e"); }
+      const got = counted ? took : p.take("be", "Rep"), told = lines(notes).join(" | "), live = h.live();
       if (how === "deferred") { release(); p.dr.wake("e"); }
       const then = p.hands[1]?.messages.map((m) => m.id).join() ?? "none";
-      const right = how === "deferred" ? told === `a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: ${why}, and its peer then sent what it may send only after it took it: the peer broke its contract` && then === ids[1] : told === "" && live && then === "none";
+      const right = how !== "the attempt goes on" ? told === `a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: ${why}, and its peer then sent what it may send only after it took it: the peer broke its contract` && then === ids[1] : told === "" && live && then === "none";
       if (got !== "received" || ids.length !== 2 || !right) parts.push(`${how}: ${got}, told ${told || "nothing"}, live ${live}, then handed ${then}, of ${ids.join()}`);
     }
     f.ok(!parts.length, `[${b}] a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again (${parts.join("; ")})`);
@@ -19804,8 +19813,9 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "away-any-seen",
       "away-any-run-seen",
       "away-any-throw",
+      "away-read-twice",
     ],
-    "a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
+    "a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid", "away-of-a-part-as-counted"],
     "serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
     "a unit turned away: each answer is judged as the unit is settled, by the fence and the binding of then": [
       "away-fence-of-before",
