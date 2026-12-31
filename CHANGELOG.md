@@ -14,12 +14,23 @@ breaking changes.
 such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
 though the sender tried again.
 
+**Check again if an enum value of yours is named `constructor`, `toString`, or as another member that every object of JavaScript has.** `viz check` could say
+`proved` of a program with a violation that uses such a value.
+
 **Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
 this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
 `std/broker.viz` has them.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, when an enum value has the name of a member of `Object.prototype`:** `constructor`, `toString`,
+  `toLocaleString`, `valueOf`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, or `__defineGetter__` and the like. The checker read the value as the function of that name, in the search, with `--engine bdd` and in `viz run`. The function is equal
+  to no value, so the branch of `if x == constructor { … }` was never explored: a deadlock or a broken property behind it was not found. An assignment of such a value was a
+  `runtime_error` that the program does not have. Now such a name is a name like any other. The code of `viz gen` always read it right. All releases since 0.1.0 have the fault.
+- **A component variable or an enum value named `__proto__` is refused,** as a field of a map entry of that name already was. The enum value had the fault above, and the variable was
+  left out of the state, so states that differ were taken for one. All releases since 0.1.0 accept both.
+- **An external, or a timeline, of such a name that the host does not give is missing, as any other.** For `hasOwnProperty`, `toString` or `constructor`, with no function of that name in
+  `externals` or `counters`, the runtime asked the function that every object has. `hasOwnProperty` answered `false`, and the step was taken on an answer that nobody gave.
 - **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
   was answered with a 500 that had that text; so were the clock, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach` and `schedule`. The answer now says `the step
   failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that has no implementation, that returns what is no boolean,

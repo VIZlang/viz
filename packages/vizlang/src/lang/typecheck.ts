@@ -296,6 +296,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (t.k !== "enum") return;
     const seen = new Set<string>();
     for (const v of t.values) {
+      // an enum value is a key of plain objects in the checker; '__proto__' would set a prototype instead
+      if (v === "__proto__") err(`'__proto__' cannot name an enum value; use another name`, loc, file);
       if (seen.has(v)) err(`value '${v}' repeated in the enum`, loc, file);
       seen.add(v);
       if (enumLits.has(v)) err(`the enum value '${v}' already exists in another enum; value names must be unique in the file`, loc, file);
@@ -750,6 +752,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     timers.push(t.name);
   }
   for (const v of c.vars) {
+    // a variable is a key of the state's variables; '__proto__' would set their prototype instead of a value
+    if (v.name === "__proto__") cerr(`'__proto__' cannot name a variable; use another name`, v.loc);
     if (varTypes.has(v.name)) cerr(`variable '${v.name}' declared twice`, v.loc);
     if (per && v.name === per.name) cerr(`'${v.name}' is the instance key; give the variable another name`, v.loc);
     if (externals.has(v.name)) cerr(`'${v.name}' is already an external`, v.loc);

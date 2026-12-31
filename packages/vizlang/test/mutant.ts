@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 
-export interface Mutation { name: string; file: "check/e4.ts" | "lang/typecheck.ts" | "run/step.ts" | "run/render.ts" | "runtime/index.ts"; from: string; to: string }
+export interface Mutation { name: string; file: "check/e4.ts" | "check/impl.ts" | "lang/typecheck.ts" | "run/step.ts" | "run/render.ts" | "runtime/index.ts"; from: string; to: string }
 
 /** Runs `f` with the `check` of each mutant, and `read`, which imports another file of its copy; the copies are removed at the end. */
 export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check, read: (rel: string) => Promise<unknown>) => void | Promise<void>): Promise<void> {

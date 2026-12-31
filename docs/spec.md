@@ -13,6 +13,9 @@ viz check service.viz component.viz
 The service file declares the types, contracts and the service. The component file may only declare `type`
 and `component`; the service's types are available in it.
 
+A component variable, an enum value and a field of a map entry may not be named `__proto__`: in the checker each is a key of a
+plain object, where that name sets the object's prototype instead of a value.
+
 ## Types (only three forms of data)
 
 ```

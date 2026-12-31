@@ -277,6 +277,12 @@ interface Instance {
   read?: true;
 }
 
+/** The function that the host gave by the name `k`. What every object has (`toString`, `constructor`, …) is nothing that it gave. */
+function given<T extends object>(by: Record<string, T> | undefined, k: string): T | undefined {
+  const f = by?.[k] as unknown;
+  return f === Reflect.get(Object.prototype, k) || f === Object.prototype ? undefined : f as T;
+}
+
 export class Runtime {
   readonly sem: Semantics;
   readonly variables: { name: string; type: RType }[];
@@ -497,7 +503,7 @@ export class Runtime {
   private readLines(): number[] | null {
     if (!this.sem.lines.length) return null;
     return this.sem.lines.map((l) => {
-      const read = this.opts.counters?.[l.name];
+      const read = given(this.opts.counters, l.name);
       if (!read) throw new Error(`the runtime has no counter for timeline ${l.name} (RuntimeOptions.counters)`);
       const v = read();
       if (!Number.isSafeInteger(v)) throw new Error(`the counter of timeline ${l.name} gave ${v}, not a whole number below 2^53`);
@@ -637,7 +643,7 @@ export class Runtime {
     let r = step();
     try {
       while (r.k === "need_external") {
-        const f = this.opts.externals?.[r.name];
+        const f = given(this.opts.externals, r.name);
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${r.name}'`);
         const got = f(...r.args);
         if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${JSON.stringify(got)}, not a boolean`);
