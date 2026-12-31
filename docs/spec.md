@@ -2268,8 +2268,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
-  before each try, and gives up without an answer when that is false. When a try made no connection, so that nothing was sent, it can answer `unsent`: the unit waits as after `unknown`, and that try is no copy. A function it sets as the hand-off's `ended` is called
-  once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
+  before each try, and gives up without an answer when that is false. (If a request that it sent before is then answered `fenced`, it says so all the same: the run stops.) When a try made no connection, so that nothing was sent, it can answer `unsent`: the unit waits as after `unknown`, and that try is no copy. A function it sets as the hand-off's `ended` is called
+  once when that happens before its answer, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
   `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed

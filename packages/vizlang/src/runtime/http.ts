@@ -1667,14 +1667,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
   const settledWith = (h: HandOff) => `the unit is ${h.unit} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
-   *  reported, once per unit in a run */
-  const backoff = (h: HandOff, why: string): number => {
+   *  reported, once per unit in a run (`tell`: once the wait is armed, since the host may settle the unit from there) */
+  const backoff = (h: HandOff, why: string): { ms: number; tell: string | undefined } => {
     const q = queueOf(h), { unit } = h;
     let r = rounds.get(q);
     if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
     const first = Math.max(1, retryDelay), wait = first * 2 ** Math.min(r.n, DOUBLINGS);
-    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run); ${settledWith(h)}`);
-    return wait;
+    return { ms: wait, tell: ++r.n !== 2 ? undefined : `a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run); ${settledWith(h)}` };
   };
 
   const refusedWhy = (last: string) => `every try of it was refused or never written (${last}), and it is not settled lost, since an earlier attempt of it may have reached its receiver (Lemma U of durable-proof.md)`;
@@ -1960,7 +1959,11 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       recall(h);
       const l = lasting.get(h);
       if (l === undefined) wait(h, retryDelay, h.hold(true));
-      else if (l !== "held") { const release = h.hold(); wait(h, backoff(h, l.why), release); }
+      else if (l !== "held") {
+        const { ms, tell } = backoff(h, l.why);
+        wait(h, ms, h.hold());
+        if (tell !== undefined) notice(tell);
+      }
       opts.onUnknown?.(x, h);
     },
     onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },
@@ -1974,8 +1977,15 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
   }), {
     ...internal,
-    // (each conversation whose unit was refused, or threw, and was settled another way, would leave its counts)
-    emptied: (entity, queue) => { const q = queueOf({ entity, queue }); rounds.delete(q); threw.delete(q); },
+    // (each conversation whose unit was deferred or refused, or threw, and was settled another way, would leave its counts, and its wait until that passed. The wait's wake was
+    // to hand that unit again: what the instance owes has a wake of its own, `rewake`, and each other queue's unit its own wait)
+    emptied: (entity, queue) => {
+      const q = queueOf({ entity, queue });
+      rounds.delete(q);
+      threw.delete(q);
+      waits.get(q)?.end();
+      waits.delete(q);
+    },
   });
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart

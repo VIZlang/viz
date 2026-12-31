@@ -30,8 +30,12 @@ breaking changes.
 ### Fixed
 
 - **An instance kept a record of every conversation that it ever had, so each step got slower.** On a keyed port, the stored state of an instance grew with each conversation that ended, and
-  so did the memory of `serveDurable`. Now the queues and timers of a conversation go with it when it ends. A store written before is cleaned by the next step that each instance takes. A
+  so did the memory of `serveDurable`. Now the queues and timers of a conversation go with it when it ends, and `serveDurable` keeps nothing of its messages once
+  no request of them is under way, also where a peer deferred one for an hour and then went on. A store written before is cleaned by the next step that each instance takes. A
   timer or timeout of an ended conversation that fires late is still discarded, also when the same key is used again.
+- **`live()` of a hand-off stayed true after its messages were settled.** It is false now once the peer's next message, a contract timeout or the answer itself has settled them,
+  as it was after `settleUnit`. A sender that waits between two tries is told at once (`ended`), and not when the next message of the queue is handed. So the sender of `serveDurable`
+  stops the tries of a message that its peer has shown to have.
 - **A job could come again without end, though its work was done.** On a port with `redeliver` and `dedup`, an `Ack` that the component sends in a later step is now kept with the
   record of the message. If the broker did not take it and sends the message again, it gets that `Ack` again. A program that `viz check` gave a `deadlock` for this
   can be proved now. `answer_in_time` is listed in `assumes` for such ports, and the runtime tells that breach also where the broker sends a message once more

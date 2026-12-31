@@ -1557,7 +1557,7 @@ next transition `t`:
   (`Instance.unit`) is not stored, and is read anew at each try. The durable runtime keeps the hand-off of each queue
   outside the instance (`Pub`, and the waits between tries of the HTTP adapter): its hold, and what was heard of its
   tries, are of the entries of one unit, so none holds the unit after it (section 6.7, "A unit"). It lets go of a `Pub`
-  with nothing to hand (durable-proof.md, 3.5).
+  whose units are all settled, and of its wait (durable-proof.md, 3.5).
 - **T8, `tick`.** At a clock that went back it is T9: thrown, with nothing changed, so `now - α.now` below is not
   negative. Outside the date ranges it keeps the state, and `ρ` takes no action. Otherwise `tickIn` sets `now` and `dk`
   as `passTime` would, and commits the state: `ρ` takes `advance(now - α.now)`. `advance` is enabled unless a deadline
@@ -1629,6 +1629,12 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   its end, and a new conversation with the same key waits for that: a delay of the network, which the model has. A
   settlement is processed only after the answer reaches this process, while the peer may already have acted; the lazy
   receipt (section 3) covers that window (L0-F1).
+  *Open: a deferral that asks for a long time.* A peer that defers a message, and then goes on with the conversation all the same, breaks its contract: it said that
+  it did not take the message. `serveHttp` sends that message on when the peer asked, as the last paragraph says, since no try of it may have come, and until then
+  it keeps the message and a timer. So these waits are needed: with none, the message would not arrive. But the peer says how
+  long, and nothing bounds that, so a peer that does this in each conversation, and asks for a year, makes the memory of `serveHttp` grow. (`serveDurable` lets such a wait go, since there the peer's
+  later message settles the deferred one.) Ways to close it: (a) both adapters have a longest wait, after which the message is sent again whatever
+  time the peer asked for; (b) the peer's later message ends the wait in `serveHttp` too, and the message is lost, as `onLost` then tells. Recommended: (a), which loses no message.
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 

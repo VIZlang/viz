@@ -430,6 +430,33 @@ service S { provides jobs: D max 2 faults { redeliver on jobs } }`, `component C
     } catch (e) { return `${at}: the next entry throws ${String(e)}`; }
   }
   if (seen.size < 2) return `the publisher was marked as cut in ${[...seen].join() || "no place"} only`;
+  // the same in a turn of a queue whose first message settles, so that the queue is empty and its publisher is let go, and that has a message again before the turn is over: another publisher hands
+  // that one, and is the one to mark. (While the first is settled, `aux` is handed again and its answer comes at once: the host takes a step from `onUnknown`, whose message goes to `log`)
+  if (!pairs.has("refilled")) pairs.set("refilled", loadGenerated(load(`contract Cli { message Go queue 2 protocol { initial I I ? Go -> I } }
+contract Log { message Put queue 6 protocol { initial I I ? Put -> I } }
+service S { provides cli: Cli requires log: Log requires aux: Log external ready(): bool }`, "component C for S { on cli?Go { if ready() { send log!Put } else { send aux!Put } } }"), tmp, `u${made++}`) as Promise<never>);
+  for (let n = 1; ; n++) {
+    checks++;
+    let on = false, armed = false, calls = 0, where = "", id = 0, nested = false, ready = () => false;
+    const store = new mod.S.MemoryStore(), hands: DurT.HandOff[] = [], answers: DurT.Answer[] = [], go = () => rt.receive("e", "cli", "Go", [], { id: `g${++id}`, ack: () => {} }).outcome;
+    const rt: DurT.DurableRuntime = new mod.D.DurableRuntime(await pairs.get("refilled")!, { store, generation: 1, externals: { ready: () => ready() }, copies: () => false, onNotice: () => {},
+      transport: (h: DurT.HandOff) => { hands.push(h); const a = answers.shift(); if (a) h.done(a); if (armed) on = false; },
+      onUnknown: (_x: string, h: DurT.HandOff) => { if (!nested || h.queue.port !== "aux") return; nested = false; rt.wake("e"); answers.push("unknown"); go(); on = armed = true; } } as never);
+    const inner = rt as unknown as Record<string, unknown>, left = () => (store.read("e").state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled" && (store.read("e").records.get(e.key) as StoreT.OutboxEntry).queue.port === "log").length;
+    const wake = () => { for (let i = 0; i < 6; i++) { try { rt.wake("e"); } catch { /* (what was owed is told) */ } const h = hands.at(-1)!; if (h.queue.port === "log") h.done("taken"); } };
+    rt.start(); go();
+    for (const [f, { value }] of Object.entries(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(rt) as object))) if (f !== "constructor" && typeof value === "function")
+      inner[f] = function (this: unknown, ...a: unknown[]) { if (on && ++calls === n) { on = false; where = f; throw new RangeError("here"); } return (value as (...a: unknown[]) => unknown).apply(this, a); };
+    nested = true;
+    ready = () => { ready = () => true; hands[0].done("unknown"); return true; };
+    answers.push("taken");
+    try { go(); } catch { /* (it is thrown to the step, where one is) */ }
+    if (!where) { if (n < 20 || !armed) return `only ${n} calls are made in the turn of a queue that empties and has a message again`; break; }
+    wake();
+    const first = left(), next = go();
+    wake();
+    if (first || left() || next !== "received") return `an error at call ${n} of the runtime in the turn of a queue that empties and has a message again, ${where}: ${first} of its messages are not settled after six wakes, each hand-off answered 'taken'; then a step is ${next}, and ${left()} are left`;
+  }
   // more places: the stack is full somewhere in an answer or in the next hand-off. Which ones it finds depends on the machine, so nothing rests on it but that no queue stops
   for (let k = 0; k < (LONG ? 400 : 60); k++) {
     checks++;
@@ -658,11 +685,12 @@ const MUTATIONS: Mutation[] = [
   m("an Ack that nobody has can be why the broker does not know a Nack", "(y.off !== undefined || this.handed(entity, x))", "true", IX),
   m("answer_in_time does not say that the Ack waits", "a.off === undefined && !this.handed(entity, y))", "false)", IX),
   m("the breach does not say that the Ack waits", 'c.co.some((x) => x.m === "Ack" && !x.g) ? " that anybody', 'c.co.some((x) => x.m === "" && !x.g) ? " that anybody', IX),
-  m("each hand-off is made inside the settlement of the one before", "else if (on) on.more = {};", "else if (on) yield* this.publishSteps(x, qk);"),
+  m("each hand-off is made inside the settlement of the one before", "else if (on) on.more = {};", "else if (on) yield* this.publishSteps(x, p.qk);"),
   m("a publisher that something was thrown out of stays taken", "      if (p.cut) {\n", "      if (p.cut && p.unit.length < 0) {\n"),
   m("an answer that something was thrown out of does not mark the publisher", "if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e;", "throw e;"),
-  m("a hand-off that something was thrown out of does not mark the publisher", "        if (s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
+  m("a hand-off that something was thrown out of does not mark the publisher", "        if (p && s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
   m("a hand-off is marked only until the transport was called", "p.busy && !s.waits) p.cut", "p.handing) p.cut"),
+  { ...m("a hand-off that something was thrown out of marks the publisher of the first round of its turn", "        const p = s.by;\n", "        const p = its;\n"), also: [["    // (one unit after the other in a loop: a transport", "    const its = this.pub(x, qk);\n    // (one unit after the other in a loop: a transport"]] },
   m("a hand-off cut before the transport is called waits for its answer", "if (!back && !this.stopped && !m.quarantined) threw = true;", "void back;"),
   m("an error between the window and what it tells keeps the window", "return [release, this.capture(x), waited]; } catch (e) { release(); throw e; }", "return [release, this.capture(x), waited]; } catch (e) { throw e; }"),
   m("a hand-off that made no connection counts as an attempt", 'end(gone ? null : "unsent")', "end(null)", HT),
@@ -802,7 +830,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["an error of the runtime that cuts an entry outside the writing of its step leaves nothing owed", "(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn", "stray", "runtime/durable/index.ts"],
   ["an error of the runtime that is not of the stack, as it writes a step, leaves nothing owed", "if (this.inner.cutByClock(x, c) && !isA(c, ClockWentBack) && this.owedOf(c) === undefined) this.frame!.torn = true;", "", "stray", "runtime/durable/index.ts"],
   ["a message in no entry that fills its queue is settled by nobody", "strays.get(id);\n    if (on === undefined) return undefined;", "strays.get(id);\n    if (on === undefined || on) return undefined;", "stray", "runtime/durable/index.ts"],
-  ["the operator's command on a message in no entry is refused once the host wakes the instance in it", "    if (this.holding(x)) return;\n    const live", "    const live", "stray", "runtime/durable/index.ts"],
+  ["the operator's command on a message in no entry is refused once the host wakes the instance in it", "if (this.holding(x) || pubs.get(p.qk) !== p) return;", "if (pubs.get(p.qk) !== p) return;", "stray", "runtime/durable/index.ts"],
   ["a message in no entry is settled as taken", "if (stray && as === \"taken\") throw", "if (stray && !as) throw", "stray", "runtime/durable/index.ts"],
   ["an error of the host that comes again with one of the engine is told each time", "if ((comes || ownError(e)) && !tellsCut", "if (ownError(e) && !tellsCut", "stray", HT],
   ["a breach whose telling an error of the runtime cuts is never told", "if (ownError(e)) m.reported.delete(b.id); throw e;", "throw e;", "stray", "runtime/durable/index.ts"],
