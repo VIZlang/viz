@@ -30,6 +30,10 @@ port name (the broker's freedoms), and there `loc` is a source position, `portBy
 
 ## Types (only three forms of data)
 
+The three forms below are the base of every program. A type can also be an instant or a `duration` ("Time"), a `date`
+("Dates"), an `ordered` value or a `timeline`, each with its own section; maps and sets hold several values ("Maps, sets
+and loops"). The heading keeps its first words, since the errors of `viz check` name it in `rule`.
+
 ```
 type Qty   = int[0..3]           // bounded: integer with a range
 type Phase = enum { A, B, C }    // bounded: enumeration (value names are unique in the file)
@@ -824,7 +828,7 @@ component C for S {
   (a 1 s heartbeat with a lag of 50 ms: 116 states, for a minute or a month; 301 without the option for the minute). Not
   with a second periodic timer that comes soon after, nor with a lag of 0 while something else can happen: there the
   cost still grows with the deadline. The next entry has the details.
-- **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
+- **Acceleration** (0.2). `viz check --accelerate` (off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
   same number of states whatever the deadline. When something else can happen in the period (a client that may send at
@@ -1135,14 +1139,16 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
 
 ## Requests, reads and senders (0.1)
 
+These forms are new in 0.2. The heading keeps its number, since the errors of `viz check` name it in `rule`.
+
 The forms a frontend's port needs: a contract says which reply answers which request and within what time, what the
 client may read of the component's state, and a service says who may send and read. The design and its proofs are in
 docs/design/item9-proof.md. `examples/cart` uses all of them.
 
 `viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below), and
 `serveHttp` those without request clauses ("Over HTTP"): a reply's record must outlive the process, and it keeps nothing
-on disk (`runtime.rr_needs_durable`). `DurableRuntime` and `serveDurable` take those without request clauses too ("In the durable runtime",
-"Over HTTP"). They do not keep a reply's record yet and refuse request clauses (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+on disk (`runtime.rr_needs_durable`). `serveDurable` takes those without request clauses too ("In the durable runtime",
+"Over HTTP"). It does not keep a reply's record yet and refuses request clauses (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
 `requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
@@ -1290,7 +1296,7 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   holds it: without `retention`, for ever; with it, as long as its requests' ids. A key that is not remembered is taken
   as a new one, with no report. The proof assumes that no client does this: the checker's never opens a used key. A
   property that compares the two conversations of the key, such as `at_most 1` for each key, may be false of such a run.
-  The generated client draws a new key for each conversation; where other clients call, leave `retention` out. With
+  Give each conversation a new key, and leave `retention` out where you do not write the clients. With
   `retention`, a retry that comes after its request's id was dropped is a new request, so a late retry of an opening
   that was taken may be refused, and reported, as a used key: a client must not ask again past the retention.
 - **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
@@ -1308,10 +1314,10 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
 ### In the durable runtime
 
 ```ts
-const { value, version } = dr.read("cart-7", "cli", "Total", [], { sender: "Customer" });
+const { value, version } = service.runtime.read("cart-7", "cli", "Total", [], { sender: "Customer" }); // service: what serveDurable gave
 ```
 
-`DurableRuntime` runs reads and senders as above, with these differences. The sender is checked before the store is read, also
+The runtime of `serveDurable` runs reads and senders as above, with these differences. The sender is checked before the store is read, also
 for each message of `receiveUnit`, before any of them runs; one that is no value of the type is reported to `onBreach` with no id
 and is in no commit. A read gives the value on the state of the last commit and its `version`, the number of commits of the
 instance over every run (0: none). It writes nothing, and is refused when another run has taken the store over (this one then stops),
@@ -1545,7 +1551,7 @@ These apply to every reachable state, after its successors are computed.
   Successors are computed in a fixed order
   (ports in declaration order, rules in the order above), so the result is the same on every run.
 - **State budget.** The search stops with an `inconclusive` result when it has found more states than its
-  budget: `--max-states N` on the command line, `maxStates` in the library, 10,000,000 by default. That
+  budget: `--max-states N`, 10,000,000 by default. That
   result is about resources, not about the component: it gives the budget (`max_states`), says how to raise
   it and names the variables whose values keep growing. The budget can run out in the middle of the
   successors of one state; the search then keeps no more states, but still checks that state, and a
@@ -1553,14 +1559,13 @@ These apply to every reachable state, after its successors are computed.
   depends on the machine. The budget does not count the runs of one step: past 1,000,000 of them, or N when it is given
   and larger, the search stops as `inconclusive` with the code `limit.step_runs` ("What the checker explores with
   collections").
-- **Parallel search.** `viz check --workers N` (`workers: N` in the library, off by default) expands the states of the
+- **Parallel search.** `viz check --workers N` (off by default) expands the states of the
   search without time on N worker threads, and merges what they find in the order of the serial search: the result,
   the counts, the counterexample and the output are the serial ones, byte for byte; only the time and the memory
   change. One exception: a state whose expansion is at the edge of the main thread's stack may finish on a worker
   (whose stack is about half main's depth, so this is rare) and give a verdict where the serial search ends with an
-  internal error (docs/limitations.md). N is a whole number from 1 to 64; on the command line 1 is the serial search (in the library, `workers: 1` is
-  one worker thread). The search with time, the
-  forms of 0.x and `--engine bdd` stay serial. The call still blocks until the check ends, as the serial one does.
+  internal error (docs/limitations.md). N is a whole number from 1 to 64; 1 is the serial search. The search with time, the
+  forms of 0.x and `--engine bdd` stay serial.
   The design and its proof are in docs/design/item11-parallel.md.
 - **Entities.** One component instance stands for one entity. The runtime routes by identifier; there are no ids
   in the model.
@@ -1948,8 +1953,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   no event, nothing recorded, its id included), and the sender
   retries it later (docs/design/durable-l0.md, 6.7). The host is told of such a port, of a `requires` port with as many,
   and of a queue past its bound ("In flight"), through `onNotice`: the port and a count,
-  never a key. (With no `onNotice`, `serveHttp` and `serveDurable` write it to standard error; a `Runtime` or a
-  `DurableRuntime` that the host makes itself tells no one.) It answers copies on a `dedup` port from its record
+  never a key. (With no `onNotice`, `serveHttp` and `serveDurable` write it to standard error; a `Runtime` that
+  the host makes itself tells no one.) It answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
   (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
@@ -2018,7 +2023,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own message is
   in its `violation`. An `onError` that throws (or cannot be read), or returns a promise that rejects, is not called
   again for that report: the adapter writes both to standard error, and the process goes on. In the durable mode
-  (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report through `onBreach` carries
+  (`serveDurable`) every breach is recorded by a commit, and each report through `onBreach` carries
   its id, `onBreach`'s fourth argument: a breach committed and not reported before a crash is reported again after it
   with the same id (at least once across a crash, exactly once within a run, docs/design/po11-proof.md section 9), so a
   host can drop repeats by the id. The id is the key of the commit that recorded the breach; for an occurrence a unit
@@ -2264,7 +2269,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
   handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
-  meanwhile is armed again by that wake, not at once. (A `DurableRuntime` alone wakes no instance itself, also not after `onUnknown`: a host with its own transport is told by `onOwed`, and calls
+  meanwhile is armed again by that wake, not at once. (This is for work in this repository, since the package does not export the class: a `DurableRuntime` alone wakes no instance itself, also not after `onUnknown`: a host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
@@ -2331,7 +2336,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
-  that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
+  that no host can set (`serveDurable` refuses an option `aged` with a TypeError). On a
   port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
   finds the port full of entries not past their expiry, or while the reading is at most the port's drop bound plus
   its expiry (`B + E`: an id the port dropped may still arrive). A single message gets `{"outcome": "deferred",
@@ -2397,9 +2402,13 @@ const service = await serveDurable(generated, {
 });
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
 
-const { why } = await service.ended; // "closed", "fenced" or "failed"
-process.exit(why === "closed" ? 0 : 1);
+const { why, error } = await service.ended; // "closed", or it ended by itself: "failed" or "fenced"
+const free = why === "failed" || (error as { code?: string } | undefined)?.code === "runtime.store_taken_ended";
+process.exit(why === "closed" ? 0 : free ? 1 : 2); // 1: start it again. 2: do not, another process may have the folder
 ```
+
+The exit code is for what runs the service. Set it not to start the service again on 2: another run may have the folder, and the two would take it from
+each other. A start that is refused ends with 1 too, and its error says what to mend first.
 
 `serveDurable` with `folder` (0.2; docs/design/durable-folder.md) serves the component with its state, its answers and the messages that it owes in that
 folder. What was answered is there after a crash or a kill of the process: the next start goes on from it, and a retry gets its answer. After a loss of
@@ -2467,8 +2476,8 @@ branch of the examples (see `test/conformance/`).
 The full list, with what each limit means in practice, is in [limitations.md](limitations.md). In short:
 
 - There is no "at least N" (no minimum count of events).
-- `respond` (an obligation) is checked only when all clients are quiet.
-- Value-bound monitors multiply the number of states, roughly 2-4x.
+- `respond` (an obligation) without `within` is checked only when all clients are quiet.
+- Value-bound monitors add states.
 - There is no state reduction for duplicated messages.
-- There is no time or expiry.
-- There is no arithmetic on amounts in properties.
+- Amounts in properties are linear and bounded: no product of two amounts, and each `count` and `sum` declares a bound.
+- No property is about several instances together.

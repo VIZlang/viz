@@ -40,10 +40,12 @@ A program with none of the forms below, and with no case under "Fixed", keeps it
 | `never p~DeadLetter`, and one counter of tries for all the jobs | proved | violation | another job can use up the tries. Count for each key, as `examples/queue-worker` does now |
 | `never p~DeadLetter`, and as much `loss` as the broker has deliveries, or a contract with `Nack -> Done` | proved | violation | `dead_letter N` counts what the broker sends, and not each `Nack` |
 | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Send the `Ack` in the step that takes the message |
-| `p?Job(b) precedes each p~DeadLetter(b)`, with no key | proved | violation | another job with the same `b` can come between. Write it for each key: `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` |
-| An order between a job, its answer and the next job of its key, and a worker that sends the `Ack` in a later step | proved | can be a violation | the broker can send the job again before it takes the `Ack`. Send the `Ack` in the step that takes the message |
+| `p?Job(b) precedes each p~DeadLetter(b)`, with no key; or with the key, and a worker that answers in a later step | proved | violation | another job can come between. Write it for each key, `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)`, and answer in the step that takes the message |
+| A property about the next job of a key, such as the fields of its dead letter, and a worker that sends the `Ack` in a later step | proved | violation | the broker can take that `Ack` while the worker has the job again, and then send the next one. Send the `Ack` in the step that takes the message |
 | `redeliver`, and a component that leaves a job without an answer | proved | `deadlock` | the job keeps its place of `max`. Answer each job |
-| `redeliver`, and a contract in which the client can still send after the `Ack` | proved | `inconclusive`, `limit.broker_client_side`, exit code 3 | such a proof could be false. Let the `Ack` end the conversation, as `Deliver` of `std/broker.viz` does |
+| `redeliver`, a component `per` key that answers `Nack`, and a client of another port that waits for an answer | proved | `deadlock` | the broker keeps the job, and need not send it again. Answer the client |
+| `redeliver`, and a contract in which the conversation goes on after the `Ack` | proved | `inconclusive`, `limit.broker_client_side`, exit code 3; or a violation, if one is found | such a proof could be false. Let the `Ack` end the conversation, as `Deliver` of `std/broker.viz` does |
+| `redeliver`, a contract in which only the component can send first, and a `goal` that needs a job | proved | `unreachable_goal` | the broker sends a job only where the contract lets it open the conversation |
 | `dead_letter` without `redeliver` on the port | a result | error `type.dead_letter_needs_redeliver` | add `redeliver` |
 | `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
 | `loss -1` or `dup -1` | proved, or an internal error | error `type.negative_fault_budget` | give the most faults of a run, or `loss any` |
@@ -59,7 +61,9 @@ A program with none of the forms below, and with no case under "Fixed", keeps it
 |---|---|---|---|
 | A handler run that needs more than 12 results of externals | violation `runtime_error` | another violation, or `inconclusive` with `limit.external_calls`, exit code 3 | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call |
 | `never p~Refused` on a port with a broker | violation | proved, or a fault that comes later | the broker sends only where the port has a place |
-| Two answers for one delivery, and a property about `p~DeadLetter` | violation | proved, or a violation some steps later | they are one answer, the first that the broker takes |
+| Two answers for one delivery, and a property about `p~DeadLetter` | violation | a violation some steps later, a `deadlock`, or `inconclusive` where the second answer follows an `Ack` | they are one answer, the first that the broker takes |
+| A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
+| `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
 | A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
 | An enum value named as a member of JavaScript objects, such as `toString` | violation `runtime_error` | its real result | the name was read as a variable |
 | A message with a field of a `duration` type, in a service without `time` | internal error | its result | |
