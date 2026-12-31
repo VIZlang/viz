@@ -702,7 +702,7 @@ const MUTATIONS: Mutation[] = [
   m("the place of the broker is not kept on the port of a component per key", "att.arrival, r.outcome === \"received\" || r.outcome === \"replayed\", this.convOn(r.state, i, key)?.rd?.m,", "att.arrival, r.outcome === \"received\" || r.outcome === \"replayed\", this.sem.kind[i] === \"inst\" ? undefined : this.convOn(r.state, i, key)?.rd?.m,", IX),
   m("on the port of a component per key a step has the conversation of the key that its action names, which is none", 'this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]; }', "this.sem.convIndex(s, i, key)]; }", IX),
   m("the end of a message shows that the broker passed what comes after its last answer too", "(n < 0 ? [] : ids.slice(0, n + 1))", "(n < 0 ? [] : ids)", IX),
-  m("the runtime takes a hand-off that sent nothing for an attempt", "if (p.first) { p.unit = []; p.heard = undefined; }", "if (p.first) p.heard = undefined;"),
+  m("the runtime takes a hand-off that sent nothing for an attempt", "p.unit = []; p.heard = undefined; } else p.counted", "p.heard = undefined; } else p.counted"),
 ];
 /** In order, with no `dup`, what comes from the broker shows what it has passed, and in the runs here that is room enough: a step that waits is one too many. What is wrong, or null */
 function waited(run: Run, o: { bad: string | null; kept: boolean; log: string[] }): string | null {
