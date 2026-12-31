@@ -2315,7 +2315,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   after `retryDelay` (a 403, reported). A 503 whose body has `"outcome": "deferred"`, of a receiver that sends no
   fencing headers (`serveHttp`), on a port not bound to a VIZ peer, keeps it too: it is tried again at the same instant,
   outside the tries, and is no copy, since the answer says that the unit was not taken. If the peer deferred or refused each try, and then sends what it may send only after it took the unit, it breaks its contract, and that message of it settles the unit: the unit is
-  not sent again, so what it said is lost to the peer, and `onNotice` names its messages, once (docs/design/durable-l0.md, 6.6). A unit that a contract timeout of the component discards meanwhile is not sent again either, with no notice: the component
+  not sent again, so what it said is lost to the peer, and `onNotice` names its messages (once in a run, and again after a restart if no commit of the instance came since; docs/design/durable-l0.md, 6.6, which also says when it cannot). When the message settles a part of the unit only, the tries that go on carry the whole unit, and there is no notice; after a 503 or that 403 of a VIZ receiver only the rest is sent again, and `onNotice` names the part. A unit that a contract timeout of the component discards meanwhile is not sent again either, with no notice: the component
   has the timeout. A hand-off whose header values
   HTTP does not carry as they are is never written, and its unit is lost after its tries, with a notice that names the
   cause and the unit's messages (never the value of a `Conversation-Key`, which may be personal data): a

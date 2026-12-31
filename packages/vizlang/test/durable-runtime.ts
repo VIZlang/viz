@@ -1711,7 +1711,19 @@ const MUTATIONS: Mutation[] = [
   { name: "away-of-another-unit", what: "6.6: a unit begins with what was said of the one before it", file: DUR,
     edits: [["const left = rest ? lastAway(p) : undefined;", "const left = lastAway(p);"]] },
   { name: "away-forgotten-as-counted", what: "6.6: what was said of a unit is forgotten while the copies of its next hand-off are counted", file: DUR,
-    edits: [["=> (p.h ? p.h.away : p.away);", "=> p.h?.away;"]] },
+    edits: [["const a = p.h ? p.h.away : p.away;", "const a = p.h?.away;"]] },
+  { name: "away-any-why", what: "6.6: what a transport sets is read whatever its `why` is, and a step that the store took nothing of throws", file: DUR,
+    edits: [["if (typeof a?.why !== \"string\" || (a.bare", "if (!a || (a.bare"]] },
+  { name: "away-any-bare", what: "6.6: what a transport sets is read whatever its `bare` is", file: DUR,
+    edits: [["if (typeof a?.why !== \"string\" || (a.bare !== undefined && typeof a.bare !== \"boolean\")) return undefined;", "if (typeof a?.why !== \"string\") return undefined;"]] },
+  { name: "away-any-seen", what: "6.6: what a transport sets is read whatever its `seen` is, and the step throws at each try", file: DUR,
+    edits: [["return a.seen === undefined || (Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation))) ? a : undefined;", "return a;"]] },
+  { name: "away-any-run-seen", what: "6.6: an answering run of no store, or of no generation, is read as one", file: DUR,
+    edits: [["(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))", "(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => !!s))"]] },
+  { name: "away-of-a-part-that-goes-on", what: "6.6: the host is told that a message is not handed again whose next try is to come, with the rest of its unit", file: DUR,
+    edits: [["    if (p.busy && D.state?.man.live.some((e) => e.kind === \"outbox\" && e.status === \"unsettled\" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;\n", ""]] },
+  { name: "away-of-a-part-unsaid", what: "6.6: the host is not told of a part of a unit of which only the rest is handed again", file: DUR,
+    edits: [["if (p.busy && D.state?.man.live.some(", "if (D.state?.man.live.some("]] },
   { name: "away-under-way", what: "6.6: the adapter says that a message was turned away while a request of it is under way", file: HTTP,
     edits: [["      h.away = undefined;\n", ""]] },
   { name: "away-deferred-unsaid", what: "6.6: the adapter does not say that a receiver without fencing headers deferred the message", file: HTTP,
@@ -16881,6 +16893,9 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (!/EIO once/.test(String(tryIt(() => { w.dr.wake("e"); })))) wrong.push("the count is not cut");
       }, { copies: () => true }],
       ["a contract timeout", false, (h) => { h.away = { why }; }],
+      // (set by mistake, not of its form: as if it were not set, and the peer's message is taken)
+      ...([null, "turned away", {}, { why: 1 }, { why: Symbol("s") }, { why, bare: "no" }, { why, seen: null }, { why, seen: "S" }, { why, seen: [undefined] }, { why, seen: [{ store: "S" }] }, { why, seen: [{ generation: 5 }] }, { why, seen: [S5, { store: "S", generation: 5.5 }] }] as unknown[])
+        .map((a, i): Row => [`not of its form (${i + 1})`, false, (h) => { h.away = a as DurT.HandOff["away"]; }]),
     ];
     for (const [how, tells, act, more] of rows) {
       const notes: string[] = [], due: RtT.Scheduled[] = [];
@@ -16914,12 +16929,22 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
     begins.push(w.hands[2]?.away?.why);
     w.take("be", "Rep");
     f.ok(w.hands.length === 4 && begins[0] === why && begins[1] === undefined && lines(notes).length === 1 && lines(notes)[0]!.includes(`'${w.hands[0]!.messages[0]!.id}'`), `[${b}] a unit handed again after it was turned away begins so, and the next unit does not (${begins.map(String).join(", then ")}; ${w.hands.length} hand-offs; told ${lines(notes).join(" | ") || "nothing"})`);
-    notes.length = 0;
-    const p = runOf(part, { onNotice: (t) => { notes.push(t); } });
-    p.take("cli", "Go");
-    p.hands[0]!.away = { why };
-    const got = p.take("be", "Rep"), ids = p.hands[0]!.messages.map((m) => m.id);
-    f.ok(got === "received" && ids.length === 2 && lines(notes).length === 1 && lines(notes)[0]!.includes(`did not take the message '${ids[0]}'`) && lines(notes)[0]!.endsWith("only after it took it: the peer broke its contract"), `[${b}] a unit turned away, of which the reply settles the first message: the host is told of that one (${got}; ${ids.join()}; told ${notes.join(" | ") || "nothing"})`);
+    // (a reply that settles the first message of a unit only. The attempt goes on with both, so nothing is said; one that a VIZ receiver deferred is over, and the second is handed alone)
+    const parts: string[] = [];
+    for (const how of ["the attempt goes on", "deferred"] as const) {
+      notes.length = 0;
+      const p = runOf(part, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, go) => { release = go; } });
+      p.take("cli", "Go");
+      const h = p.hands[0]!, ids = h.messages.map((m) => m.id);
+      h.away = { why, seen: [S5] };
+      if (how === "deferred") h.done("deferred", S5);
+      const got = p.take("be", "Rep"), told = lines(notes).join(" | "), live = h.live();
+      if (how === "deferred") { release(); p.dr.wake("e"); }
+      const then = p.hands[1]?.messages.map((m) => m.id).join() ?? "none";
+      const right = how === "deferred" ? told === `a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: ${why}, and its peer then sent what it may send only after it took it: the peer broke its contract` && then === ids[1] : told === "" && live && then === "none";
+      if (got !== "received" || ids.length !== 2 || !right) parts.push(`${how}: ${got}, told ${told || "nothing"}, live ${live}, then handed ${then}, of ${ids.join()}`);
+    }
+    f.ok(!parts.length, `[${b}] a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again (${parts.join("; ")})`);
     // (committed with the step: an error right after the commit keeps it from the host until the next entry, or the next run)
     const later: string[] = [];
     for (const how of ["the next entry", "the next run"] as const) {
@@ -16970,6 +16995,34 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
       } finally { await s.close(); peer.closeAllConnections(); peer.close(); }
     }
     f.ok(!wrong.length, `[${b}] serveDurable, a message turned away at each try, or sent at none, which its peer's next one settles: the host is told where it cannot have arrived (${wrong.join("; ")})`);
+    // a unit of two messages, of which the peer's next one settles the first in the pause after the first try: the next try of the same attempt carries both, so nothing is said of the first; the next
+    // attempt, after a deferral by a VIZ receiver, carries the second alone, and the host is told of the first
+    const two = await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), parts: string[] = [], pause = 200;
+    for (const [how, [status, head, body], then] of [
+      ["deferred", defers({ retry_in: pause }), "both"],
+      ["refused", [409, {}, {}], "both"],
+      ["refused by VIZ", [409, viz, {}], "both"],
+      ["deferred by VIZ", defers({ retry_in: pause }, viz), "the second"],
+    ] as [how: string, first: Answer, then: "both" | "the second"][]) {
+      const notes: string[] = [], sent: string[] = [];
+      const peer = http.createServer((q, a) => { const got: Buffer[] = []; q.on("data", (c: Buffer) => { got.push(c); }).on("end", () => {
+        const { messages } = JSON.parse(Buffer.concat(got).toString() || "{}") as { messages?: { id: string }[] }, all = messages?.map((m) => m.id) ?? [String(q.headers["message-id"])];
+        const [code, answer] = sent.push(all.join("+")) === 1 ? [status, body] : [200, messages ? { outcome: "taken", deliveries: all.map(() => ({ outcome: "received" })) } : { outcome: "received" }];
+        a.writeHead(code, { "content-type": "application/json", ...head }).end(JSON.stringify(answer));
+      }); });
+      await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+      const s = await mod.H.serveDurable(two, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", peers: { be: `http://127.0.0.1:${(peer.address() as { port: number }).port}` }, retryDelay: pause, copies: () => false, clock: () => now, schedule: () => {}, onError: () => {}, onNotice: (t) => { notes.push(t); } });
+      try {
+        const take = (port: string, msg: string) => String(tryIt(() => s.runtime.receive("e", port, msg, [], { id: `m${++n}`, ack: () => {} }).outcome)), said = [take("cli", "Go")];
+        const mine = () => pubsOf<{ busy: boolean; h?: DurT.HandOff; hold?: unknown }>(s.runtime).map(([, , p]) => p)[0], waits = () => { const p = mine(); return p?.h?.ended !== undefined || (p?.busy === false && p.hold !== undefined); };
+        const there = await until(() => sent.length === 1 && waits(), 10_000), ids = mine()?.h?.messages.map((m) => m.id) ?? [];
+        said.push(take("be", "Rep"));
+        const over = await until(() => sent.length === 2 && !mine(), 10_000), told = notes.filter((t) => /did not take|settled lost/.test(t)).join(" | ");
+        const right = then === "both" ? told === "" && sent[1] === ids.join("+") : told.startsWith(`a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: it was turned away at each try (the last answer 503, deferred), `) && sent[1] === ids[1];
+        if (!there || !over || ids.length !== 2 || sent.length !== 2 || sent[0] !== ids.join("+") || said.join() !== "received,received" || !right) parts.push(`${how}: ${there ? "" : "no wait, "}${over ? "" : "no end, "}sent ${sent.join(", then ")}, told ${told || "nothing"} (${said.join()})`);
+      } finally { await s.close(); peer.closeAllConnections(); peer.close(); }
+    }
+    f.ok(!parts.length, `[${b}] serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it (${parts.join("; ")})`);
   }
   // a transport in a pause, and an entry that settles its message, cut by an error of the store at each read after its commit: the instance is owed an entry, and with that one the attempt is over, and the
   // transport told so, once (at the latest: until then `live` may say that the attempt goes on)
@@ -19686,7 +19739,13 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "away-stale",
       "away-bare-on-bound",
       "away-forgotten-as-counted",
+      "away-any-why",
+      "away-any-bare",
+      "away-any-seen",
+      "away-any-run-seen",
     ],
+    "a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
+    "serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
     "a unit handed again after it was turned away begins so, and the next unit does not": ["away-forgotten-at-the-next", "away-of-another-unit"],
     "what a step settles of a unit turned away is told by the next entry, or the next run, where an error came right after its commit": ["away-unstored"],
     "serveDurable, a message turned away at each try, or sent at none, which its peer's next one settles: the host is told where it cannot have arrived": [

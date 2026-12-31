@@ -36,7 +36,8 @@ breaking changes.
 - **`live()` of a hand-off stayed true after its messages were settled.** It is false now once the peer's next message, a contract timeout or the answer itself has settled them,
   as it was after `settleUnit`. A sender that waits between two tries is told at once (`ended`), and not when the next message of the queue is handed. So the sender of `serveDurable`
   stops the tries of a message that its peer has shown to have. That is also so where the peer deferred or refused a message at each try, and then sent what it may send only after it took it. Before, such a message was sent again after the pause.
-  Now it is not sent again, and `onNotice` names it, once: the peer broke its contract, and may never have the message. A transport of your own can have the same notice: it sets `away` of the hand-off.
+  Now it is not sent again, and `onNotice` names it: the peer broke its contract, and may never have the message. The notice comes once in a run, and again after a restart if no commit of the instance came since.
+  (Of messages that one step sent together, a part may be settled so while the tries of the rest go on: that part is sent again with the rest, and there is no notice of it.) A transport of your own can have the same notice: it sets `away` of the hand-off.
   A message that a contract timeout of the component discarded, and that the peer had deferred or refused at each try, is not sent again either (before, it was, after the pause). There is no notice of that one: the component has the timeout.
 - **A job could come again without end, though its work was done.** On a port with `redeliver` and `dedup`, an `Ack` that the component sends in a later step is now kept with the
   record of the message. If the broker did not take it and sends the message again, it gets that `Ack` again. A program that `viz check` gave a `deadlock` for this
