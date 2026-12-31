@@ -2,7 +2,7 @@
 //   npx tsx scripts/ci-parts.ts              checks that the parts the workflow runs are together every test of `npm test`,
 //                                            `test:examples`, `test:replay` and `test:conformance`, each once, and that the
 //                                            workflow's last job passes only if every other one did
-//   npx tsx scripts/ci-parts.ts --part NAME  runs a part, one test after another up to the first that fails, as npm does
+//   npx tsx scripts/ci-parts.ts --part NAME  runs a part, one test after another, and names at its end each that failed
 // Nothing has to be added here for a new test: what is not split or listed below is in the part `general`. test/ci-parts.ts tests the check.
 //
 // Measured (a run of 2026-12-26, on GitHub's runner with 4 processors; the start of a job, install and build, takes less than one
@@ -115,15 +115,16 @@ export function wrongIn(yml: string, all: readonly Command[], parts: readonly Pa
 /** Runs a part, and returns the exit code. */
 function runPart(root: string, part: Part): number {
   const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs"), times: string[] = [];
-  let failed: Command | undefined;
+  const failed: string[] = [];
   for (const c of part.commands) {
     console.log(`\n== ${c.name}`);
     const start = performance.now(), code = spawnSync(process.execPath, [tsx, ...c.words], { cwd: c.cwd, stdio: "inherit" }).status;
     times.push(`${((performance.now() - start) / 1000).toFixed(1).padStart(8)} s  ${c.name}`);
-    if (code !== 0) { failed = c; break; }
+    // (npm would end here: the tests after it are run too, so that one run of the CI tells all that fails)
+    if (code !== 0) failed.push(c.name);
   }
-  console.log(`\n${times.join("\n")}\n${failed ? `FAILED: ${failed.name}` : `the part '${part.name}' passed: ${part.commands.length} of the tests`}`);
-  return failed ? 1 : 0;
+  console.log(`\n${times.join("\n")}\n${failed.length ? `FAILED: ${failed.join(", ")}` : `the part '${part.name}' passed: ${part.commands.length} of the tests`}`);
+  return failed.length ? 1 : 0;
 }
 
 if (isMain(import.meta.url)) {

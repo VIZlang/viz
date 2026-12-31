@@ -1624,7 +1624,10 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   6.7; L0-F15 for the case left). A receiver that asks for no pause (`Retry-After: 0`) gets one of 100 ms all the same,
   in both adapters, so that a message is not sent again and again without a stop. `serveDurable` does the same towards
   a receiver that sends no fencing headers, inside the hand-off: the answer proves that the unit was not taken, so what
-  follows is no copy. A message that a later one of the peer settled (the lazy receipt), once a try of it may have
+  follows is no copy. There a message of the peer that says that it has the unit settles it all the same, though each try was deferred or refused: by the contract that message is a
+  receipt (a peer that sends it without having taken the unit breaks the contract), and the commit of its step has settled the unit. So the unit is not sent again, also after a restart, and a peer that in truth does not have it never gets it. That is not silent: the
+  commit writes it, and the host is told, once, which messages were turned away and are not handed again (durable-proof.md 3.5).
+  In `serveHttp`, a message that a later one of the peer settled (the lazy receipt), once a try of it may have
   come, and one that a contract timeout discarded are not POSTed again; a try of the discarded one in flight goes on to
   its end, and a new conversation with the same key waits for that: a delay of the network, which the model has. A
   settlement is processed only after the answer reaches this process, while the peer may already have acted; the lazy
@@ -1633,8 +1636,17 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   it did not take the message. `serveHttp` sends that message on when the peer asked, as the last paragraph says, since no try of it may have come, and until then
   it keeps the message and a timer. So these waits are needed: with none, the message would not arrive. But the peer says how
   long, and nothing bounds that, so a peer that does this in each conversation, and asks for a year, makes the memory of `serveHttp` grow. (`serveDurable` lets such a wait go, since there the peer's
-  later message settles the deferred one.) Ways to close it: (a) both adapters have a longest wait, after which the message is sent again whatever
+  later message settles the deferred one. So it keeps nothing, but the peer never gets the message, and what holds until this is closed is that the host is told.) Ways to close it: (a) both adapters have a longest wait, after which the message is sent again whatever
   time the peer asked for; (b) the peer's later message ends the wait in `serveHttp` too, and the message is lost, as `onLost` then tells. Recommended: (a), which loses no message.
+  *Then, for `serveDurable`:* a unit of which each try was turned away counts as not handed, as one of which each attempt was `unsent` does (durable-proof.md 3.5). The peer's later message settles
+  nothing of it, and it is sent when the peer asked. That is the better end state, since it loses no message. It needs (a) first: without a longest wait, `serveDurable` would keep the message and its timer for as long as the peer asks, as `serveHttp` does.
+  *What the host is not told until then.* Nothing is said where the runtime cannot tell that every try was turned away: the peer's later message came while a request was still under way, whose answer refuses the unit afterwards; the
+  tries were of a run before this one; a try had no answer; or an answer of one says nothing by now, since the run of the receiver that gave it is stale, or since it came without fencing headers on a port that a VIZ peer has bound since. The unit is settled in each of these too, and is not sent again.
+  *Open: a message of a unit that its receiver took without it, told only when the answer comes first.* The receiver of a unit of X and Y answers 200, with Y taken and X turned away for good (L0-F16). When that answer comes first, it
+  settles the unit, and the host is told of X. When the peer's next message comes before the answer, that message settles X and Y and ends the attempt, and the answer to an attempt that is over is not heard, unless it is `fenced`: the host is
+  not told of X. X is sent once in both orders. Ways to close it: (a) a `taken` answer that comes after its attempt is over is heard for the messages that it turns away, and for nothing else. It is judged as any answer is (one of a stale run of the receiver, or one
+  without fencing headers on a port that a VIZ peer binds, says nothing), and a run that ends before the answer comes tells nothing; (b) the commit that settles X and Y also keeps, until the answer comes, that a request of them was under way, so that the next run can
+  tell the host that it does not know. Recommended: (a), with a test of each order.
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 

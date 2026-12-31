@@ -204,7 +204,8 @@ export interface Payload {
 }
 
 /** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. With `rejected`,
- *  those messages of a unit settled taken that its receiver rejected, or refused beyond `max` (L0-F16). */
+ *  those messages of a unit settled taken that its receiver rejected, or refused beyond `max` (L0-F16); or those that a later message
+ *  of the peer settled though each try of them was turned away (`HandOff.away`): in both, `id` is of the commit that settled them. */
 export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
@@ -296,13 +297,16 @@ export interface HandOff {
   again: boolean;
   /** false once the run has stopped, or the attempt is over: its unit is settled (by the attempt's own answer, a later message of the
    *  peer, a contract timeout, or the operator: OU, 11.5; where a step that the transport took within the hand-off settled it and sent more, at the
-   *  next entry), a later hand-off of its queue was made, or its instance is quarantined
+   *  next entry; and where an error, of the store say, cut the entry that settled it after its commit, before the publishers of the instance had their turn (`ended` waits too): once an entry has
+   *  given them one, which the instance is owed, rule O),
+   *  a later hand-off of its queue was made, or its instance is quarantined
    *  (Q12). After a commit on the instance that threw, which the
    *  store may have applied all the same, it reads the store, and is true only if that commit was not applied. It is never
    *  true again. A transport that tries again on its own tests it in the same synchronous turn as each try (R6) */
   live(): boolean;
   /** set by a transport that waits between its tries: called once, after `live` became false (after a commit that threw, once
-   *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a turn
+   *  a read of the store says so), so that it need not wait for the rest of its pause. (It asks `live` right before it sets this: an attempt that
+   *  was over by then is told so by `live`, and by this only at the instance's next entry.) It is called on its own, in a turn
    *  of the event loop after it, never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
    *  throws, or rejects with, goes to `onNotice`. An attempt that has its answer is told only where the operator settles its unit, and
    *  where the run stops, or its instance is quarantined, with the unit still in flight. (For any other, `live` says it) */
@@ -321,6 +325,12 @@ export interface HandOff {
   /** with a `taken` answer, the ids of the messages of the unit that the receiver says it rejected, or refused beyond `max`:
    *  they are settled as the others are (the model's peer ignores them, L0-F16), and the host is told of them */
   rejected?: string[];
+  /** set by a transport while each try of this hand-off was turned away, or never made, so that none can have arrived, and unset by it as the bytes of
+   *  the next one leave: `why`, for the host; `seen`, the answering runs of those tries, each judged as with `done`; and `bare`, whether an answer of
+   *  one carried no verified fencing headers (by default, when `seen` names none). A later message of the peer may settle the unit then (3.5): its receiver went on
+   *  as if it had the messages, and nobody hands them again. The runtime tells the host so (`onNotice`), and of a transport that does not set it, nothing.
+   *  Of a unit handed again it is there from the start, where every attempt before was turned away */
+  away?: { why: string; seen?: Peer[]; bare?: boolean };
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
    *  settled lost only when no other attempt may have reached the receiver, 3.5), `unknown` (the transport gave up
    *  without knowing: the unit stays in flight, never settled `lost`), or `fenced` (the receiver refused this run's
@@ -675,6 +685,9 @@ interface Pub {
   /** the unit (its keys) whose copies a commit counted for a hand-off not made since (the store threw after that commit):
    *  its next hand-off is the one counted (its breach is owed as any committed one is: rule O) */
   counted?: { keys: RecordKey[] };
+  /** `HandOff.away` as the attempts of the unit before the one being made left it; and what `binds` said of the port as that one was made */
+  away?: HandOff["away"];
+  binds?: boolean;
   /** the hand-off in flight is of a unit that no attempt before it can have sent */
   first?: true;
   /** the attempt is under way, and its unit is settled (a later message of the peer, or a contract timeout, did that), with nothing behind it in the queue */
@@ -707,6 +720,8 @@ interface Capture { told: Told[]; copy?: () => string | undefined; out: Outbound
 
 /** item 9 (item9-proof.md 3.13): whether the stored instance has an id on record under its caller */
 const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | undefined)?.callers === true;
+/** `HandOff.away` of the unit of `p`: of its last attempt, or, while the copies of the next one are counted, of those before */
+const lastAway = (p: Pub): HandOff["away"] => (p.h ? p.h.away : p.away);
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 /** The name of a unit of the store `sid`, given its entries, or those a lazy receipt left of it (durable-op6.md 11.5): the commit
@@ -2067,6 +2082,8 @@ export class DurableRuntime {
       this.guard(errs, () => { this.arm(x, m, cap.sched, (e) => { this.keep(errs, e); }); });
       yield "chi6";
     }
+    // (3.5: the messages that this step settled, each try of which was turned away)
+    if (done) this.tellLost(x, m);
     // (F9': the properties that a dead letter of this commit broke)
     for (const b of done?.broke ?? []) this.guard(errs, () => this.reportCommitted(x, b));
     // line 13: the reports (PO11, F3); a unit refused whole whose occurrences were all recorded already (by an earlier
@@ -2722,14 +2739,15 @@ export class DurableRuntime {
     const known: Record<string, string> = json(P.known);
     for (const occ of o.occ ?? []) setEntries(known, occ, o.id ?? c);
     const kept = this.unabsorbed(known, inst);
-    // (a unit settled lost stays here until a commit after its telling)
-    const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : [])];
-    let payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}), ...(inst?.broker ? { needs: ["inst.broker"] } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
     // an entry already settled; the stop records of the runs below the hold lift it (O2 (b), `stopLifts`)
     const strays = new Map<string, string>(), settledBy = this.settledBy(D, P.inst, inst, o.sent ?? [], strays).filter((k) => !(o.settles ?? []).includes(k));
+    const away = o.input ? this.wentOn(x, D, P, settledBy) : undefined;
+    // (a unit settled lost stays here until a commit after its telling)
+    const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : []), ...(away ? [{ id: c, ...away }] : [])];
+    let payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}), ...(inst?.broker ? { needs: ["inst.broker"] } : {}) };
     const readIndex = new Set(Object.values(P.index).flatMap((es) => es.map((e) => e.key)));
     let spec: StepSpec = {
       read: D, c, g: this.g, payload: payload as unknown as Json, step: o.step, input: o.input ?? null, response: o.response === undefined ? null : JSON.stringify(o.response), trace: o.trace === undefined ? null : JSON.stringify(o.trace),
@@ -2859,6 +2877,17 @@ export class DurableRuntime {
       if (lost !== undefined) throw new Error(plain(`internal error: the message '${lost}' in flight on ${q} has no entry in the outbox`));
     }
     return gone;
+  }
+
+  /** 3.5: of the messages `keys`, which the step of a peer's message settles as received before it, what the host is told where each try of their unit was turned away, as its transport says
+   *  (`HandOff.away`): nobody hands them again. Nothing where an attempt has no answer, and may have arrived (`m.unknown`; an earlier run's is such a one); nor where an answer of these
+   *  tries asserts nothing by now: one of a run of the receiver that is stale (R3), or one without verified headers on a port bound since (11.2) */
+  private wentOn(x: string, D: Snapshot, P: Payload, keys: readonly RecordKey[]): Omit<Lost, "id"> | undefined {
+    const m = this.mem(x), es = keys.map((k) => D.records.get(k) as OutboxEntry), p = es.length ? m.pubs.get(queueKey(es[0].queue)) : undefined, away = p && lastAway(p);
+    if (!p || !away || keys.some((k) => !p.unit.includes(k) || m.unknown.has(k))) return undefined;
+    const { port } = p.queue, { why, seen = [], bare = !seen.length } = away;
+    if (seen.some((a) => a.generation < (own(P.fence, a.store) ?? 0)) || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;
+    return { ids: es.map((e) => messageOf(e).id), port, why: `${why}, and its peer then sent what it may send only after it took ${es.length === 1 ? "it" : "them"}: the peer broke its contract`, rejected: true };
   }
 
   /** the message `id` in flight in the state of `D` with no entry in the outbox (`settledBy`), as a unit at the head of a queue is given */
@@ -3105,6 +3134,8 @@ export class DurableRuntime {
       if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();
       // (one an earlier run may have handed is noted by its entries, at the restart: the next of the queue is none)
       const again = rest || u.keys.some((k) => m.unknown.has(k));
+      // (its last unit is settled, so that attempt is over, as one of a queue with nothing left (`leave`): said now, since the host, asked below, may throw before the next is handed)
+      if (!rest && p.unit.length) { p.unit = []; p.h = undefined; this.over(p); }
       // PUBLISH line 3 (4.7, Q16): a unit that may have been handed before is, to a receiver that acts on copies, a copy
       // of each of its messages; they are counted against the port's `dup` budgets by a commit before the hand-off, so
       // that no copy is handed uncounted, even across a crash. That commit needs the window: a wake nested in a step
@@ -3135,6 +3166,10 @@ export class DurableRuntime {
       // the attempt is reserved before the count and π1: a wake nested there finds the publisher busy, and hands nothing
       p.busy = true;
       p.unit = u.keys;
+      // (the answers of the attempts before were judged as each was settled)
+      const left = rest ? lastAway(p) : undefined;
+      p.away = left && { why: left.why, bare: false };
+      p.binds = binds;
       p.token = ++this.tokens;
       p.handing = true;
       p.h = undefined;
@@ -3199,6 +3234,7 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         ...(this.binding(P, u.queue.port, binds) ? { bound: true as const } : {}),
+        ...(p.away ? { away: p.away } : {}),
         live: () => this.goesOn(x, p, token),
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => { try { this.answered(x, p, token, how, from, seen, bare); } catch (e) { if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e; } },
@@ -3234,7 +3270,8 @@ export class DurableRuntime {
           for (const k of keys) m.unknown.add(k);
           this.hear(p, p.from, p.bare ?? p.from === undefined);
           this.free(p);
-        } else s.waits = true;
+        } else if (open()) s.waits = true;
+        else p.busy = false; // (the attempt was over by then, by the operator or as the transport was told: no answer is to come)
         this.keep(errs, e);
         if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));
         this.rethrow(errs);
@@ -3242,7 +3279,9 @@ export class DurableRuntime {
       }
       p.handing = false;
       if (!open()) { // (the publisher finds its unit settled, and goes on with the queue)
-        s.more = { step };
+        p.busy = false;
+        // (or it is in flight still: the store could not be read after a commit that threw (`goesOn`). The instance is owed then, and its next entry hands the unit again)
+        if (!keys.some((k) => m.unknown.has(k))) s.more = { step };
         this.rethrow(errs);
         return;
       }
@@ -3303,8 +3342,8 @@ export class DurableRuntime {
     if (this.stopped || m.quarantined || p.token !== token) return false;
     if (p.told === token) return false;
     if (p.past) {
-      p.told = token;
       setImmediate(() => { if (p.token === token) this.leave(x, p); });
+      p.told = token; // (after it: where that turn could not be asked for, the next question asks for it)
       return false;
     }
     if (!m.doubt) return true;
@@ -3526,7 +3565,7 @@ export class DurableRuntime {
     if ((how === "fenced" || how === "deferred") && from) {
       const had = own(this.payloadOf(this.readOf(x)).fence, from.store);
       if (had !== undefined && from.generation < had) {
-        if (how === "fenced") giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}' was refused as fenced by a stale run of its receiver (generation ${from.generation} of store '${from.store}', of which ${had} was taken)${p.h?.words ? `: ${p.h.words}` : ""}; it is no answer (R3): this run goes on, and the unit is handed again`);
+        if (how === "fenced") giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}' was refused as fenced by a stale run of its receiver (generation ${from.generation} of store '${from.store}', of which ${had} was taken)${p.h?.words ? `: ${p.h.words}` : ""}; it is no answer (R3): this run goes on, and ${p.past || p.told === token ? "the unit, settled since, is not" : "the unit is"} handed again`);
         // (the host may have taken a step from the notice that settled the unit, and handed the next)
         if (this.stopped || m.quarantined || p.token !== token || !p.busy) return;
         how = "unknown";
@@ -3635,7 +3674,12 @@ export class DurableRuntime {
       const h = p.h;
       // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
       if (late !== undefined) { giveNotice(this.opts, late); }
-      if (h && !m.quarantined) this.opts.onUnknown?.(x, h);
+      try {
+        if (h && !m.quarantined) this.opts.onUnknown?.(x, h);
+      } finally {
+        // (the host may have settled the unit from that notice, by the last message of its queue: what the adapter counted for this report goes too, as nothing is in flight)
+        if (!m.pubs.has(p.qk)) this.emptied?.(x, p.queue);
+      }
       return;
     }
     if (c) this.tellLost(x, m);

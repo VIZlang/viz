@@ -1086,7 +1086,8 @@ export function scheduledName(t: Scheduled): string {
 //     only (a 412 of a VIZ receiver: fenced; without its fencing headers, outside "none", a refusal; any other answer,
 //     a redirect included, which is not followed, does not take it); a 503 or a 403 `runtime.peer_unauthenticated` of a
 //     VIZ receiver defers it, outside the tries (below), and so does a 503 `deferred` without fencing headers on a port
-//     not bound to a VIZ peer, inside the hand-off; it is answered
+//     not bound to a VIZ peer, inside the hand-off (while each try was turned away, a later message of the peer that settles
+//     the unit all the same has it not sent again, and the host is told: `HandOff.away`); it is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, or a 3xx of it
 //     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
@@ -1618,6 +1619,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       try { on = !closed && h.live(); } catch { req.destroy(); end("unsent"); return; }
       if (!on) { end("stopped"); req.destroy(); return; }
       gone = true;
+      h.away = undefined;
       req.end(bytes);
     };
     req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
@@ -1706,6 +1708,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
+      // each try so far was turned away, so none can have arrived (`HandOff.away`): how the last one was, and whether the answer of one carried no verified fencing headers
+      let naked = false;
+      const turned = (how: string, bare: boolean, by = seen) => { naked ||= bare; h.away = { why: `it was turned away at each try (${how})`, seen: by, bare: naked }; };
       for (let k = 0; k < attempts; k++) {
         if (k) {
           if (!h.live()) return;
@@ -1719,6 +1724,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
         // no copy (Q16). A bound port takes no such answer (below)
         while (r && typeof r === "object" && r.bare && !bound && isDeferral(r.status, textOf(r))) {
+          turned("the last answer 503, deferred", true);
           // (the attempt may be over since the request left, or be in the pause: no answer is given)
           if (!h.live()) return;
           await pauses.of(deferralDelay(r), h);
@@ -1728,6 +1734,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
         // settles nothing, as at a crash): no answer is given
         if (r === "stopped" || closed) return;
+        if (r === "unwritten") h.away ??= { why: `it was sent at no try (${last})`, bare: false };
         if (r === "unwritten") continue; // nothing was sent: as with no peer URL, this try reached no receiver
         // a try with no answer may have reached the receiver: the next try would be a copy, which only the runtime's
         // publisher hands, once it has counted it (4.7, Q16). So the outcome is unknown now, and the adapter wakes the
@@ -1752,6 +1759,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         if (r.from && (r.status === 503 || (r.status === 403 && codeOf(r) === PEER_UNAUTHENTICATED))) {
           if (r.status === 403) notice(`${where}: the receiver (store '${r.from.store}') could not authenticate this store (403 ${PEER_UNAUTHENTICATED}): check the peerAuth keys of both sides; the unit stays in flight, and is handed again`);
           deferrals.set(h, r.status === 503 ? deferralDelay(r) : retryDelay);
+          turned(r.status === 503 ? "the last answer 503, deferred" : `the last answer 403 ${PEER_UNAUTHENTICATED}`, false, [...seen, r.from]);
           done("deferred", r.from);
           return;
         }
@@ -1796,6 +1804,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         lastBare = !r.from;
         const code = codeOf(r);
         last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
+        turned(last, lastBare);
       }
       lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
