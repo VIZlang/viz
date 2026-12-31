@@ -130,6 +130,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 - **A `Message-Id` alone names a retry on a `provides` port too.** Its second request gets the first response. In 0.1 it ran again.
 - **A request with both headers and two values is answered 400.**
 - **503 is a new answer** (`deferred`, with `Retry-After`): the service cannot take the message yet. Send it again.
+- **`POST {base}/v0/{entity}/{port}` takes several messages in one request**: those that one step of a durable service sent on one queue. In 0.1 it was a 404,
+  and another method there is a 405 now. If a peer of yours goes to `serveDurable`, upgrade the receiver first: a receiver of 0.1 loses such messages.
 - **Two names of one instance are refused.** In a component with `per`, `a` and `#a` were two instances of one key. The second name is
   answered 409, `runtime.instance_key_taken`.
 - **A reply to an exchange that is closed is answered 200 `discarded`** also while no exchange is open. In 0.1 it was a 409.
@@ -147,8 +149,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `onLost` is called in a later turn of the event loop. `idle()` and `close()` resolve after it. A request under way can hold `close()` for
   `timeout`.
 
-<!-- OPEN: #177 (`serveHttp` takes the messages of one step as a unit) and the change after it (answers to a unit that are too large).
-     What they change for a user of 0.1 comes here. What they add comes under "HTTP adapters" and "Durable runtime" below. -->
+<!-- OPEN: the change after #177 (answers to a unit that are too large, a message that is refused again and again). What it changes for a user of 0.1 comes here,
+     and what it adds under "Durable runtime" below. -->
 
 #### `new Runtime`, in your own process
 
@@ -205,6 +207,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 
 **HTTP adapters**
 
+- **A unit of messages**: `serveHttp` takes the messages of one step as one, each with its own outcome, or none of them. `Runtime.receiveUnit` does the same
+  for a host with a transport of its own. [Spec](docs/spec.md#over-http), [design](docs/design/durable-l0.md).
 - `authenticate` gives each request its sender, and `cors` lets pages of named origins call. Both adapters have them.
   [Spec](docs/spec.md#over-http).
 - `onNotice`, `onRequestError`, `settleMessage` and `RefusedStep`. The header `Viz-Contract` lets a client see that it was made for another

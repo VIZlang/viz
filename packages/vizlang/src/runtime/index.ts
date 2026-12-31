@@ -61,7 +61,7 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, ownError, plain, toStderr, refusing } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, toStderr, refusing } from "./hooks.js";
 import { bare } from "./store/plain.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
@@ -367,6 +367,14 @@ export interface Delivery {
    *  expiry, or the drop bound, that holds it back: durable-proof.md 3.7) */
   retryIn?: number;
 }
+
+/** What the messages of a unit are answered (`receiveUnit`): the deliveries in order, and whether the unit was taken (as one, each of its
+ *  messages received, rejected or refused as its delivery says) or refused (none of it is kept: a message of it was
+ *  deferred, or its step was refused for a violation; the deliveries end with that one). `turned`, of a unit refused: the delivery that turned it away,
+ *  which the answer to the unit is for (one before it may be a rejection, which turns nothing else away) */
+export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[]; turned?: Delivery }
+/** A message of a unit: `receive`'s, with the id that names it, and what names a delivery of a broker */
+export interface UnitMessage extends Pick<ReceiveOptions, "delivery" | "enqueued" | "receipt"> { msg: string; values: unknown[]; id: string }
 
 /** A timer or a contract timeout the runtime asks the host to fire at `at` (ms of the runtime's clock): the host
  *  calls `fire(entity, timer, generation, key)` or `timeout(entity, port, msg, generation, key)` once it is due. The
@@ -739,11 +747,19 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
 interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** a step that threw is being undone, or an error of the runtime itself cut the report of an entry's breaches (`Runtime.untold`) */ untold?: boolean; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
-  /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
+  /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: Despite }
+/** A step that was committed, or a unit that was taken, though the host's function threw `e` */
+interface Despite { e: unknown; d?: Delivery; unit?: UnitAnswer }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
 interface Armed { asks: { name: string; t: Scheduled; waited: boolean }[]; drops: Scheduled[] }
 /** an error, `e`, of the host's function `hook`, called with `args` once the step was taken: it cuts nothing of the work that is left */
 interface Met { hook: string; args: unknown[]; e: unknown }
+/** What the steps of a unit give their host, kept until the last one is made, each in the order in which it came: the messages taken off (`off`), the timers to
+ *  arm (`waited`: whether it waited for a settlement) and to drop (none), the messages sent and their ids, what the hooks are to be told (`step`: only when the
+ *  unit is taken), and of the breaches the identities (`found`) and the texts */
+interface UnitMade { off: (readonly string[])[]; arms: { t: Scheduled; waited?: boolean }[]; sent: Outbound[]; ids: Set<string>; tells: { step?: true; tell: (met: Met[]) => void }[]; found: (string | null)[]; breach: string[] }
+/** the fields of a `Runtime` of which the runtime of a unit (`Runtime.apart`) has its own */
+type UnitOwn = "instances" | "holds" | "last" | "cuts" | "despite" | "giving" | "waits" | "left" | "handed" | "opts";
 
 interface Instance {
   state: State;
@@ -1068,6 +1084,8 @@ export class Runtime {
   /** Item 9 (item9-proof.md 3.12, Lemma I): the names of the instances there are, by their key: one, but for the pairs that a version
    *  without this rule made. The durable runtime adds those of its store at the restart */
   private readonly owners = new Map<string, string[]>();
+  /** this runtime; asked of the one of a unit, the one that it is of (`apart`): an adapter knows an error as its own by it (`InstanceKeyTaken`). (A field of it would make the runtime no text of JSON) */
+  private self(): Runtime { return this; }
   /** the keys that check 6a asked the host for, each for the instance of its entity made in the same turn (3.12, 7) */
   private readonly asked = new Map<string, { key: string }>();
   /** notes that `entity` has an instance with the key `key`: the other names of that key, when this one is new to it */
@@ -1089,7 +1107,7 @@ export class Runtime {
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
   /** refuses `entity` when another name has the key `key` */
-  private freeFor(entity: string, key: string): void { if (this.owners.get(key)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this, entity, key); }
+  private freeFor(entity: string, key: string): void { if (this.owners.get(key)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this.self(), entity, key); }
   private initial(entity: string): State {
     const s = this.initialOf(entity);
     if (s.k === "ok" && s.state.ik !== undefined) this.freeFor(entity, s.state.ik as string);
@@ -1202,6 +1220,165 @@ export class Runtime {
       this.sender(entity, "receive", p, `?${msg}`, opts.sender);
     } else if (opts.sender !== undefined) this.noSenders(port);
     return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh, hold)));
+  }
+
+  /**
+   * A unit (durable-l0.md, L0-F16 and L0-F27): the messages `msgs` that one step of the peer sent on one queue, handed over together, in their order. Each is taken
+   * as `receive` takes it alone, with its `id`, and all of them as one: until the last one's step is made, the instance is as it was before the first, for
+   * every caller, and the host is given nothing that they made. So the sender can be told one thing of the whole unit: what became of each message, or that none was taken.
+   * Then the host is given the timers, the messages in the order of the steps, and the reports. A message that is rejected, or refused past the port's `max`, is turned away
+   * for itself, and the next one follows. One that is deferred (which counts what was there before the unit alone), or whose step
+   * is refused for a violation or throws, ends the unit, and nothing of it stays but what was observed of the world (the counters, the ledgers of the
+   * breaches told: PO11, `observed`) and that the peer sent it (L0-F11): the unit may be given again, whole. `key` and `sender` are of all the messages.
+   *
+   * The host calls it once for a unit. If it gave the messages one by one and one of them was deferred, or its step refused, those before it would be taken: its sender, which has one answer for all of
+   * them, gives all of them again. A function of the host that is called for one of the messages (an external, `fresh`, the clock) does not count on the ones before it being taken: the unit may still be refused.
+   * What it calls back on the instance is refused, `read` too (`exclusive`); `snapshot`, `exportInstance` and `version` tell it of the instance before the unit.
+   */
+  receiveUnit(entity: string, port: string, msgs: readonly UnitMessage[], opts: { key?: string; sender?: Value } = {}): UnitAnswer {
+    const i = this.port(port), p = this.sem.ports[i];
+    // (each read once, by its place: the list's own iterator may give others)
+    const its = Array.from({ length: msgs.length }, (_, k): UnitMessage => {
+      const { msg, values, id, delivery, enqueued, receipt } = msgs[k];
+      return { msg, values, id, ...(delivery !== undefined ? { delivery } : {}), ...(enqueued !== undefined ? { enqueued } : {}), ...(receipt !== undefined ? { receipt } : {}) };
+    });
+    if (!its.length) throw new BadMessage("a unit has at least one message");
+    if (pairsReplies(p)) throw new BadMessage(`port '${port}' has request clauses: each request comes alone, and its reply is the answer to it`);
+    for (const m of its) {
+      if (typeof m.id !== "string" || !m.id) throw new BadMessage("each message of a unit has an id, a string that is not empty");
+      this.message(port, m.msg, m.values);
+      if (this.redelivers(i)) this.named(port, i, m);
+    }
+    if (new Set(its.map((m) => m.id)).size !== its.length) throw new BadMessage("the messages of a unit have different ids");
+    if (p.from) for (const msg of new Set(its.map((m) => m.msg))) this.sender(entity, "receive", p, `?${msg}`, opts.sender);
+    else if (opts.sender !== undefined) this.noSenders(port);
+    return this.exclusive(entity, "receive", (hold) => this.unitIn(entity, port, i, its, opts, hold));
+  }
+  /** `receiveUnit`, once its messages have their form: the steps, on a runtime of the unit's own (`apart`), and then what the host is given of them */
+  private unitIn(entity: string, port: string, i: number, its: UnitMessage[], opts: { key?: string; sender?: Value }, hold: Hold): UnitAnswer {
+    const had = this.instances.get(entity), made: UnitMade = { off: [], arms: [], sent: [], ids: new Set(), tells: [], found: [], breach: [] };
+    const view = this.apart(entity, had, made), deliveries: Delivery[] = [];
+    let threw: { e: unknown } | undefined;
+    try {
+      for (const m of its) {
+        // (the class's own: one that a host put in its place on this object, to log its calls say, is of the runtime that it was put on)
+        const d = Runtime.prototype.receive.call(view, entity, port, m.msg, m.values, { ...m, ...opts, unit: true });
+        deliveries.push(d);
+        if (d.outcome === "deferred" || d.outcome === "violation") break;
+      }
+    } catch (e) { threw = { e }; }
+    const last = deliveries[deliveries.length - 1], tried = view.instances.get(entity);
+    const turned = !threw && (last.outcome === "deferred" || last.outcome === "violation") ? last : undefined;
+    const answer: UnitAnswer = { outcome: turned ? "refused" : "taken", deliveries, ...(turned ? { turned } : {}) }, met: Met[] = [];
+    if (threw || turned) {
+      if (view.last?.cut) hold.cut = view.last.cut;
+      this.keepsOf(view, entity, i, opts.key, its, had, made.found, turned);
+      hold.p = null;
+      for (const t of made.tells) if (!t.step) t.tell(met);
+      // (a StepError that a function of the host let through is an error like another)
+      const e = threw && (isA(threw.e, StepError) && !ofHost(threw.e) ? threw.e.cause : threw.e);
+      if (!threw && !met.length) return answer;
+      throw this.unitError(made.breach, threw ? { e } : undefined, met);
+    }
+    // from here on the unit is taken
+    const inst = tried!, waits = view.waiting(entity);
+    delete inst.unit;
+    if (had?.past) inst.past = had.past; else delete inst.past;
+    this.instances.set(entity, inst);
+    hold.done = answer;
+    this.waits.delete(entity);
+    this.toWaiting(entity, waits);
+    for (const ids of made.off) try { this.left?.off(entity, ids, false); } catch (e) { met.push({ hook: "the adapter", args: [], e }); }
+    for (const { t, waited } of made.arms) {
+      if (waited === undefined) try { this.opts.unschedule?.(t); } catch (e) { met.push({ hook: "unschedule", args: [t], e }); }
+      else try { this.hand(t, waited, () => { this.opts.schedule?.(t); }); } catch (e) { met.push({ hook: "schedule", args: [t], e }); }
+    }
+    // (as in `apply`: only `settle` and `tick` are taken until the messages are handed over, and one that the host settled meanwhile is handed over all the same)
+    hold.p = "out";
+    for (const o of made.sent) {
+      try { if (this.left && !inst.inflight.get(this.qkey(this.port(o.port), o.key))?.includes(o.ref ?? o.id)) offEarly.add(o); } catch (e) { met.push({ hook: "the runtime", args: [], e }); }
+      try { this.opts.output?.(o); } catch (e) { met.push({ hook: "output", args: [o], e }); }
+    }
+    hold.p = null;
+    for (const t of made.tells) t.tell(met);
+    if (!met.length) return answer;
+    const e = this.unitError(made.breach, undefined, met);
+    hold.taken = { e, unit: answer };
+    throw e;
+  }
+  /** What a unit throws: the error of its step (`threw`), or the first of the host's functions called after it (`met`), with the breaches that the unit found, unless
+   *  that is `onBreach`'s own, which had them. Every other one is told */
+  private unitError(breach: string[], threw: { e: unknown } | undefined, met: Met[]): unknown {
+    const first = threw ?? met[0], its = (m: Met) => m.hook === "onBreach" || m.hook === "onOccurrences";
+    const plainly = !breach.length || (!threw && its(met[0]) && !ownError(met[0].e)), hook = plainly ? undefined : met.find(its);
+    for (const m of met) if (m !== first && m !== hook) line(() => `viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
+    if (plainly) return first.e;
+    const err = new StepError(breach, first.e);
+    if (hook) { err.hookFailed = true; err.hookError = hook.e; }
+    return err;
+  }
+  /**
+   * The runtime of a unit: this one, on a copy of the instance `had` of `entity`, whose host is `made`: what a step gives the host is kept there. The
+   * copy is made once for the unit. What it has of its own is what belongs to the instance and to the entry; every other field is this runtime's
+   * (`Object.create`), so a value of `new`, an id, the claim on a key or the count of a notice is never made twice. `test/unit-receive.ts` has the list of the fields, and fails for one that is not on it.
+   */
+  private apart(entity: string, had: Instance | undefined, made: UnitMade): Runtime {
+    const step = (tell: (met: Met[]) => void) => { made.tells.push({ step: true, tell }); }, tells = (hook: string, args: unknown[], call: () => void) => {
+      made.tells.push({ tell: (met) => { try { call(); } catch (e) { met.push({ hook, args, e }); } } });
+    };
+    const host = this.opts, view = Object.create(this) as Runtime;
+    const mine: { [K in UnitOwn]: unknown } = {
+      instances: new Map(had ? [[entity, this.twin(had)]] : []),
+      holds: new Map(), last: undefined, cuts: new Map(), despite: new Map(), giving: null,
+      waits: new Map(this.waits.has(entity) ? [[entity, new Set(this.waits.get(entity))]] : []),
+      left: this.left && { off: (_x: string, ids: readonly string[]) => { made.off.push(ids); }, put: () => {} },
+      // (what the unit itself sent has reached nobody)
+      handed: (x: string, id: string) => !made.ids.has(id) && this.handed(x, id),
+      opts: optionsOver(host, {
+        schedule: (t: Scheduled) => { made.arms.push({ t, waited: view.waited(t) }); },
+        unschedule: (t: Scheduled) => { made.arms.push({ t }); },
+        output: (o: Outbound) => { made.ids.add(o.ref ?? o.id); made.sent.push(o); },
+        onOccurrences: (x: string, ids: (string | null)[]) => { made.found.push(...ids); tells("onOccurrences", [x], () => { host.onOccurrences?.(x, ids); }); },
+        onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
+        // (a late response is noted as told only where there is a hook to tell: `passTime`)
+        get onViolation() { return host.onViolation && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { host.onViolation?.(x, v, d); }); }); },
+        onNotice: (text: string) => { tells("onNotice", [text], () => { giveNotice(host, text); }); },
+        // (these two are of a step that is made, and so of a unit that is taken)
+        onNoted: (x: string, text: string) => { step(() => { this.sayOne(x, text); }); },
+        onBroken: (x: string, v: Violation, d: Delivery) => { step((met) => { this.tellBroken(x, v, d, met); }); },
+      }),
+    };
+    Object.assign(view, mine);
+    view.self = () => this;
+    for (const k of ["seq", "given", "made", "current", "freshThrew"] as const) Object.defineProperty(view, k, { get: () => this[k], set: (v: never) => { this[k] = v; } });
+    return view;
+  }
+  /** a copy of the instance `i`, on which a unit runs its steps, with what is not persisted. (The ids seen are never dropped without a `retention`: they are copied without a text of them) */
+  private twin(i: Instance): Instance {
+    const seen = i.seen.map((m) => { const to = new Map(m), top = tops.get(m); if (top !== undefined) tops.set(to, top); return to; });
+    return {
+      ...instanceOf(dataOf({ ...i, seen: [] })), seen, past: { owed: this.owedLate(i.state), dropped: [] },
+      ...(i.made !== undefined ? { made: i.made } : {}), ...(i.steps !== undefined ? { steps: i.steps } : {}), ...(i.unasked ? { unasked: new Set(i.unasked) } : {}),
+    };
+  }
+  /** Of a unit that is refused whole: the instance `had` before it, with what its attempt on `view` observed of the world (`observed`; `found`: the occurrences
+   *  that it told), and, where a message was deferred for the settlements it waits for, that the peer sent all of it (`turnAway`) */
+  private keepsOf(view: Runtime, entity: string, i: number, key: string | undefined, its: UnitMessage[], had: Instance | undefined, found: (string | null)[], turned: Delivery | undefined): void {
+    const tried = view.instances.get(entity);
+    if (!tried) return;
+    const before = had ? dataOf({ ...had, seen: [] }) : null, now = view.observed(entity, before, found), waits = turned?.outcome === "deferred" && turned.reason === "receipt";
+    let inst = had;
+    if (now !== before || (!had && waits)) {
+      const d = now ?? this.blank(tried)!, { made, past, steps, unasked } = had ?? tried;
+      inst = { ...instanceOf(d), ...(had ? { seen: had.seen, ...(past ? { past } : {}), ...(steps !== undefined ? { steps } : {}), ...(unasked ? { unasked } : {}) } : {}), ...(made !== undefined ? { made } : {}) };
+    }
+    // (PO11, A1: a deadline that the attempt found past its lag, and told, is armed still: no later step tells it again)
+    const lags = inst ? found.filter((o): o is string => !!o?.startsWith("A1|") && !this.absorbed(dataOf({ ...inst!, seen: [] }), o)) : [];
+    for (const o of lags) inst!.lagged.add((JSON.parse(o.slice(3)) as [string, number, string])[2]);
+    const moved = !!inst && waits && this.turnAway(inst, i, this.sem.kind[i] === "inst" ? inst.state.ik : key, its.map((m) => ({ msg: m.msg, copy: inst!.seen[i].has(m.id) })));
+    if (inst && inst !== had && (had || now || moved)) this.instances.set(entity, inst);
+    // (the claim of an instance that is not kept; `snapshot`, called by a function of the host, may have made one meanwhile)
+    else if (!this.instances.has(entity)) this.freeKey(entity, tried.state.ik);
   }
 
   /** Item 9 (PO14): the sender of an event of port `p`, checked before anything of the instance is read: a value of the
@@ -1675,13 +1852,16 @@ export class Runtime {
     const inst = this.instances.get(t.entity);
     for (const [name, x] of inst?.due ?? []) if (x.generation === t.generation && JSON.stringify(x) === JSON.stringify(t)) (inst!.unasked ??= new Set()).add(name);
   }
-  private readonly despite = new Map<string, { e: unknown; d: Delivery }>();
+  private readonly despite = new Map<string, Despite>();
   /** The delivery of the last entry on `entity`, when its step was committed, and `e`, which the entry threw, is an error of a function
    *  of the host called after that (`schedule`, `unschedule`, `output`, `onBreach`, `onOccurrences`, `onViolation` for a dead letter): its `outcome` says what became of the
    *  message, which the protocol may have rejected in that step. Else undefined: no step was committed (the message was refused, deferred,
    *  or rejected or discarded before one), and the same message may be given again. Of a report (`deadLetter`), the delivery when it made
    *  the event or ended the message that is held; the same report again is `ignored`. A settlement has none: it is a fact, and is taken whatever is thrown. All that was left of a taken step was made, but for the call that threw */
-  takenDespite(entity: string, e: unknown): Delivery | undefined { const t = this.last?.of === entity ? this.last.taken : this.despite.get(entity); return t && Object.is(t.e, e) ? t.d : undefined; }
+  takenDespite(entity: string, e: unknown): Delivery | undefined { return this.tookDespite(entity, e)?.d; }
+  /** The same of a unit (`receiveUnit`): its answer, when the unit was taken, and `e`, which the entry threw, is an error of a function of the host called after that */
+  unitDespite(entity: string, e: unknown): UnitAnswer | undefined { return this.tookDespite(entity, e)?.unit; }
+  private tookDespite(entity: string, e: unknown): Despite | undefined { const t = this.last?.of === entity ? this.last.taken : this.despite.get(entity); return t && Object.is(t.e, e) ? t : undefined; }
 
   /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded
    *  in `fresh` (and its identity beside it, for `onOccurrences`) */
@@ -2436,12 +2616,13 @@ export class Runtime {
   /** the notices of an attempt, by the list of its breaches */
   private readonly notes = new WeakMap<string[], string[]>();
   private sayNoted(entity: string, fresh: string[]): void {
-    for (const text of this.notes.get(fresh) ?? []) {
-      if (this.opts.onNoted) { try { this.opts.onNoted(entity, text); } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); } }
-      else if (this.opts.onNotice) giveNotice(this.opts, `'${entity}': ${text}`);
-      else line(() => `viz runtime: '${entity}': ${text}`);
-    }
+    for (const text of this.notes.get(fresh) ?? []) this.sayOne(entity, text);
     this.notes.delete(fresh);
+  }
+  private sayOne(entity: string, text: string): void {
+    if (this.opts.onNoted) { try { this.opts.onNoted(entity, text); } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); } }
+    else if (this.opts.onNotice) giveNotice(this.opts, `'${entity}': ${text}`);
+    else line(() => `viz runtime: '${entity}': ${text}`);
   }
   /** `n` sends of a message reached no step: each spends the first `loss` budget of the port that is not spent. The number of those that
    *  found none; with `spend` they are taken off */
@@ -2847,15 +3028,18 @@ export class Runtime {
     if (done.violated.length) {
       const v: Violation = { kind: "property", property: done.violated[0], message: done.note ?? `broken by the dead letter ${p.name}~DeadLetter, which the runtime cannot refuse: the property does not count it from here on${done.violated.length > 1 ? `; it broke ${done.violated.slice(1).join(", ")} too` : ""}` };
       const d: Delivery = { outcome: "dead_letter", events: [event], sent: [], violated: done.violated, violation: v };
-      // (the event is made: what the hook throws is told, and cuts nothing)
-      // (with no one to tell of it, a notice says it: the event stands, and no later answer has it)
-      try {
-        if (this.opts.onBroken) this.opts.onBroken(entity, v, d);
-        else if (this.opts.onViolation) this.opts.onViolation(entity, v, d);
-        else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));
-        else line(() => `viz runtime: ${brokenBy(entity, v)}`);
-      } catch (e) { hold.met!.push({ hook: this.opts.onBroken ? "onBroken" : "onViolation", args: [entity, v, d], e }); }
+      this.tellBroken(entity, v, d, hold.met!);
     }
+  }
+  private tellBroken(entity: string, v: Violation, d: Delivery, met: Met[]): void {
+    // (the event is made: what the hook throws is told, and cuts nothing)
+    // (with no one to tell of it, a notice says it: the event stands, and no later answer has it)
+    try {
+      if (this.opts.onBroken) this.opts.onBroken(entity, v, d);
+      else if (this.opts.onViolation) this.opts.onViolation(entity, v, d);
+      else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));
+      else line(() => `viz runtime: ${brokenBy(entity, v)}`);
+    } catch (e) { met.push({ hook: this.opts.onBroken ? "onBroken" : "onViolation", args: [entity, v, d], e }); }
   }
   /** The state from which a fact starts: time passes up to the clock (`read`: where the entry has read it), but not outside the ranges of the
    *  date clocks. It comes before any change of the ledger: a clock or a hook that throws here leaves the fact to be told again, whole */

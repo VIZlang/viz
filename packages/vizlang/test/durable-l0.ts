@@ -3411,10 +3411,10 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "a start counts up to `queue` (L0-F23)", from: "const PEER_START_COUNT = 32;", to: "const PEER_START_COUNT = Infinity;", first: roomWork },
   { name: "a list has an entry for each message (L0-F23)", from: "[...l.filter((x) => nameOf(x) !== m), ...(n", to: "[...l, ...(n", first: roomWork },
   ...([
-    ["a message that came early is rejected for good under its Message-Id", "(idem === undefined && status !== 200)", "false"],
+    ["a message that came early is rejected for good under its Message-Id", "(idem === undefined && !names.always && status !== 200)", "false"],
     ["another content under a name has the first answer", "was && was.h !== h ?", "was && !h ?"],
     ["an empty Message-Id is a name", "const named = id || undefined;", "const named = id;"],
-    ["the answers under a Message-Id are kept without end", "if (!free && of.size > KEPT)", "if (of.size < 0)"],
+    ["the answers under a Message-Id are kept without end", "if (free || of.size - x.unit.n < KEPT) break;", "break;"],
     ["one answer less is kept", "const KEPT = 1024;", "const KEPT = 1023;"],
   ] as const).map(([name, from, to]) => ({ name: `${name} (L0-F23)`, file: "runtime/http-frontend.ts", from, to, over: sentEarly })),
   { name: "a value in another form is another content (L0-F23)", from: "datesOf(this.sem.ports[this.port(port)].contract.messages.get(msg)!.fields, its, \"out\")]);", to: "values]);", over: sameRequest },
