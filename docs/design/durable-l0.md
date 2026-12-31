@@ -1590,8 +1590,9 @@ firing of a generation asked for before the name's last disarming is stale. Proo
 and each disarming adds 1 to its generation. When it is let go at the generation `g`, `genTop` is at least `g`, and
 `genTop` is never lowered, so its next generation is above `g`, and above all that were asked for under it. Between the
 two, `gen` holds no generation for it, and a firing of any is stale; one for which the host gives no generation is
-stale too (`timerGen` and `timeoutGen` give `NaN`, which equals nothing). `genTop` is stored and read with `gen`, and a step that is
-undone, or a unit that is refused, puts both back as they were: what it had asked for, the host was never given. ∎
+stale too (`timerGen` and `timeoutGen` give `NaN`, which equals nothing). `genTop` is stored and read with `gen`, and both are as they
+were after a step that is undone, and after a unit that is refused, by the durable runtime or by `receiveUnit`, whose steps run on a copy
+of the instance: what it had asked for, the host was never given. ∎
 
 The lemma asks nothing of the numbers of two names: only a name's own are compared.
 
@@ -1642,18 +1643,20 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   *Then, for `serveDurable`:* a unit of which each try was turned away counts as not handed, as one of which each attempt was `unsent` does (durable-proof.md 3.5). The peer's later message settles
   nothing of it, and it is sent when the peer asked. That is the better end state, since it loses no message. It needs (a) first: without a longest wait, `serveDurable` would keep the message and its timer for as long as the peer asks, as `serveHttp` does.
   *What the host is not told until then.* Nothing is said where the runtime cannot tell that every try was turned away: the peer's later message came while a request was still under way, whose answer refuses the unit afterwards; the
-  tries were of a run before this one; a try had no answer; the store could not be read just as the refusal came, so that its attempt counts as one with no answer; or an answer of one says nothing by now, since the run of the receiver
+  tries were of a run before this one; a try had no answer; the store could not be read just as the refusal came, or an error (a full stack, say) cut the refusal as it was heard, so that its attempt counts as one with no answer; or an answer of one says nothing by now, since the run of the receiver
   that gave it is stale (the message that settles the unit may itself be of the newer run), or since it came without fencing headers on a port that a VIZ peer has bound since. The unit is settled in each of these too, and is not sent again.
   *Open: a peer's message that comes while its receiver cannot be reached.* Where no connection was made, nothing arrived, but the host is not told when the peer's message then settles the unit before a first attempt that reached the receiver was over: the adapter does not set
   `away` for a try with no connection, and the runtime takes such an attempt as not made. The way to close it: the adapter says it, as it does of a request that cannot be built, and the runtime keeps the unit of that attempt until the next one.
   *Open: a part of a unit that is settled while the attempt goes on.* Of a unit of X and Y that was turned away, the peer's later message may settle X alone. The attempt goes on for Y, and its next try carries both, as the first did, so the peer may take X then. So the host
   is told nothing of X. It is not told either where no next try comes, since a further message of the peer settles Y in the same pause (then it is told of Y), or since the run ends (the next run hands Y alone); and then X is not sent again.
+  Nor is it told of X at two moments at which no further try carries it, since Y alone is handed next: when the host takes the peer's message from the `onBreach` that reports the copies of the unit's next hand-off (4.7 of durable-proof.md), and when the deferral that ends the attempt is not heard yet: it came
+  within an entry of the instance, and waits for its window, or an error cut it. (Of a unit that is settled whole the host is told at both.) They close without the rest of this item: the runtime asks whether a hand-off is under way (one that an error cut is not), and not whether the publisher is busy, and reads the answer that waits before it judges.
   A 503 of a VIZ receiver, or its 403 `runtime.peer_unauthenticated`, ends the attempt: only Y is handed again, and the host is told of X at once. *The better end state* is the same
   for every refusal: the attempt ends when a part of its unit is settled, only the rest is handed, and the host is told at once. It needs two things first. A unit handed again to a receiver that sends no fencing headers is counted as a copy, and the breach of the
   port's `dup` budget that follows would be false, since each try was turned away: such a unit must go uncounted. And the new attempt must go on with the pause and the count of the tries of the one before it, or a peer gets a try at once, and more than `attempts` of them.
   *Open: a message of a unit that its receiver took without it, told only when the answer comes first.* The receiver of a unit of X and Y answers 200, with Y taken and X turned away for good (L0-F16). When that answer comes first, it
   settles the unit, and the host is told of X. When the peer's next message comes before the answer, that message settles X and Y and ends the attempt, and the answer to an attempt that is over is not heard, unless it is `fenced`: the host is
-  not told of X. X is sent once in both orders. Ways to close it: (a) a `taken` answer that comes after its attempt is over is heard for the messages that it turns away, and for nothing else. It is judged as any answer is (one of a stale run of the receiver, or one
+  not told of X. X is sent once in both orders. It is so too of a message that is handed alone, which either adapter answers 200 to a durable sender also when it rejects it, or refuses it past `max`. Ways to close it: (a) a `taken` answer that comes after its attempt is over is heard for the messages that it turns away, and for nothing else. It is judged as any answer is (one of a stale run of the receiver, or one
   without fencing headers on a port that a VIZ peer binds, says nothing), and a run that ends before the answer comes tells nothing; (b) the commit that settles X and Y also keeps, until the answer comes, that a request of them was under way, so that the next run can
   tell the host that it does not know. Recommended: (a), with a test of each order.
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
@@ -3656,8 +3659,10 @@ oldest first. The answers of the messages that ran in one unit are dropped toget
 - *`mj` is not on record, and `mi`, before it, is.* Had `mj` run in the same unit as `mi`, both would be on record or neither. Had it run in another one, it ran after `mi`: a sender keeps the order of its queue
   (E2), and hands a message only once the one before it is settled, or together with it. Then its answer is younger than that of `mi`, and still there. So `mj` was never taken, whatever was dropped.
 - *`mj` is not on record, and `mi`, after it, is.* By the same order `mj` was answered before `mi`, and that answer was dropped. It must not run again, so nothing of the unit runs, and the answer is 500 `runtime.recorded_not_run`:
-  what became of the unit is not known, which is what that code says. The sender holds the unit for the rest of its run, and tells its host, as for that answer of a durable receiver (durable-op6.md 11.5). On a port
-  bound to a VIZ peer an answer of `serveHttp` is none, this one too.
+  what became of the unit is not known, which is what that code says. The sender holds the unit for the rest of its run, and tells its host, as for that answer of a durable receiver (durable-op6.md 11.5). (A `serveHttp` that was
+  started again has no records, and would run the unit whole, also what ran before. So the unit stays held then too, until `settleUnit`, or until the next run of the sender, which hands it once more.)
+  The answer has no fencing headers, so anything on the way can write it. The sender takes its word only where a `serveHttp` can have said it: of a unit of several messages, on a port on which no VIZ store has answered, also none since the request left. (The instance knows it by `peers`, which forgets that store once a receiver without these headers takes a unit there. On a port bound to a VIZ peer one has, or
+  `peerAuth.ports` names it, and then an answer without these headers is none.) Anywhere else it is a 500 as any other: the outcome is unknown, and the unit is handed again. A word that is forged where it is taken loses nothing: the unit waits, and the host is told how the wait ends.
 - *None is on record.* The unit is new, or all of its answers were dropped. The second is the bound that a message alone has too (section 6.4b, "What must still be known for that"). Without `authenticate`, `cors`, a read or a sender, no
   answer to a durable sender is dropped on a port that the component provides (OI-31 of item9-proof.md).
 
@@ -3681,7 +3686,7 @@ the sender's `maxBody` has to be above the largest answer to a unit of its.
 that knew 20,000 ids, and the same messages alone 140 ms. For a message that comes alone nothing changes. No verdict, state count or counterexample changes.
 
 **Tests.** test/unit-receive.ts: the unit against the durable runtime and against the same messages one by one; a function of the host that calls the runtime at each point where it is called; what is told once; counters, dates and
-time zones of a unit that is refused; the cost. test/unit-http.ts: the answers of the two adapters to the same requests; the answers of a client that is no durable runtime, to the byte; a unit on record in part, with records dropped, and what its sender does when nothing of it can run; a
+time zones of a unit that is refused; the cost. test/unit-http.ts: the answers of the two adapters to the same requests; the answers of a client that is no durable runtime, to the byte; a unit on record in part, with records dropped, and what its sender does when nothing of it can run, or when that word comes from elsewhere; a
 connection that is cut before the request, before the answer and within it, on both kinds of ports; a unit over `maxBody`. Each with its mutations. test/two-services.ts plays each walk with units in memory and with `serveDurable` at one end and `serveHttp` at the other.
 
 ### L0-F28. A peer that takes one message in each request gets no unit (open)

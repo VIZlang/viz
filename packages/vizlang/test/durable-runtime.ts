@@ -1295,7 +1295,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recorded-not-run-uncoded", what: "Q10: the 500 to a request with a recorded id and no record not told from a refusal", file: HTTP,
     edits: [["if (finding) {", "if (false) {"]] },
   { name: "recorded-not-run-refusal", what: "D-FT-1: the sender takes a 500 runtime.recorded_not_run as a proof that the unit was not taken (a unit the receiver took settled lost)", file: HTTP,
-    edits: [["if ((r.from || r.bare) && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "if (false) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (false) {"]] },
   { name: "unit-deferral-no-retry-after", what: "11.5: a deferred unit of several messages answered without Retry-After (but for retention by age)", file: HTTP,
     edits: [["{ ...(late ? retryAfterOf(late) : {})", "{ ...(wait ? retryAfterOf(wait) : {})"]] },
   { name: "peer-key-private", what: "11.2: a private key given for a peer in peerAuth.peers taken (its public key derived)", file: HTTP,
@@ -1545,9 +1545,9 @@ const MUTATIONS: Mutation[] = [
   { name: "step-error-coded", what: "D-FT-1: the error of a step not taken answered with the code runtime.recorded_not_run", file: HTTP,
     edits: [["if (finding) {", "if (isA(cause, Error)) {"]] },
   { name: "refusal-500-unknown", what: "D-FT-1: every 500 of a VIZ receiver taken as recorded_not_run (a unit it refuses never settled)", file: HTTP,
-    edits: [["if ((r.from || r.bare) && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "if (r.from && r.status === 500) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (r.from && r.status === 500) {"]] },
   { name: "recorded-not-run-none", what: "a 500 runtime.recorded_not_run read only with keys (under peerAuth \"none\" the unit settled lost)", file: HTTP,
-    edits: [["if ((r.from || r.bare) && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
   { name: "wake-rearmed-once", what: "a wake that fails twice is armed again once", file: HTTP,
     edits: [["    wake(entity, retryDelay, () => { again.delete(entity); });\n", "    wake(entity, retryDelay, () => {});\n"]] },
   { name: "wakes-pile-up", what: "each failed wake of an instance armed again on its own (one for each queue, without a bound)", file: HTTP,
@@ -1738,6 +1738,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["  if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))) return undefined;\n", ""]] },
   { name: "away-any-run-seen", what: "6.6: an answering run of no store, or of no generation, is read as one", file: DUR,
     edits: [["(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))", "(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => !!s))"]] },
+  { name: "away-any-throw", what: "6.6: what a transport sets throws as it is read (a hole in its `seen`, a getter), and the step throws with it, at each try", file: DUR,
+    edits: [["  } catch { return undefined; } // (a `seen` with a hole", "  } catch (e) { throw e; } // (a `seen` with a hole"]] },
   { name: "away-of-a-part-that-goes-on", what: "6.6: the host is told that a message is not handed again whose next try is to come, with the rest of its unit", file: DUR,
     edits: [["    if (p.busy && D.state?.man.live.some((e) => e.kind === \"outbox\" && e.status === \"unsettled\" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;\n", ""]] },
   { name: "away-of-a-part-unsaid", what: "6.6: the host is not told of a part of a unit of which only the rest is handed again", file: DUR,
@@ -16912,7 +16914,7 @@ async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
       }, { copies: () => true }],
       ["a contract timeout", false, (h) => { h.away = { why }; }],
       // (set by mistake, not of its form: as if it were not set, and the peer's message is taken)
-      ...([null, "turned away", {}, { why: 1 }, { why: Symbol("s") }, { why, bare: "no" }, { why, seen: null }, { why, seen: "S" }, { why, seen: [undefined] }, { why, seen: [{ store: "S" }] }, { why, seen: [{ generation: 5 }] }, { why, seen: [S5, { store: "S", generation: 5.5 }] }] as unknown[])
+      ...([null, "turned away", {}, { why: 1 }, { why: Symbol("s") }, { why, bare: "no" }, { why, seen: null }, { why, seen: "S" }, { why, seen: [undefined] }, { why, seen: new Array(1) }, { why, seen: [{ store: "S" }] }, { why, seen: [{ generation: 5 }] }, { why, seen: [S5, { store: "S", generation: 5.5 }] }, { get why() { throw new Error("no why"); } }, { why, get seen() { throw new Error("no seen"); } }] as unknown[])
         .map((a, i): Row => [`not of its form (${i + 1})`, false, (h) => { h.away = a as DurT.HandOff["away"]; }]),
     ];
     for (const [how, tells, act, more] of rows) {
@@ -19801,6 +19803,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "away-any-bare",
       "away-any-seen",
       "away-any-run-seen",
+      "away-any-throw",
     ],
     "a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
     "serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],

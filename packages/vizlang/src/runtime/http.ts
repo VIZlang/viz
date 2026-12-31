@@ -1133,7 +1133,7 @@ export function scheduledName(t: Scheduled): string {
 //     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. While its receiver goes
 //     on refusing a unit no refusal settles (an earlier attempt may have reached it, durable-proof.md 3.5, Lemma U), each
 //     wait is twice the one before, up to 1,024 times `retryDelay`; one answered `runtime.recorded_not_run` is not
-//     handed again in this run, since no later answer can differ; the operator is told once per unit (durable-op6.md
+//     handed again in this run, since no later answer says what became of it; the operator is told once per unit (durable-op6.md
 //     11.5). The tries of one hand-off so never copy the unit: a unit the receiver may have taken is handed again only by
 //     the publisher, which counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries
 //     short: nothing stays armed.
@@ -1802,11 +1802,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         }
         // D-FT-1: a VIZ receiver's 500 runtime.recorded_not_run says that it has recorded ids of the unit and has no
         // record to answer it from (Q10): no proof that the unit was not taken, so the outcome is unknown (the attempt was
-        // answered with the peer's headers all the same: Q16's `heard`), and it is reported. A `serveHttp` says it too, of a unit of several
-        // messages (L0-F27 of durable-l0.md), with no fencing headers: its word is taken as that of its 503 is, on a port not bound to a VIZ peer (a bound one took it for no answer, above)
-        if ((r.from || r.bare) && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {
-          // such a record never comes back, so no later answer can differ: the unit is held, not handed again in this
-          // run (a hand-off of it would only be counted, or run again once its ids leave the ids kept, OP-4)
+        // answered with the peer's headers all the same: Q16's `heard`), and it is reported. A `serveHttp` says it too (L0-F27 of durable-l0.md), with no
+        // fencing headers, so anything on the way could: its word is taken only where a `serveHttp` can have said it, of a unit of several messages, and on a port on which no VIZ store
+        // has answered, also none since the request left (a port bound to a VIZ peer has one, 11.2). Anywhere else it is a 500 as any other, below
+        if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (h.messages.length > 1 && runtime.peerOn(h.entity, h.queue.port) === undefined))) {
+          // the unit is held, not handed again in this run. The record of a durable receiver never comes back, so no later answer of it can differ: a hand-off of the unit would only be
+          // counted, or run it again once its ids leave the ids kept (OP-4). A `serveHttp` has its records in memory: one that was started again would run the unit whole, also what ran
+          // before. So in both cases the operator says what became of it (`settleUnit`), or the next run of this service hands it once more
           notice(`${where}: the receiver${r.from ? ` (store '${r.from.store}')` : ""} has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost); ${settledWith(h)}`);
           h.hold();
           lasting.set(h, "held");
