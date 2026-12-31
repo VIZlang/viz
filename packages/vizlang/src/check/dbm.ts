@@ -4,7 +4,10 @@
 // x_i - x_j by a constant, strict or not.
 //
 // A bound is one number: 2c + 1 for "<= c", 2c for "< c", Infinity for no bound. Bounds compare as numbers, and
-// constants are whole milliseconds, below 2^47, so every value stays an exact integer.
+// constants are whole milliseconds, at most 2^47. A bound is a sum of constants along a path of clocks, so with constants
+// near the largest a zone of some ten clocks has bounds beyond 2^53, where the last bit, which says whether a bound is
+// strict, is lost. No zone holds such a number: a sum that is kept is `exact`, or the search stops with `BeyondExact`
+// (docs/design/at14-proof.md, 4.2).
 //
 // Each clock carries a handle: the number by which the step function's state refers to it (see src/run/step.ts,
 // StepClock). Handles are kept apart from positions, so that removing or reordering clocks never touches the state.
@@ -20,6 +23,17 @@ export const bns = (b: number) => b - 2 * Math.floor(b / 2) === 1;
 function add(a: number, b: number): number {
   if (a === INF || b === INF) return INF;
   return 2 * (bc(a) + bc(b)) + (bns(a) && bns(b) ? 1 : 0);
+}
+/** The whole numbers below this in size are all exact, and a sum that is not comes out at least this large. */
+export const EXACT = 2 ** 53;
+/** A bound of a zone, or an instant of a counterexample, is beyond the exact integers: the search stops, `inconclusive`. */
+export class BeyondExact extends Error {
+  constructor() { super("a number of the zones or of the instants is beyond the exact integers (2^53)"); }
+}
+/** `v`, a sum of exact numbers or no bound; throws when the sum may have lost a bit. */
+export function exact(v: number): number {
+  if ((v < EXACT && v > -EXACT) || v === INF) return v;
+  throw new BeyondExact();
 }
 
 export class Zone {
@@ -57,7 +71,7 @@ export class Zone {
         if (ik === INF) continue;
         for (let j = 0; j < n; j++) {
           const v = add(ik, this.at(k, j));
-          if (v < this.at(i, j)) this.set(i, j, v);
+          if (v < this.at(i, j)) this.set(i, j, exact(v));
         }
       }
     }
@@ -73,9 +87,10 @@ export class Zone {
     for (let k = 0; k < n; k++) {
       const ki = this.at(k, i);
       if (ki === INF) continue;
+      const kj = exact(add(ki, b));
       for (let l = 0; l < n; l++) {
-        const v = add(add(ki, b), this.at(j, l));
-        if (v < this.at(k, l)) this.set(k, l, v);
+        const v = add(kj, this.at(j, l));
+        if (v < this.at(k, l)) this.set(k, l, exact(v));
       }
     }
     return this;
@@ -94,8 +109,8 @@ export class Zone {
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) m[i * n2 + j] = this.at(i, j);
     // x_h - x_j <= hi + (0 - x_j) and x_j - x_h <= (x_j - 0) - lo
     for (let j = 0; j < n; j++) {
-      m[n * n2 + j] = add(le(hi), this.at(0, j));
-      m[j * n2 + n] = add(this.at(j, 0), le(-lo));
+      m[n * n2 + j] = exact(add(le(hi), this.at(0, j)));
+      m[j * n2 + n] = exact(add(this.at(j, 0), le(-lo)));
     }
     m[n * n2 + n] = LE0;
     this.m = m;

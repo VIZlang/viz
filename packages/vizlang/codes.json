@@ -66,6 +66,12 @@
       "summary": "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out."
     },
     {
+      "code": "limit.beyond_exact",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-time",
+      "summary": "A bound of the zones, or an instant or a timeline's counter of a counterexample, is a number beyond 2^53, where whole numbers are not exact: durations or offsets near the largest (2^47), with many instants and timers at once, or one after another. All durations divided by a common factor give the same result."
+    },
+    {
       "code": "limit.broker_client_side",
       "area": "limit",
       "rule": "spec.md#brokers-01",

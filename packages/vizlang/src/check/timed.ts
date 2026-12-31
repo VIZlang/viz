@@ -10,7 +10,7 @@ import { Expr } from "../lang/ast.js";
 import { longestUnit } from "../lang/dates.js";
 import { TimeRef } from "./impl.js";
 import { Disabled, NeedTest, Semantics, State, StepClock } from "../run/step.js";
-import { INF, Zone, bc, bns, le, lt } from "./dbm.js";
+import { EXACT, INF, Zone, bc, bns, exact, le, lt } from "./dbm.js";
 
 /** One operation of a step on the clocks, for the solver: a clock made at the step's instant (`off` ms later, or in
  *  a window), or a bound x_a - x_b <= b (handles, 0 for now; x = now - t). */
@@ -305,7 +305,8 @@ export interface TraceStep { inv: { h: number; b: number }[]; ops: ClockOp[] }
 
 /** Solves a symbolic trace: an instant for each step (T_1 … T_k after T_0 = 0) and for each clock made in a window,
  *  as whole ticks of 10^-digits ms, each the earliest in order (a strict bound is one tick inside). `last`, if given, is a bound that the final
- *  instant must pass (an alarm: x_h > b). Tries 0 to 6 decimal digits; null if none works (a bug). */
+ *  instant must pass (an alarm: x_h > b). Tries 0 to 6 decimal digits; null if none works (a bug). Throws `BeyondExact`
+ *  when an instant, in ticks, is beyond the exact integers: with more digits it is further beyond. */
 export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null):
   { digits: number; scale: number; at: number[]; clock: Map<number, number> } | null {
   for (let digits = 0; digits <= 6; digits++) {
@@ -332,7 +333,10 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
   const add = (u: number, w: number, bound: number) => {
     if (bound === INF) return;
     const k = bc(bound) * scale - (bns(bound) ? 0 : 1);
-    if (u !== w) { from0.push(u); to.push(w); less.push(k); } else if (k < 0) contradiction = true;
+    if (u === w) { if (k < 0) contradiction = true; return; }
+    // two instants, each below 2^53 in size, are never this far apart: the bound says nothing
+    if (k >= 2 * EXACT) return;
+    from0.push(u); to.push(w); less.push(exact(k));
   };
   /** the instants to choose, in order: T_1 … T_k and the clocks made in a window */
   const order: number[] = [], at: number[] = [];
@@ -408,7 +412,7 @@ function raised({ n, order, from: from0, to, less, ends }: Bounds): number[] | n
       const w = to[i], v = value[from0[i]] - less[i];
       if (v <= value[w]) return true;
       if (w === 0) return false;
-      value[w] = v;
+      value[w] = exact(v);
       from[w] = from0[i];
       rises++;
       if (!waits[w]) { waits[w] = true; todo.push(w); }
@@ -442,6 +446,8 @@ function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
   /** adds the bound w >= u + d; false when w would have to be above itself */
   const bind = (u: number, w: number, d: number): boolean => {
     if (u === w) return d <= 0;
+    if (d <= -2 * EXACT) return true; // (as in `add` above)
+    exact(d);
     const was = into[w].get(u);
     if (was === undefined) out[u].add(w);
     if (was === undefined || was < d) into[w].set(u, d);
@@ -466,7 +472,7 @@ function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
   }
   const value = new Array<number>(n).fill(-INF);
   value[0] = 0;
-  for (const x of gone.reverse()) for (const [u, d] of into[x]) value[x] = Math.max(value[x], value[u] + d);
+  for (const x of gone.reverse()) for (const [u, d] of into[x]) if (value[u] + d > value[x]) value[x] = exact(value[u] + d);
   return value;
 }
 

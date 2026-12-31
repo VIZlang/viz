@@ -10,7 +10,7 @@ import { Expr, Handler, Stmt } from "../lang/ast.js";
 import { RComponent, RService, RType, Value } from "../lang/typecheck.js";
 import { HandlerClock, TimeRef } from "./impl.js";
 import { NeedTest, State } from "../run/step.js";
-import { INF, Zone, bc, le } from "./dbm.js";
+import { INF, Zone, bc, exact, le } from "./dbm.js";
 
 /** The constants of one timeline (docs/design/f6b-proof.md, "Constants used below"). */
 export interface LineConsts {
@@ -213,8 +213,8 @@ export class LineZoneClock implements HandlerClock {
     const n = this.zone.n;
     const m = this.zone.m;
     for (let i = 1; i < n; i++) {
-      if (m[i * n] !== INF) m[i * n] -= 2; // x_i - x_0 <= c becomes <= c - 1
-      if (m[i] !== INF) m[i] += 2 * R; // x_0 - x_i <= c becomes <= c + R
+      m[i * n] = exact(m[i * n] - 2); // x_i - x_0 <= c becomes <= c - 1
+      m[i] = exact(m[i] + 2 * R); // x_0 - x_i <= c becomes <= c + R
     }
     this.zone.close();
   }

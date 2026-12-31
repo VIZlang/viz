@@ -772,6 +772,8 @@ const limit = (code: string, s: string, c: string, opts: CheckOptions = {}) => {
 limit("limit.state_budget", svc(), comp(h("x = n"), "  var x: int[0..3]"), { maxStates: 1 });
 limit("limit.broker_client_side", "type K = opaque\ncontract D { key k: K  message Job  message Ack  message Fin  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> V  V ! Fin -> E } }\nservice S { provides jobs: D max 1  faults { redeliver on jobs } }", "component C for S { on jobs[k]?Job { send jobs[k]!Ack  send jobs[k]!Fin } }");
 limit("limit.step_runs", svc(), comp(h("for k in m { remove m[k] }  m[n] = { f: true }"), "  var m: map int[0..3] -> { f: bool } max 4\n  var x: int[0..3]"), { stepRuns: 0 });
+// durations of 2^47 ms, one after another: the violation comes after 2^53 ms (test/exact-zones.ts)
+limit("limit.beyond_exact", "contract C { message Go  message Bad  protocol { initial I  I ? Go -> J  J ! Bad -> F } }\nservice S { provides cli: C  time { timer lag 0ms }  property p: never cli!Bad }", `component W for S { timer a  var n: int[0..64]  on cli?Go { start a after ${2 ** 47}ms }  on a { n = n + 1  if n < 64 { start a after ${2 ** 47}ms } else { send cli!Bad } } }`);
 {
   // D6 (test/d6.ts): more than 12 external results in one run
   const d6svc = `
