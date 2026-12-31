@@ -2268,9 +2268,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
-  before each try, and gives up without an answer when that is false. When a try made no connection, so that nothing was sent, it can answer `unsent`: the unit waits as after `unknown`, and that try is no copy. A function it sets as the hand-off's `ended` is called
-  once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
-  `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
+  before each try, and right before it begins to wait for the next, and gives up without an answer when that is false. (If a request that it sent before is then answered `fenced`, it says so all the same: the run stops.) When a try made no connection, so that nothing was sent, it can answer `unsent`: the unit waits as after `unknown`, and that try is no copy. A function it sets as the hand-off's `ended` is called
+  once when that happens before its answer (after it only where the operator settles the unit, the run stops, or the instance is quarantined, with the unit in flight still), so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
+  `wake` there; an error it throws goes to `onNotice`. While each try of a unit so far was turned away, or never made, so that none can have arrived, it can say so in the hand-off's `away`:
+  `why`, in words for the host; `seen`, the store and generation of each run that answered these tries with its fencing headers; and `bare`, whether an answer of one came without them (by default, when `seen` names none). It
+  takes `away` off (`undefined`) as it sends the next try. If a later message of the peer settles the unit then, the runtime tells the host by `onNotice` which messages nobody hands again. With no `away`, of this attempt or of one before, it tells nothing of that. It keeps what the attempts before said, and judges every answer when the unit is settled: one of a run that is stale by then says nothing.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
@@ -2312,7 +2314,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
   after `retryDelay` (a 403, reported). A 503 whose body has `"outcome": "deferred"`, of a receiver that sends no
   fencing headers (`serveHttp`), on a port not bound to a VIZ peer, keeps it too: it is tried again at the same instant,
-  outside the tries, and is no copy, since the answer says that the unit was not taken. A hand-off whose header values
+  outside the tries, and is no copy, since the answer says that the unit was not taken. If the peer deferred or refused each try, and then sends what it may send only after it took the unit, it breaks its contract, and that message of it settles the unit: the unit is
+  not sent again, so what it said is lost to the peer, and `onNotice` names its messages (once in a run, and again after a restart if no commit of the instance came since; docs/design/durable-l0.md, 6.6, which also says when it cannot). When the message settles a part of the unit only, the tries that go on carry the whole unit, and there is no notice; after a 503 or that 403 of a VIZ receiver only the rest is sent again, and `onNotice` names the part. A unit that a contract timeout of the component discards meanwhile is not sent again either, with no notice: the component
+  has the timeout. A hand-off whose header values
   HTTP does not carry as they are is never written, and its unit is lost after its tries, with a notice that names the
   cause and the unit's messages (never the value of a `Conversation-Key`, which may be personal data): a
   `Conversation-Key`, or the id of a unit of

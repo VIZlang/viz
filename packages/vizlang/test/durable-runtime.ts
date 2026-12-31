@@ -101,6 +101,11 @@
 //             runtime's clock gone back;
 //   room      what a step with a large message holds each time it reads its instance again (both stores): after the commit, not
 //             what it wrote, nor the texts of what it read; at a hand-off, not the reads before it;
+//   ended     what is kept of a conversation that ended (both stores, and in process; durable-proof.md 3.2, 3.5): the instance is as large
+//             after 300 of them as after 30, and the run has no publisher of one; the same key again and again, a firing of each
+//             conversation before discarded with nothing changed, over restarts, a refused unit and a runtime that takes the instance
+//             over; a publisher let go within its own turn, or before a late answer is settled; what is left of an attempt whose message something
+//             else settled, for each answer, before and after; over HTTP, a peer that refuses a message, or defers it, and goes on: no map of the adapter grows;
 //   nested    rules O and H as they are stated (both stores; durable-proof.md 3.9), on seeded random runs of three instances
 //             after a restart: every callback of the host takes entries on any of them, three deep at most, and lets their
 //             errors through or not, while the store, the clock and the callbacks throw at random; once the wakes asked for
@@ -522,7 +527,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-breach-lifecycle", what: "rule H: a peer's StoreBreach thrown through a transport taken for this run's (the host is not told of the attempt)", file: DUR,
     edits: [["|| (isA(e, StoreBreach) && this.ownBreaches.has(e) && e.entity === x); }", "|| (isA(e, StoreBreach)); }"]] },
   { name: "unknown-error-replaces-transport", what: "rule H: an onUnknown that throws at the unknown settlement replaces the transport's error", file: DUR,
-    edits: [["      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen, bare, s));","      yield* this.settleSteps(x, qk, token, how, from, seen, bare, s);"]] },
+    edits: [["      yield* this.guardSteps(errs, this.settleSteps(x, p, token, how, from, seen, bare, s));","      yield* this.settleSteps(x, p, token, how, from, seen, bare, s);"]] },
   { name: "drain-settlement-cuts", what: "rule H: a waiting settlement that throws cuts the ones after it (left for a later drain)", file: DUR,
     edits: [["      yield* this.guardSteps(errs, f());","      yield* f();"]] },
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
@@ -760,9 +765,9 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, leaves no id for the monitors", file: DUR,
     edits: [["a.outcome === \"taken\" && a.deliveries.some(takes)", "a.outcome === \"taken\" && takes(a.deliveries[0])"]] },
   { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
-    edits: [["        p.busy = false;\n        p.token = ++this.tokens;\n        this.end(p);", "        return;"]] },
+    edits: [["        p.busy = false;\n        p.told = p.token;\n        p.token = ++this.tokens;\n        this.end(p);", "        return;"]] },
   { name: "timed-out-unit-settles-the-next", what: "L0-F16, L0-F17: the answer of a unit that a timeout discarded settles the unit handed after it", file: DUR,
-    edits: [["=> { try { this.answered(x, qk, token, how,", "=> { try { this.answered(x, qk, p.token, how,"]] },
+    edits: [["=> { try { this.answered(x, p, token, how,", "=> { try { this.answered(x, p, p.token, how,"]] },
   { name: "timed-out-side-holds-a-unit", what: "L0-F17 on a unit: the side of a conversation that a timeout closed goes on in what is stored, with a unit deferred in it", file: "runtime/index.ts",
     edits: [["      inst.peer.delete(qk);\n      if (this", "      if (this"]] },
   { name: "a-unit-deferred-moves-nothing", what: "L0-F11: a unit deferred past the bound of its queue does not move the client's side", file: "runtime/durable/index.ts",
@@ -1442,6 +1447,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["    if (!p.handing) this.free(p);\n    this.end(p);\n", "    if (!p.handing) this.free(p);\n"]] },
   { name: "attempt-end-untold-step", what: "the transport is not told that the attempt is over when a later unit of its queue is to be handed", file: DUR,
     edits: [["        p.token = ++this.tokens;\n        this.end(p);\n", "        p.token = ++this.tokens;\n"]] },
+  { name: "attempt-end-untold-alone", what: "3.5: the transport is not told that the attempt is over when a step settles its unit and leaves nothing to hand", file: DUR,
+    edits: [["if (p.busy && !p.cut && (p.handing || !p.h?.ended)) p.past = true;", "if (p.busy && !p.cut) p.past = true;"]] },
   { name: "attempt-end-untold-quarantine", what: "the transport is not told that the attempt is over at a quarantine", file: DUR,
     edits: [["    this.endAll(x);\n    result.named", "    result.named"]] },
   { name: "attempt-end-untold-stop", what: "the transport is not told that the attempt is over at a stop", file: DUR,
@@ -1467,7 +1474,7 @@ const MUTATIONS: Mutation[] = [
   { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
     edits: [["Promise.resolve(ended?.call(h)).catch(threw);", "Promise.resolve(ended?.call(h)).catch(() => {});"]] },
   { name: "attempt-end-by-prefix", what: "the attempts of an instance named after another and a NUL end with the other's", file: DUR,
-    edits: [["if (x === undefined || p.x === x) this.end(p);", "if (x === undefined || `${p.x}\\0`.startsWith(`${x}\\0`)) this.end(p);"]] },
+    edits: [["if (x === undefined || y === x) for", "if (x === undefined || `${y}\\0`.startsWith(`${x}\\0`)) for"]] },
   { name: "http-try-after-end", what: "serveDurable: a request is made for the next try of an attempt that ended in the pause", file: HTTP,
     edits: [["if (closed || !h.live()) return;\n        let r", "if (closed) return;\n        let r"]] },
   { name: "http-deferred-try-after-end", what: "serveDurable: a request is made after a deferral for an attempt that ended in the pause", file: HTTP,
@@ -1519,7 +1526,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-refusal-unpaid", what: "OU, rule O: a command refused leaves what the instance owes, and the settlements that waited", file: DUR,
     edits: [["    yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut =", "    const cut ="]] },
   { name: "operator-unit-unnamed", what: "11.5: the notice of a unit refused for ever does not name its messages, nor the command", file: HTTP,
-    edits: [["ms (reported once for this unit in this run); ${settledWith(h)}`);", "ms (reported once for this unit in this run)`);"]] },
+    edits: [["ms (reported once for this unit in this run); ${settledWith(h)}` };", "ms (reported once for this unit in this run)` };"]] },
   { name: "operator-recorded-unnamed", what: "11.5: the notice of a unit recorded and never answered does not name its messages, nor the command", file: HTTP,
     edits: [["and its queue waits behind it (never settled lost); ${settledWith(h)}`);", "and its queue waits behind it (never settled lost)`);"]] },
   // units whose outcome stays unknown, and the wakes after an error: each fails the gate peer-waits
@@ -1530,11 +1537,11 @@ const MUTATIONS: Mutation[] = [
   { name: "refused-at-retry-delay", what: "11.5: a unit its receiver goes on refusing handed again at retryDelay for ever", file: HTTP,
     edits: [["wait = first * 2 ** Math.min(r.n, DOUBLINGS);", "wait = first;"]] },
   { name: "refused-unheld", what: "11.5: a unit its receiver goes on refusing handed at every wake of a step, whatever its wait", file: HTTP,
-    edits: [["{ const release = h.hold(); wait(h, backoff(h, l.why), release); }", "wait(h, backoff(h, l.why), () => {});"]] },
+    edits: [["wait(h, ms, h.hold());", "wait(h, ms, () => {});"]] },
   { name: "refused-silent", what: "11.5: a unit its receiver goes on refusing, which no refusal settles, not reported to the operator", file: HTTP,
-    edits: [["    if (++r.n === 2) notice(", "    if (++r.n < 0) notice("]] },
+    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n > 0 ? undefined"]] },
   { name: "refused-each-round", what: "11.5: a unit its receiver goes on refusing reported at each round", file: HTTP,
-    edits: [["    if (++r.n === 2) notice(", "    if (++r.n >= 2) notice("]] },
+    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n < 2 ? undefined"]] },
   { name: "step-error-coded", what: "D-FT-1: the error of a step not taken answered with the code runtime.recorded_not_run", file: HTTP,
     edits: [["if (finding) {", "if (isA(cause, Error)) {"]] },
   { name: "refusal-500-unknown", what: "D-FT-1: every 500 of a VIZ receiver taken as recorded_not_run (a unit it refuses never settled)", file: HTTP,
@@ -1583,7 +1590,7 @@ const MUTATIONS: Mutation[] = [
   { name: "check-snapshot-old", what: "the check after the acknowledgement made on the snapshot read before it", file: DUR,
     edits: [["yield \"chi4\";", "yield \"chi4\"; const Dold = this.store.read(x);"], ["yield \"chi5\";\n        this.checkX(x, this.readOf(x));", "yield \"chi5\";\n        this.checkX(x, Dold);"]] },
   { name: "late-answer-settles", what: "PUBLISH line 5: the late answer of an earlier hand-off settles the unit now in flight", file: DUR,
-    edits: [["if (this.stopped || p.token !== token || !p.busy) return; // an", "if (this.stopped || !p.busy) return; // an"], ["if (this.stopped || p.token !== token || !p.busy) return;\n    const m", "if (this.stopped || !p.busy) return;\n    const m"]] },
+    edits: [["return p.token === token && p.busy || p.told", "return p.busy || p.told"]] },
   { name: "nested-entry-taken", what: "an entry on an instance taken inside another entry's window on it", file: DUR,
     edits: [["if (this.holding(x)) {\n      throw", "if (false) {\n      throw"]] },
   { name: "index-conversation-ignored", what: "3.7: a message whose id another conversation used answered from that conversation's entry, and never run", file: DUR,
@@ -1596,9 +1603,159 @@ const MUTATIONS: Mutation[] = [
   { name: "room-handoff-held", what: "what a hand-off was made from is held at the read after it", file: DUR,
     edits: [["      D = P = u = null as never;\n", ""]] },
   { name: "room-unit-held", what: "the unit of a hand-off is held at the read after it, under another name", file: DUR,
-    edits: [["      if (!u) return;\n", "      if (!u) return;\n      const head = u;\n"], ["      yield \"pi2\";\n", "      yield \"pi2\";\n      if (!head) return;\n"]] },
+    edits: [["      if (!u) { this.leave(x, p); return; }\n", "      if (!u) { this.leave(x, p); return; }\n      const head = u;\n"], ["      yield \"pi2\";\n", "      yield \"pi2\";\n      if (!head) return;\n"]] },
   { name: "room-queues-held", what: "the read that named the queues is held while their publishers run", file: DUR,
     edits: [["    const qs = this.queuesNow(x);\n", "    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs = this.queuesOf(D);\n"]] },
+  // what an instance and a run keep of a conversation that ended, and the firings that the host still has of one: each fails the gate ended
+  { name: "ended-queues-kept", what: "3.2: the queue of an ended conversation, with nothing in flight, stays in the instance", file: "runtime/index.ts",
+    edits: [["    for (const [qk, ids] of [...inst.inflight]) if (!ids.length) inst.inflight.delete(qk);\n", ""]] },
+  { name: "ended-generations-kept", what: "3.2: the generation of a timeout of an ended conversation, and of the timer of an entry removed, stays in the instance", file: "runtime/index.ts",
+    edits: [["g); inst.gen.delete(name); }", "g); }"]] },
+  { name: "ended-top-unraised", what: "3.2: the highest generation let go is not kept, so a new timer takes one of before again", file: "runtime/index.ts",
+    edits: [["{ inst.genTop = Math.max(inst.genTop ?? 0, g); inst.gen.delete(name); }", "inst.gen.delete(name);"]] },
+  { name: "ended-top-last", what: "3.2: the generation let go last is kept as the highest", file: "runtime/index.ts",
+    edits: [["inst.genTop = Math.max(inst.genTop ?? 0, g);", "inst.genTop = g;"]] },
+  { name: "ended-top-unread", what: "3.2: a name with no generation begins at 1, whatever was let go", file: "runtime/index.ts",
+    edits: [["(inst.gen.get(name) ?? inst.genTop ?? 0) + 1", "(inst.gen.get(name) ?? 0) + 1"]] },
+  { name: "ended-top-unstored", what: "3.2: the highest generation let go is not stored", file: "runtime/index.ts",
+    edits: [["    ...(i.genTop ? { genTop: i.genTop } : {}), ", "    "]] },
+  { name: "ended-top-not-taken-over", what: "3.2: the highest generation let go is stored, and not read back", file: "runtime/index.ts",
+    edits: [["    ...(x.genTop ? { genTop: x.genTop } : {}), ", "    "]] },
+  { name: "ended-timer-none-equal", what: "a timer's firing with no generation is taken for one of a name that has none", file: "runtime/index.ts",
+    edits: [["`${timer}|${JSON.stringify(key)}` : timer) ?? NaN;", "`${timer}|${JSON.stringify(key)}` : timer) as number;"]] },
+  { name: "ended-timeout-none-equal", what: "a timeout's firing with no generation is taken for one of a name that has none", file: "runtime/index.ts",
+    edits: [["=== \"keyed\" ? key : null)}|${msg}`) ?? NaN;", "=== \"keyed\" ? key : null)}|${msg}`) as number;"]] },
+  { name: "ended-publishers-kept", what: "3.5: the run keeps a publisher, with its last hand-off, of each unit that something else than its answer settled", file: DUR,
+    edits: [["    this.idle(x, qs);\n", ""]] },
+  { name: "ended-last-publisher-kept", what: "3.5: the publisher whose answer settled the last unit of its queue stays until the next turn of the instance", file: DUR,
+    edits: [["if (!u) { this.leave(x, p); return; }", "if (!u) return;"]] },
+  { name: "ended-under-way-let-go", what: "3.5: a publisher with an attempt under way is let go, and the answer to come is not heard", file: DUR,
+    edits: [["if (p.busy && !p.cut && (p.handing || !p.h?.ended)) p.past = true;", "if (p.busy && p.handing) p.past = true;"]] },
+  { name: "ended-late-answer-kept", what: "3.5: an answer that settles nothing, after the unit was settled another way, leaves the publisher", file: DUR,
+    edits: [["    if (p.past && !p.busy) this.leave(x, p);\n", ""]] },
+  { name: "ended-asked-kept", what: "3.5: an attempt whose unit was settled another way is live, however often its transport asks", file: DUR,
+    edits: [["    if (p.past) {\n      setImmediate(", "    if (p.told) {\n      setImmediate("]] },
+  { name: "ended-asked-stays", what: "3.5: a transport that asks hears that the attempt is over, and its publisher stays, though no answer is to come", file: DUR,
+    edits: [["      setImmediate(() => { if (p.token === token) this.leave(x, p); });\n", ""]] },
+  { name: "ended-asked-at-once", what: "3.5: a publisher is let go within the question of its transport, whatever goes on with it there", file: DUR,
+    edits: [["      setImmediate(() => { if (p.token === token) this.leave(x, p); });\n", "      this.leave(x, p);\n"]] },
+  { name: "ended-fenced-unheard", what: "3.5, R3: an answer `fenced` is dropped where its transport asked first whether the attempt goes on", file: DUR,
+    edits: [["return p.token === token && p.busy || p.told === token && p.said !== token && how === \"fenced\";", "return p.token === token && p.busy;"]] },
+  { name: "ended-fenced-after-its-answer", what: "3.5, 3.9 (4): a transport that asked, and gave its answer, is heard again where it then says `fenced`", file: DUR,
+    edits: [["    p.said = token;\n", ""]] },
+  { name: "ended-fenced-unheard-told", what: "3.5, R3: the same where the transport was told by `ended`", file: DUR,
+    edits: [["    else p.told = p.token;\n", ""]] },
+  { name: "ended-fenced-unheard-settled", what: "3.5, R3: the same where the step that settled its message was taken from another queue's turn, right before its own", file: DUR,
+    edits: [["        p.told = p.token;\n        p.token = ++this.tokens;\n", "        p.token = ++this.tokens;\n"]] },
+  { name: "ended-fenced-of-before", what: "3.5: `fenced` is heard as the answer to the next message of the queue, which the same publisher has handed", file: DUR,
+    edits: [["      p.told = undefined;\n", ""]] },
+  { name: "ended-next-unhanded", what: "3.5: a message sent within the hand-off of one that is settled there waits for a transport that hears that the attempt is over, and gives no answer", file: DUR,
+    edits: [["      if (live.has(qk)) p.past = undefined;\n", "      if (live.has(qk)) continue;\n"]] },
+  { name: "ended-next-unhanded-asked", what: "3.5: the same where the transport asked within the hand-off, before that message was sent", file: DUR,
+    edits: [["if (p.told === token || p.past && h.ended) s.more = { step };", "if (p.past && h.ended) s.more = { step };"]] },
+  { name: "ended-pause-within", what: "3.5: a transport in a pause is not told, until the next entry, that a step taken within its hand-off settled the unit", file: DUR,
+    edits: [["if (p.told === token || p.past && h.ended) s.more = { step };", "if (p.told === token) s.more = { step };"]] },
+  { name: "ended-pause-kept", what: "3.5: a transport that waits between two tries is not told that the peer's next message settled the unit", file: DUR,
+    edits: [["(p.handing || !p.h?.ended)) p.past", "(p.handing || p.h)) p.past"]] },
+  { name: "ended-cut-kept", what: "3.5: a publisher that something was thrown out of stays, with no answer to come, once its unit is settled", file: DUR,
+    edits: [["if (p.busy && !p.cut && (", "if (p.busy && ("]] },
+  { name: "ended-another-let-go", what: "3.5: a settlement that goes on lets go of the publisher made after its own, whose attempt is under way", file: DUR,
+    edits: [["if (this.holding(x) || pubs.get(p.qk) !== p) return;", "if (this.holding(x)) return;"]] },
+  { name: "ended-told-after-its-answer", what: "HandOff.ended: a transport that gave its answer is told that the attempt is over", file: DUR,
+    edits: [["    if (!p.busy) p.h = undefined;\n    else p.told = p.token;\n", "    if (p.busy) p.told = p.token;\n"]] },
+  { name: "ended-refusals-kept", what: "11.5: serveDurable keeps the count of the refusals of each unit that was then settled another way", file: HTTP,
+    edits: [["      rounds.delete(q);\n      threw.delete(q);\n", "      threw.delete(q);\n"]] },
+  { name: "ended-throws-kept", what: "11.5: serveDurable keeps the count of the errors of each unit's tries that was then settled another way", file: HTTP,
+    edits: [["      rounds.delete(q);\n      threw.delete(q);\n", "      rounds.delete(q);\n"]] },
+  { name: "ended-waits-kept", what: "11.5: serveDurable keeps the wait of a unit deferred until its receiver's time, though the peer's next message settled it", file: HTTP,
+    edits: [["      waits.get(q)?.end();\n      waits.delete(q);\n    },", "    },"]] },
+  { name: "ended-wait-armed", what: "11.5: serveDurable forgets the wait of a unit settled another way, and leaves its timer", file: HTTP,
+    edits: [["      waits.get(q)?.end();\n      waits.delete(q);\n    },", "      waits.delete(q);\n    },"]] },
+  { name: "ended-wait-after-report", what: "11.5: the adapter arms the wait of a unit that goes on being refused in a turn after its report, where it stays although the host settled the unit from the notice", file: HTTP,
+    edits: [["        wait(h, ms, h.hold());\n        if (tell !== undefined) notice(tell);\n", "        setImmediate(() => { wait(h, ms, h.hold()); });\n        if (tell !== undefined) notice(tell);\n"]] },
+  { name: "ended-publisher-goes-on", what: "3.5: a turn of a publisher that was let go meanwhile goes on, beside the one made after it", file: DUR,
+    edits: [["    else p.told = p.token;\n    this.over(p);\n", "    else p.told = p.token;\n"]] },
+  { name: "ended-settled-within-cut", what: "3.5, OU: a publisher whose unit the operator settled from its hand-off, the read after it cut, waits for an answer that does not come", file: DUR,
+    edits: [["        else p.busy = false; // (the attempt was over by then, by the operator or as the transport was told: no answer is to come)\n", ""]] },
+  { name: "ended-unread-within-stuck", what: "OU, rule O: a publisher whose attempt ended within its hand-off, the store unreadable after a commit that threw, takes its unit for one under way, for ever", file: DUR,
+    edits: [["        p.busy = false;\n        // (or it is in flight still:", "        // (or it is in flight still:"]] },
+  { name: "ended-unread-within-at-once", what: "rule O: that unit is handed again in the same entry, with no pause for the store", file: DUR,
+    edits: [["        if (!keys.some((k) => m.unknown.has(k))) s.more = { step };\n", "        s.more = { step };\n"]] },
+  { name: "ended-live-until-the-next", what: "HandOff.live: the attempt of a message that is settled is live until the next one of its queue is handed, which the host may put off", file: DUR,
+    edits: [["      if (!rest && p.unit.length) { p.unit = []; p.h = undefined; this.over(p); }\n", ""]] },
+  { name: "ended-told-of-the-next", what: "HandOff.ended: a transport that gave its answer is told that the attempt is over, where another message waits", file: DUR,
+    edits: [["{ p.unit = []; p.h = undefined; this.over(p); }", "{ p.unit = []; this.over(p); }"]] },
+  { name: "ended-counts-after", what: "11.2, 11.5: what the adapter counts as it is told of an outcome, after the queue ended, stays", file: DUR,
+    edits: [["        if (!m.pubs.has(p.qk)) this.emptied?.(x, p.queue);\n", ""]] },
+  { name: "ended-asked-cut-kept", what: "3.5: the attempt is marked over before the turn is asked for in which its publisher goes: an error there leaves the publisher", file: DUR,
+    edits: [["      setImmediate(() => { if (p.token === token) this.leave(x, p); });\n      p.told = token; //", "      p.told = token;\n      setImmediate(() => { if (p.token === token) this.leave(x, p); }); //"]] },
+  { name: "ended-stale-fence-handed-again", what: "R3: the notice of a refusal by a stale run says that a message settled meanwhile is handed again", file: DUR,
+    edits: [["${p.past || p.told === token ? \"the unit, settled since, is not\" : \"the unit is\"}", "the unit is"]] },
+  { name: "ended-stale-fence-asked-for", what: "R3: the same where its transport asked, and heard that the attempt is over", file: DUR,
+    edits: [["${p.past || p.told === token ? ", "${p.past && p.told !== token ? "]] },
+  // a unit turned away at each try, which a later message of its peer settles (`HandOff.away`; durable-l0.md 6.6): each fails the gate ended
+  { name: "away-untold", what: "6.6: the host is not told of it once the step is committed", file: DUR,
+    edits: [["    if (done) this.tellLost(x, m);\n", ""]] },
+  { name: "away-unstored", what: "6.6: it is told by the entry alone, and an error right after the commit keeps it from the host", file: DUR,
+    edits: [["...(away ? [{ id: c, ...away }] : [])];", "];\n    if (away) m.lost.set(c, { id: c, ...away });"]] },
+  { name: "away-of-a-timeout", what: "6.6: the host is told that its peer went on, of a unit that a contract timeout discards", file: DUR,
+    edits: [["const away = o.input ? this.wentOn(x, D, P, fence, settledBy) : undefined;", "const away = this.wentOn(x, D, P, fence, settledBy);"]] },
+  { name: "away-maybe-arrived", what: "6.6: the host is told that a unit was turned away of which an attempt has no answer", file: DUR,
+    edits: [["if (!p || !away || keys.some((k) => !p.unit.includes(k) || m.unknown.has(k))) return undefined;", "if (!p || !away || keys.some((k) => !p.unit.includes(k))) return undefined;"]] },
+  { name: "away-stale", what: "6.6, R3: the refusal of a stale run of the receiver taken for one", file: DUR,
+    edits: [["if (seen.some((a) => a.generation < (own(fence, a.store) ?? 0)) || (bare &&", "if ((bare &&"]] },
+  { name: "away-bare-on-bound", what: "6.6, 11.2: a refusal without verified headers taken for one on a port that a peer binds", file: DUR,
+    edits: [[" || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;", ") return undefined;"]] },
+  { name: "away-forgotten-at-the-next", what: "6.6: the next hand-off of the unit begins as if no attempt had been before", file: DUR,
+    edits: [["        ...(p.away ? { away: { ...p.away, seen: p.away.seen.map((a) => ({ ...a })) } } : {}),\n", ""]] },
+  { name: "away-of-another-unit", what: "6.6: a unit begins with what was said of the one before it", file: DUR,
+    edits: [["p.away = rest ? lastAway(p) ?? null : p.unsent?.keys.some((k) => u.keys.includes(k)) ? p.unsent.away : undefined;", "p.away = lastAway(p);"]] },
+  { name: "away-forgotten-as-counted", what: "6.6: what was said of a unit is forgotten while the copies of its next hand-off are counted", file: DUR,
+    edits: [["if (!p.h || p.away === null) return was;", "if (!p.h || p.away === null) return undefined;"]] },
+  { name: "away-fence-of-before", what: "6.6, R3: a refusal is judged by the fence of before the commit that settles, which the peer's message raises", file: DUR,
+    edits: [["this.wentOn(x, D, P, fence, settledBy)", "this.wentOn(x, D, P, P.fence, settledBy)"]] },
+  { name: "away-judged-at-the-next", what: "6.6: which runs turned the attempts before away, and whether with headers, is forgotten as the next one is made", file: DUR,
+    edits: [["p.away = rest ? lastAway(p) ?? null :", "p.away = rest ? ((left) => left && { ...left, seen: [], bare: false })(lastAway(p)) ?? null :"]] },
+  { name: "away-runs-of-the-last", what: "6.6: of a unit handed again, the runs that turned its last attempt away are judged alone", file: DUR,
+    edits: [["of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set", "of a.seen ?? []) seen.set"]] },
+  { name: "away-newest-run", what: "6.6: of the runs of one store that turned the unit away, the newest is judged", file: DUR,
+    edits: [["seen.set(store, Math.min(generation, seen.get(store) ?? generation));", "seen.set(store, Math.max(generation, seen.get(store) ?? generation));"]] },
+  { name: "away-bare-of-the-last", what: "6.6, 11.2: of a unit handed again, only whether its last attempt was answered without headers is judged", file: DUR,
+    edits: [["bare: was?.bare === true || (a.bare ?? !a.seen?.length) };", "bare: a.bare ?? !a.seen?.length };"]] },
+  { name: "away-record-lent", what: "6.6: the transport has the runtime's own record of the attempts before, and may empty it", file: DUR,
+    edits: [["{ away: { ...p.away, seen: p.away.seen.map((a) => ({ ...a })) } }", "{ away: p.away }"]] },
+  { name: "away-unsent-forgotten", what: "6.6: the tries of an attempt whose last one made no connection are forgotten", file: DUR,
+    edits: [["p.unsent = { keys: p.unit, away: lastAway(p) ?? (p.away && null) }; ", ""]] },
+  { name: "away-unsent-unsaid", what: "6.6: what turned a unit away is forgotten once an attempt that made no connection left without a word of it", file: DUR,
+    edits: [["away: lastAway(p) ?? (p.away && null) }", "away: lastAway(p) }"]] },
+  { name: "away-unsaid-before", what: "6.6: the host is told of a unit of which an attempt before was not said to be turned away", file: DUR,
+    edits: [["p.away = rest ? lastAway(p) ?? null :", "p.away = rest ? lastAway(p) :"]] },
+  { name: "away-any-why", what: "6.6: what a transport sets is read whatever its `why` is, and a step that the store took nothing of throws", file: DUR,
+    edits: [["if (typeof a?.why !== \"string\" || (a.bare", "if (!a || (a.bare"]] },
+  { name: "away-any-bare", what: "6.6: what a transport sets is read whatever its `bare` is", file: DUR,
+    edits: [["if (typeof a?.why !== \"string\" || (a.bare !== undefined && typeof a.bare !== \"boolean\")) return undefined;", "if (typeof a?.why !== \"string\") return undefined;"]] },
+  { name: "away-any-seen", what: "6.6: what a transport sets is read whatever its `seen` is, and the step throws at each try", file: DUR,
+    edits: [["  if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))) return undefined;\n", ""]] },
+  { name: "away-any-run-seen", what: "6.6: an answering run of no store, or of no generation, is read as one", file: DUR,
+    edits: [["(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === \"string\" && Number.isSafeInteger(s.generation)))", "(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => !!s))"]] },
+  { name: "away-of-a-part-that-goes-on", what: "6.6: the host is told that a message is not handed again whose next try is to come, with the rest of its unit", file: DUR,
+    edits: [["    if (p.busy && D.state?.man.live.some((e) => e.kind === \"outbox\" && e.status === \"unsettled\" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;\n", ""]] },
+  { name: "away-of-a-part-unsaid", what: "6.6: the host is not told of a part of a unit of which only the rest is handed again", file: DUR,
+    edits: [["if (p.busy && D.state?.man.live.some(", "if (D.state?.man.live.some("]] },
+  { name: "away-under-way", what: "6.6: the adapter says that a message was turned away while a request of it is under way", file: HTTP,
+    edits: [["      h.away = undefined;\n", ""]] },
+  { name: "away-deferred-unsaid", what: "6.6: the adapter does not say that a receiver without fencing headers deferred the message", file: HTTP,
+    edits: [["          turned(\"the last answer 503, deferred\", true);\n", ""]] },
+  { name: "away-deferred-by-viz-unsaid", what: "6.6: the adapter does not say that a VIZ receiver deferred the message, or could not authenticate this service", file: HTTP,
+    edits: [["          turned(r.status === 503 ? \"the last answer 503, deferred\" : `the last answer 403 ${PEER_UNAUTHENTICATED}`, false, [...seen, r.from]);\n", ""]] },
+  { name: "away-refused-unsaid", what: "6.6: the adapter does not say that a try was refused", file: HTTP,
+    edits: [["        turned(last, lastBare);\n", ""]] },
+  { name: "away-unwritten-unsaid", what: "6.6: the adapter does not say that a message was sent at no try", file: HTTP,
+    edits: [["        if (r === \"unwritten\") h.away ??= { why: `it was sent at no try (${last})`, bare: false };\n", ""]] },
+  { name: "ended-owed-kept", what: "3.5, rule O: an entry that is no step lets go of no publisher, so an attempt whose step was cut after its commit goes on, and its transport is not told", file: DUR,
+    edits: [["    this.idle(x, qs);\n", "    if (step) this.idle(x, qs);\n"]] },
+  { name: "ended-freed-by-a-call", what: "3.5, OU: a publisher whose attempt was over within its hand-off is freed by a call, which a full stack cuts: it stays", file: DUR,
+    edits: [["        p.busy = false;\n        // (or it is in flight still:", "        this.free(p);\n        // (or it is in flight still:"]] },
   // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
   // retention
   { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
@@ -1752,7 +1909,7 @@ const MUTATIONS: Mutation[] = [
   { name: "restart-started-early", what: "Lemma U: the restart takes entries once its first instance is checked (one taken from the report of a store breach meets an instance with no note)", file: DUR,
     edits: [["      healthy.push(x);\n", "      healthy.push(x);\n      this.started = true;\n"]] },
   { name: "refused-told-once-a-run", what: "11.5: of the units a run goes on handing to receivers that refuse them, only the first is told to the operator", file: HTTP,
-    edits: [["if (++r.n === 2) notice(`", "if (++r.n === 2 && !(rounds as { told?: boolean }).told && ((rounds as { told?: boolean }).told = true)) notice(`"]] },
+    edits: [["tell: ++r.n !== 2 ? undefined", "tell: ++r.n !== 2 || (rounds as { told?: boolean }).told || !((rounds as { told?: boolean }).told = true) ? undefined"]] },
   { name: "dot-segment-signed", what: "11.2: a hand-off of an instance named \"..\" written, with keys, to the path its URL normalizes to", file: HTTP,
     edits: [["if (dotSegment(o.entity)", "if (dotSegment(o.entity) && auth.mode === \"none\""]] },
   { name: "leap-second-short", what: "11.5: a leap second read as the second before it", file: HTTP,
@@ -1786,7 +1943,7 @@ const MUTATIONS: Mutation[] = [
   { name: "owes-unchecked", what: "rule O: the payment arms, reports and hands from a state it has not checked (a later run's, an older one)", file: DUR,
     edits: [["    const D = this.readOf(x);\n    this.checkX(x, D);\n    m.owes = \"units\";\n", "    const D = this.readOf(x);\n    m.owes = \"units\";\n"]] },
   { name: "owes-forgets-flight", what: "rule O: the payment forgets the unit in flight, which is handed again as a new one", file: DUR,
-    edits: [["    m.owes = \"units\";\n", "    m.owes = \"units\";\n    for (const [k, p] of [...this.pubs]) if (k.startsWith(`${x}\\u0000`) && p.busy && !p.handing) this.pubs.delete(k);\n"]] },
+    edits: [["    m.owes = \"units\";\n", "    m.owes = \"units\";\n    for (const [k, p] of [...m.pubs]) if (p.busy && !p.handing) m.pubs.delete(k);\n"]] },
   { name: "owes-rest-arms-only", what: "rule O: an entry that hands nothing of its own arms and reports what is owed, and hands no unit", file: DUR,
     edits: [["yield* this.owing(x) && !failed ? this.pumpAll(x) : this.drainWaiting(x);", "if (!failed) { this.pay(x, () => {}); const m = this.mem(x); if (m.owes === \"units\") m.owes = \"nothing\"; } yield* this.drainWaiting(x);"]] },
   { name: "owes-clock-at-once", what: "rule O: a step the clock cut pays by itself (a timer it goes on refusing fires again at once, without end)", file: DUR,
@@ -1838,7 +1995,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-owed-hook-dropped", what: "rule O: the onOwed a host gives serveDurable is not called", file: HTTP,
     edits: [["onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },", "onOwed: (x: string) => { rewake(x); },"]] },
   { name: "no-peer-constant-delay", what: "11.5: a unit kept in flight on a port with no peer URL handed again every retryDelay, for ever", file: HTTP,
-    edits: [["wait(h, backoff(h, l.why), release); }", "const w = backoff(h, l.why); wait(h, /no peer URL/.test(l.why) ? retryDelay : w, release); }"]] },
+    edits: [["wait(h, ms, h.hold());", "wait(h, /no peer URL/.test(l.why) ? retryDelay : ms, h.hold());"]] },
   { name: "dot-segment-keys-silent", what: "an instance named \".\" or \"..\" not reported when the hand-offs are signed", file: HTTP,
     edits: [["if (dotSegment(o.entity)) {", "if (dotSegment(o.entity) && auth.mode === \"keys\") { resolve(\"unwritten\"); return; } else if (dotSegment(o.entity)) {"]] },
   { name: "payment-arms-stale", what: "3.6, rule O: a payment arms a timer at the generation it read, after a step the host took from its schedule started it again", file: DUR,
@@ -1920,7 +2077,7 @@ const MUTATIONS: Mutation[] = [
   { name: "restart-cut-unowed", what: "rule O: a publisher a copies of the host cuts at the restart leaves its unit owed to nobody", file: DUR,
     edits: [["if (!s.handed && !this.cuts(e, x) &&", "if (!s.handed && !this.cuts(e, x) && !this.starting &&"], ["  private frame: Frame | null = null;\n", "  private frame: Frame | null = null;\n  private starting = false;\n"], ["    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n", "    this.starting = true;\n    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n    this.starting = false;\n"]] },
   { name: "check-error-cuts-attempt", what: "a check after a hand-off that cannot read ends an attempt whose answer is still to come: the unit is handed twice", file: DUR,
-    edits: [["        } else s.waits = true;\n", "        }\n"]] },
+    edits: [["        } else if (open()) s.waits = true;\n", "        } else if (open()) { /* nothing */ }\n"]] },
   { name: "count-handed-owed", what: "rule O: a publisher that goes on after its count's report threw, and hands the next unit, owed as well", file: DUR,
     edits: [["            s.handed = true; // (the publisher that goes on says for itself)\n", ""]] },
   { name: "http-several-first", what: "rule H: of several errors that go with one, the adapter writes the first", file: ERRORS,
@@ -1952,7 +2109,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unknown-unheld", what: "11.5: a unit whose outcome is unknown handed again by any wake of its instance, before its pause ends", file: HTTP,
     edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay, () => {});"]] },
   { name: "unknown-wakes-add-up", what: "11.5: each attempt with no known outcome asks for a wake of its own, the earlier ones not taken back", file: HTTP,
-    edits: [["    waits.get(q)?.end();\n", ""]] },
+    edits: [["    waits.get(q)?.end();\n    const stop = wake(", "    const stop = wake("]] },
   { name: "unknown-held-from-steps", what: "11.5: a step taken does not hand a unit in its pause", file: HTTP,
     edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay, h.hold());"]] },
   { name: "pause-ignored-by-wakes", what: "11.5: a wake hands a unit in its pause", file: DUR,
@@ -2050,7 +2207,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferred-wakes-add-up", what: "11.5: a deferral does not take back the wake an earlier attempt asked for", file: HTTP,
     edits: [["wait(h, deferrals.get(h) ?? retryDelay, release);", "wake(h.entity, deferrals.get(h) ?? retryDelay, release);"]] },
   { name: "refused-wakes-add-up", what: "11.5: a refusal that does not settle its unit does not take back the wake an earlier attempt asked for", file: HTTP,
-    edits: [["wait(h, backoff(h, l.why), release); }", "wake(h.entity, backoff(h, l.why), release); }"]] },
+    edits: [["wait(h, ms, h.hold());", "wake(h.entity, ms, h.hold());"]] },
   { name: "wake-second-part-kept", what: "11.5: a wake armed in parts, taken back in its second one, goes off all the same", file: HTTP,
     edits: [["wakes.add(last = h);", "wakes.add(h); last ??= h;"]] },
   { name: "settlement-no-drain", what: "rule H: an answer for another queue that came while a settlement had the window waits for the next entry", file: DUR,
@@ -2110,7 +2267,7 @@ const MUTATIONS: Mutation[] = [
   { name: "clock-cut-drains-nothing", what: "rule O: an entry the clock cuts leaves the answers that waited for its window", file: DUR,
     edits: [["yield* this.owing(x) && !failed ?", "if (!failed) yield* this.owing(x) ?"]] },
   { name: "answer-settled-twice", what: "3.9 (4): an answer given again for an attempt already settled is settled again, without end", file: DUR,
-    edits: [["if (this.stopped || p.token !== token || !p.busy) return; // an answer", "if (this.stopped) return; // an answer"], ["    if (this.stopped || p.token !== token || !p.busy) return;\n    const m = this.mem(x);", "    if (this.stopped) return;\n    const m = this.mem(x);"]] },
+    edits: [["return p.token === token && p.busy || p.told === token && p.said !== token && how === \"fenced\";", "return true;"]] },
   { name: "unknown-wake-for-each", what: "3.9, how often: each attempt with no known outcome starts a wake of its own, and holds nothing: the wake of the mark, or of another queue, starts one more chain", file: HTTP,
     edits: [["wait(h, retryDelay, h.hold(true));", "wake(x, retryDelay, () => {});"]] },
   { name: "overtaken-attempt-waits", what: "11.5: an attempt reported after a later one of its queue takes that one's wake back, and its hold off", file: HTTP,
@@ -2278,7 +2435,7 @@ const MUTATIONS: Mutation[] = [
   { name: "breach-listing-no-error", what: "OL: a listing of the stop records that throws what is no error hides the store breach being reported", file: DUR,
     edits: [["could not be listed: ${say(e)}","could not be listed: ${(e as Error).message}"]] },
   { name: "refused-held-until-step", what: "11.5: a refused unit is handed by a step taken within its wait", file: HTTP,
-    edits: [["{ const release = h.hold(); wait","{ const release = h.hold(true); wait"]] },
+    edits: [["wait(h, ms, h.hold());","wait(h, ms, h.hold(true));"]] },
   { name: "entry-errors-swallowed-given", what: "rule H: an entry gives every error an entry within it met, also one the callback dealt with", file: DUR,
     edits: [["        this.whole(x, e, frame, outer);\n", "        this.whole(x, e, frame, outer);\n        outer?.kept.push(e);\n"]] },
   { name: "entry-breach-dropped", what: "rule H: an entry cut by a store breach after an error of the host gives that error alone", file: DUR,
@@ -2356,6 +2513,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["    this.sound(x);\n    const m = this.mem(x);\n    const result", "    const m = this.mem(x);\n    const result"]] },
   { name: "operator-attempt-partly-left", what: "OU: the end of an attempt not seen for a unit partly settled since its hand-off", file: DUR,
     edits: [["its = p.unit.some((k) => u.keys.includes(k)), under", "its = p.unit.join() === u.keys.join(), under"]] },
+  { name: "operator-answered-partly-left", what: "OU: the same where the attempt was answered, and the unit is held", file: DUR,
+    edits: [["its = p.unit.some((k) => u.keys.includes(k)), under", "its = p.busy ? p.unit.some((k) => u.keys.includes(k)) : p.unit.join() === u.keys.join(), under"]] },
   { name: "operator-handed-taken-unseen", what: "OU: a unit handed from the log of its command is settled `taken` all the same", file: DUR,
     edits: [["        if (p.token !== turn) throw new Error(plain(`settleUnit:", "        if (as === \"lost\" && p.token !== turn) throw new Error(plain(`settleUnit:"]] },
   { name: "operator-handed-aged-unseen", what: "OU: on a service with a port with retention by age, a unit handed while its command ran is settled all the same", file: DUR,
@@ -6077,7 +6236,7 @@ component C for W {
  *  types do not match) */
 type From = "before" | "attempt" | "fixed" | "owed";
 const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state" | "broker">, From> & { broker: From; "broker.told": From } = {
-  inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "owed", lagged: "before",
+  inflight: "before", seen: "before", exch: "before", gen: "before", genTop: "before", due: "before", late: "owed", lagged: "before",
   peer: "before", replies: "before", dropped: "before", rules: "fixed",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
   // the requests' records: no entry here has one, since this runtime refuses their ports until item 9's M3
@@ -6179,8 +6338,10 @@ contract Side {
   key k: K
   message Req
   message Over
+  message Bye
+  message Late
   message Ok
-  protocol { initial Idle  Idle ? Req -> Busy  Busy ? Over -> Busy  Busy ! Ok -> Done }
+  protocol { initial Idle  Idle ? Req -> Busy  Busy ? Over -> Busy  Busy ? Bye -> Done  Busy ! Ok -> Done  Busy after 60s ? Late -> Done }
 }
 contract Jobs {
   key m: K
@@ -6225,6 +6386,8 @@ component C for S {
   on cli?Nope { }  on cli?Over { send cli!Zed }
   on bank?Ok { asked = false }
   on side[c]?Req { }
+  on side[c]?Bye { }
+  on side[c]?Late { }
   on side[c]?Over { send side[c]!Ok  send side[c]!Ok }
   on jobs[m]?Job { send jobs[m]!Ack  if twice { send jobs[m]!Ack }  twice = true }
   on T { if owed { owed = false  send cli!Ans } }
@@ -6263,8 +6426,8 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
       refuse("a", [["Ping", "#d"], "Over"]);
       // the counter back, the next day
       hv -= 4; now += DAY_MS; refuse("a", [["Ping", "#e"], "Over"]);
-      // a conversation of a keyed port
-      refuse("a", ["Req", "Over"], "side", "#k");
+      // a conversation of a keyed port, one that ended before it, and so the highest generation of what is let go
+      refuse("a", ["Req", "Bye", "Req", "Over"], "side", "#k");
       // a broker whose first two sends came to nobody: its breach is told, and neither message is taken
       refuse("a", ["Job", "Job"], "jobs", "#m", 3);
       // the host's tz data, then the end of the ranges
@@ -8822,7 +8985,9 @@ const endsWithin = async (p: Promise<unknown>, ms: number): Promise<boolean> => 
 };
 /** Whether a hand-off of `s` is in the pause before its next try: its sender has read the answer to the one before, and has set what ends the
  *  pause (`HandOff.ended`, set for that time alone). That its peer has the request says less: the answer may be on its way */
-const inPause = (s: HttpT.DurableHttp): boolean => [...(s.runtime as unknown as { pubs: Map<string, { h?: DurT.HandOff }> }).pubs.values()].some((p) => p.h?.ended !== undefined);
+const inPause = (s: HttpT.DurableHttp): boolean => pubsOf<{ h?: DurT.HandOff }>(s.runtime).some(([, , p]) => p.h?.ended !== undefined);
+/** the publishers of a run that it keeps now, each with its instance and its queue */
+const pubsOf = <P,>(dr: unknown): [x: string, qk: string, p: P][] => [...(dr as { mems: Map<string, { pubs: Map<string, P> }> }).mems].flatMap(([x, m]) => [...m.pubs].map(([qk, p]) => [x, qk, p] as [string, string, P]));
 /** Tells the time for which the event loop has stood still so far (a busy machine, or cases that start together), which the times that a
  *  test measures leave out: what a tick each 10 ms is late (a tick is 16 ms on some machines) */
 const stillMeter = () => {
@@ -11418,7 +11583,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const s2 = await run(impl, beS, { attempts: 1, retryDelay: 60 });
       // (a step, and its wake, in the first wait after a refusal: once the restart's own hand-off is answered, for while it is in
       // flight a step hands nothing for that reason)
-      const waits = () => [...(s2.runtime as unknown as { pubs: Map<string, { busy: boolean; hold?: unknown }> }).pubs].some(([k, p]) => k.startsWith("L\u0000") && !p.busy && p.hold !== undefined);
+      const waits = () => pubsOf<{ busy: boolean; hold?: unknown }>(s2.runtime).some(([x, , p]) => x === "L" && !p.busy && p.hold !== undefined);
       f.ok(await until(waits), `[${b}] a unit refused after a restart is held`);
       await go(s2, "L");
       const t0 = performance.now(), meter = stillMeter();
@@ -12943,6 +13108,23 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     for (const k of [0, 1]) r.dr.settleUnit("x", cmd(r.handed[k], "lost"));
     f.ok(r.handed.map((h) => h.live()).join() === "false,false,true", `[${b}] two units settled one after the other: no attempt of theirs lives again (${r.handed.map((h) => h.live()).join()})`);
   }
+  /** the read after the next commit throws, once: no turn of a publisher comes after that commit in its entry */
+  const cutAfterCommit = (s: unknown) => {
+    const st = s as Record<"commit" | "read", (...a: unknown[]) => unknown>, commit = st.commit.bind(s), read = st.read.bind(s);
+    st.commit = (...a) => { st.commit = commit; const v = commit(...a); st.read = () => { st.read = read; throw new Error("EIO once"); }; return v; };
+  };
+  // nor does the attempt of a unit that was answered, where the next one waits: the store cannot be read before it is handed
+  {
+    const r = runOf(roomy, backendOf(mod, b), 1, { onOwed: () => {} });
+    r.dr.start();
+    for (const id of ["a1", "a2"]) go(r.dr, id);
+    const h = r.handed[0]!;
+    h.done("unknown");
+    cutAfterCommit(r.st);
+    const was = h.live(), e = tryIt(() => r.dr.settleUnit("x", cmd(h, "taken"))), n = r.handed.length, live = h.live();
+    r.dr.wake("x");
+    f.ok(was && n === 1 && !live && /EIO once/.test(String(e)) && r.handed.length === 2 && r.handed[1]!.live(), `[${b}] a unit settled after its answer, and the next one not handed yet: its attempt is over (live ${was}, then ${live}; ${n} hand-offs, then ${r.handed.length}; ${String(e)})`);
+  }
   // so does an attempt whose unit a step settled (a lazy receipt), once the next unit is handed
   {
     const r = runOf(await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), backendOf(mod, b), 1);
@@ -13074,7 +13256,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
   }
   // a unit partly settled by a lazy receipt since its last hand-off, which holds more than what is left: the command ends that attempt,
-  // under way (the log line says so) or answered and held
+  // under way (the log line says so) or answered and held (the store cannot be read after it, so no turn of the publisher finds the unit settled, and ends the attempt itself)
   for (const how of ["under way", "answered and held"] as const) {
     const be = backendOf(mod, b), r = runOf(await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), be, 1), lines: string[] = [];
     r.dr.start();
@@ -13082,8 +13264,9 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const h = r.handed[0]!;
     if (how !== "under way") { h.hold(); h.done("unknown"); }
     r.dr.receive("x", "be", "Rep", [], { id: "rep", ack: () => {} });
+    if (how !== "under way") cutAfterCommit(r.st);
     const was = h.live(), n = r.handed.length, e = tryIt(() => r.dr.settleUnit("x", cmd(h, "taken", { log: (l) => { lines.push(l); } })));
-    f.ok(was && n === 1 && e === undefined && !h.live() && /under way/.test(lines.join()) === (how === "under way") && openOf(be.now(), "x") === 0, `[${b}] the attempt of a unit partly settled since its hand-off, ${how}, is over with the command (live ${was}, then ${h.live()}; ${n} hand-offs; ${String(e)}; ${lines.join()})`);
+    f.ok(was && n === 1 && (how === "under way" ? e === undefined : /EIO once/.test(String(e))) && !h.live() && /under way/.test(lines.join()) === (how === "under way") && openOf(be.now(), "x") === 0, `[${b}] the attempt of a unit partly settled since its hand-off, ${how}, is over with the command (live ${was}, then ${h.live()}; ${n} hand-offs; ${String(e)}; ${lines.join()})`);
   }
   // a command `taken` whose unit is handed from its log; and, on a service with a port with retention by age, from its log or from the clock,
   // which the command reads before its line
@@ -13327,13 +13510,13 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise((q) => { setImmediate(q); });
     f.ok(was && !h.live() && ended === 1 && (what === "stopped" || r.dr.quarantined("x")), `[${b}] an attempt whose instance is ${what === "stopped" ? "of a run that stopped" : "quarantined"} is over, and its transport is told once (${was}, ${h.live()}; told ${ended} times)`);
   }
-  // a step's commit that settles the unit in flight (its reply came): the attempt goes on after it while no later unit of its queue is
-  // handed, is over and told so once one is, and writes nothing more after one that was applied and threw; a wake then finds the breach
+  // a step's commit that settles the unit in flight (its reply came): the attempt, in a pause between two tries, is over and told so, whether the step sends the next unit of
+  // the queue or a later one does; and it writes nothing more after a commit that was applied and threw; a wake then finds the breach
   {
-    const ask = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract B {\n  message Req\n  message Rep\n  protocol { initial I  I ? Req -> W  W ! Rep -> I }\n}\nservice S { provides cli: F  requires be: B }\n",
-      "component C for S {\n  on cli?Go { send be!Req }\n  on be?Rep { }\n}\n"), "operator-ask");
-    for (const thrown of [false, true]) {
-      const be = backendOf(mod, b), { be: one, t } = failing(be), r = runOf(ask, one, 1);
+    const ask = (name: string, then: string) => generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract B {\n  message Req\n  message Rep\n  protocol { initial I  I ? Req -> W  W ! Rep -> I }\n}\nservice S { provides cli: F  requires be: B }\n",
+      `component C for S {\n  on cli?Go { send be!Req }\n  on be?Rep { ${then}}\n}\n`), name);
+    for (const [thrown, prog, sends] of [[true, await ask("operator-ask", ""), 1], [false, await ask("operator-ask", ""), 1], [false, await ask("operator-ask-on", "send be!Req "), 2]] as const) {
+      const be = backendOf(mod, b), { be: one, t } = failing(be), r = runOf(prog, one, 1);
       r.dr.start();
       const enter = (port: string, msg: string, id: string) => tryIt(() => r.dr.receive("x", port, msg, [], { id, ack: () => {} }));
       enter("cli", "Go", "a1");
@@ -13341,13 +13524,14 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let ended = 0;
       h.ended = () => { ended++; };
       if (thrown) t.bad = "applied";
-      const e = enter("be", "Rep", "r1"), live = h.live();
+      // (asked at once after a commit that threw; else once it was told, as to ask is to end one whose unit is settled)
+      const e = enter("be", "Rep", "r1"), soon = thrown && h.live();
       await new Promise((q) => { setImmediate(q); });
-      const told = ended;
-      if (thrown) tryIt(() => { r.dr.wake("x"); }); else enter("cli", "Go", "a2");
+      const told = ended, live = soon || h.live(), handed = r.handed.length;
+      if (thrown) tryIt(() => { r.dr.wake("x"); }); else if (sends === 1) enter("cli", "Go", "a2");
       await new Promise((q) => { setImmediate(q); });
-      f.ok(thrown ? /EIO/.test(String(e)) && !live && told === 1 && ended === 1 && r.handed.length === 1 : e === undefined && live && told === 0 && ended === 1 && !h.live() && r.handed.length === 2 && r.handed[1]!.live(),
-        `[${b}] a reply that settles the unit in flight, ${thrown ? "its commit applied and thrown from: the attempt writes nothing more" : "then the next unit handed: the attempt is over from there, and told so"} (${String(e)}; live ${live}, then ${h.live()}; told ${told}, then ${ended}; ${r.handed.length} hand-offs)`);
+      f.ok((thrown ? /EIO/.test(String(e)) && r.handed.length === 1 : e === undefined && r.handed.length === 2 && r.handed[1]!.live()) && !live && told === 1 && handed === sends && ended === 1 && !h.live(),
+        `[${b}] a reply that settles the unit in flight, ${thrown ? "its commit applied and thrown from: the attempt writes nothing more" : sends === 1 ? "and a later step the next: the attempt is over at the reply, and told so" : "in a step that sends the next: the attempt is over, and told so"} (${String(e)}; live ${live}, then ${h.live()}; told ${told}, then ${ended}; ${handed}, then ${r.handed.length} hand-offs)`);
     }
   }
   // a unit settled while its publisher is about to hand it (a test's pause at π1) is not handed: the queue goes on
@@ -15380,7 +15564,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
       } else r = make(be, 2, { ...hooks, transport: (h) => { cb("transport"); if (how === "none") r.handed.push(h); else h.done(how, { store: "SV", generation: 2 }); } }, all);
       /** over HTTP, every hand-off answered and what the answer brings done */
       const rest = async () => {
-        const busy = () => [...(r.dr as unknown as { pubs: Map<string, { busy: boolean }> }).pubs.values()].some((p) => p.busy);
+        const busy = () => pubsOf<{ busy: boolean }>(r.dr).some(([, , p]) => p.busy);
         for (let k = 0; d && how !== "none" && k < 400 && busy() && !endless; k++) await new Promise((go) => setTimeout(go, 5));
         return !d || how === "none" || !busy();
       };
@@ -15644,7 +15828,7 @@ component C for S { on cli?Req { send log!Put send cli!Ok } }
     try {
       d.runtime.receive("x", "cli", "Go", [], { id: "g1", ack: () => {} });
       await until(() => hits === 2);
-      const paused = () => [...(d.runtime as unknown as { pubs: Map<string, { hold?: unknown }> }).pubs.values()].filter((p) => p.hold !== undefined).length === 2;
+      const paused = () => pubsOf<{ hold?: unknown }>(d.runtime).filter(([, , p]) => p.hold !== undefined).length === 2;
       const held = await until(paused);
       on = true;
       const e = tryIt(() => d.runtime.receive("x", "cli", "End", [], { id: "e1", ack: () => {} }));
@@ -16229,10 +16413,722 @@ async function gateRoom(mod: Mod, f: Fails, b: Backend): Promise<void> {
     hands.shift()?.done("taken");
   }
   const least = (of: (s: number[]) => number) => Math.min(...steps.map(of)), at = steps.map((s) => s.map((h) => h.toFixed(1)).join(" ")).join("; ");
-  f.ok(least((s) => s[5]! - s[4]!) <= 0.5, `[${b}] at the read after a hand-off nothing holds the read it was made from (${at})`);
+  // (at the first of the two the run has no publisher, and at the second one that holds the message that it handed)
+  f.ok(least((s) => s[5]! - s[4]!) <= 1.5, `[${b}] at the read after a hand-off nothing holds the read it was made from (${at})`);
   f.ok(least((s) => s[4]! - s[3]!) <= 0.5, `[${b}] at a publisher's first read nothing holds the read that named its queue (${at})`);
   f.ok(least((s) => s[1]! - s[2]!) <= 5, `[${b}] at the read after its commit a step does not hold what it wrote (${at})`);
   f.ok(anew.length === 3 && anew.every((n) => n > 0), `[${b}] at the read after its commit nothing holds the texts of what the step read (made again: ${anew.join(", ")})`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The gate ended (durable-proof.md 3.2 and 3.5): what an instance and a run keep of a conversation that has ended
+
+/** a keyed port with a contract timeout, a map whose entries have a timer, and `Over`, whose step the protocol refuses */
+const ENDED_SVC = `
+type K = opaque
+contract Desk {
+  key k: K
+  message Ask
+  message Done
+  message Bye
+  message Over
+  message Late
+  protocol { initial I  I ? Ask -> B  B ! Done -> W  W ? Bye -> E  W ? Over -> E  W after 5ms ? Late -> E }
+}
+contract Rooms {
+  key k: K
+  message Hold
+  message Held
+  message Off
+  protocol { initial I  I ? Hold -> D  D ! Held -> H  H ? Off -> E }
+}
+service S {
+  provides desk: Desk max 2
+  provides rooms: Rooms max 2
+  time { timer lag 1ms }
+}
+`;
+const ENDED_COMP = `
+component C for S {
+  var h: map K -> { ttl: timer } max 2
+  on desk[k]?Ask { send desk[k]!Done }
+  on desk[k]?Bye { }
+  on desk[k]?Over { send desk[k]!Done }
+  on desk[k]?Late { }
+  on rooms[k]?Hold { if size(h) < 2 { h[k] = { }  start h[k].ttl after 5ms }  send rooms[k]!Held }
+  on rooms[k]?Off { if k in h { remove h[k] } }
+  on h[x].ttl { remove h[x] }
+}
+`;
+
+/** two queues on which a message waits for the one before it: one that nothing but an answer settles, and one where the reply does, whose handler sends the next */
+const ENDED_NEXT_SVC = `
+contract F { message Go  protocol { initial I  I ? Go -> I } }
+contract B { message Req  message Rep  queue 3  protocol { initial I  I ? Req -> W  W ! Rep -> I } }
+contract L { message Put  queue 3  protocol { initial I  I ? Put -> I } }
+service S {
+  provides cli: F
+  provides lg: F
+  requires be: B
+  requires log: L
+}
+`;
+const ENDED_NEXT_COMP = `
+component C for S {
+  on cli?Go { send be!Req }
+  on be?Rep { send be!Req }
+  on lg?Go { send log!Put }
+}
+`;
+
+/** a unit of two messages, which one reply settles; with `late`, one that a contract timeout of its sender discards (there the reply proves nothing: its peer may have begun again after its own timeout) */
+const endedPair = (late: boolean): [service: string, component: string] => [`
+type K = opaque
+contract Adm { message Ask(k: K)  protocol { initial I  I ? Ask -> I } }
+contract Back {
+  key k: K
+  message Open
+  message Data
+  message Rep${late ? "\n  message Late" : ""}
+  queue 2
+  protocol { initial I  I ? Open -> W  W ? Data -> D  D ! Rep -> E${late ? "  D after 5ms ! Late -> E" : ""} }
+}
+service S {
+  provides adm: Adm
+  requires be: Back max 2${late ? "\n  time { timer lag 1ms }" : ""}
+}
+`, `
+component C for S {
+  on adm?Ask(k) { send be[k]!Open  send be[k]!Data }
+  on be[k]?Rep { }${late ? "\n  on be[k]?Late { }" : ""}
+}
+`];
+
+/** the gate ended, on the store `b` */
+async function gateEnded(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const g = await generatedFor(mod, load(ENDED_SVC, ENDED_COMP), "ended");
+  const tryIt = (fn: () => unknown) => { try { return fn(); } catch (e) { return String(e); } };
+  let now = 1000, n = 0;
+  /** a host of the instance `e`: in a durable runtime (`next`: another run of the same store) or in process (`next`: another runtime, which takes the
+   *  instance over), with every timer and timeout that it was asked for */
+  const host = (stored: boolean) => {
+    const be = backendOf(mod, b), sent: { done: () => void }[] = [], asked: RtT.Scheduled[] = [];
+    const schedule = (t: RtT.Scheduled) => { asked.push(t); };
+    let run = 0, dr: DurT.DurableRuntime | undefined, rt: RtT.Runtime | undefined;
+    const next = () => {
+      if (stored) (dr = new mod.D.DurableRuntime(g, { store: be.forRun(), generation: ++run, clock: () => now, schedule, transport: (h) => { sent.push({ done: () => { h.done("taken"); } }); }, copies: () => false, horizon: 4, idHorizon: 4, onNotice: () => {}, onViolation: () => {} })).start();
+      else {
+        const was = rt?.exportInstance("e"), of: RtT.Runtime = new mod.R.Runtime(g, { clock: () => now, schedule, output: (m) => { sent.push({ done: () => { of.settle("e", m.port, m.ref ?? m.id, "taken"); } }); }, onViolation: () => {} });
+        if (was) of.importInstance("e", was);
+        rt = of;
+      }
+    };
+    next();
+    const settle = () => { for (const s of sent.splice(0)) s.done(); };
+    const on = () => (dr ?? rt)!;
+    return {
+      asked, sent, settle, next, dr: () => dr!,
+      take: (port: string, msg: string, key: string) => tryIt(() => (dr ? dr.receive("e", port, msg, [], { id: `m${++n}`, key, ack: () => {} }) : rt!.receive("e", port, msg, [], { id: `m${++n}`, key })).outcome),
+      fire: (t: RtT.Scheduled) => tryIt(() => ("timer" in t ? on().fire("e", t.timer, t.generation, t.key) : on().timeout("e", t.port, t.msg, t.generation, t.key)).outcome),
+      /** the instance, as it is stored */
+      inst: () => JSON.stringify(dr ? dr.payload("e")?.inst : rt!.exportInstance("e")),
+      /** how much is stored for the instance, each number and each hash as one digit: one that has more of them is no larger for what it keeps */
+      size: () => JSON.stringify(dr ? [dr.payload("e"), be.now().read("e").state] : rt!.exportInstance("e")).replace(/[0-9a-f]{16,}|\d+/g, "0").length,
+    };
+  };
+
+  // ---- a conversation that ended leaves nothing: after 300 of them the instance is as large as after 30. Each has a timeout, which fires or is dropped, and an
+  // entry of the map with a timer, which goes off or is dropped; and the run keeps no publisher of a queue with nothing to hand
+  for (const stored of [true, false]) {
+    const h = host(stored), said = new Set<string>(), size: number[] = [], pubs: number[] = [];
+    for (let k = 1; k <= 300; k++) {
+      const key = `#${k}`;
+      for (const [port, msg] of [["desk", "Ask"], ["rooms", "Hold"]]) { said.add(String(h.take(port, msg, key))); h.settle(); }
+      if (k % 2) { now += 5; for (const t of h.asked.splice(0)) said.add(String(h.fire(t))); } else { now += 1; said.add(String(h.take("desk", "Bye", key))); h.asked.length = 0; }
+      said.add(String(h.take("rooms", "Off", key)));
+      h.settle();
+      if (k === 30 || k === 300) { h.settle(); size.push(h.size()); if (stored) pubs.push(pubsOf(h.dr()).length); }
+    }
+    f.ok([...said].join() === "received" && size[0] === size[1], `[${b}] ${stored ? "a durable runtime" : "a runtime in process"}: what is stored of an instance is as large after 300 conversations that ended as after 30 (${size.join(", ")}; ${[...said].join()})`);
+    if (stored) f.ok(pubs.join() === "0,0", `[${b}] a run keeps no publisher of a conversation that ended, the last one included (${pubs.join(", ")})`);
+  }
+
+  // ---- the same key again after its end, many times: a firing that the host still has of an earlier conversation, or of an entry that was removed, is none
+  // of the timer that is due, whichever its generation, and changes nothing. A conversation opened before the first of them, and ended between them, has a lower one
+  for (const [how, stored, each] of [["in one run", true, () => {}], ["each in a run of its own", true, (h) => { h.next(); }], ["each after a unit that was refused", true, (h, open) => {
+    if (!open) return;
+    const u = tryIt(() => h.dr().receiveUnit("e", "desk", ["Bye", "Ask", "Over"].map((msg) => ({ msg, values: [], id: `m${++n}` })), { key: "#a", ack: () => {} }).outcome);
+    if (u !== "refused") throw new Error(`the unit is ${String(u)}`);
+  }], ["in process", false, () => {}], ["in process, each in a runtime that took the instance over", false, (h) => { h.next(); }]] as [string, boolean, (h: ReturnType<typeof host>, open: boolean) => void][]) {
+    const h = host(stored), wrong: string[] = [], none: string[] = [], said: string[] = [], gone: RtT.Scheduled[] = [];
+    const of = (t: RtT.Scheduled) => `${"timer" in t ? t.timer : t.msg} ${t.key as string}`;
+    const open = (key: string) => { for (const [port, msg] of [["desk", "Ask"], ["rooms", "Hold"]]) { said.push(String(h.take(port, msg, key))); h.settle(); } };
+    const end = (key: string) => { for (const [port, msg] of [["desk", "Bye"], ["rooms", "Off"]]) said.push(String(h.take(port, msg, key))); for (const t of h.asked.splice(0)) (t.key === key ? gone : h.asked).push(t); };
+    /** fires all that the host was asked for by the conversations that ended, and by their entries; where none is open, also with no generation */
+    const stale = (when: string, alone: boolean) => {
+      const was = h.inst();
+      for (const t of gone) { const r = h.fire(t); if (r !== "discarded" || h.inst() !== was) wrong.push(`${of(t)} ${t.generation}, ${when}: ${String(r)}`); }
+      if (alone) for (const t of gone) { const r = h.fire({ ...t, generation: undefined as unknown as number }); if (r !== "discarded" || h.inst() !== was) none.push(`${of(t)}, ${when}: ${String(r)}`); }
+    };
+    open("#z");
+    for (let k = 1; k <= 4; k++) {
+      open("#a");
+      each(h, true);
+      stale(`conversation ${k} open`, false);
+      if (k === 4) break;
+      end("#a");
+      if (k === 2) end("#z");
+      each(h, false);
+      stale(`conversation ${k} ended`, k > 1);
+    }
+    // (and those that are due are taken, once)
+    now += 5;
+    const last = ["h.ttl #a", "Late #a"].map((name) => h.asked.filter((t) => of(t) === name).at(-1)!), fires = [...last, ...last].map((t) => String(h.fire(t)));
+    h.settle();
+    f.ok(!wrong.length && said.every((x) => x === "received"), `[${b}] the same key again, ${how}: a firing of before is discarded, and changes nothing (${wrong.slice(0, 3).join("; ")}; ${[...new Set(said)].join()})`);
+    f.ok(!none.length, `[${b}] a timer that is not armed, ${how}: a firing with no generation is discarded, and changes nothing (${none.slice(0, 3).join("; ")})`);
+    f.ok(fires.join() === "received,received,discarded,discarded", `[${b}] the same key again, ${how}: the timer and the timeout that are due fire once (${fires.join()})`);
+  }
+
+  // ---- a publisher is let go while a turn of it asks the host whether its unit, whose outcome is unknown, may be a copy: the conversation ends there, and another
+  // one of the same key sends a message, which a publisher made for it hands. The turn is over, and hands nothing
+  {
+    const units: string[] = [], said: string[] = [], hands: DurT.HandOff[] = [];
+    let on = true;
+    const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, schedule: () => {}, transport: (h) => { units.push(h.unit); hands.push(h); }, onUnknown: () => {}, copies: () => {
+      if (on) { on = false; take("Off"); take("Hold"); }
+      return false;
+    } });
+    const take = (msg: string) => { said.push(String(tryIt(() => dr.receive("e", "rooms", msg, [], { id: `m${++n}`, key: "#b", ack: () => {} }).outcome))); };
+    dr.start();
+    take("Hold"); hands[0]?.done("unknown"); dr.wake("e");
+    f.ok(said.join() === "received,received,received" && !on && units.length === 2 && units[0] !== units[1], `[${b}] a conversation that ends, and opens again, while the host is asked of its hand-off: the message of the new one is handed once (${units.length} hand-offs of ${new Set(units).size} units; ${said.join()})`);
+  }
+
+  // ---- a conversation goes on, and so settles the message of an attempt that has its answer, or waits for it, or was cut: how many publishers are left, whether the run has
+  // stopped, whether the attempt is `live` when asked at the end, and how often its transport is told that it `ended`. (A late answer is heard, as before: one may say that this run
+  // is fenced. A transport that has none to give says so by asking, or by the pause that it is in)
+  {
+    const table: [how: string, first: (h: DurT.HandOff, dr: DurT.DurableRuntime) => void, then: ((h: DurT.HandOff) => unknown) | undefined, says: string][] = [
+      ["taken", (h) => { h.done("taken"); }, undefined, "0,going on,over,0"],
+      ["unknown", (h) => { h.done("unknown"); }, undefined, "0,going on,over,0"],
+      ["deferred", (h) => { h.done("deferred"); }, undefined, "0,going on,over,0"],
+      ["taken, late", () => {}, (h) => { h.done("taken"); }, "0,going on,over,0"],
+      ["unknown, late", () => {}, (h) => { h.done("unknown"); }, "0,going on,over,0"],
+      ["deferred, late", () => {}, (h) => { h.done("deferred"); }, "0,going on,over,0"],
+      ["unsent, late", () => {}, (h) => { h.done("unsent"); }, "0,going on,over,0"],
+      ["fenced, late", () => {}, (h) => { try { h.done("fenced", { store: "S", generation: 2 }); } catch { /* the run's stop */ } }, "1,stopped,over,0"],
+      ["still to come", () => {}, undefined, "1,going on,over,0"],
+      ["asked for", () => {}, (h) => h.live(), "0,going on,over,0"],
+      ["asked for, then taken", () => {}, async (h) => { h.live(); await turn(); h.done("taken"); }, "0,going on,over,0"],
+      ["asked for, then fenced", () => {}, (h) => { h.live(); try { h.done("fenced", { store: "S", generation: 2 }); } catch { /* the run's stop */ } }, "0,stopped,over,0"],
+      ["asked for, and fenced in a later turn", () => {}, async (h) => { h.live(); await turn(); try { h.done("fenced", { store: "S", generation: 2 }); } catch { /* the run's stop */ } }, "0,stopped,over,0"],
+      ["in a pause, then fenced", (h) => { h.ended = () => {}; }, async (h) => { await turn(); try { h.done("fenced", { store: "S", generation: 2 }); } catch { /* the run's stop */ } }, "0,stopped,over,0"],
+      ["in a pause", (h) => { ends.set(h, 0); h.ended = () => { ends.set(h, ends.get(h)! + 1); }; }, undefined, "0,going on,over,1"],
+      ["a pause, after its answer", (h) => { ends.set(h, 0); h.ended = () => { ends.set(h, ends.get(h)! + 1); }; h.done("unknown"); }, undefined, "0,going on,over,0"],
+      ["cut", (h, dr) => { const inner = dr as unknown as { answered?: () => void }; inner.answered = () => { throw new RangeError("here"); }; try { h.done("taken"); } catch { /* here */ } delete inner.answered; }, undefined, "0,going on,over,0"],
+    ];
+    const ends = new Map<DurT.HandOff, number>(), wrong: string[] = [], turn = () => new Promise((go) => { setImmediate(go); });
+    for (const [how, first, then, says] of table) {
+      const hands: DurT.HandOff[] = [], dr: DurT.DurableRuntime = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, schedule: () => {}, transport: (h) => { hands.push(h); }, onUnknown: () => {}, onDeferred: () => {}, onOwed: () => {}, onNotice: () => {}, copies: () => false });
+      dr.start();
+      const take = (msg: string) => String(tryIt(() => dr.receive("e", "rooms", msg, [], { id: `m${++n}`, key: "#c", ack: () => {} }).outcome)), said = [take("Hold")], [h] = hands;
+      first(h!, dr);
+      if (how !== "taken") said.push(take("Off"));
+      await then?.(h!);
+      await turn();
+      const left = pubsOf(dr).length, stopped = dr.isStopped ? "stopped" : "going on", live = h!.live() ? "live" : "over";
+      const is = `${left},${stopped},${live},${ends.get(h!) ?? 0}`;
+      if (is !== says || said.some((x) => x !== "received") || hands.length !== 1) wrong.push(`${how}: ${is}, and not ${says} (${said.join()}; ${hands.length} hand-offs)`);
+    }
+    f.ok(!wrong.length, `[${b}] a conversation that goes on while its message is on its way: the publisher stays for an answer to come, and no longer (${wrong.join("; ")})`);
+  }
+
+  // ---- a transport asks whether its attempt goes on, or is in a pause, within its own hand-off, from which a step has settled the message; another step may have sent the next one: that one is
+  // handed too, though the first attempt gives no answer, or once it has given one. A late `fenced` of that attempt is not taken for an answer to the next. And the host asks for it from the
+  // notice of an answer, whose settlement goes on
+  {
+    const turns = async () => { for (let k = 0; k < 3; k++) await new Promise((go) => { setImmediate(go); }); };
+    const start = (within: (h: DurT.HandOff, take: (msg: string) => void) => void, more: Partial<DurT.DurableOptions> = {}) => {
+      const hands: DurT.HandOff[] = [], said: string[] = [];
+      const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, schedule: () => {}, copies: () => false, onNotice: () => {}, onOwed: () => {}, transport: (h) => { hands.push(h); if (hands.length === 1) within(h, take); }, ...more });
+      const take = (msg: string) => { said.push(String(tryIt(() => dr.receive("e", "rooms", msg, [], { id: `m${++n}`, key: "#d", ack: () => {} }).outcome))); };
+      dr.start();
+      take("Hold");
+      return { dr, hands, said, take, ok: () => said.every((x) => x === "received") };
+    };
+    const lives: boolean[] = [], wrong: string[] = [];
+    const between = start((h, take) => { take("Off"); lives.push(h.live()); take("Hold"); });
+    await turns();
+    if (!between.ok() || lives.join() !== "false" || between.hands.length !== 2) wrong.push(`asked before the next message was sent: ${lives.join()}, ${between.hands.length} hand-offs (${between.said.join()})`);
+    tryIt(() => { between.hands[0]!.done("fenced", { store: "S", generation: 2 }); });
+    const next = !between.dr.isStopped && between.hands[1]?.live() === true;
+    const after = start((_h, take) => { take("Off"); take("Hold"); });
+    await turns();
+    if (after.hands[0]!.live()) after.hands[0]!.done("taken");
+    await turns();
+    if (!after.ok() || after.hands.length !== 2) wrong.push(`asked once the next message was sent: ${after.hands.length} hand-offs (${after.said.join()})`);
+    let told = 0;
+    const pause = start((h, take) => { h.ended = () => { told++; }; take("Off"); });
+    await turns();
+    if (!pause.ok() || told !== 1 || pubsOf(pause.dr).length) wrong.push(`in a pause: told ${told} times, ${pubsOf(pause.dr).length} publishers (${pause.said.join()})`);
+    f.ok(!wrong.length, `[${b}] a step taken within a hand-off settles its message: the attempt is over, and the next message is handed (${wrong.join("; ")})`);
+    const heard: string[] = [];
+    let asks = false;
+    const stale = start((h) => { h.done("taken", { store: "S", generation: 5 }); }, { onNotice: () => { heard.push("notice"); if (asks) lives.push(stale.hands.at(-1)!.live()); }, onUnknown: () => { heard.push("unknown"); } });
+    stale.take("Off"); stale.take("Hold"); stale.take("Off");
+    asks = true;
+    tryIt(() => { stale.hands.at(-1)!.done("fenced", { store: "S", generation: 2 }); });
+    await turns();
+    f.ok(stale.ok() && stale.hands.length === 2 && lives.join() === "false,false" && heard.join() === "notice,unknown" && !stale.dr.isStopped && !pubsOf(stale.dr).length, `[${b}] a host that asks for the attempt from the notice of its answer is told the outcome all the same (${heard.join()}; ${lives.join()}; ${pubsOf(stale.dr).length} publishers)`);
+    const other: DurT.HandOff[] = [], dr: DurT.DurableRuntime = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, schedule: () => {}, copies: () => false, onNotice: () => {}, onUnknown: () => {}, transport: (h) => { other.push(h); if (other.length === 3) go("Off", "#f"); } });
+    const went: string[] = [], go = (msg: string, key: string) => { went.push(String(tryIt(() => dr.receive("e", "rooms", msg, [], { id: `m${++n}`, key, ack: () => {} }).outcome))); };
+    dr.start();
+    go("Hold", "#e"); go("Hold", "#f");
+    other[0]?.done("unknown"); dr.wake("e");
+    const kept = pubsOf(dr).length;
+    tryIt(() => { other[1]!.done("fenced", { store: "S", generation: 2 }); });
+    f.ok(went.join() === "received,received,received" && other.length === 3 && kept === 1 && dr.isStopped, `[${b}] a message settled from the turn of another queue, right before its own: a late \`fenced\` stops the run (${dr.isStopped ? "stopped" : "going on"}; ${other.length} hand-offs, ${kept} publishers; ${went.join()})`);
+    const twice = start(() => {});
+    twice.take("Off");
+    twice.hands[0]!.live(); twice.hands[0]!.done("taken");
+    await turns();
+    tryIt(() => { twice.hands[0]!.done("fenced", { store: "S", generation: 2 }); });
+    f.ok(twice.ok() && twice.hands.length === 1 && !twice.dr.isStopped, `[${b}] a transport that asked for its attempt, and gave its answer, is not heard a second time`);
+    f.ok(next, `[${b}] an answer to an attempt whose publisher has handed the next message is not taken for the answer to that one`);
+  }
+
+  // ---- a conversation is over, and the host is told of an answer that came after that: its wake lets the publisher go, and its step opens the conversation again. The settlement of
+  // that answer goes on, and lets go of its own publisher and of no other: the attempt of the new one is under way, and no wake hands its message again
+  {
+    const units: string[] = [], said: string[] = [], hands: DurT.HandOff[] = [];
+    const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, schedule: () => {}, transport: (h) => { units.push(h.unit); hands.push(h); }, copies: () => false, onUnknown: () => { dr.wake("e"); take("Hold"); } });
+    const take = (msg: string) => { said.push(String(tryIt(() => dr.receive("e", "rooms", msg, [], { id: `m${++n}`, key: "#b", ack: () => {} }).outcome))); };
+    dr.start();
+    take("Hold"); take("Off"); hands[0]?.done("unknown"); dr.wake("e");
+    f.ok(said.join() === "received,received,received" && units.length === 2 && units[0] !== units[1], `[${b}] a conversation that is over, and opens again, as the host is told of a late answer: the message of the new one is handed once (${units.length} hand-offs of ${new Set(units).size} units; ${said.join()})`);
+  }
+
+  // ---- serveDurable: of a conversation whose peer refuses the message (after a first answer that leaves its outcome unknown), or whose tries throw, or whose peer defers it for
+  // an hour (one with fencing headers, and one with none, for which the transport itself waits), and goes on all the same, before that answer or after it, so that the peer's next
+  // message settles it: none of the maps and sets that the adapter and its runtime begin with is larger after 48 of them than after 12
+  {
+    const made: { size: number }[] = [], seen = new Set<string>(), units = new Map<string, number>(), sizes: number[][] = [], said = new Set<string>();
+    const HOWS = ["refused", "throws", "deferred by VIZ", "deferred", "deferred by VIZ, late", "deferred, late"], howOf = (key: string) => HOWS[Number(key.slice(1)) % HOWS.length]!;
+    let answer = () => {}, asked = 0;
+    const peer = http.createServer((q, a) => { q.resume(); q.on("end", () => {
+      const id = String(q.headers["message-id"]), how = howOf(String(q.headers["conversation-key"]));
+      asked++;
+      if (!how.startsWith("deferred")) { a.statusCode = seen.has(id) ? 400 : 500; seen.add(id); a.end("{}"); return; }
+      answer = () => { a.writeHead(503, { "retry-after": "3600", ...(how.includes("VIZ") ? { "viz-store": "S", "viz-generation": "1" } : {}) }).end('{"outcome":"deferred"}'); };
+      if (!how.endsWith("late")) answer();
+    }); });
+    await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+    const { Map: M, Set: S } = globalThis, to = http.ClientRequest.prototype, { getHeaders } = to, { error } = console;
+    let s: HttpT.DurableHttp | undefined;
+    // (the adapter writes what its tries throw)
+    console.error = () => {};
+    try {
+      globalThis.Map = class extends M { constructor(...a: []) { super(...a); made.push(this); } } as MapConstructor;
+      globalThis.Set = class extends S { constructor(...a: []) { super(...a); made.push(this); } } as SetConstructor;
+      try {
+        s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", peers: { rooms: `http://127.0.0.1:${(peer.address() as { port: number }).port}/after` }, retryDelay: 1, attempts: 2, horizon: 4, idHorizon: 4, copies: () => false, clock: () => now, schedule: () => {},
+          onUnknown: (_x, h) => { units.set(h.queue.conv as string, (units.get(h.queue.conv as string) ?? 0) + 1); }, onDeferred: (_x, h) => { units.set(h.queue.conv as string, 2); }, onNotice: () => {}, onError: () => {} });
+      } finally { globalThis.Map = M; globalThis.Set = S; }
+      for (let k = 1; k <= 8 * HOWS.length && said.size < 2; k++) {
+        const key = `#${k}`, how = howOf(key), was = asked, mine = () => pubsOf<{ h?: DurT.HandOff }>(s!.runtime).find(([, , p]) => p.h?.queue.conv === key), take = (msg: string) => { said.add(String(tryIt(() => s!.runtime.receive("e", "rooms", msg, [], { id: `m${++n}`, key, ack: () => {} }).outcome))); };
+        to.getHeaders = how === "throws" ? () => { throw new Error("the adapter's own"); } : getHeaders;
+        take("Hold");
+        if (!await until(() => (how.endsWith("late") ? asked > was : how === "deferred" ? mine()?.[2].h?.ended !== undefined : (units.get(key) ?? 0) >= 2), 10_000)) said.add(`${key} (${how}) comes to nothing`);
+        take("Off");
+        if (how.endsWith("late")) answer();
+        if (!await until(() => !mine(), 10_000)) said.add(`${key} (${how}) has a publisher`);
+        if (k === 2 * HOWS.length || k === 8 * HOWS.length) { to.getHeaders = getHeaders; await new Promise((go) => { setTimeout(go, 50); }); sizes.push(made.map((x) => x.size)); }
+      }
+    } finally { to.getHeaders = getHeaders; await s?.close(); console.error = error; peer.closeAllConnections(); peer.close(); }
+    const [few = [], many = []] = sizes, more = few.flatMap((was, k) => (many[k]! > was + 1 ? [`${was} to ${many[k]}`] : []));
+    f.ok([...said].join() === "received" && made.length > 20 && !more.length, `[${b}] serveDurable keeps nothing of a conversation that ended with its last message refused or deferred, or its tries thrown (${more.join(", ") || `${made.length} maps and sets`}; ${[...said].join()})`);
+  }
+
+  // ---- serveDurable: the host takes the peer's next message, which settles the unit, from the notice that its receiver goes on refusing it: no wait of it stays. And a receiver refuses the
+  // run as fenced after the conversation went on: the run stops all the same
+  {
+    const N = 2, made: { size: number }[] = [], seen = new Set<string>(), said: string[] = [], keys = new Map<string, string>();
+    let told = 0, late: (() => void) | undefined;
+    const peer = http.createServer((q, a) => { q.resume(); q.on("end", () => {
+      const id = String(q.headers["message-id"]);
+      if (q.headers["conversation-key"] === "#late") { late = () => { a.writeHead(412, { "viz-store": "S", "viz-generation": "2" }).end('{"outcome":"fenced"}'); }; return; }
+      a.statusCode = seen.has(id) ? 400 : 500; seen.add(id); a.end("{}");
+    }); });
+    await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+    const { Map: M, Set: S } = globalThis;
+    let s: HttpT.DurableHttp | undefined;
+    const take = (msg: string, key: string) => { said.push(String(tryIt(() => s!.runtime.receive("e", "rooms", msg, [], { id: `m${++n}`, key, ack: () => {} }).outcome))); };
+    const mine = () => pubsOf<{ h?: DurT.HandOff }>(s!.runtime).flatMap(([, , p]) => (p.h ? [p.h] : []));
+    try {
+      try {
+        globalThis.Map = class extends M { constructor(...a: []) { super(...a); made.push(this); } } as MapConstructor;
+        globalThis.Set = class extends S { constructor(...a: []) { super(...a); made.push(this); } } as SetConstructor;
+        s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", peers: { rooms: `http://127.0.0.1:${(peer.address() as { port: number }).port}/after` }, retryDelay: 200, attempts: 1, horizon: 4, idHorizon: 4, copies: () => false, clock: () => now, schedule: () => {}, onError: () => {},
+          onUnknown: () => { for (const h of mine()) keys.set(h.unit, h.queue.conv as string); }, onNotice: (t) => { const key = [...keys].find(([unit]) => t.includes(unit))?.[1]; if (key === undefined || !t.includes("stays in flight")) return; told++; take("Off", key); } });
+      } finally { globalThis.Map = M; globalThis.Set = S; }
+      const before = made.map((x) => x.size);
+      for (let k = 1; k <= N; k++) take("Hold", `#${k}`);
+      await until(() => told >= N, 10_000);
+      const more = before.flatMap((was, k) => (made[k]!.size > was + 1 ? [`${was} to ${made[k]!.size}`] : []));
+      f.ok(told === N && said.length === 2 * N && said.every((x) => x === "received") && !pubsOf(s.runtime).length && made.length > 20 && !more.length, `[${b}] serveDurable keeps no wait of a message that its host settles from the notice that it is refused (${more.join(", ") || "nothing kept"}; told ${told} times; ${[...new Set(said)].join()})`);
+      take("Hold", "#late");
+      await until(() => late !== undefined, 10_000);
+      take("Off", "#late");
+      late?.();
+      f.ok(await until(() => s!.runtime.isStopped, 10_000), `[${b}] a run that its receiver refuses as fenced after the conversation went on stops`);
+    } finally { await s?.close(); peer.closeAllConnections(); peer.close(); }
+  }
+
+  // ---- what is left of an attempt, and what is said of it, where an error or the host comes in between
+  /** a run, of a store of its own but where `be` is given: `on.at` is called before each operation of the store, and `on.within` in each hand-off */
+  const runOf = (gen: Generated, more: Partial<DurT.DurableOptions> = {}, internal: DurT.InternalOptions = {}, be = backendOf(mod, b), generation = 1) => {
+    const st = be.forRun(), hands: DurT.HandOff[] = [], on: { at?: (op: string) => void; within?: (h: DurT.HandOff) => void } = {};
+    const store = new Proxy(st, { get: (t, k) => { const v = Reflect.get(t, k, t) as unknown; return typeof v !== "function" ? v : (...a: unknown[]) => { on.at?.(String(k)); return (v as (...a: unknown[]) => unknown).apply(t, a); }; } });
+    const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(gen, { store, generation, clock: () => now, schedule: () => {}, copies: () => false, onNotice: () => {}, onOwed: () => {}, onUnknown: () => {}, onDeferred: () => {}, transport: (h) => { hands.push(h); on.within?.(h); }, ...more }, internal);
+    dr.start();
+    const take = (port: string, msg: string, key?: string, values: unknown[] = []) => String(tryIt(() => dr.receive("e", port, msg, values, { id: `m${++n}`, ack: () => {}, ...(key === undefined ? {} : { key }) }).outcome));
+    return { dr, hands, on, take, pubs: () => pubsOf(dr).length };
+  };
+  const turns = async () => { for (let k = 0; k < 3; k++) await new Promise((go) => { setImmediate(go); }); };
+  // the operator settles a message from its hand-off, and the read after it throws: no answer is to come, and the publisher goes as any other
+  {
+    const w = runOf(g);
+    w.on.within = (h) => {
+      if (w.hands.length > 1) return;
+      w.dr.settleUnit("e", { unit: h.unit, as: "taken", reason: "the peer's operator says so", log: () => {} });
+      w.on.at = (op) => { if (op === "read") { w.on.at = undefined; throw new Error("EIO once"); } };
+    };
+    const said = [w.take("rooms", "Hold", "#g")];
+    w.dr.wake("e");
+    said.push(w.take("rooms", "Hold", "#h"));
+    w.hands[1]?.done("taken");
+    await turns();
+    f.ok(/EIO once/.test(said[0]!) && said[1] === "received" && w.hands.length === 2 && !w.hands[0]!.live() && w.pubs() === 0, `[${b}] a message that the operator settles from its hand-off, the read after it cut: its publisher does not stay (${w.pubs()} publishers; ${w.hands.length} hand-offs; ${said.join()})`);
+  }
+  // a step that the transport takes within a hand-off, whose commit throws, and then the store cannot be read as the transport asks whether its attempt goes on: it is over, and the next
+  // entry hands the unit again (not the one going on: the store has its pause)
+  {
+    const w = runOf(g), lives: boolean[] = [];
+    w.on.within = (h) => {
+      if (w.hands.length > 1) return;
+      let down = false;
+      w.on.at = (op) => { down ||= op === "commit"; if (down) throw new Error("EIO for a while"); };
+      said.push(w.take("rooms", "Hold", "#h"));
+      lives.push(h.live());
+      w.on.at = undefined;
+    };
+    const said: string[] = [];
+    said.push(w.take("rooms", "Hold", "#g"));
+    const at = w.hands.length;
+    w.dr.wake("e");
+    lives.push(w.hands.at(-1)!.live());
+    f.ok(/EIO/.test(said[0]!) && said[1] === "received" && at === 1 && w.hands.length === 2 && w.hands[1]!.unit === w.hands[0]!.unit && lives.join() === "false,true", `[${b}] an attempt that is over within its hand-off, since the store cannot be read after a commit that threw: the next entry hands its unit again (${at}, then ${w.hands.length} hand-offs; live ${lives.join()}; ${said.join()})`);
+  }
+  // a message is settled, by its own answer, or, its outcome unknown, by the reply, and the next one of its queue is not handed yet, since the host's `binds` threw: the attempt of the first is over.
+  // (Its transport gave its answer, so it is not told so)
+  {
+    const next = await generatedFor(mod, load(ENDED_NEXT_SVC, ENDED_NEXT_COMP), "ended-next"), is: string[] = [];
+    for (const how of ["taken", "unknown"] as const) {
+      let calls = 0, told = 0;
+      const w = runOf(next, { binds: () => { if (calls && !--calls) throw new Error("binds is down"); return false; } }), port = how === "taken" ? "lg" : "cli";
+      w.take(port, "Go");
+      if (how === "taken") w.take(port, "Go");
+      const h = w.hands[0]!;
+      h.ended = () => { told++; };
+      // (the settlement of an answer asks it too, for its own message)
+      if (how === "taken") { calls = 2; tryIt(() => { h.done("taken"); }); } else { h.done("unknown"); calls = 1; w.take("be", "Rep"); }
+      const at = w.hands.length, live = h.live();
+      await turns();
+      w.dr.wake("e");
+      is.push(`${how}: ${calls ? "nothing thrown, " : ""}${at} handed, the first ${live ? "live" : "over"}, told ${told} times, then ${w.hands.length} handed`);
+    }
+    f.ok(is.join("; ") === "taken: 1 handed, the first over, told 0 times, then 2 handed; unknown: 1 handed, the first over, told 0 times, then 2 handed", `[${b}] a message that is settled, the next one of its queue not handed yet: its attempt is over (${is.join("; ")})`);
+  }
+  // an answer that a peer learned since makes no answer (11.2): the host takes the peer's next message from its notice, which settles the message and ends the queue, and is told after it that the
+  // outcome is unknown. What the adapter keeps for a queue that ended goes after that too
+  {
+    const seen: string[] = [];
+    const w = runOf(g, { binds: () => true, onNotice: (t) => { if (/without verified fencing headers/.test(t)) seen.push(`notice, ${w.take("rooms", "Off", "#h")}`); }, onUnknown: (_x, h) => { seen.push(`unknown ${String(h.queue.conv)}`); } }, { emptied: (_x, q) => { seen.push(`emptied ${String(q.conv)}`); } });
+    for (const key of ["#g", "#h"]) w.take("rooms", "Hold", key);
+    w.hands[0]!.done("taken", { store: "S", generation: 1, verified: true });
+    seen.length = 0;
+    w.hands[1]!.done("taken", undefined, undefined, true);
+    f.ok(seen.join("; ") === "emptied #h; notice, received; unknown #h; emptied #h" && w.pubs() === 0, `[${b}] a queue that ends as the host is told of an answer that is none: what is kept for it goes after the report of that answer too (${seen.join("; ")}; ${w.pubs()} publishers)`);
+  }
+  // a transport asks whether its attempt goes on, its message settled meanwhile, and the turn in which the publisher goes cannot be asked for, once (the stack was full, say): its next question asks for it again
+  {
+    const w = runOf(g), { setImmediate: real } = globalThis, said = [w.take("rooms", "Hold", "#g"), w.take("rooms", "Off", "#g")], h = w.hands[0]!;
+    let once = "";
+    globalThis.setImmediate = (() => { throw new RangeError("no turn"); }) as unknown as typeof setImmediate;
+    try { once = String(tryIt(() => h.live())); } finally { globalThis.setImmediate = real; }
+    const live = h.live();
+    await turns();
+    f.ok(said.join() === "received,received" && /no turn/.test(once) && !live && w.pubs() === 0, `[${b}] a question of the transport that an error cuts: the next one lets the publisher go (${once}; live ${live}; ${w.pubs()} publishers; ${said.join()})`);
+  }
+  // `fenced` from a stale run of the receiver (R3): its notice says that the message is handed again only where it is in flight still
+  {
+    const is: string[] = [];
+    for (const how of ["in flight", "settled", "settled, and asked for"]) {
+      const notes: string[] = [], w = runOf(g, { onNotice: (t) => { notes.push(/this run goes on, and (.*)$/.exec(t)?.[1] ?? t); } });
+      w.take("rooms", "Hold", "#g");
+      w.hands[0]!.done("taken", { store: "S", generation: 5 });
+      w.take("rooms", "Hold", "#h");
+      if (how !== "in flight") w.take("rooms", "Off", "#h");
+      const h = w.hands[1]!;
+      if (how === "settled, and asked for") { h.live(); await turns(); }
+      h.done("fenced", { store: "S", generation: 2 });
+      is.push(`${how}: ${notes.join()}`);
+    }
+    f.ok(is.join("; ") === "in flight: the unit is handed again; settled: the unit, settled since, is not handed again; settled, and asked for: the unit, settled since, is not handed again", `[${b}] a refusal by a stale run of the receiver: the notice says of a settled message that it is not handed again (${is.join("; ")})`);
+  }
+  // each try of a unit was turned away, as its transport says (`HandOff.away`), and the reply comes all the same, which settles it: the host is told, once, of the messages that nobody hands
+  // again. It is told nothing of a unit that may have arrived, by a try with no answer or by one whose answer says nothing by now; nor of one that a contract timeout discards
+  {
+    const pair = await generatedFor(mod, load(...endedPair(false)), "ended-pair"), timed = await generatedFor(mod, load(...endedPair(true)), "ended-pair-late"), wrong: string[] = [], why = "it was turned away at each try (here)";
+    const lines = (notes: string[]) => notes.filter((t) => /did not take|settled lost/.test(t));
+    const says = (h: DurT.HandOff) => `a hand-off of 'e' on 'be': its receiver did not take 2 of its messages, the last '${h.messages[1]!.id}': settled, and not handed again: ${why}, and its peer then sent what it may send only after it took them: the peer broke its contract`;
+    type Row = [how: string, tells: boolean, act: (h: DurT.HandOff, w: ReturnType<typeof runOf>, release: () => void) => void, more?: Partial<DurT.DurableOptions>];
+    const S5 = { store: "S", generation: 5, verified: true }, rows: Row[] = [
+      ["a transport that says nothing", false, () => {}],
+      ["turned away", true, (h) => { h.away = { why }; }],
+      ["deferred", true, (h) => { h.away = { why, seen: [S5] }; h.done("deferred", S5); }],
+      ["a try with no answer before it", false, (h) => { h.away = { why }; h.done("unknown"); }],
+      ["turned away by a stale run", false, (h) => { h.away = { why, seen: [{ store: "S", generation: 4 }] }; }],
+      ["turned away with no headers, on a port that is bound", false, (h) => { h.away = { why }; }, { binds: () => true }],
+      ["turned away by the peer that binds the port", true, (h) => { h.away = { why, seen: [S5] }; }, { binds: () => true }],
+      // (the copies of the next hand-off are counted by a commit before it)
+      ["deferred, and the count of its next hand-off cut", true, (h, w, release) => {
+        h.away = { why, seen: [S5] };
+        h.done("deferred", S5);
+        release();
+        w.on.at = (op) => { if (op === "commit") { w.on.at = undefined; throw new Error("EIO once"); } };
+        if (!/EIO once/.test(String(tryIt(() => { w.dr.wake("e"); })))) wrong.push("the count is not cut");
+      }, { copies: () => true }],
+      ["a contract timeout", false, (h) => { h.away = { why }; }],
+      // (set by mistake, not of its form: as if it were not set, and the peer's message is taken)
+      ...([null, "turned away", {}, { why: 1 }, { why: Symbol("s") }, { why, bare: "no" }, { why, seen: null }, { why, seen: "S" }, { why, seen: [undefined] }, { why, seen: [{ store: "S" }] }, { why, seen: [{ generation: 5 }] }, { why, seen: [S5, { store: "S", generation: 5.5 }] }] as unknown[])
+        .map((a, i): Row => [`not of its form (${i + 1})`, false, (h) => { h.away = a as DurT.HandOff["away"]; }]),
+    ];
+    for (const [how, tells, act, more] of rows) {
+      const notes: string[] = [], due: RtT.Scheduled[] = [];
+      let release = () => {};
+      const w = runOf(how === "a contract timeout" ? timed : pair, { onNotice: (t) => { notes.push(t); }, schedule: (t) => { due.push(t); }, onDeferred: (_x, _h, go) => { release = go; }, ...more }), said = [w.take("adm", "Ask", undefined, ["#a"])];
+      w.hands[0]!.done("taken", S5);
+      said.push(w.take("be", "Rep", "#a"), w.take("adm", "Ask", undefined, ["#b"]));
+      const h = w.hands[1]!;
+      act(h, w, () => { release(); });
+      if (how === "a contract timeout") {
+        now += 5;
+        const t = due.at(-1)!;
+        said.push(String(tryIt(() => ("port" in t ? w.dr.timeout("e", t.port, t.msg, t.generation, t.key).outcome : "no timeout"))));
+      } else said.push(w.take("be", "Rep", "#b"));
+      const first = lines(notes).join(" | ");
+      said.push(w.take("adm", "Ask", undefined, ["#c"]));
+      if (first !== (tells ? says(h) : "") || lines(notes).length !== (tells ? 1 : 0) || said.some((x) => x !== "received") || h.live()) wrong.push(`${how}: told ${lines(notes).join(" | ") || "nothing"} (${said.join()}; live ${h.live()})`);
+    }
+    f.ok(!wrong.length, `[${b}] a unit turned away at each try, which the reply settles: the host is told where it cannot have arrived, and only there (${wrong.join("; ")})`);
+    // (each hand-off of a unit begins with what those before it left, and the next unit's with nothing; and what is left of a unit is not told of)
+    const next = await generatedFor(mod, load(ENDED_NEXT_SVC, ENDED_NEXT_COMP), "ended-next"), part = await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), notes: string[] = [];
+    let release = () => {};
+    const w = runOf(next, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, go) => { release = go; } });
+    w.take("cli", "Go");
+    w.hands[0]!.away = { why };
+    w.hands[0]!.done("deferred");
+    release();
+    w.dr.wake("e");
+    const begins = [w.hands[1]?.away?.why];
+    w.take("be", "Rep");
+    begins.push(w.hands[2]?.away?.why);
+    w.take("be", "Rep");
+    f.ok(w.hands.length === 4 && begins[0] === why && begins[1] === undefined && lines(notes).length === 1 && lines(notes)[0]!.includes(`'${w.hands[0]!.messages[0]!.id}'`), `[${b}] a unit handed again after it was turned away begins so, and the next unit does not (${begins.map(String).join(", then ")}; ${w.hands.length} hand-offs; told ${lines(notes).join(" | ") || "nothing"})`);
+    // (each answer is judged as the unit is settled, by the fence and the binding of then: the reply, or an answer on another queue, may be of a newer run of the receiver, or that answer may bind the
+    // port. So what turned each attempt away is kept until then; and nothing is told where an attempt was not said to be turned away)
+    {
+      const S4 = { ...S5, generation: 4 }, judged: string[] = [], bound = { binds: () => true };
+      type Unit = { h: () => DurT.HandOff; other: () => void; next: () => void; cut: () => void };
+      const defer = (v: Unit, ...seen: (typeof S5)[]) => { v.h().away = { why, ...(seen.length ? { seen } : {}) }; v.h().done("deferred", seen[0]); }, unsent = (v: Unit, away?: DurT.HandOff["away"]) => { v.h().away = away; v.h().done("unsent"); };
+      const units: [how: string, by: number | undefined, tells: boolean, act: (v: Unit) => void, more?: Partial<DurT.DurableOptions>][] = [
+        ["by run 4, the reply of that run", 4, true, (v) => { defer(v, S4); }],
+        ["by run 4, the reply of run 5", 5, false, (v) => { defer(v, S4); }],
+        ["by run 4, run 5 heard on another queue", undefined, false, (v) => { defer(v, S4); v.other(); }],
+        ["the same, the count of its next hand-off cut", undefined, false, (v) => { defer(v, S4); v.other(); v.cut(); }, { copies: () => true }],
+        ["the same, its next hand-off made", undefined, false, (v) => { defer(v, S4); v.other(); v.next(); }],
+        ["the same, its transport empties what it was given", undefined, false, (v) => { defer(v, S4); v.other(); v.next(); v.h().away!.seen!.length = 0; }],
+        ["by run 4, then by run 5, the reply of that run", 5, false, (v) => { defer(v, S4); v.next(); defer(v, S5); }],
+        ["by run 4 twice, the reply of that run", 4, true, (v) => { defer(v, S4); v.next(); defer(v, S4); }],
+        ["with no headers, the port bound since, its next hand-off made", undefined, false, (v) => { defer(v); v.other(); v.next(); }, bound],
+        ["with no headers, then by run 5, the port bound since", undefined, false, (v) => { defer(v); v.next(); defer(v, S5); v.other(); }, bound],
+        ["with no headers, then by run 5, the port not bound", undefined, true, (v) => { defer(v); v.next(); defer(v, S5); v.other(); }],
+        ["by run 4, then no connection, then by run 4, the reply of that run", 4, true, (v) => { unsent(v, { why, seen: [S4] }); v.next(); defer(v, S4); }],
+        ["by run 4, then no connection, then by run 5, the reply of that run", 5, false, (v) => { unsent(v, { why, seen: [S4] }); v.next(); defer(v, S5); }],
+        ["by run 4, then no connection twice, then by run 5, the reply of that run", 5, false, (v) => { unsent(v, { why, seen: [S4] }); v.next(); unsent(v); v.next(); defer(v, S5); }],
+        ["with no word of the transport, then by run 4, the reply of that run", 4, false, (v) => { v.h().done("deferred", S4); v.next(); defer(v, S4); }],
+      ];
+      for (const [how, by, tells, act, more] of units) {
+        const notes: string[] = [], go: (() => void)[] = [], w = runOf(pair, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, r) => { go.push(r); }, ...more }), said = [w.take("adm", "Ask", undefined, ["#b"]), w.take("adm", "Ask", undefined, ["#a"])];
+        const [h, other] = w.hands as [DurT.HandOff, DurT.HandOff], next = () => { for (const r of go.splice(0)) r(); return String(tryIt(() => { w.dr.wake("e"); })); };
+        act({ h: () => w.hands.filter((t) => t.queue.conv === "#b").at(-1)!, other: () => { other.done("taken", S5); }, next, cut: () => {
+          w.on.at = (op) => { if (op === "commit") { w.on.at = undefined; throw new Error("EIO once"); } };
+          if (!/EIO once/.test(next())) judged.push(`${how}: the count is not cut`);
+        } });
+        said.push(String(tryIt(() => w.dr.receive("e", "be", "Rep", [], { id: `m${++n}`, key: "#b", ack: () => {}, ...(by === undefined ? {} : { from: "S", generation: by }) }).outcome)));
+        const told = lines(notes).join(" | ");
+        if (told !== (tells ? says(h) : "") || said.some((x) => x !== "received")) judged.push(`${how}: told ${told || "nothing"} (${said.join()})`);
+      }
+      f.ok(!judged.length, `[${b}] a unit turned away: each answer is judged as the unit is settled, by the fence and the binding of then (${judged.join("; ")})`);
+    }
+    // (a reply that settles the first message of a unit only. The attempt goes on with both, so nothing is said; one that a VIZ receiver deferred is over, and the second is handed alone)
+    const parts: string[] = [];
+    for (const how of ["the attempt goes on", "deferred"] as const) {
+      notes.length = 0;
+      const p = runOf(part, { onNotice: (t) => { notes.push(t); }, onDeferred: (_x, _h, go) => { release = go; } });
+      p.take("cli", "Go");
+      const h = p.hands[0]!, ids = h.messages.map((m) => m.id);
+      h.away = { why, seen: [S5] };
+      if (how === "deferred") h.done("deferred", S5);
+      const got = p.take("be", "Rep"), told = lines(notes).join(" | "), live = h.live();
+      if (how === "deferred") { release(); p.dr.wake("e"); }
+      const then = p.hands[1]?.messages.map((m) => m.id).join() ?? "none";
+      const right = how === "deferred" ? told === `a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: ${why}, and its peer then sent what it may send only after it took it: the peer broke its contract` && then === ids[1] : told === "" && live && then === "none";
+      if (got !== "received" || ids.length !== 2 || !right) parts.push(`${how}: ${got}, told ${told || "nothing"}, live ${live}, then handed ${then}, of ${ids.join()}`);
+    }
+    f.ok(!parts.length, `[${b}] a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again (${parts.join("; ")})`);
+    // (committed with the step: an error right after the commit keeps it from the host until the next entry, or the next run)
+    const later: string[] = [];
+    for (const how of ["the next entry", "the next run"] as const) {
+      const be = backendOf(mod, b), r1: string[] = [], r2: string[] = [], q = runOf(pair, { onNotice: (t) => { r1.push(t); } }, {}, be);
+      q.take("adm", "Ask", undefined, ["#a"]);
+      q.hands[0]!.away = { why };
+      let made = false;
+      q.on.at = (op) => { if (op === "commit") made = true; else if (made && op === "read") { q.on.at = undefined; throw new Error("EIO once"); } };
+      const cut = q.take("be", "Rep", "#a"), at = lines(r1).length;
+      if (how === "the next entry") q.dr.wake("e"); else runOf(pair, { onNotice: (t) => { r2.push(t); } }, {}, be, 2);
+      const told = lines(how === "the next entry" ? r1 : r2);
+      if (!/EIO once/.test(cut) || at !== 0 || told.join() !== says(q.hands[0]!)) later.push(`${how}: ${cut}, ${at} told, then ${told.join(" | ") || "nothing"}`);
+    }
+    f.ok(!later.length, `[${b}] what a step settles of a unit turned away is told by the next entry, or the next run, where an error came right after its commit (${later.join("; ")})`);
+  }
+  // the same over HTTP: what serveDurable knows of its tries. The peer's next message comes in the pause after an answer, or after a request that could not be built, or while the next request is under way
+  {
+    type Answer = [status: number, head: http.OutgoingHttpHeaders, body: object];
+    const defers = (more: object, head: http.OutgoingHttpHeaders = {}): Answer => [503, head, { outcome: "deferred", ...more }], runN = (g: number) => ({ "viz-store": "S", "viz-generation": String(g) }), viz = runN(1), long = 3_600_000;
+    // (the answers to the requests of the one message, in order: none after the last)
+    // (`by`: the run of the peer that sends its next message)
+    const rows: [how: string, answers: (Answer | "cut")[], sent: number, tells: string, more?: Partial<HttpT.DurableHttpOptions>, by?: number][] = [
+      ["deferred", [defers({ retry_in: long })], 1, "it was turned away at each try (the last answer 503, deferred)"],
+      ["deferred by VIZ", [defers({ retry_in: long }, viz)], 1, "it was turned away at each try (the last answer 503, deferred)"],
+      ["not authenticated", [[403, viz, { code: "runtime.peer_unauthenticated" }]], 1, "it was turned away at each try (the last answer 403 runtime.peer_unauthenticated)"],
+      ["refused", [[409, {}, { code: "taken.elsewhere" }]], 1, "it was turned away at each try (the last answer 409 \"taken.elsewhere\")"],
+      ["not a URL that can be asked", [], 0, "it was sent at no try (its request cannot be built)", { peers: { rooms: "ftp://127.0.0.1:1" } }],
+      ["deferred, the next request under way", [defers({ retry_in: 1 })], 2, ""],
+      ["cut, then deferred", ["cut", defers({ retry_in: long })], 2, "", { retryDelay: 1 }],
+      ["deferred by run 4, the message of that run", [defers({ retry_in: long }, runN(4))], 1, "it was turned away at each try (the last answer 503, deferred)", {}, 4],
+      ["deferred by run 4, the message of run 5", [defers({ retry_in: long }, runN(4))], 1, "", {}, 5],
+      ["deferred by run 4, then by run 5, the message of that run", [defers({ retry_in: 1 }, runN(4)), defers({ retry_in: long }, runN(5))], 2, "", {}, 5],
+    ], wrong: string[] = [];
+    for (const [how, answers, sent, tells, more, by] of rows) {
+      let asked = 0;
+      const notes: string[] = [];
+      const peer = http.createServer((q, a) => { q.resume(); q.on("end", () => {
+        const it = answers[asked++];
+        if (it === "cut") q.socket.destroy(); else if (it) a.writeHead(it[0], it[1]).end(JSON.stringify(it[2]));
+      }); });
+      await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+      const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", peers: { rooms: `http://127.0.0.1:${(peer.address() as { port: number }).port}` }, retryDelay: 60_000, attempts: 2, copies: () => false, clock: () => now, schedule: () => {}, onError: () => {}, onNotice: (t) => { notes.push(t); }, ...more });
+      try {
+        const take = (msg: string, run?: number) => String(tryIt(() => s.runtime.receive("e", "rooms", msg, [], { id: `m${++n}`, key: "#a", ack: () => {}, ...(run === undefined ? {} : { from: "S", generation: run }) }).outcome)), said = [take("Hold")];
+        // (the message waits between two tries, `ended`, or for the time that its peer asked for, `hold`; or its last request has no answer)
+        const mine = () => pubsOf<{ busy: boolean; h?: DurT.HandOff; hold?: unknown }>(s.runtime).map(([, , p]) => p)[0], waits = () => { const p = mine(); return p?.h?.ended !== undefined || (p?.busy === false && p.hold !== undefined); };
+        const there = await until(() => asked === sent && (asked > answers.length || waits()), 10_000), id = mine()?.h?.messages[0]?.id;
+        said.push(take("Off", by));
+        await turns();
+        const told = notes.filter((t) => /did not take|settled lost/.test(t)).join(" | ");
+        if (!there || asked !== sent || said.join() !== "received,received" || told !== (tells && `a hand-off of 'e' on 'rooms': its receiver did not take the message '${id}': settled, and not handed again: ${tells}, and its peer then sent what it may send only after it took it: the peer broke its contract`)) wrong.push(`${how}: ${there ? "" : "no wait, "}${asked} sent, told ${told || "nothing"} (${said.join()})`);
+      } finally { await s.close(); peer.closeAllConnections(); peer.close(); }
+    }
+    f.ok(!wrong.length, `[${b}] serveDurable, a message turned away at each try, or sent at none, which its peer's next one settles: the host is told where it cannot have arrived (${wrong.join("; ")})`);
+    // a unit of two messages, of which the peer's next one settles the first in the pause after the first try: the next try of the same attempt carries both, so nothing is said of the first; the next
+    // attempt, after a deferral by a VIZ receiver, carries the second alone, and the host is told of the first
+    const two = await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), parts: string[] = [], pause = 200;
+    for (const [how, [status, head, body], then] of [
+      ["deferred", defers({ retry_in: pause }), "both"],
+      ["refused", [409, {}, {}], "both"],
+      ["refused by VIZ", [409, viz, {}], "both"],
+      ["deferred by VIZ", defers({ retry_in: pause }, viz), "the second"],
+    ] as [how: string, first: Answer, then: "both" | "the second"][]) {
+      const notes: string[] = [], sent: string[] = [];
+      const peer = http.createServer((q, a) => { const got: Buffer[] = []; q.on("data", (c: Buffer) => { got.push(c); }).on("end", () => {
+        const { messages } = JSON.parse(Buffer.concat(got).toString() || "{}") as { messages?: { id: string }[] }, all = messages?.map((m) => m.id) ?? [String(q.headers["message-id"])];
+        const [code, answer] = sent.push(all.join("+")) === 1 ? [status, body] : [200, messages ? { outcome: "taken", deliveries: all.map(() => ({ outcome: "received" })) } : { outcome: "received" }];
+        a.writeHead(code, { "content-type": "application/json", ...head }).end(JSON.stringify(answer));
+      }); });
+      await new Promise<void>((go) => { peer.listen(0, "127.0.0.1", () => { go(); }); });
+      const s = await mod.H.serveDurable(two, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", peers: { be: `http://127.0.0.1:${(peer.address() as { port: number }).port}` }, retryDelay: pause, copies: () => false, clock: () => now, schedule: () => {}, onError: () => {}, onNotice: (t) => { notes.push(t); } });
+      try {
+        const take = (port: string, msg: string) => String(tryIt(() => s.runtime.receive("e", port, msg, [], { id: `m${++n}`, ack: () => {} }).outcome)), said = [take("cli", "Go")];
+        const mine = () => pubsOf<{ busy: boolean; h?: DurT.HandOff; hold?: unknown }>(s.runtime).map(([, , p]) => p)[0], waits = () => { const p = mine(); return p?.h?.ended !== undefined || (p?.busy === false && p.hold !== undefined); };
+        const there = await until(() => sent.length === 1 && waits(), 10_000), ids = mine()?.h?.messages.map((m) => m.id) ?? [];
+        said.push(take("be", "Rep"));
+        const over = await until(() => sent.length === 2 && !mine(), 10_000), told = notes.filter((t) => /did not take|settled lost/.test(t)).join(" | ");
+        const right = then === "both" ? told === "" && sent[1] === ids.join("+") : told.startsWith(`a hand-off of 'e' on 'be': its receiver did not take the message '${ids[0]}': settled, and not handed again: it was turned away at each try (the last answer 503, deferred), `) && sent[1] === ids[1];
+        if (!there || !over || ids.length !== 2 || sent.length !== 2 || sent[0] !== ids.join("+") || said.join() !== "received,received" || !right) parts.push(`${how}: ${there ? "" : "no wait, "}${over ? "" : "no end, "}sent ${sent.join(", then ")}, told ${told || "nothing"} (${said.join()})`);
+      } finally { await s.close(); peer.closeAllConnections(); peer.close(); }
+    }
+    f.ok(!parts.length, `[${b}] serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it (${parts.join("; ")})`);
+  }
+  // a transport in a pause, and an entry that settles its message, cut by an error of the store at each read after its commit: the instance is owed an entry, and with that one the attempt is over, and the
+  // transport told so, once (at the latest: until then `live` may say that the attempt goes on)
+  {
+    const is: string[] = [];
+    let cuts = 0;
+    for (let k = 1; ; k++) {
+      let owed = 0, told = 0, left = 0, cut = false;
+      const w = runOf(g, { onOwed: () => { owed++; } });
+      w.take("rooms", "Hold", "#g");
+      const h = w.hands[0]!;
+      h.ended = () => { told++; };
+      w.on.at = (op) => { if (op === "commit") left = k; else if (left && op === "read" && !--left) { cut = true; throw new Error("EIO once"); } };
+      const said = w.take("rooms", "Off", "#g");
+      w.on.at = undefined;
+      if (!cut) break;
+      cuts++;
+      await turns();
+      if (!/EIO once/.test(said) || !owed) is.push(`read ${k}: ${said}, ${owed} owed`);
+      w.dr.wake("e");
+      await turns();
+      if (h.live() || told !== 1 || w.pubs()) is.push(`read ${k}: ${h.live() ? "live" : "over"}, told ${told} times, ${w.pubs()} publishers`);
+    }
+    f.ok(!is.length && cuts > 2, `[${b}] an entry that settles a message, cut after its commit, with the transport in a pause: the entry that the instance is owed ends the attempt (${cuts} reads; ${is.join("; ")})`);
+  }
+  // the operator settles a message from its hand-off, and an error cuts the run at any one call of its own (a full stack): no publisher stays
+  {
+    const left: string[] = [];
+    let runs = 0;
+    for (let at = 1; ; at++) {
+      const w = runOf(g);
+      let k = 0, where = "", on = false;
+      for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(mod.D.DurableRuntime.prototype))) {
+        if (name === "constructor" || typeof value !== "function") continue;
+        (w.dr as unknown as Record<string, unknown>)[name] = function (this: unknown, ...a: unknown[]) { if (on && ++k === at) { on = false; where = name; throw new RangeError("here"); } return (value as (...a: unknown[]) => unknown).apply(this, a); };
+      }
+      w.on.within = (h) => { if (w.hands.length === 1) w.dr.settleUnit("e", { unit: h.unit, as: "taken", reason: "the peer's operator says so", log: () => {} }); };
+      on = true;
+      w.take("rooms", "Hold", "#g");
+      on = false;
+      runs++;
+      for (let i = 0; i < 3; i++) { await turns(); tryIt(() => { w.dr.wake("e"); }); for (const h of w.hands) if (h.live()) h.done("taken"); }
+      await turns();
+      if (w.pubs()) left.push(`${at} (${where})`);
+      if (!where) break;
+    }
+    f.ok(!left.length && runs > 100, `[${b}] a message that the operator settles from its hand-off, an error at any one call of the runtime's own: its publisher does not stay (${runs} runs; at ${left.join()})`);
+  }
 }
 
 /** (what else is called: by each of the two entries, for each queue or each timer) */
@@ -17296,7 +18192,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["stop", both(gateStop)], ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["operator", both(gateOperator)], ["stderr", both(gateStderr)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["errors", both(gateErrors)], ["error-bounds", both(gateErrorBounds)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["room", both(gateRoom)], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["stop", both(gateStop)], ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["operator", both(gateOperator)], ["stderr", both(gateStderr)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["errors", both(gateErrors)], ["error-bounds", both(gateErrorBounds)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["room", both(gateRoom)], ["ended", both(gateEnded)], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
@@ -17918,7 +18814,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "attempt-end-untold-quarantine",
     ],
     "a reply that settles the unit in flight, its commit applied and thrown from: the attempt writes nothing more": ["attempt-end-untold-settled"],
-    "a reply that settles the unit in flight, then the next unit handed: the attempt is over from there, and told so": ["attempt-end-untold-step"],
+    "a reply that settles the unit in flight, and a later step the next: the attempt is over at the reply, and told so": ["attempt-end-untold-alone"],
+    "a reply that settles the unit in flight, in a step that sends the next: the attempt is over, and told so": ["attempt-end-untold-step"],
     "an attempt whose instance is of a run that stopped is over, and its transport is told once": ["attempt-end-untold-stop"],
     "a unit settled while its publisher was at π1 is not handed, and the next one is": ["operator-at-pi1-handed"],
     "an ack that is a method of its options is called as one": [
@@ -17941,7 +18838,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "operator-refused-counted",
     ],
     "a host whose \"outside\", asked in the settlement's commit, hands the unit: refused, nothing changed": ["operator-commit-hands"],
-    "the attempt of a unit partly settled since its hand-off, answered and held, is over with the command": ["operator-answered-lives"],
+    "a unit settled after its answer, and the next one not handed yet: its attempt is over": ["operator-answered-lives"],
     "lost: the instance is as after an answer lost": ["operator-as-taken"],
     "taken: the instance is as after an answer taken": ["operator-as-lost"],
     "a replay's copy is settled by the operator, in the instance too": ["operator-replay-by-id"],
@@ -17963,6 +18860,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a unit refused for ever: the operator is told its name, its messages, and the command": ["operator-unit-unnamed"],
     "a unit recorded and never answered: the operator is told its name, its messages, and the command": ["operator-recorded-unnamed"],
     "the attempt of a unit partly settled since its hand-off, under way, is over with the command": ["operator-attempt-partly-left"],
+    "the attempt of a unit partly settled since its hand-off, answered and held, is over with the command": ["operator-answered-partly-left"],
     "a command 'taken', whose unit is handed from the log: refused, nothing settled, one line logged": ["operator-handed-taken-unseen"],
     "a command 'taken', a port of the service with retention by age, whose unit is handed from the log: refused, nothing settled, one line logged": ["operator-handed-aged-unseen"],
     "a log that is a method of the command is called as one": ["operator-log-bare"],
@@ -18849,6 +19747,85 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "at the read after its commit nothing holds the texts of what the step read": ["room-texts-held"],
     "at a publisher's first read nothing holds the read that named its queue": ["room-queues-held"],
     "at the read after a hand-off nothing holds the read it was made from": ["room-handoff-held", "room-unit-held"],
+  },
+  "ended": {
+    "a durable runtime: what is stored of an instance is as large after 300 conversations that ended as after 30": ["ended-queues-kept", "ended-generations-kept"],
+    "the same key again, in one run: a firing of before is discarded, and changes nothing": [
+      "ended-top-unraised",
+      "ended-top-last",
+      "ended-top-unread",
+      "ended-top-unstored",
+      "ended-top-not-taken-over",
+    ],
+    "the same key again, in process, each in a runtime that took the instance over: a firing of before is discarded, and changes nothing": [
+      "ended-top-unstored",
+      "ended-top-not-taken-over",
+    ],
+    "a timer that is not armed, in one run: a firing with no generation is discarded, and changes nothing": ["ended-timer-none-equal", "ended-timeout-none-equal"],
+    "a conversation that ends, and opens again, while the host is asked of its hand-off: the message of the new one is handed once": ["ended-publisher-goes-on"],
+    "a conversation that is over, and opens again, as the host is told of a late answer: the message of the new one is handed once": ["ended-another-let-go"],
+    "a conversation that goes on while its message is on its way: the publisher stays for an answer to come, and no longer": [
+      "ended-publishers-kept",
+      "ended-last-publisher-kept",
+      "ended-under-way-let-go",
+      "ended-late-answer-kept",
+      "ended-asked-kept",
+      "ended-asked-stays",
+      "ended-fenced-unheard",
+      "ended-fenced-unheard-told",
+      "ended-pause-kept",
+      "ended-cut-kept",
+      "ended-told-after-its-answer",
+    ],
+    "a step taken within a hand-off settles its message: the attempt is over, and the next message is handed": ["ended-next-unhanded", "ended-next-unhanded-asked", "ended-pause-within"],
+    "a message settled from the turn of another queue, right before its own: a late `fenced` stops the run": ["ended-fenced-unheard-settled"],
+    "a transport that asked for its attempt, and gave its answer, is not heard a second time": ["ended-fenced-after-its-answer"],
+    "an answer to an attempt whose publisher has handed the next message is not taken for the answer to that one": ["ended-fenced-of-before"],
+    "a host that asks for the attempt from the notice of its answer is told the outcome all the same": ["ended-asked-at-once"],
+    "serveDurable keeps no wait of a message that its host settles from the notice that it is refused": ["ended-wait-after-report"],
+    "serveDurable keeps nothing of a conversation that ended with its last message refused or deferred, or its tries thrown": ["ended-refusals-kept", "ended-throws-kept", "ended-waits-kept", "ended-wait-armed"],
+    "a message that the operator settles from its hand-off, the read after it cut: its publisher does not stay": ["ended-settled-within-cut"],
+    "an attempt that is over within its hand-off, since the store cannot be read after a commit that threw: the next entry hands its unit again": ["ended-unread-within-stuck", "ended-unread-within-at-once"],
+    "a message that is settled, the next one of its queue not handed yet: its attempt is over": ["ended-live-until-the-next", "ended-told-of-the-next"],
+    "a queue that ends as the host is told of an answer that is none: what is kept for it goes after the report of that answer too": ["ended-counts-after"],
+    "a question of the transport that an error cuts: the next one lets the publisher go": ["ended-asked-cut-kept"],
+    "a refusal by a stale run of the receiver: the notice says of a settled message that it is not handed again": ["ended-stale-fence-handed-again", "ended-stale-fence-asked-for"],
+    "a unit turned away at each try, which the reply settles: the host is told where it cannot have arrived, and only there": [
+      "away-untold",
+      "away-of-a-timeout",
+      "away-maybe-arrived",
+      "away-stale",
+      "away-bare-on-bound",
+      "away-forgotten-as-counted",
+      "away-any-why",
+      "away-any-bare",
+      "away-any-seen",
+      "away-any-run-seen",
+    ],
+    "a unit turned away, of which the reply settles the first message: the host is told of that one where only the rest is handed again": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
+    "serveDurable, a unit turned away, of which the peer's next message settles the first: the host is told of it only where the next try does not carry it": ["away-of-a-part-that-goes-on", "away-of-a-part-unsaid"],
+    "a unit turned away: each answer is judged as the unit is settled, by the fence and the binding of then": [
+      "away-fence-of-before",
+      "away-judged-at-the-next",
+      "away-runs-of-the-last",
+      "away-newest-run",
+      "away-bare-of-the-last",
+      "away-record-lent",
+      "away-unsent-forgotten",
+      "away-unsent-unsaid",
+      "away-unsaid-before",
+    ],
+    "a unit handed again after it was turned away begins so, and the next unit does not": ["away-forgotten-at-the-next", "away-of-another-unit"],
+    "what a step settles of a unit turned away is told by the next entry, or the next run, where an error came right after its commit": ["away-unstored"],
+    "serveDurable, a message turned away at each try, or sent at none, which its peer's next one settles: the host is told where it cannot have arrived": [
+      "away-under-way",
+      "away-deferred-unsaid",
+      "away-deferred-by-viz-unsaid",
+      "away-refused-unsaid",
+      "away-unwritten-unsaid",
+    ],
+    "an entry that settles a message, cut after its commit, with the transport in a pause: the entry that the instance is owed ends the attempt": ["ended-owed-kept"],
+    "a message that the operator settles from its hand-off, an error at any one call of the runtime's own: its publisher does not stay": ["ended-freed-by-a-call"],
   },
   // (each check is made in every cell, a failure at an entry, and by how the machine runs a mutation fails it in one cell or another)
   "owes-rate": {

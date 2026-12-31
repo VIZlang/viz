@@ -861,7 +861,7 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   // (the messages after it are not taken, and answered as it was: with no answer for them, the unit's could not be made at all)
   { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (refused(d)) break; if (!takes(d)) { while (ds.length < msgs.length) { had.push(false); ds.push(d); } break; }", file: "durable/index.ts" }] },
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }] },
-  { name: "the answer of a unit that a timeout discarded settles the next one (L0-F16, L0-F17)", edits: [{ from: "try { this.answered(x, qk, token, how,", to: "try { this.answered(x, qk, p.token, how,", file: "durable/index.ts" }] },
+  { name: "the answer of a unit that a timeout discarded settles the next one (L0-F16, L0-F17)", edits: [{ from: "try { this.answered(x, p, token, how,", to: "try { this.answered(x, p, p.token, how,", file: "durable/index.ts" }] },
   { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },
   { name: "the peer tells one exchange from another (L0-F17)", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (kind !== \"keyed\" || isRR(p)) return [{" }] },
   { name: "a timeout of the peer discards nothing that it sent (L0-F18)", edits: [{ from: ".filter((e) => this.peerEnds(i, e)) : []);", to: ".filter((e) => !i && !e) : []);" }] },
