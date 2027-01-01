@@ -3,6 +3,18 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **`viz check` warns where time can stand still** (`warning.time_stands_still`; docs/spec.md, "Time"). With `timer lag 0ms`, `on t { start t at now }` fires for ever at one instant, no time passes there, and `never cli!Ok` was `proved` of a program
+  with another timer that sends `Ok` 5 ms later, with nothing said. The warning names the timers, or contract timeouts of `0ms`, that can fire for ever at one instant. No verdict, count or trace changes. It is exact for the states that a whole search reached, with `--accelerate` too: `test/standing.ts` compares it with a search
+  over concrete instants on 400 random programs. A program with a lag, or with no timer that can start itself again at once, costs nothing more (each of the 28 programs with time of the examples and of the conformance and exactness cases); the others at most a few percent of the search.
+- **`viz check` tells three more things that a verdict rests on, or does not say.** No verdict, count or trace changes.
+  - *`assumes` has the row `kept_until_answered`* for a port with `redeliver` (A12 of docs/design/f9-redelivery-proof.md, section 6): the broker keeps a message that it delivered until its `Ack` or its last delivery,
+    unless no other message of its key follows. The proof always needed it, and the spec said it in prose alone. A queue that removes a message for its age, for space or by a purge makes a run that the model does not have.
+  - *`assumes` has the row `instances_apart_at_peer`* for a `per` component that requires a port: the peer of each such port keeps the conversations of two instances apart, also where both use one key or the port has none.
+    So a result without a broker can have `assumes` now.
+  - *`warning.for_each_in_one_instance`*: a property `for each c` in a `per` component is checked in one instance at a time, and `at_most 1 pay[c]!Charge` in a component `per o: Order` lets two orders charge one card. The warning comes where two instances that
+    each keep the property can break it together, and can have the same value. It does not come for a form that all keep together once each does (`never E`, `A precedes B`, `A respond B` with no value compared, `B only if C`, and a few more), nor for a value that the component makes with `new`.
+    None of the 72 programs of the examples and of the conformance and exactness cases has it. `test/assumes.ts` tries each of 31 forms on all pairs of short runs, in every order.
+  - The VS Code extension shows the warnings in the Problems panel, and the rows of `assumes` in the tooltip of the status bar and in its output.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The

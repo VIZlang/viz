@@ -189,7 +189,7 @@ await service.ended;
   One process at a time serves a folder. See
   [a service that keeps its state in a folder](docs/spec.md#a-service-that-keeps-its-state-in-a-folder).
 - **With a broker** (`redeliver`, `dead_letter`), the runtime counts the deliveries and reports a dead letter to the
-  properties. The adapter to your broker is yours to write. The result of `viz check` lists what it must do
+  properties. The adapter to your broker is yours to write. The result of `viz check` lists what it and the broker must do
   (`assumes`), and the runtime reports what it sees done otherwise. See [brokers](docs/spec.md#brokers-01).
 - **A program with `request`** in a contract runs in process only, for now: both adapters refuse it.
 

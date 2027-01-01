@@ -1,4 +1,5 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
+import { instanceWarnings } from "./instances.js";
 import { EVEN, twoLoopsOf } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
@@ -70,26 +71,35 @@ export function faultBudgets(service: RService): FaultBudget[] {
 }
 
 /** What a proof assumes of the parts around the component that the program does not say */
-export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time"; ports: string[]; text: string }
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time" | "kept_until_answered" | "instances_apart_at_peer"; ports: string[]; text: string }
 
 /** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
  *  each delivery of a message meets the state that the ones before it left (A5). Its runs have no copy, and no answer to another message,
  *  that the program does not declare: the adapter keeps the requests of a key apart (A7), applies an answer to the delivery that it names (A8), and
  *  gives each message an id of its own (A9), and hands over the broker's identity of each enqueue (A10). With `dead_letter`, `p~DeadLetter` is the report of the
- *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. And the `Ack` of the step that takes a delivery
- *  comes in time (A11), with `dead_letter` or without: else the key is free while the component has the job again, or the broker never takes that `Ack` */
+ *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. The `Ack` of the step that takes a delivery
+ *  comes in time (A11), with `dead_letter` or without: else the key is free while the component has the job again, or the broker never takes that `Ack`.
+ *  And the broker keeps a message that it delivered until it takes the `Ack` or has made the last delivery (A12): one that it removed before then is over in no run,
+ *  so none has the next message of its key.
+ *
+ *  A `per` component is checked as one instance, and the peer of each port that it requires as the peer of that one: what two instances say there, with the same key,
+ *  with a hidden one or with none, the peer keeps apart. A component without `per` that runs under several names needs the same, which the program does not show */
 export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
   const timely = service.ports.filter((p) => has(p.name) && answersInStep(impl, p.name, !!p.dedup)).map((p) => p.name);
-  return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
-    { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
-    { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
-    { assumption: "answer_to_its_delivery", ports, text: `the broker's adapter on ${ports.join(", ")} applies each answer to exactly the delivery that it names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more` },
-    { assumption: "one_id_per_message", ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
-    { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
+  const counted = dead.length === ports.length ? " or has made its last delivery" : dead.length ? `, or on ${dead.join(", ")} has made its last delivery` : "";
+  const required = impl.declaration().per ? service.ports.filter((p) => !p.provided).map((p) => p.name) : [];
+  return [...(ports.length ? [{ assumption: "broker_places" as const, ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
+    { assumption: "one_state_per_key" as const, ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
+    { assumption: "one_request_per_key" as const, ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
+    { assumption: "answer_to_its_delivery" as const, ports, text: `the broker's adapter on ${ports.join(", ")} applies each answer to exactly the delivery that it names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more` },
+    { assumption: "one_id_per_message" as const, ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
+    { assumption: "enqueue_identity" as const, ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
-    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : []),
+    { assumption: "kept_until_answered" as const, ports, text: `the broker behind ${ports.join(", ")} keeps each message that it has delivered until it takes the Ack${counted}: it does not remove one before, for its age, for want of space, by a purge${dead.length < ports.length ? " or after a number of deliveries that the program does not declare" : ""}, unless no other message of its key follows` }] : []),
+    ...(required.length ? [{ assumption: "instances_apart_at_peer" as const, ports: required, text: `the peer of ${required.join(", ")} keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there` }] : [])];
 }
 
 /** Why nothing is proved on port `p` with a broker, or null (docs/design/f9-redelivery-proof.md, 4.3): the step function follows the client's side of a
@@ -194,6 +204,8 @@ export interface CheckOptions {
    *  (milestone M2) the native search stores one state for all the orders of a broker port's conversations: the same
    *  result, fewer states, and maybe another violation of the same program. Default: the reference, without `search`. */
   brokers?: BrokersMode;
+  /** told at the end of a whole search: the timers and contract timeouts that can fire for ever at one instant (`warning.time_stands_still`), or null. `explore` gives it */
+  still?: (due: string[] | null) => void;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
   /** for the differential test of E4: filled with every failure of the level where it found the first one */
@@ -245,7 +257,8 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
   const t0 = opts.timing && opts.brokers !== undefined ? Date.now() : 0;
-  let gaveUp: string | null = null, r: CheckResult;
+  let gaveUp: string | null = null, r: CheckResult, due: string[] | null = null;
+  opts = { ...opts, still: (x) => { due = x; } };
   try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
     // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
     if (!(e instanceof OrbitBound)) throw e;
@@ -260,12 +273,21 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   // (the check took the search of the warnings too, where there is one: a contract with a timeout)
-  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...windowWarnings(service), ...loopWarnings(service)];
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...instanceWarnings(service, impl.declaration()), ...windowWarnings(service), ...loopWarnings(service)];
+  if (due) warnings.push(standingWarning(due));
   if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
   if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
   return out;
+}
+
+/** What fires for ever at one instant (src/check/standing.ts): each name once, in the order of the firings */
+function standingWarning(due: string[]): { text: string; code: WarningCode; values: Record<string, unknown> } {
+  const all = [...new Set(due)], named = all.map((x) => (/[?!]/.test(x) ? `the contract timeout '${x}'` : `timer '${x}'`));
+  const again = all.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]} can fire one after the other for ever at one instant` : `${named[0]} can fire again and again at one instant, each time due at once`;
+  return { code: "warning.time_stands_still", values: { timers: all },
+    text: `from some instant on, ${again}, with a lag of 0: no time passes while it goes on so, and nothing that would come later was checked. Give the timers a lag, or a later instant` };
 }
 
 /** F10: what a `durable` service lacks of the profile for durable backends: `dup` on every port (a crash after the

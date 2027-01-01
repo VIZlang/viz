@@ -973,6 +973,15 @@ service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for
 contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
   expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
+  const orders = check(`type Order = opaque
+type Card = opaque
+contract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }
+contract Pay { key c: Card  message Charge  protocol { initial I  I ? Charge -> I } }
+service S { provides cli: Cli  requires pay: Pay max 1  property once: for each c: at_most 1 pay[c]!Charge }`, "component X for S per o: Order { var done: bool  on cli?Pay(c) { if not done { done = true  send pay[c]!Charge } } }") as typeof r;
+  const still = check("contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> I  I ! Ok -> I } }\nservice S { provides cli: C  time { timer lag 0ms }  property p: never cli!Ok }",
+    "component X for S { timer t  timer u  on cli?Go { start t at now  start u after 5ms }  on t { start t at now }  on u { send cli!Ok } }") as typeof r;
+  expect("warning.time_stands_still", "a timer that starts itself at once, with a lag of 0", (still.warning_codes ?? [])[0]);
+  expect("warning.for_each_in_one_instance", "a rule on a card, in a component with an instance for each order", (orders.warning_codes ?? [])[0]);
   line(two.warnings?.length === 1 && two.warnings[0].includes("port 'cli': two VIZ services on contract 'Cli'"), `its text is the only one, of a service that is not durable: ${(two.warnings ?? []).join(" | ").slice(0, 90)}`);
 }
 
