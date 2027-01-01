@@ -67,7 +67,7 @@ const MUTATIONS: Mutation[] = [
   { name: "name-goes-at-once-moved", gate: "parts", what: "the same of bodies that are written again", file: E, from: "      this.freed();\n      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }", to: "      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }\n      this.freed();" },
   { name: "name-goes-early", gate: "crash", what: "a file goes before the frame that takes its last body away", file: E, from: "    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head,", to: "    for (const [n] of this.files) if (n !== this.n && t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\" && c.why === \"age\"))) this.drop(bodyName(n));\n    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head," },
   { name: "name-again-not-on-record", gate: "crash", what: "a second name that a start makes again is not on the disk before the first one goes", file: E, from: "    if (linked) this.fs.syncDir();\n", to: "" },
-  { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { this.files.delete(n); if (b.named) this.drop(bodyName(n)); }", to: "if (b.count === 0 && n !== this.n) this.files.delete(n);" },
+  { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { this.files.delete(n); if (n > this.covered) this.logged += b.moved; if (b.named) this.drop(bodyName(n)); }", to: "if (b.count === 0 && n !== this.n) this.files.delete(n);" },
   { name: "name-stays-start", gate: "crash", what: "a start leaves the names that no body is read by", file: E, from: "    for (const n of nums(names, BODY_RE)) if (!files.has(n) || n === open) this.drop(bodyName(n));\n", to: "" },
   { name: "name-stays-fenced", gate: "fence", what: "a compaction leaves the name that a run made as it was fenced", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "void k;" },
   { name: "name-of-later-run", gate: "fence", what: "a compaction takes the names away that it does not know, also those of a later run", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "if (!this.files.has(k)) this.drop(bodyName(k));" },
@@ -75,6 +75,11 @@ const MUTATIONS: Mutation[] = [
   { name: "bodies-gone-unsaid", gate: "edges", what: "a store is opened whose bodies are gone", file: E, from: "if (!names.includes(segName(n))) throw damage(`${bodyName(n)} is gone", to: "if (!names.includes(segName(n))) continue; if (n < 0) throw damage(`${bodyName(n)} is gone" },
   { name: "lost-body-unsaid", gate: "edges", what: "the second name of a file of the log that is gone says nothing", file: E, from: "if (B > Math.max(n, M)) return", to: "if (B < 0) return" },
   { name: "body-unchecked", gate: "edges", what: "a body is given as it is on the disk, whatever it is", file: E, from: "if (crypto.createHash(\"sha256\").update(text).digest(\"hex\") !== b.hash) throw", to: "if (text.length !== p.len) throw" },
+  // what a compaction is paid with
+  { name: "paid-by-itself", gate: "edges", what: "the first frame that a compaction writes counts for the next one", file: E, from: "this.logged = this.need = 0;", to: "this.need = 0; this.logged = first;" },
+  { name: "paid-by-moves", gate: "edges", what: "the bodies that are written again count for the next compaction", file: E, from: "      this.wrote(was - this.size);\n", to: "" },
+  { name: "moved-dead-uncounted", gate: "edges", what: "what was written again counts for nothing once it has left", file: E, from: "Math.max(0, b.moved - b.bytes)", to: "0" },
+  { name: "room-lost", gate: "edges", what: "on a full disk a compaction takes more room than it gives back", file: E, from: "        if (this.cramped && snap.length + first >= back) return \"later\";\n", to: "" },
   // the bodies written again
   { name: "moves-not-read", gate: "crash", what: "a recovery does not see that bodies were written again", file: E, from: "{ idx.made(log).move(at, { n: s.n, off, len }); off += len; }\n        } else if (f.type === FT.CLOSE)", to: "{ void log; void at; off += len; }\n        } else if (f.type === FT.CLOSE)" },
   { name: "moves-of-log-alone", gate: "model", what: "a body that is kept aside is not written again with its record", file: "logs.ts", from: "for (const e of [this.record(at), ...(this.aside.get(at.join()) ?? [])]) if (e)", to: "for (const e of [this.record(at)]) if (e)" },
@@ -91,7 +96,7 @@ const MUTATIONS: Mutation[] = [
   { name: "full-close-behind", gate: "full", what: "a run that stops by itself writes its last frame behind such a part", file: E, from: "if (!this.broken && this.F === this.g && !this.scrap) { this.fs", to: "if (!this.broken && this.F === this.g) { this.fs" },
   { name: "full-part-strange", gate: "full", what: "the bytes of such a part are taken for those of another run", file: E, from: "if (st.nlink < this.links || st.size !== this.size + this.scrap) return this.fenced();", to: "if (st.nlink < this.links || st.size !== this.size) return this.fenced();" },
   { name: "full-whole-unsaid", gate: "full", what: "a frame that is whole on the disk, with no seal before it, is answered as not written", file: E, from: "    if (r === \"full\" && this.scrap >= len) throw why;\n", to: "" },
-  { name: "full-not-on-record", gate: "full", what: "the segment after a full disk is not on the disk before a frame in it is answered", file: E, from: "        this.syncNewSegment();\n        this.goesOn(", to: "        this.goesOn(" },
+  { name: "full-not-on-record", gate: "full", what: "the segment after a full disk is not on the disk before a frame in it is answered", file: E, from: "        this.syncNewSegment();\n        this.wrote(this.scrap);", to: "        this.wrote(this.scrap);" },
   { name: "reserve-held-ends", gate: "full", what: "a reserve that another program has open ends the run", file: E, from: "if (held || !(heldUp(e) || codeOf(e) === \"EPERM\" || codeOf(e) === \"EEXIST\")) throw e;", to: "throw e;" },
   { name: "reserve-held-stays", gate: "full", what: "such a reserve is not deleted before the next start", file: E, from: "(TMP_RE.test(name) || ROOM_RE.test(name) || RUN_RE.test(name))", to: "(TMP_RE.test(name) || RUN_RE.test(name))" },
   { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() };\n    this.linked", to: "seal: this.fs.fstat(this.fd).size, ...this.named() };\n    this.linked" },
@@ -598,6 +603,66 @@ function gateFull(E: Eng, f: Fails): void {
   f.notes.push(`${points} crash points, ${images} images recovered; a frame of ${long} bytes`);
 }
 
+/** What a compaction is paid with (log-store.md 6). A host that asks for one as soon as it may, with no floor: right after one nothing counts for the next, whatever it wrote itself (the programs of all components in the first frame of its segment, and
+ *  the bodies written again), so the next one comes when others have written more than its snapshot. Then all snapshots but the last are no longer than what others wrote, and a body counts once more when it leaves where it was written again. Also on a
+ *  disk that is full, where one comes only if it gives back more than it takes */
+function paid(E: Eng, f: Fails): void {
+  const was = { ...E.SIZES };
+  for (const [what, programs, portion, full] of [["small programs", 10, 700, false], ["programs that are longer than all that is alive", 9000, 700, false], ["bodies that are written again", 10, 5000, false], ["a full disk", 9000, 700, true]] as [string, number, number, boolean][]) {
+    Object.assign(E.SIZES, { portion, room: full ? 300_000 : 2048 });
+    const emu = new Emu(), name = `what a compaction is paid with, ${what}`, p = "p".repeat(programs), e = new E.Engine(emu, { nonce: "p", store: "S", first: "A", program: { p }, parts: [{ name: "B", program: { p } }] });
+    let others = 0, own = false, made = 0, snaps = 0, last = 0;
+    const count = <A extends unknown[]>(go: (...a: A) => void) => (...a: A): void => { go(...a); const n = (a[1] as Uint8Array).length; if (!own && !/ROOM/.test(String(a[0]))) others += n; else if (/BASE-/.test(String(a[0]))) { snaps += n; last = n; } };
+    emu.create = count(emu.create.bind(emu)); emu.append = count(emu.append.bind(emu));
+    e.fence(1);
+    const h = new Hand(e, "p");
+    f.ok(h.change("L", [make("i")]) === "ok", `${name}: a log`);
+    const host = (): void => {
+      for (let k = 0; ; k++) {
+        const { base, log } = e.sizes();
+        if (log <= base) return;
+        if (k > 1) { f.ok(false, `${name}: after ${made} compactions the next one is due at once: ${plain(e.sizes())}`); return; }
+        own = true; const r = h.compact(); own = false;
+        if (r === "later" && full) return;
+        made++;
+        f.ok(r === "ok" && e.sizes().log === 0, `${name}: after a compaction (${r}), ${plain(e.sizes())} count for the next one`);
+      }
+    };
+    for (let k = 0; k < 300 && !f.list.length; k++) {
+      if (full && k === 40) { emu.room = emu.used() + 60_000; f.ok(h.change("L", [h.app(K1, 200_000)]) === "full" && e.full, `${name}: the disk is full`); }
+      const oldest = h.s.log("L")!.pieces[0]!.records.from(0)[Symbol.iterator]().next().value as { at: Position } | undefined, leaves = oldest && (k > 12 || full) ? [{ do: "leave" as const, at: oldest.at, why: "age" as const }] : [];
+      const r = full && k >= 40 ? h.change("L", leaves) : h.commit("x", { L: [h.app(K1, 100 + (k * 37) % 900), ...leaves] });
+      f.ok(r === "ok", `${name}: the step ${k} is ${r}`);
+      host();
+    }
+    f.ok(made > (full ? 1 : 8) && snaps - last < 2 * others, `${name}: ${made} compactions with snapshots of ${snaps} bytes, for ${others} bytes of others`);
+  }
+  // A body that was written again counts once it has left, with no more than the frame that took it away beside it
+  Object.assign(E.SIZES, { portion: 5000, room: 2048 });
+  const b = prepared(E, f, "written again and gone, "), its = b.ref.log("L")!.pieces[0]!.start + b.ref.log("L")!.pieces[0]!.records.count;
+  f.ok(b.step("A", "x", { L: [app(K1, text(3000), b.now)] }) === "ok", `${b.name}a step`);
+  b.compact(); b.tend();
+  const still = b.e.sizes().log;
+  b.change("L", [{ do: "leave", at: at(its), why: "age" }]);
+  const gone = b.e.sizes().log;
+  f.ok(still === 0 && gone > 3000 && gone < 4000, `${b.name}${still} bytes count while the body is there, and ${gone} once it has left`);
+  // On a full disk with bodies in the segment that are needed: it stays for them, so a snapshot takes room and gives little back. It is not written, and nobody is told that it found no room. Once the last body has left it is, and there is more room than before
+  Object.assign(E.SIZES, { portion: 700, room: 300_000 });
+  const t = prepared(E, f, "nothing to win, "), { emu } = t;
+  for (let k = 0; k < 9; k++) t.step("A", "x", { L: [app(K1, text(900), t.now)] });
+  emu.room = emu.used();
+  f.ok(t.step("A", "x", { L: [app(K1, text(900), t.now)] }) === "full", `${t.name}the disk is full`);
+  emu.room = emu.used() + 60_000;
+  const leave = (n: number) => t.change("L", [{ do: "leave", at: at(n), why: "age" }]), ends = t.ref.log("L")!.pieces[0]!.records.count, first = t.ref.log("L")!.pieces[0]!.start;
+  leave(first); leave(first + 1);
+  const files = sizes(t.f), used = emu.used(), r = t.e.compact();
+  f.ok(r === "later" && t.e.hindered === undefined && sizes(t.f) === files && t.e.sizes().need > 0, `${t.name}a compaction is ${r} (${said(() => t.e.hindered)}): ${files}; ${sizes(t.f)}`);
+  for (let n = first + 2; n < first + ends; n++) leave(n);
+  t.compact();
+  f.ok(emu.used() < used - 9 * 900 && t.e.sizes().need === 0, `${t.name}once the last one has left there are ${used - emu.used()} bytes more`);
+  Object.assign(E.SIZES, was);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // gate fence
 
@@ -826,6 +891,7 @@ function gateEdges(E: Eng, f: Fails): void {
   s.compact(); s.tend(); s.dense();
   f.ok(s.step("A", "x", {}) === "ok" && many === 6 && bodyFiles(s.f).length === 1, `${s.name}${many} files of bodies, and ${bodyFiles(s.f).length} once they are written again`);
   Object.assign(E.SIZES, { portion: 700 });
+  paid(E, f);
   // the open segment of a run whose first name is gone: a later run took it away, and the second name says nothing
   const u = prepared(E, f, "the first name goes, ");
   u.f.unlink(E.segName(2));

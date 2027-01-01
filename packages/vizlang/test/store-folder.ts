@@ -338,6 +338,40 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
           same([first, then], ["full", "ok"], "the next run on the full disk");
           same([change(two, [big()]), two.view("shop").log!("L")!.pieces[0]!.records.count, used(on) < most], ["ok", 1, true], "a message once what has left made room");
           two.abandon("over"); two.close();
+
+          // The files are written anew again only when something was added since. Here the first frame of a segment has the programs of both components, and is longer than the snapshot and than what makes a compaction due, and the disk has room for
+          // the snapshot and not for the reserve
+          const Made = E.Engine.prototype, real = Made.compact, limits = { age: 1000, room: { bytes: 1e6, policy: "oldest" as const }, largest: 4000 };
+          const size = (n: string) => fs.statSync(path.join(on, n)).size, last = (re: RegExp) => fs.readdirSync(on).filter((n) => re.test(n)).sort().at(-1) ?? "";
+          const filled = async (records: number, free: number): Promise<Run> => {
+            on = fresh(); most = Infinity;
+            const h = await open(on, both, { create: true }); begin(h);
+            same(change(h, [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits }]), "ok", "a log");
+            for (let k = 0; k < records; k += 50) same(change(h, Array.from({ length: Math.min(50, records - k) }, () => put("x".repeat(90)))), "ok", "appends");
+            most = used(on) + 300; same(change(h, [big()]), "full", "the disk is full"); most = used(on) + free;
+            return h;
+          };
+          let tries = 0;
+          Made.compact = function (this: InstanceType<typeof E.Engine>) { tries++; return real.call(this); };
+          try {
+            E.SIZES.room = 200_000; COMPACT.full = 500;
+            const three = await filled(12, 100_000);
+            same(change(three, Array.from({ length: 12 }, (_, k) => leave(k))), "ok", "all leave");
+            await wait(50);
+            const first = tries;
+            must(size(last(/^log-/)) > Math.max(COMPACT.full, size(last(/^BASE-/))) && !last(/^ROOM-/), `the case is not the one: ${fs.readdirSync(on).join()}`);
+            await wait(100);
+            same([first, tries], [1, 1], "how often the files are written anew while nothing is added");
+            three.abandon("over"); three.close();
+            // and one that is not made, since it would win nothing or finds no room: not again by the time alone, and not before a part of what it cost was added
+            const four = await filled(400, 20_000), was = used(on);
+            tries = 0;
+            for (let k = 0; k < 40; k++) { same(change(four, [{ do: "limits", limits: { ...limits, age: 1001 + k } }]), "ok", "what is small"); await wait(2); }
+            const then = tries, added = used(on) - was;
+            await wait(100);
+            must(!last(/^BASE-/) && then >= 1 && then <= 4 && tries === then, `${then} compactions are tried while ${added} bytes are added, and ${tries - then} while none are`);
+            four.abandon("over"); four.close();
+          } finally { Made.compact = real; }
         });
       } finally { Object.assign(E.SIZES, take); COMPACT.full = full; COMPACT.floor = floor; }
 
@@ -2086,7 +2120,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "one link that is refused says that there are none", gate: "unusable", edits: [{ from: "if (k < 2 && why?.includes(NO_LINK)) continue;", to: "" }] },
   { name: "a link count that says nothing", gate: "unusable", edits: [{ from: "nlink === 0 ? null", to: "nlink >= 0 ? null" }] },
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (this.due === undefined && log >', to: 'if (this.due !== undefined && log >' }] },
-  { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },
+  { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.head = first; this.logged = this.need = 0;", to: "this.based = this.logged;" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: reader.last()", to: "above: 0" }] },
   { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, `${peer ? `; ${why}` : ""}${more}`, peer);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'else if (its !== undefined && its !== null) this.stopped(', to: 'else if (!this) this.stopped(' }] },
@@ -2094,7 +2128,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
   { name: "a name is changed in a folder that nobody looked at", gate: "moved", edits: [{ from: "this.told(() => { this.same(); return f(); })", to: "this.told(() => f())" }] },
   { name: "no room for a compaction ends the run", gate: "room", edits: [{ file: "store/engine/engine.ts", from: "if (this.linked || !noRoom(e)) throw e;\n        this.drop(tmp);", to: "throw e;" }] },
-  { name: "a compaction that found no room is tried at each step", gate: "room", edits: [{ from: "this.wait = log + Math.max(this.floor, base) / 4;", to: "" }] },
+  { name: "a compaction that found no room is tried at each step", gate: "room", edits: [{ from: "this.wait = log + Math.max(this.floor, base, need) / 4;", to: "" }] },
   { name: "the part of a file that found no room stays", gate: "room", edits: [{ file: "store/engine/fs.ts", from: "if (!made) try", to: "if (made && !made) try" }, { file: "store/engine/engine.ts", from: "        this.drop(tmp);\n        this.twin", to: "        this.twin" }] },
   { name: "what a killed run left stays until the fence", gate: "room", edits: [{ from: "    await sweep(files, alive);\n", to: "" }] },
   { name: "a file that is held ends the run", gate: "held", edits: [{ file: "store/engine/fs.ts", from: '["EBUSY", "EACCES"].includes', to: '["held"].includes' }] },
@@ -2147,7 +2181,9 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the room that a start needs is not said", gate: "components", edits: [{ from: "[\"ENOSPC\", \"EDQUOT\"].includes(codeOf(e) ?? \"\")", to: "!codeOf(e)" }] },
   { name: "the room that a start needs is said without its programs", gate: "components", edits: [{ from: "    kb = LEAST + Math.ceil(", to: "    void Math.ceil(" }] },
   { name: "on a full disk the files wait for as much as on another", gate: "components", edits: [{ from: "this.engine.full ? COMPACT.full : COMPACT.floor", to: "COMPACT.floor" }] },
-  { name: "the files of bodies that are of no use count for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "(this.cramped ? [...this.files]", to: "(!this ? [...this.files]" }] },
+  { name: "the files of bodies that are of no use count for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.cramped && !b.count && b.named ? b.size : 0;", to: "0;" }] },
+  { name: "on a full disk the files are written anew again and again, with nothing added", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.logged = this.need = 0;", to: "this.need = 0; this.logged = first;" }] },
+  { name: "what a compaction cost that was not made says nothing of the next try", gate: "components", edits: [{ from: "Math.max(this.floor, base, need) / 4", to: "Math.max(this.floor, base) / 4" }] },
   { name: "a pause is told at each compaction", gate: "components", edits: [{ from: "|| all < 2 * this.slow) return;", to: ") return;" }] },
   { name: "a short pause is told", gate: "components", edits: [{ from: "if (ms < PAUSE.ms || !all", to: "if (!all" }] },
   { name: "a start without a record is told", gate: "components", edits: [{ from: "|| !all || all < 2", to: "|| all < 2" }] },
