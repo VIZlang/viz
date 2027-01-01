@@ -12,7 +12,7 @@ export const LIMIT = {
   "limit.e4_calendar_calls": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months." },
   "limit.ordered_combinations": { rule: "spec.md#ordered-values-01", summary: "The orders of a message's ordered fields against the values present are more than the state budget." },
   "limit.date_stretches": { rule: "spec.md#the-clock-of-dates", summary: "The stretches a run with dates may start in are more than the state budget." },
-  "limit.read_arguments": { rule: "spec.md#requests-reads-and-senders-01", summary: "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each." },
+  "limit.read_arguments": { rule: "spec.md#requests-reads-and-senders-02", summary: "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each." },
   "limit.date_units": { rule: "spec.md#dates-01", summary: "The units a message's date fields may take are more than the state budget." },
   "limit.beyond_exact": { rule: "spec.md#what-the-checker-explores-with-time", summary: "A bound of the zones, or an instant or a timeline's counter of a counterexample, is a number beyond 2^53, where whole numbers are not exact: durations or offsets near the largest (2^47), with several instants and timers at once, or many one after another. All durations divided by a common factor give the same result." },
   "limit.timeline_zones": { rule: "spec.md#timelines-01", summary: "A limit of the timeline zones of 0.1." },
@@ -53,7 +53,7 @@ export const CLI = {
   "gen.generated": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen generated the module." },
   "gen.validation_failed": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component." },
   "gen.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.", values: ["zone"] },
-  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.", values: ["port"] },
+  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-02", summary: "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.", values: ["port"] },
   "gen.described": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi described the service." },
   "gen.openapi_not_served": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.", values: ["port", "adapter"] },
 } as const satisfies Record<string, CodeInfo>;

@@ -22,7 +22,7 @@
     {
       "code": "gen.frontend_forms",
       "area": "gen",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.",
       "values": [
         "port"
@@ -116,7 +116,7 @@
     {
       "code": "limit.read_arguments",
       "area": "limit",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each."
     },
     {
@@ -167,7 +167,7 @@
     {
       "code": "runtime.callers_unnamed",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same.",
       "values": [
         "entity",
@@ -187,7 +187,7 @@
     {
       "code": "runtime.contract_mismatch",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded."
     },
     {
@@ -211,7 +211,7 @@
     {
       "code": "runtime.frontend_forms",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.",
       "values": [
         "port"
@@ -220,7 +220,7 @@
     {
       "code": "runtime.id_reuse",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)."
     },
     {
@@ -260,7 +260,7 @@
     {
       "code": "runtime.key_reuse",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
     },
     {
@@ -328,7 +328,7 @@
     {
       "code": "runtime.origin_refused",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded."
     },
     {
@@ -346,14 +346,14 @@
     {
       "code": "runtime.received_before",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told."
     },
     {
       "code": "runtime.recorded_not_run",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken."
+      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. Of the adapter in memory: a unit with a message on record and one before it that is not, which may have been taken before; nothing of it is run."
     },
     {
       "code": "runtime.reentrant_delivery",
@@ -368,7 +368,7 @@
     {
       "code": "runtime.rr_needs_durable",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.",
       "values": [
         "port"
@@ -377,7 +377,7 @@
     {
       "code": "runtime.sender_refused",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A message or a read from a sender that 'allow' does not list for it.",
       "values": [
         "port",
@@ -527,7 +527,7 @@
     {
       "code": "runtime.unauthenticated",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded."
     },
     {
@@ -569,7 +569,7 @@
     {
       "code": "syntax.allow_form",
       "area": "syntax",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "An entry of 'allow' without 'by' and its senders.",
       "values": [
         "found"
@@ -599,7 +599,7 @@
     {
       "code": "syntax.bare_enum",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum written alone instead of as a type declaration."
     },
     {
@@ -647,7 +647,7 @@
     {
       "code": "syntax.empty_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A range whose upper bound is below its lower bound.",
       "values": [
         "lo",
@@ -823,7 +823,7 @@
     {
       "code": "syntax.int_needs_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An int type without its range int[min..max]."
     },
     {
@@ -895,7 +895,7 @@
     {
       "code": "syntax.request_clause_form",
       "area": "syntax",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request clause without 'within D' or without 'else' and the timeout reply.",
       "values": [
         "found"
@@ -1489,7 +1489,7 @@
     {
       "code": "type.duplicate_enum_value",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A value repeated in one enum.",
       "values": [
         "value"
@@ -1613,7 +1613,7 @@
     {
       "code": "type.duplicate_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared twice with different definitions.",
       "values": [
         "type"
@@ -1706,7 +1706,7 @@
     {
       "code": "type.enum_value_not_unique",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum value that already belongs to another enum of the file.",
       "values": [
         "value"
@@ -1967,7 +1967,7 @@
     {
       "code": "type.key_fresh",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "'key fresh' in a contract without request clauses (RR6).",
       "values": [
         "contract"
@@ -2286,7 +2286,7 @@
     {
       "code": "type.read_definition",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3).",
       "values": [
         "read"
@@ -2295,7 +2295,7 @@
     {
       "code": "type.read_impure",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1).",
       "values": [
         "read",
@@ -2305,7 +2305,7 @@
     {
       "code": "type.read_key",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A read event written with a conversation's key: a read is of the component's whole state.",
       "values": [
         "port",
@@ -2315,7 +2315,7 @@
     {
       "code": "type.read_type",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2).",
       "values": [
         "read",
@@ -2368,7 +2368,7 @@
     {
       "code": "type.reserved_type_name",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type named 'ordered' or 'timeline', which are types of their own.",
       "values": [
         "type"
@@ -2383,7 +2383,7 @@
     {
       "code": "type.rr_alternation",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3).",
       "values": [
         "state",
@@ -2393,7 +2393,7 @@
     {
       "code": "type.rr_port_side",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6).",
       "values": [
         "port",
@@ -2403,7 +2403,7 @@
     {
       "code": "type.rr_request_clause",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1).",
       "values": [
         "message",
@@ -2413,7 +2413,7 @@
     {
       "code": "type.rr_state_mixed",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2).",
       "values": [
         "state"
@@ -2422,7 +2422,7 @@
     {
       "code": "type.rr_timeout_or_idempotent",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4).",
       "values": [
         "contract"
@@ -2471,7 +2471,7 @@
     {
       "code": "type.sender_type",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1).",
       "values": [
         "port",
@@ -2481,7 +2481,7 @@
     {
       "code": "type.sender_unlisted",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2).",
       "values": [
         "port",
@@ -2491,7 +2491,7 @@
     {
       "code": "type.sender_value",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends).",
       "values": [
         "port",
@@ -2694,7 +2694,7 @@
     {
       "code": "type.type_alias",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared as an alias of another type."
     },
     {
@@ -2775,7 +2775,7 @@
     {
       "code": "type.unknown_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type name that is not declared.",
       "values": [
         "type"

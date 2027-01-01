@@ -46,7 +46,7 @@ const bodyOf = (fields: readonly WireField[]): Obj => object(obj(fields.map((f) 
 /** what OpenAPI 3.1 cannot say of a request, each rule with the requests it is of, the part it reads, its predicate as data, and what refuses it */
 export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
   const ports = [...table.values()], reads = ports.some((p) => p.reads.size), brokers = ports.some((p) => p.broker);
-  const posts = ["message", ...(adapter === "serveDurable" ? ["unit"] : []), ...(brokers ? ["report"] : [])], gets = [...(reads ? ["read"] : []), ...(brokers ? ["places"] : [])], all = [...posts, ...gets];
+  const posts = ["message", "unit", ...(brokers ? ["report"] : [])], gets = [...(reads ? ["read"] : []), ...(brokers ? ["places"] : [])], all = [...posts, ...gets];
   const provided = ports.filter((p) => p.provided).map((p) => p.name);
   const long = (fields: readonly WireField[]) => fields.some((f) => fragment(f.type)["x-viz-date"] !== undefined);
   const dates = [...(ports.some((p) => [...p.messages.values()].some(long)) ? posts : []), ...(ports.some((p) => [...p.reads.values()].some((r) => long(r.params))) ? ["read"] : [])];
@@ -64,8 +64,8 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
     ...(gets.length ? [{ name: "read-body", of: gets, part: "body", answer: 400, text: "A read has no body." }] : []),
     ...(ports.some((p) => p.broker && !p.broker.letters) ? [{ name: "enqueue-id", of: ["message"], part: "headers", answer: 400, needs_one: ["Enqueue-Id", "Message-Id", ...(provided.length ? ["Idempotency-Key"] : [])], ports: provided,
       text: "With Enqueue-Id the message has its id too: in Message-Id or, on the ports of ports, in Idempotency-Key." }] : []),
+    { name: "unit-ids", of: ["unit"], part: "body", answer: 400, text: "The messages of a unit have different ids." },
     ...(adapter === "serveDurable" ? [
-      { name: "unit-ids", of: ["unit"], part: "body", answer: 400, text: "The messages of a unit have different ids." },
       { name: "fencing-headers", of: all, part: "headers", answer: 400, together: [["Viz-Store", "Viz-Generation"], ["Viz-Fence", "Viz-Fence-Store"]], needs: [["Viz-Fence", "Viz-Store"], ["Viz-Signature", "Viz-Store"]],
         positive_integers: ["Viz-Generation", "Viz-Fence"], not_empty: ["Viz-Store", "Viz-Fence-Store"], text: "Only a VIZ peer sends these headers: those of a pair in together are both there or neither, the first of a pair in needs comes with the second, and a positive integer is a decimal below 2^53." },
     ] : []),
@@ -103,7 +103,7 @@ function headersOf(status: number, to: Asked, adapter: AdapterName, brokers: boo
 /** The description of a service whose ports are `table`, as served by `adapter`. `always`: every request gets the checks that it
  *  describes; else those of a host that gives `authenticate` or `cors` do (3.9, 1) */
 export function documentOf(name: string, table: WireTable, adapter: AdapterName, always: boolean): Obj {
-  const ports = [...table.values()], brokers = ports.some((p) => p.broker), asked: Asked[] = ["message", ...(ports.some((p) => p.reads.size) ? ["read" as const] : []), ...(adapter === "serveDurable" && ports.some((p) => p.messages.size && !p.broker?.letters) ? ["unit" as const] : []), ...(brokers ? ["report" as const, "places" as const] : []), "path"];
+  const ports = [...table.values()], brokers = ports.some((p) => p.broker), asked: Asked[] = ["message", ...(ports.some((p) => p.reads.size) ? ["read" as const] : []), ...(ports.some((p) => p.messages.size && !p.broker?.letters) ? ["unit" as const] : []), ...(brokers ? ["report" as const, "places" as const] : []), "path"];
   const rows = answersOf(adapter).filter((r) => brokers || !r.broker).flatMap((r) => { const to = r.to.filter((x) => asked.includes(x)); return to.length ? [{ ...r, to }] : []; }), paths: Obj = {}, schemas: Obj = {}, responses: Obj = {};
   const entity: Obj = { name: "entity", in: "path", required: true, description: "the name of the instance", schema: { type: "string", minLength: 1 } };
   const header = (h: string, required: boolean, schema: Obj, description: string): Obj => ({ name: h, in: "header", required, description, schema });
@@ -162,7 +162,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
       parameters: [entity, ...conversation(p, "places"), contract(p)], responses: answers("places"),
     } };
     // (a unit has no count of a broker's sends, which a port with `dead_letter` needs)
-    if (adapter === "serveDurable" && p.messages.size && !p.broker?.letters) {
+    if (p.messages.size && !p.broker?.letters) {
       const one = ([msg, fields]: [string, WireField[]]): Obj => {
         const body: Obj = { $ref: `#/components/schemas/${p.name}.${msg}` };
         return { type: "object", required: ["message", "id", ...(fields.length ? ["fields"] : [])], properties: { message: { const: msg }, id: { type: "string", pattern: "^[^\\n]" }, fields: fields.length ? body : { anyOf: [body, { type: "null" }] } } };

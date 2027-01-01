@@ -1,6 +1,6 @@
-# Known limitations (0.1)
+# Known limitations (0.2)
 
-VIZ 0.1 is a preview. This page lists the limits of the language and of the checker that are known today.
+VIZ 0.2 is a preview. This page lists the limits of the language and of the checker that are known today.
 Some are requirements that cannot be written yet; others are checks that are narrower than their name
 suggests. The language reference is [spec.md](spec.md).
 
@@ -25,8 +25,9 @@ suggests. The language reference is [spec.md](spec.md).
   every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
   orders, cannot be written. The way around it is a map in one component, whose `max N` then bounds the entities it
   holds: one more is `capacity_exceeded`.
-- **Requests and responses are not paired.** No property ties a provider's response to the specific
-  request it answers.
+- **Requests and responses are paired only by a request clause.** With `request Add -> Added within 200ms else Busy` in the
+  contract (docs/spec.md, "Request clauses") each request has one reply, and `viz check` proves it. Elsewhere no property ties a
+  provider's response to the specific request it answers.
 
 - **Timelines have limits in 0.1.** `viz check` does not take a timeline and `time` or a date clock in one program,
   and is inconclusive on window bounds or offsets beyond 2^47 and on more than 256 constants in the comparisons of
@@ -75,8 +76,8 @@ suggests. The language reference is [spec.md](spec.md).
 
 ## Cost of checking
 
-- **Value-bound monitors multiply the number of states**, roughly 2-4x, because the monitor keeps the last
-  bound value after it has been checked.
+- **Value-bound monitors add states**, because the monitor keeps the last bound value after it has been checked:
+  `examples/payment` has 537 states with `same_amount`, and 419 without it.
 - **No state reduction for duplicated messages.** With `dup` faults, some services grow too large to check.
 - **Ordered or computed integers are listed in full.** Every value is explored, so nothing is missed. An
   integer field that the component compares with `<`, `<=`, `>` or `>=`, or adds to, is sent with every
@@ -93,23 +94,17 @@ suggests. The language reference is [spec.md](spec.md).
   range is sent in full. Variables that the requirements do not need add states. There is no
   time limit.
 - **Parallel search (`--workers N`).** It covers the search without time only: a program with time, a program of
-  the 0.x forms and `--engine bdd` are checked serially whatever N. A library caller's own component object (not one
-  built by `check`) and the tests' hooks of the encoding keep the search serial too. Each worker holds a copy of the
+  the 0.x forms and `--engine bdd` are checked serially whatever N. Each worker holds a copy of the
   tables of the store and its own heap: about 40 to 70 MiB more per worker on the programs measured, so 8 workers
   can take several times the memory of the serial search. A worker's answer for a chunk of states is bounded (16 MiB,
   and the successors the remaining budget can take plus 4,096); past that, the main thread expands the rest of that
   chunk itself, with the same result. One expansion is not bounded: a state is expanded with all its actions listed
   first (a message of two `int[0..1000]` fields is a million sends, about 350 MiB), serially as in a worker, and N
-  workers can each expand such a state at once (about 2 GiB with 4 workers, measured, against 0.4 GiB serially). The
-  call blocks its thread until the check ends (as the serial search does); there is no asynchronous entry point yet. If a worker stops, or makes no progress for two
+  workers can each expand such a state at once (about 2 GiB with 4 workers, measured, against 0.4 GiB serially). If a worker stops, or makes no progress for two
   minutes, or worker threads are denied (Node's permission model), the search goes on serially from where it was, with
-  the same result. After a check, its pool of workers stays idle (it does not keep the process alive). A later check
-  with another number of workers replaces it only when that check actually sends states to workers: a check without
-  `workers`, one the parallel search does not cover, or one whose search stays small (it never sends a chunk) leaves
-  the idle pool allocated. (In the library, `workers: 1` is a pool of one worker thread, so it replaces the idle pool
-  once it sends a chunk; on the command line `--workers 1` is the serial search.) `disposeWorkers()` ends the idle
-  pool explicitly: it is synchronous, and returns once the pool's threads have exited (at most ten seconds). A new
-  pool starts only after the threads of the pools ended before it have exited (the same bound).
+  the same result. The command ends its workers when it
+  ends. (In this repository, a test that calls `check` many times keeps an idle pool between the checks, and
+  `disposeWorkers()` of `src/check/oracle.ts` ends it.)
 - **Very deep nesting.** The parser is recursive: an expression nested tens of thousands of levels deep (for
   example 100,000 parentheses) exhausts its stack. `viz check` then reports an internal error (exit code 4),
   not a verdict. The parallel search gives its workers about half the stack depth main has left, so that a state
@@ -149,15 +144,16 @@ suggests. The language reference is [spec.md](spec.md).
     `key exchange`).
 - **Keys (0.1).**
   - The runtime does not monitor `for each` properties; `viz check` checks them.
-  - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
-    handler, is not sent again for a copy.
+  - A `dedup` record holds the replies of the copy's own handler. A reply sent later, by another handler, is not sent
+    again for a copy, but for one: on a port with `redeliver`, an `Ack` sent later is kept with the record.
   - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps,
     in memory, every record the semantics keeps (each conversation's last message from its client, a broker's
     unacknowledged message) and at most 64 others per port. The checker keeps a record as long as a copy can
     arrive, also after its conversation closed or a newer message replaced it. So in the runtime a copy runs its
     handler again, if its protocol state allows it, when its record is one the semantics no longer keeps and it
     arrives after 64 or more newer such records on its port, when it arrives in another conversation than its
-    original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
+    original, or after a restart of a runtime that keeps its state in memory (`Runtime`, `serveHttp`; `serveDurable` keeps its
+    records in the folder). A proof that relies on
     `dedup` holds in the runtime only for copies that avoid these three cases.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
     receipt), and a step has the room of what every explanation has taken. With a `loss` budget it infers fewer receipts, since a
@@ -213,8 +209,8 @@ suggests. The language reference is [spec.md](spec.md).
   - A client cannot resend its last message once its conversation has closed and nothing of it is in
     flight; a copy already on the network may still arrive and opens a new conversation (or is answered
     from a `dedup` record).
-  - The checker of keyed programs keeps whole states in memory (no compact store yet), so it reaches its
-    budget sooner than the 0.x checker on large programs.
+  - The states of a keyed program are in the compact store too: 124 and 127 bytes a state on two programs, measured before the last
+    reduction of the store (docs/design/item11-sharing.md).
 - **Brokers (0.1).**
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.

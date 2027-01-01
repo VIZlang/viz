@@ -60,7 +60,7 @@
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
 import { type Places, type Reason, noStep } from "../broker.js";
-import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value, type Violation } from "../index.js";
+import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type UnitAnswer, type Value, type Violation } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
@@ -329,7 +329,7 @@ export interface HandOff {
    *  the next one leave: `why`, for the host; `seen`, the answering runs of those tries, each judged as with `done`; and `bare`, whether an answer of
    *  one carried no verified fencing headers (by default, when `seen` names none). A later message of the peer may settle the unit then (3.5): its receiver went on
    *  as if it had the messages, and nobody hands them again. The runtime tells the host so (`onNotice`), and of a transport that does not set it, or sets what is not of this
-   *  form, nothing. Of a unit handed again it is there from the start, where every attempt before was turned away; the runtime keeps their `seen` and `bare` itself, so a transport
+   *  form or throws as it is read, nothing. Of a unit handed again it is there from the start, where every attempt before was turned away; the runtime keeps their `seen` and `bare` itself, so a transport
    *  names those of its own tries only. Of a unit that an attempt before left without it, the host is told nothing */
   away?: { why: string; seen?: Peer[]; bare?: boolean };
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
@@ -355,11 +355,7 @@ export interface HandOff {
  *  The unit stays in flight and is handed again, as with `unknown`, and `onUnknown` hears of it; but it was no attempt, so the next one is no copy for its sake */
 export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred" | "absent" | "kept" | "unsent";
 
-/** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (in one commit, each of its
- *  messages received, rejected or refused as its delivery says) or refused (none of it committed: a message of it was
- *  deferred, or its step was refused for a violation). `turned`, of a unit refused: the delivery that turned it away,
- *  which the answer to the unit is for (one before it may be a rejection, which turns nothing else away) */
-export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[]; turned?: Delivery }
+export type { UnitAnswer } from "../index.js";
 
 /** The options of a delivery: its id, its conversation's key, its store (a VIZ sender, for D2's holds), who sends it on a port
  *  with `from` (`sender`, as the host authenticated it), whether it is
@@ -727,16 +723,18 @@ const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | un
  *  no verified fencing headers. Each is judged when the unit is settled, and not before: by then a run may be stale, or the port bound, that was not when the answer came */
 interface AwayTries { why: string; seen: { store: string; generation: number }[]; bare: boolean }
 /** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted).
- *  A transport of the host may set anything: what is not of its form counts as not set, so that no mistake there keeps the instance from the peer's message */
+ *  A transport of the host may set anything: what is not of its form, or throws as it is read, counts as not set, so that no mistake there keeps the instance from the peer's message */
 const lastAway = (p: Pub): AwayTries | undefined => {
   const was = p.away ?? undefined;
   if (!p.h || p.away === null) return was;
-  const a = p.h.away;
-  if (typeof a?.why !== "string" || (a.bare !== undefined && typeof a.bare !== "boolean")) return undefined;
-  if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation)))) return undefined;
-  const seen = new Map<string, number>();
-  for (const { store, generation } of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
-  return { why: a.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || (a.bare ?? !a.seen?.length) };
+  try {
+    const a = p.h.away;
+    if (typeof a?.why !== "string" || (a.bare !== undefined && typeof a.bare !== "boolean")) return undefined;
+    if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation)))) return undefined;
+    const seen = new Map<string, number>();
+    for (const { store, generation } of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
+    return { why: a.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || (a.bare ?? !a.seen?.length) };
+  } catch { return undefined; } // (a `seen` with a hole in it, which `every` passes over, or a getter that threw)
 };
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
@@ -1169,6 +1167,8 @@ export class DurableRuntime {
   /** Q10: whether `e` refused the message that `entity` was given since its id, or one of its unit, is on record with no answer to give: it was not
    *  run. (Not one that a function of the host let through: it is of a message that the host gave) */
   recordedNotRun(e: unknown, entity: string): boolean { return this.findings.get(e as object) === entity && !ofHost(e); }
+  /** the VIZ store that answered on `port` of `entity`, as the instance has it by now (`HandOff.peer`: when the unit was handed), if any */
+  peerOn(entity: string, port: string): string | undefined { return own(this.payloadOf(this.readOf(entity)).peers, port); }
   /** whether `entity` is quarantined after a store breach */
   quarantined(entity: string): boolean { return this.mems.get(entity)?.quarantined ?? false; }
   /** OL's counts (durable-op6.md 6.4): the operator's stop records the run has found, and the generations its commits

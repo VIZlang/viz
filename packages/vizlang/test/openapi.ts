@@ -431,8 +431,6 @@ function requests(p: Program, adapter: Adapter, whole: boolean): Request[] {
     for (const m of port.contract.messages.values()) if (compDir(port, m.name) !== "?") post(base, u(one(m)), keyed);
     for (const x of ["", "{}", "[]", "null", '{"messages":1}', '{"messages":{}}', u(), u("null"), u("1"), u("[]"), u('{"id":"a"}'), u('{"message":"None"}'), u('{"message":"none","id":"a","fields":{}}'), u(one(its[0]), one(its[0])), u(one(its[0]), one(its[0], '"b"')), u(one(its[0]), one(its[0], '"\\u0061"')), u(one(its[0])).replace(/}$/, ',"more":[1]}'), u(one(its[0])).replace(/}$/, ',"messages":[]}')]) post(base, x, keyed);
     if (whole) headers(base, u(one(its[0])), "POST");
-    // (a request for a unit that serveHttp does not have is tried once: its path is not described)
-    if (adapter === "serveHttp") for (let k = out.length - 1, n = 0; k >= 0; k--) if (out[k].target === base && n++) out.splice(k, 1);
   }
   return out;
 }
@@ -591,7 +589,7 @@ function operationsOf(doc: Doc, p: Program, adapter: Adapter): string | null {
     }
     if (broker) want[`get ${base}/~places`] = says("no body", [path, ...(own ? key : []), contract]);
     for (const r of port.provided ? c.reads ?? [] : []) want[`get ${base}/${r.name}`] = says("no body", [path, ...(own ? key : []), contract, ...r.params.map((x) => `query ${x.name}!`)]);
-    if (adapter === "serveDurable" && its.length && !letters) want[`post ${base}`] = says("a body", [path, ...key, contract]);
+    if (its.length && !letters) want[`post ${base}`] = says("a body", [path, ...key, contract]);
   }
   const has = Object.fromEntries(Object.entries(doc.paths as Doc).flatMap(([route, item]) => Object.entries(item as Doc).map(([method, op]) => [`${method} ${route}`, `${op.requestBody ? (op.requestBody.required ? "a body" : "a body or none") : "no body"}: ${(op.parameters as Doc[]).map((x) => `${x.in} ${x.name}${x.required ? "!" : ""}`).sort().join(", ")}`])));
   for (const k of new Set([...Object.keys(want), ...Object.keys(has)])) if (want[k] !== has[k]) return `${k} is described with ${has[k]}, and has ${want[k]}`;
@@ -672,7 +670,7 @@ async function hands(a: H, b: H): Promise<string | null> {
         await new Promise<void>((ok) => tap.listen(0, "127.0.0.1", ok));
         const s = await serve(a, await genOf(sending), by, { peers: { cli: `http://127.0.0.1:${(tap.address() as { port: number }).port}` }, authenticate: null }), out = asker(s.url);
         try {
-          for (const [xi, x] of DECIMALS.entries()) for (const two of by === "serveDurable" && to === "serveHttp" ? [false] : [false, true]) { // (serveHttp takes no unit)
+          for (const [xi, x] of DECIMALS.entries()) for (const two of [false, true]) {
             const e = `${by}${two}${xi}`;
             if ((await out.ask({ method: "POST", target: `/v0/${e}/go/${two ? "Two" : "Go"}`, headers: {}, body: Buffer.from(JSON.stringify({ p: x })) })).status !== 200) return `${what(by, x)}: not taken by the sender`;
             const did = await until(() => (varsOf(rec.runtime, e)[two ? "b" : "a"] as string | null) ?? undefined);
@@ -831,9 +829,8 @@ async function names(h: H): Promise<string | null> {
     const s = await serve(h, await genOf(RECEIVERS[1]), adapter, { authenticate: null }), { ask, end } = asker(s.url), unit = '{"messages":[{"message":"Put","id":"u","fields":{"p":1}}]}';
     try {
       for (const [name, fits] of [["a".repeat(256), true], ["%C3%A9".repeat(128), true], ["a".repeat(257), false], [`${"%C3%A9".repeat(128)}a`, false], ["a".repeat(5000), false]] as const) for (const [i, [to, body, headers]] of ([["/Put", '{"p":1}', {}], ["", unit, {}], ["/Put", '{"p":1}', { "viz-store": "s", "viz-generation": "1", "message-id": "h" }]] as [string, string, Record<string, string>][]).entries()) {
-        if (i && adapter === "serveHttp") continue;
         const a = await ask({ method: "POST", target: `/v0/${name}/cli${to}`, headers, body: Buffer.from(body) }).catch((e: unknown): Answer => ({ status: 0, headers: {}, body: { error: `no answer: ${String(e)}` } })), want = fits || adapter === "serveHttp" ? 200 : 400;
-        if (i === 2 && fits ? a.status === 400 : a.status !== want) return `${adapter}: ${a.status} ${JSON.stringify(a.body)}, and not ${want}, to ${cut(name)}${to}`;
+        if (i === 2 && fits && adapter === "serveDurable" ? a.status === 400 : a.status !== want) return `${adapter}: ${a.status} ${JSON.stringify(a.body)}, and not ${want}, to ${cut(name)}${to}`;
         if (want === 400 && !/longer than 256 bytes/.test(String(a.body?.error))) return `${adapter}: ${JSON.stringify(a.body)}`;
       }
       if ((await ask({ method: "POST", target: "/v0/e/cli/Put", headers: {}, body: Buffer.from('{"p":1}') })).status !== 200) return `${adapter}: the service does not go on`;
@@ -878,7 +875,7 @@ await gate("Lemma O3: the expression of a date takes the texts that its reader t
 /** the rows that this gate does not meet, each with the kind of request: they need a store under other rules of a time zone (zones-runtime.ts), an id
  *  whose record is gone (durable-runtime.ts), or closed conversations and receipts with messages still in flight (honest-peers.ts), or an instance from
  *  before the ledger of a broker's messages (f9-runtime.ts) */
-const UNMET = ["serveHttp message 503 deferred", "serveHttp message 503 deferred receipt", "serveHttp report 200 ignored before_upgrade", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable report 200 ignored before_upgrade", "serveDurable message 500 error runtime.recorded_not_run",
+const UNMET = ["serveHttp message 503 deferred receipt", "serveHttp report 200 ignored before_upgrade", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable report 200 ignored before_upgrade", "serveDurable message 500 error runtime.recorded_not_run",
   ...["message", "read", "unit", "report", "places"].map((to) => `serveDurable ${to} 503 refused runtime.tz_stored_mismatch`)];
 /** what a client may conclude, by 3.6 of the document: the answers that say what became of the request itself, on any attempt; those that are of this
  *  attempt alone, so that on a retry the request may have been taken before; those of a request that was not taken yet; and those that say nothing */
@@ -920,13 +917,14 @@ service S { provides p: C max 1 }`, "component P for S { read N = 0  on p[k]?Ope
 /** The answers to units and to a VIZ peer's messages, by what became of each message: the status is 200, or that of the message
  *  that turned the unit away, which is the last one told, by the rows of `answers.ts` for a message alone. Each is one of the
  *  description's, and the description has no other. Null, or what is wrong */
-async function units(h: H, o: typeof openapi, rows: typeof answersM): Promise<string | null> {
-  const doc = docOf(o, UNITS, "serveDurable"), hung: nodeHttp.ServerResponse[] = [], peer = nodeHttp.createServer((_q, res) => { hung.push(res); }), seen = new Set<string>();
+async function units(h: H, o: typeof openapi, rows: typeof answersM, adapter: Adapter): Promise<string | null> {
+  const doc = docOf(o, UNITS, adapter), late = adapter === "serveHttp" ? "deferred" : "refused", hung: nodeHttp.ServerResponse[] = [], peer = nodeHttp.createServer((_q, res) => { hung.push(res); }), seen = new Set<string>();
   await new Promise<void>((ok) => peer.listen(0, "127.0.0.1", ok));
-  const s = await serve(h, await genOf(UNITS), "serveDurable", { authenticate: () => "me", peers: { p: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` } }), { ask, end } = asker(s.url);
+  const s = await serve(h, await genOf(UNITS), adapter, { authenticate: () => "me", peers: { p: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` } }), { ask, end } = asker(s.url);
   try {
     // (an opening is deferred at `max + 1` entries, not 64 later: how many there may be is the runtime's gate, not this one's)
-    const { sem } = (s.runtime as { inner: { sem: { cap(i: number): number } } }).inner, cap = sem.cap.bind(sem);
+    type Caps = { sem: { cap(i: number): number } };
+    const { sem } = adapter === "serveHttp" ? s.runtime as Caps : (s.runtime as { inner: Caps }).inner, cap = sem.cap.bind(sem);
     sem.cap = (i) => cap(i) - 64;
     let n = 0;
     const fence = { "viz-store": "s", "viz-generation": "1" };
@@ -943,7 +941,7 @@ async function units(h: H, o: typeof openapi, rows: typeof answersM): Promise<st
       const r: Request = { method: "POST", target: "/v0/e/p", headers: head, body: Buffer.from(JSON.stringify({ messages: ms.map((message) => ({ message, id: id() })) })) };
       const a = await ask(r), ds = (a.body?.deliveries ?? []) as Doc[], got = ds.map((d) => d.outcome).join("+"), last = ds.at(-1);
       const row = rows.DELIVERIES.find((x) => x.outcome === last?.outcome && x.reason === last?.reason), status = row && row.status >= 500 ? row.status : 200, why = told(doc, r, a);
-      if (got !== want || a.status !== status || a.body?.outcome !== (status === 200 ? "taken" : "refused")) return `a unit of a ${by} whose messages are ${got}, and not ${want}, is answered ${a.status} ${a.body?.outcome}, and not ${status}`;
+      if (got !== want || a.status !== status || a.body?.outcome !== (status === 200 ? "taken" : status === 503 ? late : "refused")) return `a unit of a ${by} whose messages are ${got}, and not ${want}, is answered ${a.status} ${a.body?.outcome}, and not ${status}`;
       if (why) return `the answer ${a.status} to a unit that is ${got}: ${why}`;
       seen.add(`${a.status} ${a.body?.outcome}`);
       if (alone === undefined) continue;
@@ -951,12 +949,15 @@ async function units(h: H, o: typeof openapi, rows: typeof answersM): Promise<st
       if (b.status !== as || b.body?.outcome !== want || whyOne) return `a message of a ${by} that is ${want} is answered ${b.status} ${b.body?.outcome}, and not ${as}${whyOne ? `: ${whyOne}` : ""}`;
     }
   } finally { end(); await s.close(); for (const r of hung) r.destroy(); await new Promise<void>((ok) => { peer.closeAllConnections(); peer.close(() => ok()); }); }
-  const more = (doc["x-viz-answers"] as Doc[]).filter((r) => (r.to as string[]).includes("unit") && ["taken", "refused"].includes(r.outcome) && r.code === undefined && !seen.has(`${r.status} ${r.outcome}`));
+  const more = (doc["x-viz-answers"] as Doc[]).filter((r) => (r.to as string[]).includes("unit") && ["taken", "refused", "deferred"].includes(r.outcome) && r.code === undefined && !seen.has(`${r.status} ${r.outcome}`));
   return more.length ? `no unit is answered ${more.map((r) => `${r.status} ${r.outcome}`).join(", ")}, which the description has` : null;
 }
-await gate("a unit is answered by what became of its messages, as the description says: 200 also when none was taken, and else as the message that turned it away; and a VIZ peer's message as a unit of one", async () => { const why = await units(http, openapi, answersM); must(why === null, String(why)); return "10 units, of a client and of a VIZ peer"; });
+await gate("a unit is answered by what became of its messages, as the description says: 200 also when none was taken, and else as the message that turned it away; and a VIZ peer's message as a unit of one", async () => { for (const adapter of ADAPTERS) { const why = await units(http, openapi, answersM, adapter); must(why === null, `${adapter}: ${why}`); } return "10 units, of a client and of a VIZ peer, to each adapter"; });
 await gate("every answer is one of its operation: its status, its body, its headers, and one row of x-viz-answers", async () => {
   let n = 0;
+  // (the rows that the gate of units met are met here again, so that the mutations have an answer of each)
+  const before = [...met];
+  met.clear();
   for (const p of [...DIRECTED, ...SERVED]) for (const adapter of ADAPTERS) {
     const s = await serve(http, await genOf(p), adapter, { authenticate: (r: HttpT.AuthRequest) => (r.headers["x-nobody"] ? null : frontendPort(p.pair.service) && p.pair.service.portByName.get(r.port)?.from ? "A" : "me") }), { ask, end } = asker(s.url), doc = docOf(openapi, p, adapter);
     try {
@@ -974,6 +975,7 @@ await gate("every answer is one of its operation: its status, its body, its head
   const few = program("few conversations", `type Id = opaque  type Role = enum { A, B }  ${CHAT.replace("message End  ", "").replace("I ? End -> E  ", "")}
 service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  chat@Size by A } }`, "component C for Few { read Size = 0  on chat[c]?Hi(t) from who { send chat[c]!Yo } }");
   const one = program("one message", `type Id = opaque  ${CHAT.replace("message End  ", "").replace("I ? End -> E  ", "").replace("key c: Id", "")}\nservice One { provides chat: Chat dedup }`, "component C for One { read Size = 0  on chat?Hi(t) { } }");
+  const keyed = program("an instance for each key", "type Id = opaque\ncontract C { key k: Id  message Hi  protocol { initial I  I ? Hi -> I } }\nservice Own { provides c: C }", "component X for Own per k: Id { on c?Hi { } }");
   for (const adapter of ADAPTERS) {
     const doc = docOf(openapi, few, adapter), get = (headers: Record<string, string> = {}): Request => ({ method: "GET", target: "/v0/e/chat/Size", headers }), body = (id: string) => `{"message":"Hi","id":"${id}","fields":{"t":"#a"}}`;
     const hi = (key: string, id: string, more: Record<string, string> = {}, t = "#a"): Request => ({ method: "POST", target: "/v0/e/chat/Hi", headers: { "conversation-key": key, "message-id": id, ...more }, body: Buffer.from(JSON.stringify({ t })) }), unit = (key: string, id: string, more: Record<string, string> = {}): Request => ({ method: "POST", target: "/v0/e/chat", headers: { "conversation-key": key, ...more }, body: Buffer.from(`{"messages":[${body(id)}]}`) });
@@ -982,20 +984,26 @@ service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  ch
       try { for (const [r, status] of list) { const a = await ask(r), id = r.method === "POST" ? r.headers["message-id"] : undefined, after = id !== undefined && taken.has(id), why = a.status === status ? told(d, r, a, after) : `not ${status}`; if (id && a.status === 200) taken.add(id); must(why === null, `${adapter}: ${a.status} ${JSON.stringify(a.body)} ${JSON.stringify(a.headers)}: ${why}: ${show(r)}`); answered.push({ p, adapter, r, a, after }); n++; } } finally { end(); await s.close(); }
     };
     const durable = adapter === "serveDurable", who = { authenticate: (r: HttpT.AuthRequest) => (r.headers.authorization === "none" ? null : r.headers.authorization ?? "A"), cors: { origins: ["https://shop.example"] } }, none = { authorization: "none" }, B = { authorization: "B" }, evil = { origin: "https://evil.example" }, fence = { "viz-store": "s", "viz-generation": "1" };
-    await asks(who, [[hi("#1", "a"), 200], [hi("#1", "a"), 200], [hi("#1", "a", {}, "#b"), durable ? 409 : 200], [hi("#1", "k", { "idempotency-key": "k" }), 200], [hi("#1", "k", { "idempotency-key": "k" }, "#b"), 409], [hi("#2", "b"), 429], [get(), 200], ...[none, B, evil].flatMap((h): [Request, number][] => [[hi("#1", "c", h), h === none ? 401 : 403], [get(h), h === none ? 401 : 403], ...(durable ? [[unit("#1", "c", h), h === none ? 401 : 403] as [Request, number]] : [])]),
-      ...(durable ? [[unit("#1", "u"), 200], [unit("#2", "v"), 200], [hi("#2", "w", { "viz-store": "s", "viz-generation": "1" }), 200]] as [Request, number][] : [])]);
+    await asks(who, [[hi("#1", "a"), 200], [hi("#1", "a"), 200], [hi("#1", "a", {}, "#b"), durable ? 409 : 200], [hi("#1", "k", { "idempotency-key": "k" }), 200], [hi("#1", "k", { "idempotency-key": "k" }, "#b"), 409], [hi("#2", "b"), 429], [get(), 200], ...[none, B, evil].flatMap((h): [Request, number][] => [[hi("#1", "c", h), h === none ? 401 : 403], [get(h), h === none ? 401 : 403], [unit("#1", "c", h), h === none ? 401 : 403]]),
+      [unit("#1", "u"), 200], [unit("#2", "v"), 200], [hi("#2", "w", { "viz-store": "s", "viz-generation": "1" }), 200],
+      // (a unit again; one with an id of another request; and, in memory, one with a message on record and one before it that is not)
+      [unit("#1", "u"), 200], [{ ...unit("#1", "u"), body: Buffer.from(unit("#1", "u").body!.toString().replace('"#a"', '"#b"')) }, 409], ...(durable ? [] : [[{ ...unit("#1", "u"), body: Buffer.from(`{"messages":[${body("z")},${body("u")}]}`) }, 500] as [Request, number]])]);
     // each refusal of a form or of a sender, first of a new request, then of one that was taken before
     const large = (r: Request): Request => ({ ...r, body: Buffer.concat([r.body!, Buffer.alloc(http.MAX_BODY, " ")]) }), other = { "viz-contract": "x" }, gen = (g: number) => ({ "viz-store": "s", "viz-generation": String(g) });
     await asks(who, [...(["n", "a"] as const).flatMap((id): [Request, number][] => [...(id === "a" ? [[hi("#1", "a"), 200] as [Request, number]] : []), [hi("#1", id, none), 401], [hi("#1", id, B), 403], [hi("#1", id, evil), 403], [hi("#1", id, other), 409], [large(hi("#1", id)), 413], [hi("1", id), 400]]), [get(other), 409], [{ ...get(), target: "/v0/%ff/none/Size" }, 400], [{ ...get(), target: "/v0/e/none/Size" }, 404], [{ ...get(), method: "POST" }, 405],
-      ...(durable ? [[unit("#1", "n", other), 409], [large(unit("#1", "n")), 413], [unit("1", "n"), 400], [{ ...unit("#1", "a"), body: Buffer.from(unit("#1", "a").body!.toString().replace('"#a"', '"#b"')) }, 409],
+      [unit("#1", "n", other), 409], [large(unit("#1", "n")), 413], [unit("1", "n"), 400],
+      ...(durable ? [[{ ...unit("#1", "a"), body: Buffer.from(unit("#1", "a").body!.toString().replace('"#a"', '"#b"')) }, 409],
         [hi("#1", "p", gen(1)), 200], [hi("#1", "q", gen(2)), 200], [hi("#1", "p", gen(1)), 412], [hi("#1", "r", gen(1)), 412], [unit("#1", "s", gen(1)), 412]] as [Request, number][] : [])]);
-    await asks({ authenticate: () => { throw new Error("away"); } }, [[hi("#1", "a"), 500], [get(), 500], ...(durable ? [[unit("#1", "u"), 500] as [Request, number]] : [])]);
-    if (!durable) continue;
-    await asks({ ...who, peerAuth: undefined }, [[hi("#1", "a", fence), 403], [get(fence), 403], [unit("#1", "u", fence), 403]]);
-    await asks({ authenticate: () => { throw new Error("away"); } }, [[hi("#1", "a", fence), 503], [get(fence), 503], [unit("#1", "u", fence), 503], [get(), 500]]);
+    await asks({ authenticate: () => { throw new Error("away"); } }, [[hi("#1", "a"), 500], [get(), 500], [unit("#1", "u"), 500]]);
     // a message of a VIZ peer whose instant, or whose date, is outside its window
     const outside = (msg: string, body: Doc): Request => ({ method: "POST", target: `/v0/e/cli/${msg}`, headers: { "message-id": msg, ...gen(1) }, body: Buffer.from(JSON.stringify(body)) });
     await asks({ authenticate: () => "me" }, [[outside("At", { t: 0 }), 200], [outside("Near", { d: "2025-03-01" }), 200]], DIRECTED[0], docOf(openapi, DIRECTED[0], adapter));
+    // a unit to an instance whose key is another's
+    const own = (e: string): Request => ({ method: "POST", target: `/v0/${e}/c`, headers: {}, body: Buffer.from('{"messages":[{"message":"Hi","id":"1"}]}') });
+    await asks({ authenticate: () => "me", instanceKey: () => "#same" }, [[own("e"), 200], [own("f"), 409]], keyed, docOf(openapi, keyed, adapter));
+    if (!durable) continue;
+    await asks({ ...who, peerAuth: undefined }, [[hi("#1", "a", fence), 403], [get(fence), 403], [unit("#1", "u", fence), 403]]);
+    await asks({ authenticate: () => { throw new Error("away"); } }, [[hi("#1", "a", fence), 503], [get(fence), 503], [unit("#1", "u", fence), 503], [get(), 500]]);
     const d1 = docOf(openapi, one, adapter), store = newStore(), first: Request = { method: "POST", target: "/v0/e/chat/Hi", headers: { "message-id": "a" }, body: Buffer.from('{"t":"#a"}') };
     await asks({ store, authenticate: null }, [[first, 200]], one, d1);
     await asks({ store, generation: 2, authenticate: () => "me" }, [[first, 409], [{ ...first, target: "/v0/e/chat", headers: {}, body: Buffer.from(`{"messages":[${body("a")}]}`) }, 409]], one, d1);
@@ -1035,7 +1043,8 @@ service Work { provides jobs: Deliver from Role max 2  allow { jobs?Job by A }  
       try { for (const r of [report("#3", "d", fence), places(fence)]) { const a = await of.ask(r), why = a.status === 503 ? told(doc, r, a) : "not 503"; must(why === null, `${a.status} ${JSON.stringify(a.body)}: ${why}: ${show(r)}`); } } finally { of.end(); await t.close(); }
     }
   } finally { for (const r of hung) r.destroy(); peer.closeAllConnections(); await new Promise<void>((ok) => peer.close(() => ok())); }
-  const unmet = ADAPTERS.flatMap((x) => answersM.answersOf(x).flatMap((r) => r.to.filter((to) => x === "serveDurable" || to !== "unit").map((to) => rowName(x, to, r)))).filter((x) => !met.has(x));
+  for (const x of before) met.add(x);
+  const unmet = ADAPTERS.flatMap((x) => answersM.answersOf(x).flatMap((r) => r.to.map((to) => rowName(x, to, r)))).filter((x) => !met.has(x));
   must(JSON.stringify(unmet) === JSON.stringify(UNMET), `the rows that no request here meets are ${JSON.stringify(unmet)}`);
   return `${n} answers`;
 });
@@ -1087,7 +1096,8 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "requests", name: "a unit's message needs no id", file: D, from: 'required: ["message", "id", ', to: 'required: ["message", ' },
   { by: "requests", name: "the fields of a unit's message are always needed", file: D, from: '...(fields.length ? ["fields"] : [])', to: '"fields"' },
   { by: "requests", name: "the fields of a unit's message are not null", file: D, from: '{ anyOf: [body, { type: "null" }] }', to: "body" },
-  { by: "requests", name: "a unit is not described", file: D, from: 'if (adapter === "serveDurable" && p.messages.size && !p.broker?.letters) {', to: "if (false) {" },
+  { by: "requests", name: "a unit is not described", file: D, from: "if (p.messages.size && !p.broker?.letters) {", to: "if (false) {" },
+  { by: "requests", name: "a unit is described for serveDurable alone", file: D, from: "if (p.messages.size && !p.broker?.letters) {", to: 'if (adapter === "serveDurable" && p.messages.size && !p.broker?.letters) {' },
   { by: "requests", name: "reads are not described", file: D, from: "for (const [read, r] of p.reads) {", to: "for (const [read, r] of [...p.reads].slice(1)) {" },
   { by: "requests", name: "a parameter of a read has any value", file: D, from: "in: \"query\", required: true, schema: fragment(f.type, true) })", to: 'in: "query", required: true, schema: {} })' },
   { by: "text", name: "a parameter of a read is not needed", file: D, from: 'in: "query", required: true,', to: 'in: "query", required: false,' },
@@ -1100,7 +1110,7 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "text", name: "the reason of a report is not needed without dead_letter", file: D, from: 'header("Reason", !p.broker.letters,', to: 'header("Reason", false,' },
   { by: "broker", name: "a count of a delivery may begin with 0", file: D, from: "^[1-9][0-9]{0,14}$", to: "^[0-9]{1,15}$" },
   { by: "broker", name: "without the rule enqueue-id", file: D, from: '{ name: "enqueue-id", of: ["message"]', to: '{ name: "enqueue-id", of: []' },
-  { by: "broker", name: "the frontend takes the identity of an enqueue without the message's id", file: F, from: "if (send?.enqueued !== undefined && (id ?? idem) === undefined)", to: "if (false)" },
+  { by: "broker", name: "the frontend takes the identity of an enqueue without the message's id", file: F, from: "if (send?.enqueued !== undefined && named === undefined)", to: "if (false)" },
   { by: "broker", name: "a report may have any reason", file: D, from: '{ enum: REASONS.filter((x) => x !== "limit" || p.broker!.letters) }', to: '{ type: "string" }' },
   { by: "broker", name: "the frontend takes a delivery without its count on a port with dead_letter", file: F, from: "(id === undefined || (send!.delivery === undefined && !ended))", to: "id === undefined" },
   { by: "broker", name: "the frontend answers a unit on a port with dead_letter", file: F, from: "u ? !broker?.letters :", to: "u ? true :" },
@@ -1134,7 +1144,9 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "answers", name: "the messages of a unit are not told", file: D, from: "schemas.Delivery = { anyOf: DELIVERIES.map((r) => answerSchema(r)) };", to: "schemas.Delivery = { anyOf: DELIVERIES.slice(1).map((r) => answerSchema(r)) };" },
   { by: "units", name: "a unit that is turned away is answered for its first message that is not taken", file: HTTP, from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }" },
   { by: "units", name: "a unit is answered 409 when one of its messages is rejected", file: HTTP, from: 'return a.outcome === "taken" ? 200 :', to: 'const no = a.deliveries.find((d) => statusOf(d) !== 200); return a.outcome === "taken" ? (no ? statusOf(no) : 200) :' },
-  { by: "units", name: "a unit is refused for a rejected message", file: A, from: '  { status: 500, to: ["unit"],', to: '  { status: 409, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: one of them is rejected", ...D },\n  { status: 500, to: ["unit"],' },
+  { by: "units", name: "a unit is refused for a rejected message", file: A, from: '  { status: 500, to: ["unit"], outcome: "refused",', to: '  { status: 409, to: ["unit"], outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: one of them is rejected", ...D },\n  { status: 500, to: ["unit"], outcome: "refused",' },
+  { by: "units", name: "serveHttp says of a unit that waits that it is refused", file: A, from: '...MEMORY, outcome: "deferred"', to: '...MEMORY, outcome: "refused"' },
+  { by: "answers", name: "a unit of serveHttp that is on record in part has no answer", file: A, from: '{ status: 500, to: ["unit"], ...MEMORY, outcome: "error"', to: '{ status: 501, to: ["unit"], ...MEMORY, outcome: "error"' },
   { by: "units", name: "a unit is never deferred", file: A, from: '  { status: 503, to: ["unit"], ...DURABLE, outcome: "refused"', to: '  { status: 502, to: ["unit"], ...DURABLE, outcome: "refused"' },
   { by: "units", name: "a VIZ peer's message that is not taken has a client's status", file: A, from: "...DELIVERIES, ...OF_PEERS,", to: "...DELIVERIES," },
   { by: "answers", name: "a header of an answer has another name", file: D, from: '"WWW-Authenticate": string', to: '"Authenticate": string' },
@@ -1244,7 +1256,7 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
     return null;
   },
   starts: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const p of [...DIRECTED, ...CORPUS, CLIENT]) for (const x of ADAPTERS) if ((o.describe(p.service, p.component, x).result === "described") !== (started.get(`${p.name} ${x}`) === "")) return `${p.name}, ${x}`; return null; },
-  units: async (load) => units((await load("runtime/http-store.ts")) as H, (await load("openapi/index.ts")) as typeof openapi, answersM),
+  units: async (load) => { for (const adapter of ADAPTERS) { const why = await units((await load("runtime/http-store.ts")) as H, (await load("openapi/index.ts")) as typeof openapi, answersM, adapter); if (why) return why; } return null; },
   dates: async (load) => lemmaO3((await load("openapi/dates.ts")) as typeof datesM),
   values: async (load) => { const did = await agree((await load("runtime/wire.ts")) as typeof wireM, DIRECTED); return typeof did === "string" ? did : null; },
   adapters: async (load) => adapters((await load("openapi/index.ts")) as typeof openapi),

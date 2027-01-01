@@ -511,7 +511,7 @@ any one of these the search says `proved`, which is wrong, and each has a mutati
   property and of units of dates, and the key of its instance (`ik`). No action makes another instance: a port keyed by the
   instance has the conversation of `ik` alone, and the conversations of the other ports, with their timeouts, are its own. The
   instants that `storedInstants` and `handlesOf` list are read from that state. That the result for one instance is that for any
-  number of them is the cutoff theorem of docs/design/0.1-language.md, which has a sketch there and is not part of this proof.
+  number of them is the cutoff theorem of docs/design/0.1-language.md ("The cutoff, written out"), and not part of this proof.
 - An instant in a message, compared before it is stored, needs no split, and not even its constant in C. A window starts at the
   arrival or later, so its clock z, shifted, is at most S = B, and not 2·B. For a clock x up to M, the region decides x − z. For
   one beyond, x − z > M − B ≥ 2·B + lag with M = 3·B + lag: no constant of a comparison is above that. So no program shows that
