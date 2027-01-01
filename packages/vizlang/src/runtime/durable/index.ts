@@ -2257,7 +2257,7 @@ export class DurableRuntime {
     let answer: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
-    let thrown: unknown = undefined;
+    let thrown: unknown = undefined, raw: unknown;
     let known = false;
     /** the key of the refusal's entry, which the refusal's answer carries */
     let refusalKey: RecordKey | undefined;
@@ -2271,6 +2271,7 @@ export class DurableRuntime {
       // (`thrown` says by its value that the step threw: an undefined that a function of the host threw is given as an error)
       const e = u === undefined ? new Error("the step threw undefined") : u;
       thrown = e;
+      raw = u;
       this.wentBack(x, e);
       // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)
       if (!isA(e, RecordGone)) this.frame?.kept.push(e);
@@ -2280,9 +2281,9 @@ export class DurableRuntime {
     // that is deferred, or whose step is refused, and is then refused whole
     // (F9': nor does a message of a broker that made no step, or a report that says nothing new, commit anything; nor a unit of such messages, whose answer is that it was
     //  taken, and none on record: the record of the step that a message did make is the one that answers for it)
-    const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), half = thrown !== undefined && this.inner.halfMade(x);
+    const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), half = thrown !== undefined && this.inner.halfMade(x, raw);
     // (and where the report of what it observed was cut too, not even that: the next attempt observes it again)
-    const untold = thrown !== undefined && this.inner.untold(x);
+    const untold = thrown !== undefined && this.inner.untold(x, raw);
     if (untold) { cap.breach = []; cap.occ = []; cap.told = []; }
     // (a step that threw while it wrote the instance leaves it half made: nothing of it is kept but what it observed, as of a unit refused whole, and the same message runs again)
     const whole = (unit && !still) || half || untold;

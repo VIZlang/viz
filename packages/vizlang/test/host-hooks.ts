@@ -794,7 +794,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     const job = (id: string, o: Any = {}) => did(() => rt.receive("e", "jobs", "Job", ["#b"], { id, key: "#k", delivery: 1, ...o }));
     const dead = (id: string, o: Any = {}) => did(() => rt.deadLetter("e", "jobs", "Job", ["#b"], { id, key: "#k", ...o }));
     const settle = (how = "taken") => did(() => { const [m] = out.splice(0, 1); rt.settle("e", "jobs", m.ref ?? m.id, how); return { outcome: how }; });
-    return { rt, bad, calls, out, job, dead, settle, taken: () => { const d = rt.takenDespite("e", e); return d ? `${d.outcome}, ${d.events.length} events${d.inferred ? ", and a dead letter before it" : ""}` : "none"; } };
+    return { rt, bad, calls, out, job, dead, settle, half: () => rt.halfMade("e", e), taken: () => { const d = rt.takenDespite("e", e); return d ? `${d.outcome}, ${d.events.length} events${d.inferred ? ", and a dead letter before it" : ""}` : "none"; } };
   };
   const is = (what: string, got: unknown, want: unknown) => { must(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
   {
@@ -828,14 +828,14 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     const x = open(g);
     x.bad.add("schedule"); x.job("1"); x.settle();
     x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
-    is("a report of a dead letter whose timer an error of the engine cuts", [x.dead("1"), x.rt.halfMade("e")], ["threw Maximum call stack size exceeded", true]);
+    is("a report of a dead letter whose timer an error of the engine cuts", [x.dead("1"), x.half()], ["threw Maximum call stack size exceeded", true]);
   }
   // (the same, where the dead letter's own work is cut by an error of the engine: the durable runtime, which has not got all of it then, is told to keep none of it)
   for (const engine of [false, true]) {
     const x = open(g);
     x.bad.add("schedule"); x.job("1"); x.settle(); x.bad.add("ack");
     if (engine) x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
-    is(`a dead letter whose timer ${engine ? "an error of the engine" : "the host's schedule"} cuts, and then the delivery's own step throws`, [x.job("2"), x.rt.halfMade("e")], ["threw ack is down", engine]);
+    is(`a dead letter whose timer ${engine ? "an error of the engine" : "the host's schedule"} cuts, and then the delivery's own step throws`, [x.job("2"), x.half()], ["threw ack is down", engine]);
   }
   for (const held of [false, true]) {
     const x = open(g);
@@ -1048,9 +1048,38 @@ async function exports(mod: Mod, small: Any, must: (ok: boolean, what: string) =
     must(how === "throws" || lines.slice(line0).filter((l) => l.includes(" trace rejected with ")).length === 1, `${it}: told by ${JSON.stringify(lines.slice(line0))}`);
   }
 }
+/** a host in plain JavaScript may give, for a hook, what is no function: each place that calls it says so by the name of the hook, and not by that of a variable of its own. What says that there is none (false, say) is given back as it is */
+async function named(mod: Mod, g: Any, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
+  const K = await import(pathToFileURL(path.join(mod.src, HOOKS_TS)).href) as typeof import("../src/runtime/hooks.js"), none = [undefined, null, false, 0, ""];
+  for (const v of none) must(Object.is((K.calledSafely({ onNotice: v }) as Any).onNotice, v), `an onNotice that is ${JSON.stringify(v)} is not given back as it is`);
+  must((K.calledSafely({ fresh: "model" }) as Any).fresh === "model", "the word of 'fresh' is not given back as it is");
+  const says = (of: string, name: string, texts: string[]) => {
+    const its = [...new Set(texts.flatMap((l) => [...l.matchAll(/(\S+) is not a function/g)].map((m) => m[1])))];
+    must(its.join() === name, `${of}: ${name} is no function: it is told ${its.length ? `that ${its.join(", ")} is none` : `by ${JSON.stringify(texts.slice(0, 3))}`}`);
+  };
+  // (`fresh` may be a word; `serveDurable` reads `onNotice` as it starts, and the durable runtime asks no `outside` here)
+  for (const name of Object.keys(HOOKS)) for (const mode of HOOKS[name].at.filter((m) => !AUTH.includes(m))) {
+    if (["externals", "counters", "fresh"].includes(name) || (name === "onNotice" && mode === "serveDurable") || (name === "outside" && mode === "DurableRuntime")) continue;
+    const r = await play(mod, g, mode, name, () => "no function", true);
+    says(mode, name, [...r.told, ...r.lines]);
+  }
+  const thrown = (f: () => unknown): string[] => { try { f(); } catch (e) { return [textOf(e), textOf((e as Any)?.cause)]; } return []; }, host = { clock: () => 0, instanceKey: (e: string) => `#${e}`, output: () => {}, schedule: () => {} };
+  for (const [name, its] of [["externals.ok", { externals: { ok: "no function" }, counters: { L: () => 5 } }], ["counters.L", { externals: { ok: () => true }, counters: { L: "no function" } }]] as [string, Any][])
+    says("Runtime", name, thrown(() => new mod.R.Runtime(g, { ...host, ...its }).receive("e", "u", "Go", [], { id: "1", key: "#e" })));
+  for (const mode of ["serveHttp", "serveDurable"]) for (const name of ["onNotice", "onError", "onRequestError", "onLost"]) {
+    if (name === (mode === "serveDurable" ? "onLost" : "onNotice")) continue; // (the one has no `onLost`, and the other is played above)
+    const at = lines.length, told = () => lines.slice(at).filter((l) => l.includes(name)), its: Any = { externals: { ok: () => { throw new Error("the timer's own"); } }, onNotice: () => {}, onBreach: () => {} }, o: Any = { peers: {}, onLost: () => {}, onError: () => {}, onRequestError: () => {}, ...(name === "onRequestError" ? { authenticate: () => { throw new Error("nobody"); } } : {}) };
+    (name in its ? its : o)[name] = "no function";
+    const s: Any = mode === "serveHttp" ? await mod.H.serveHttp(small, its, o) : await mod.H.serveDurable(small, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...its, ...o });
+    await post(s.url, "/v0/e/u/Arm", "1"); await post(s.url, "/v0/e/u/Two", "2");
+    await until(() => told().length > 0);
+    await Promise.race([s.close(), wait(1000)]);
+    says(mode, name, told());
+  }
+}
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "names", "reads", "exports", "shape"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "names", "reads", "exports", "named", "shape"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -1107,6 +1136,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("names")) await names(mod, small, must);
   if (parts.includes("reads")) await reads(mod, tmp, small, must);
   if (parts.includes("exports")) await exports(mod, small, must);
+  if (parts.includes("named")) await named(mod, g, small, must);
   if (parts.includes("shape")) {
     for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
     // (what it must find, and what it must not)
@@ -1130,7 +1160,10 @@ interface Mutation { name: string; fails: string; file: string; from: string; to
 const HOOKS_TS = "runtime/hooks.ts", HTTP_TS = "runtime/http.ts", INDEX = "runtime/index.ts", DUR = "runtime/durable/index.ts", TRACE = "runtime/trace.ts";
 const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
-  { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
+  { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "half = !!h.half || h.done !== undefined,", to: "half = !!h.half,", modes: [], parts: ["brokers"] },
+  { name: "a hook that is no function is told by the name of a variable", fails: "onViolation is no function: it is told that", file: HOOKS_TS, from: "return its && CALLED.has(k) ? noFunction(String(k)) : its;", to: "return its;", modes: [], parts: ["named"] },
+  { name: "so is an external, or a counter, that is none", fails: "externals.ok is no function: it is told that", file: HOOKS_TS, from: "return f && noFunction(`${option}.${String(k)}`);", to: "return f;", modes: [], parts: ["named"] },
+  { name: "what says that there is no hook (null, false) is a hook that is no function", fails: "an onNotice that is null is not given back as it is", file: HOOKS_TS, from: "return its && CALLED.has(k) ?", to: "return its !== undefined && CALLED.has(k) ?", modes: [], parts: ["named"] },
   { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
   { name: "the error of a hook escapes a part of its text", fails: "an odd name in what it threw: its text is", file: HOOKS_TS, from: "plain(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`)", to: "`${hook} threw ${say(cause)} ${plain(aboutOf(hook, args))}${then}`", modes: [], parts: ["names"] },
   { name: "several errors escape a part of their text", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "plain(errors.map((e) => say(e, room)).join(\"; \"))", to: "errors.map((e) => say(e, room)).join(\"; \")", modes: [], parts: ["names"] },

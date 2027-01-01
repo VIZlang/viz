@@ -47,7 +47,7 @@ import { canon } from "./reference.js";
 import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, COPY_CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -249,11 +249,11 @@ for (const c of byHand) if (BACKEND_CELLS.includes(c) || COPY_CELLS.includes(c))
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !/^(rule|by hand:) /.test(k)) console.log(`  ${k}: ${v}`);
-const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
+const run = { from, count }, skipped = leftOut(tally, run, entries ? { 300: 5 } : frontend ? { 150: 16 } : zones ? { 200: 2 } : periodic ? { 3000: 0 } : reorder ? {} : { 1000: 0 }) ?? leftOut(tally, run, { 3000: 49 }, /^beside the timer: skipped/, Infinity);
 const proved = tally.get("agree: proved") ?? 0;
 const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).reduce((a, [, v]) => a + v, 0);
 if (disagreements) { console.log(`timed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
+if (skipped) { console.log(`timed differential test FAILED: ${skipped}`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
 if (frontend) {
   const both = tally.get(HAND) ?? 0, alone = tally.get(ALONE) ?? 0;
