@@ -621,7 +621,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
     try {
       for (let cuts = 1; ; cuts++) {
-        try { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end); break; } catch (e) {
+        try {
+          // (PO11: what it found has no caller to hear of it)
+          const { breach } = runtime.settle(o.entity, o.port, own, absent ? "unknown" : end);
+          tellFound(o.entity, breach);
+          break;
+        } catch (e) {
           // an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it
           // again: once more, with a stack of its own, and then (a getter of the host's `retention` that throws each time) after `retryDelay`, as a timer, until it is taken or the adapter
           // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is, not at every pause: `onError` is given the timer that its error is of
@@ -684,6 +689,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
   const { guarded, within } = hookGuard(opts, apart);
   const told = new Told(guarded);
+  /** what a settlement found, for a host with no `onBreach` */
+  const tellFound = (entity: string, breach: string[] | undefined) => { if (breach?.length && !told.has(breach)) breachToStderr(entity, breach); };
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves

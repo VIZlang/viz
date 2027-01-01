@@ -960,6 +960,31 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
   }
 }
 
+/** What a settlement finds is in the answer of no step: here a broker refuses the `Ack` of the step that took its delivery. The host has the breach, once: by `onBreach`, or else on standard error under both adapters, and as what `settle` returns
+ *  where it settles a message itself */
+async function settled(mod: Mod, tmp: string, must: (ok: boolean, what: string) => void): Promise<void> {
+  const g = await loadGenerated(load(`type K = opaque
+contract D { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> E  W ! Nack -> R } }
+service S { provides jobs: D max 1  faults { redeliver on jobs, dead_letter 3 on jobs } }`, "component C for S { on jobs[m]?Job { send jobs[m]!Ack } }"), tmp, "settled"), broker = await peerOf(() => 410);
+  const its = (l: string[]) => l.filter((x) => x.includes("ack_refused: ")).length, headers = { "content-type": "application/json", "message-id": "1", "conversation-key": "#k", "delivery-count": "1" };
+  const out: Any[] = [], rt: Any = new mod.R.Runtime(g, { output: (m: Any) => { out.push(m); }, clock: () => 0 });
+  rt.receive("e", "jobs", "Job", [], { id: "1", key: "#k", delivery: 1 });
+  const first = rt.settle("e", "jobs", out[0].id, "lost"), second = rt.settle("e", "jobs", out[0].id, "lost");
+  must(its(first?.breach ?? []) === 1 && !second?.breach, `Runtime: an Ack that is settled as lost, twice: settle gives ${JSON.stringify([first, second])}`);
+  try {
+    for (const mode of ["serveHttp", "serveDurable"]) for (const hook of [true, false]) {
+      const told: string[] = [], at = lines.length, o = hook ? { onBreach: (_x: string, b: string[]) => { told.push(...b); } } : {}, net = { peers: { jobs: broker.url }, onNotice: () => {} };
+      const s: Any = mode === "serveHttp" ? await mod.H.serveHttp(g, o, { ...net, onLost: () => {} }) : await mod.H.serveDurable(g, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...net, ...o } as Any);
+      const answer = await (await fetch(`${s.url}/v0/e/jobs/Job`, { method: "POST", headers, body: "{}" })).json() as Any;
+      // (the one is done with the message when `idle` is over, and the other keeps it, and tells what its commit has)
+      if (mode === "serveHttp") await s.idle(); else await until(() => its(told) + its(lines.slice(at)) > 0);
+      await s.close();
+      const heard = [its(told), its(lines.slice(at))];
+      must(answer.outcome === "received" && !answer.breach && heard.join() === (hook ? "1,0" : "0,1"), `${mode}: an Ack that the broker refuses, for a host with ${hook ? "an" : "no"} onBreach: the answer is ${JSON.stringify(answer)}, and the breach is told ${heard[0]} times by the hook and ${heard[1]} on standard error`);
+    }
+  } finally { broker.close(); }
+}
+
 /** A hook that is a getter of the host may give another thing at each read. So each notice, and each violation, of every layer reads its hook once, and does what that read says:
  *  the host has the text, or standard error has it, with what the read threw if it threw */
 async function reads(mod: Mod, tmp: string, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
@@ -1055,7 +1080,7 @@ async function named(mod: Mod, g: Any, small: Any, must: (ok: boolean, what: str
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "names", "reads", "named", "shape"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "settled", "unread", "names", "reads", "named", "shape"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -1106,6 +1131,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("turns")) await turns(mod, g, must);
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   if (parts.includes("brokers")) await brokers(mod, tmp, must);
+  if (parts.includes("settled")) await settled(mod, tmp, must);
   if (parts.includes("unread")) await unread(mod, small, must);
   if (parts.includes("names")) await names(mod, small, must);
   if (parts.includes("reads")) await reads(mod, tmp, small, must);
@@ -1133,6 +1159,9 @@ interface Mutation { name: string; fails: string; file: string; from: string; to
 const HOOKS_TS = "runtime/hooks.ts", HTTP_TS = "runtime/http.ts", INDEX = "runtime/index.ts", DUR = "runtime/durable/index.ts";
 const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
+  { name: "serveHttp tells nobody of a breach that a settlement finds, where the host has no onBreach", fails: "serveHttp: an Ack that the broker refuses, for a host with no onBreach", file: HTTP_TS, from: "          tellFound(o.entity, breach);\n", to: "", modes: [], parts: ["settled"] },
+  { name: "serveHttp tells it on standard error too where the host has an onBreach", fails: "serveHttp: an Ack that the broker refuses, for a host with an onBreach", file: HTTP_TS, from: "if (breach?.length && !told.has(breach)) breachToStderr(entity, breach);", to: "if (breach?.length) breachToStderr(entity, breach);", modes: [], parts: ["settled"] },
+  { name: "settle does not return what it found", fails: "Runtime: an Ack that is settled as lost, twice", file: INDEX, from: "this.redelivers(this.port(port))) return this.attempt<{ breach?: string[] }>(", to: "this.redelivers(this.port(port))) void this.attempt<{ breach?: string[] }>(", modes: [], parts: ["settled"] },
   { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "half = !!h.half || h.done !== undefined,", to: "half = !!h.half,", modes: [], parts: ["brokers"] },
   { name: "a hook that is no function is told by the name of a variable", fails: "onViolation is no function: it is told that", file: HOOKS_TS, from: "return its && CALLED.has(k) ? noFunction(String(k)) : its;", to: "return its;", modes: [], parts: ["named"] },
   { name: "so is an external, or a counter, that is none", fails: "externals.ok is no function: it is told that", file: HOOKS_TS, from: "return f && noFunction(`${option}.${String(k)}`);", to: "return f;", modes: [], parts: ["named"] },
