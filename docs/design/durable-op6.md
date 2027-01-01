@@ -369,7 +369,7 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
 - **One writer per segment.** A segment `log-n` is created by exactly one run, with an exclusive link of a whole file
   holding its `SEG` frame (generation, the run's nonce, the store id, and, for a segment a run rolls to, the length of
   the previous one; and the program of the run, when its host names one: durable-folder.md, section 3); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
-  create.
+  create. (One exception, for a store with logs on a full disk: a run may cut off what lies behind the seal of a segment, which nobody reads; log-store.md, section 6, says when and why.)
 - **Base pointers by exclusive link.** `CURRENT`, which a rename replaces, becomes `BASE-M`, created by an exclusive
   link and never renamed; recovery starts from the snapshot of the highest `M` for which `BASE-M` exists. A late
   `BASE-M` of a paused run, lower than one already there, is ignored.
@@ -450,7 +450,7 @@ fence, which the engine meets by those `fsync`s.
 Steps 1 to 3 of 6.5 read from the highest `BASE-M`: the snapshot, then the segments above `M` in order, each up to
 its valid part. In addition: a `COMMIT` frame must carry its segment's `SEG` generation (otherwise: damage, stop and
 report); the version check of every `COMMIT` stays; "a `COMMIT` with the nonce of a run older than the last `OPEN` is a
-second writer" is replaced by the seal (such a frame is beyond a seal, hence void). Recovery truncates nothing: the
+second writer" is replaced by the seal (such a frame is beyond a seal, hence void). Recovery truncates nothing (but what is behind a seal, for a store with logs on a full disk: log-store.md, section 6): the
 torn tail of the last segment is classified as in 6.5 (the side file, the quarantine of a whole frame that fails, the
 rules of OP-7), and the fencing run's `SEAL` puts it outside the valid part. Step 4 of 6.5 (the `OPEN` frame) is the
 fence of 4.2.

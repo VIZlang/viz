@@ -15,11 +15,11 @@ import { differs, formOf, type Form } from "./form.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type FenceResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, FORMAT, RealFS, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
+import { Engine, EngineError, FORMAT, RealFS, SIZES, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
  *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). `full`: the same while the disk is full, when what has left the logs is the room that there can be. A test sets it */
-export const COMPACT = { floor: 16 * 2 ** 20, full: 4096 };
+export const COMPACT = { floor: 16 * 2 ** 20, full: SIZES.least };
 /** In ms: a reading of all the files, or a writing of them anew, that takes longer is told to the host of a store with logs, with how many records these have (log-store.md, section 9). A test sets it */
 export const PAUSE = { ms: 1000 };
 
@@ -155,6 +155,7 @@ export class HeldFolder extends RealFS {
   override fdatasync(fd: number) { this.told(() => { super.fdatasync(fd); }); }
   override fstat(fd: number) { return this.told(() => super.fstat(fd)); }
   override close(fd: number) { this.told(() => { super.close(fd); }); }
+  override cut(name: string, len: number) { this.change(() => { super.cut(name, len); }); }
   override syncDir() { this.change(() => { super.syncDir(); }); }
   /** The entry of the folder itself, in the one that it is in, made durable (FS3). `EACCES`, `EPERM`: that one may not be opened by this process, which says nothing of the disk */
   syncEntry(): void {
@@ -487,9 +488,10 @@ class Watched implements Store {
     if (r === "ok") this.paused(this.engine, from, "writing the files of the store anew");
     if (r === "later") {
       // (the next try costs as much as this one, so it waits for a part of that)
-      this.wait = log + Math.max(this.floor, base, need) / 4;
+      const more = log + Math.max(this.floor, base, need) / 4;
+      if (this.engine.full) this.idles(more); else this.wait = more;
       if (!again && this.engine.hindered !== undefined) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
-    } else if (r === "ok") { this.wait = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
+    } else if (r === "ok") { this.wait = this.idle = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
     if (r === "fenced") this.beaten();
     this.leftovers();
@@ -512,10 +514,10 @@ class Watched implements Store {
       try {
         const r = this.on(() => this.engine.tend());
         if (r === "more") this.tend();
-        else if (r !== "done") this.beaten();
+        else if (r === "fenced") this.beaten();
         this.leftovers();
         // (a commit that came meanwhile asked for nothing, and while the disk is full there may be none after it)
-        this.grown();
+        if (r !== "fenced") { this.room(); this.grown(r === "later"); }
       } catch { /* see above */ }
     });
   }
@@ -566,7 +568,7 @@ class Watched implements Store {
     if (r === "ok") for (const { file, bytes } of this.engine.report.empty)
       this.tell(`the last record of the file ${file} of the store is damaged (${bytes} bytes). By its first part, which is whole, it changed no instance, and no log that was there before it: it made a log, or it put the time on record. It counts as not made, and nothing is stopped for it. A machine that lost its power while it wrote leaves that, and then nothing is to be done. If a start had told before that it made a log, and the log is not there now: no message was in it, so let the start make it again (create)`);
     if (r === "ok") { this.known(); this.begun = true; this.hosted = !!all; }
-    try { this.room(); } catch { /* the next commit tells it */ }
+    try { this.room(); if (r === "ok" && this.engine.full) this.grown(); } catch { /* the next commit tells it */ }
     return r;
   }
   read(x: string, of?: string) {
@@ -601,21 +603,31 @@ class Watched implements Store {
   /** What a commit gives rise to, one that stands, or one that found the disk full. `of`: the component whose program has changed its state; null: none has */
   private after(r: "ok" | "full", of: string | undefined | null): void {
     this.room();
-    if (r === "full") return;
+    if (r === "full") { this.grown(); return; }
     // (the host may take a step as it is told)
     const goesOn = of === null ? undefined : this.goesOn.get(of);
     // (a full stack that cuts the call itself: the next commit tells it)
     if (goesOn) { this.goesOn.delete(of!); try { this.tell(goesOn); } catch (e) { this.goesOn.set(of!, goesOn); throw e; } }
     this.grown();
   }
-  /** writes the files anew once the log is long enough, in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot */
-  private grown(): void {
-    const { base, log } = this.engine.sizes();
-    if (this.due === undefined && log > Math.max(this.floor, base, this.wait)) this.due = setImmediate(() => {
+  /** Writes the files anew once the log is long enough, in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot. While the disk is full: whatever gives room back, the cheapest first (log-store.md 6).
+   *  `tight`: there was no room for what is cheaper than a compaction. Where no step gives any, or none has the room that it takes itself, none is tried again before more could be won, or before the answers `full` have cost as much (`idles`) */
+  private grown(tight = false): void {
+    if (this.due !== undefined) return;
+    const { base, log, spare } = this.engine.sizes(), { full } = this.engine;
+    if (full && !tight && this.engine.vain < this.idle && log <= this.least && (this.had || !spare)) return;
+    if (full && spare && !tight) { this.tend(); return; }
+    if (log > Math.max(this.floor, base, full ? 0 : this.wait)) this.due = setImmediate(() => {
       this.due = undefined;
       try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
     });
+    else if (tight) this.idles(log + this.floor / 4);
   }
+  /** On a full disk no step gave room: none is asked for before so much counts, or there is one of those that are cheaper, and there was none (`had`), or as many bytes were written in vain for answers `full` as the step lacked */
+  private idles(least: number): void { const { lack, vain } = this.engine; this.least = least; this.had = this.engine.sizes().spare; this.idle = lack ? vain + lack : Infinity; this.engine.lack = 0; }
+  private least = 0;
+  private had = false;
+  private idle = 0;
   // (these are of the memory)
   list(of?: string) { return this.engine.list(of); }
   outbox(x: string) { return this.engine.outbox(x); }

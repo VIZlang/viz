@@ -132,7 +132,8 @@ SHA-256 of header and body, 43 characters
 - The bodies follow in the order of the changes, each as canonical text. A reader finds each by the lengths before it.
 
 **MOVED (8)** has bodies that are written again (section 5). Its first part is `{g, nonce, moves}`, and each move is
-`[log, position, length]`. It changes nothing of a log but where the bodies are.
+`[log, position, length]`. It changes nothing of a log but where the bodies are. One without a move changes nothing at
+all: it is the frame after which files go, on a disk that is too full for another one (section 6).
 
 **LOG (9)** is a page of a log in a snapshot: `{c, log, seen, sum, things}`. A thing with a body has the place of it,
 `[segment, offset, length]`. Bodies are never in a snapshot.
@@ -196,7 +197,8 @@ start deletes it.
 *Bodies are written again* when a compaction has taken a segment's first name, and less than half of the segment is
 bodies that are still there, or the segment is short (many starts leave many of these). `tend()` writes at most about 1
 MiB in one frame; the folder calls it in turns of their own, so steps come between. So the disk has at most about
-twice what is alive of the bodies, beside the open segment and the short ones.
+twice what is alive of the bodies, beside the open segment and the short ones. While the disk is full another rule says
+which bodies are written again, and when (section 6).
 
 *A body that is damaged* is an error of this one read. The run goes on, and the log is not stopped for it. Who asked is
 told the file and the offset. A group whose next message it is does not go on with that key, and the host is told.
@@ -217,7 +219,8 @@ After a kill, everything that the process did is there, in its order. After a lo
 
 - (P1) of the names that were made or deleted since the last `fsync` of the folder, *any part* may be there, in no order;
 - (P2) of the bytes that were appended since the last `fsync` of a file, any of the sectors may be there, others are
-  zeros, and the file may be shorter;
+  zeros, and the file may be shorter. One that was cut since may have the length that it had, the one that it was cut to,
+  or one between;
 - (P3) what was synced is there.
 
 No test here cuts the power. The emulated file system does P1 to P3 at every operation of the gates `crash` and `full`,
@@ -256,7 +259,8 @@ in which a log has a body by the frames that a start takes.
    finds no room either, `full` is the answer all the same, since the part that is there is no frame, and no frame is
    written behind it: the next commit makes the segment first. *If the disk said "no room" and all bytes of the frame are
    there,* the seal makes them void; and where no segment can be made to have that seal the run ends with no answer, as
-   when it is killed there. A start then takes the frame.
+   when it is killed there. A start then takes the frame. That the part is *cut off* (section 6) changes none of this:
+   a shorter part is a part, and no frame is written behind it either.
 8. *The reserve* is never read. If P1 brings a deleted one back, or loses one that was made, a start deletes it, and
    makes its own. On a file system that gives the room of a deleted file back later (or never, when a snapshot of the
    file system has it) the next segment may not find room: that is the case above.
@@ -309,31 +313,84 @@ full, and the store writes only what is small and keeps the logs going:
 
 The clock is among them because nothing leaves by age before the time is on record.
 
-**What makes the room.** A record that has left gives nothing back by itself. A file goes when no log has a body in it,
-and after a compaction. So while the disk is full a compaction comes as soon as it gives back more than 4 KB and more
-than the last snapshot, in place of 16 MiB. What it gives back is the segments since that snapshot in which no log has a
-body, and the files of bodies that are of no more use. It is left out where there is no room for the new snapshot, and
-where the new snapshot and the next segment would take more than goes: one that wins nothing uses up the room.
+**What makes the room.** A record that has left gives nothing back by itself: a file goes when no log has a body in it,
+and the segments go with a compaction. So while the disk is full the store is asked, after each answer `full`, after each
+frame that it takes, and at a start, which step gives back more than it takes. The cheapest comes first, and each has a
+turn of its own:
+
+| Step | When | What goes | What it takes |
+|---|---|---|---|
+| *The rest of a torn frame is cut off* | with the answer `full` to that frame. Where another program has the file open, in one of these turns. At a start on a full disk: of every file | the bytes behind the end of a file, which nobody reads | nothing |
+| *The bodies of a file are written again* | the last snapshot covers the file, and its bodies with what they take, 128 bytes for each and 1 KB in all, are shorter than what goes with the file, which is 4 KB or more | the file, with the next frame | that room, which is asked for before anything is written |
+| *A frame that moves nothing* | files with more than 1 KB in all have no body any more, and wait for a next frame | these files | about 200 bytes, where 1 KB is free |
+| *A compaction* | it gives back more than 4 KB, and more than a quarter of the next snapshot, or 1 MiB if that is less | the segments since the last snapshot in which no log has a body, or of which the bodies can be written again as above; and what the snapshot gets shorter by | the snapshot, the first frame of the next segment, and these bodies. It is left out where it would take more than goes, or where there is no room for all three |
+
+How long the next snapshot is, is a guess from the last one and from how many things the logs and instances have now and
+had then. Only the question when to try rests on it. What a compaction takes is measured before anything is written.
+
+**What is promised.** *If the disk is full and N bytes could be given back, they are, after that answer `full` or that
+start, without a restart and without another message.* They come in the turns that follow at once: one for each MiB of
+bodies that is written again, one for the frame that moves nothing, and one for a compaction. As soon as there is 1 MiB
+for the reserve the disk counts as not full, and what is left of N goes when it is full again. N is what the table says,
+so less than these sizes stays: a file of which half or more is needed, and up to 4 KB, or a quarter of a snapshot.
+A file with a body that cannot be read stays too, whatever its size.
+
+*The one condition is the room that the step takes itself.* The reserve gives 1 MiB of it, less the first frame of the
+next segment. Where that is not enough, or another program has taken it, the step is tried again once the answers `full`
+have written in vain as many bytes as it lacked. Each of them tries the reserve, which is 1 MiB. So once there is room, a
+step that lacks S bytes comes after at most S / 1 MiB more answers, rounded up. Where no step gives anything back, or
+none has the room that it takes, the answer `full` is true. Nothing is tried by the time alone then, so a disk that
+stays full costs nothing at rest.
+
+*A message that is longer than what is free beside the reserve* is answered `full` too, and asks in the same way for
+what is of no use. Shorter ones are taken meanwhile. After the first such message the room is asked for before a part of
+one is written.
+
+**Why a file may be cut, and what a crash leaves of it.** What is cut off lies behind the seal of its segment, or behind
+the place where the seal will be.
+
+- *After the seal is on record,* which is the usual case, every start reads the file up to there, whatever is behind it.
+  So it reads the same when the file has its old length, the new one, or one between. That is all that a loss of power
+  can leave (P2), so the cut needs no `fsync`.
+- *While the seal is owed* (see below) the rest is a part of a frame, and a shorter part is a part: a start seals the
+  segment at the same place. The seal stays owed after the cut, so nothing is appended to a file that was cut. That no
+  byte of a segment is written twice holds as before.
+- *A start cuts only what its own seals cover, once they are on record and it has found itself to be the last run after
+  that.* A run before it may have gone on writing in the meantime, and a third one may have read more of that file
+  before the seal was there, and have sealed it further on. The second run would cut off what the third one reads.
+  Three runs of the gate `fence` do that, and a cut before the check is found there.
+- *A damaged frame that may have been answered* has its bytes in a side file before its segment is sealed
+  (`tail-N-L.viz`, section 5). That file is not touched. While the disk is not full, the rests that other runs left stay
+  as they are.
+
+No form of a file changed for any of this: a folder that was cut is one that an older build of 0.2.0 reads.
 
 **After a compaction the next one comes only when something was added since.** This holds on every disk, full or not.
 What counts for the next one is what others wrote after it. What it wrote itself does not count: the first frame of its
 segment, which has the programs of all components of the run, and the bodies that are written again. So 0 bytes count
 after each, whatever the snapshot, the programs, the number of instances and the 16 MiB or 4 KB are. A body that was
-written again counts once it has left there. It follows that the work is bounded by what was written:
+written again counts once it has left there. The first frame of a segment that is made since the disk was full counts as
+written by the one whose append found no room, and that of a start as written by the start, with its seals. It follows
+that the work is bounded by what was written:
 
 - *Those that are made.* The next one comes when more counts than the last snapshot is long. Each byte that others write
   counts once, and that of a body once more at the most, when it leaves. So all snapshots but the last one are together
-  shorter than twice what others wrote. (While the disk is full the file of the last body that left counts whole, once,
-  with the programs in it.)
+  shorter than twice what others wrote. While the disk is full each is at most about four times as long as
+  what it gives back, or that is 1 MiB and more.
 - *Those that are not made,* since there is no room or nothing to win. Each costs the making of the snapshot in memory,
   and what was written of it is deleted. None is tried again by the time alone. The next one comes after a commit, once a
   quarter of that snapshot was added, or of what makes a compaction due if that is more. So these snapshots, but the
-  last one, are together no longer than four times what was added. A disk that becomes full, or has room again, gives
-  one try more.
+  last one, are together no longer than four times what was added. On a full disk there is one try more when a cheaper
+  step gives something, and one each time that the answers `full` have cost as much as it lacked. A disk that becomes
+  full, or has room again, gives one try more.
 - *A start* counts all that is there, with its own first frame. So it gives one compaction more at the most.
 
 Gates: `edges` of `test/log-engine.ts` plays a host that compacts as soon as it may, with no least size, and holds the
-first bound and the 0; `components` of `test/store-folder.ts` counts them in a folder on a full disk, made and not made.
+first bound and the 0; `components` of `test/store-folder.ts` counts them in a folder on a full disk, made and not made,
+and the steps that are tried at rest and in a number of answers. `back` of `test/log-engine.ts` has the steps of the
+table: each case is crashed before every file operation, killed there, and goes on with each operation failing in its
+turn. Then random frames on a disk that is full again and again: each time that no step gives anything back the gate
+measures every file, and finds none of which the table says that it goes.
 
 **What the store does needs a little room itself:** some hundred bytes for a frame that takes something away, and the
 snapshot, which is as large as all that is alive without the bodies. The reserve is that room while a run goes on. A
@@ -363,7 +420,8 @@ compaction, or the next start.
   applies, as it does today when a run is killed between its append and its answer: the one who sent it was told
   nothing.
 - *The next segment finds no room either,* since another program took the room of the reserve, or has it open: `full` is
-  the answer, and the seal is owed. Nothing is written behind the part that is there, and the next commit makes the
+  the answer, and the seal is owed. The part that is there is cut off, and where that gives the room the segment is made
+  at once. Else nothing is written behind it, and the next commit makes the
   segment before anything else. A start in between has the second case, and the part is no whole frame. Only if all
   bytes of the frame are there does the run end with an error and no answer: then the second case holds.
 - *Any other error of the disk* at an operation of the seal ends the run, with no answer. Then the second case holds.
@@ -532,14 +590,14 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 77 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 103 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 38 mutations | the table of section 7, a full disk, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 46 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
 the frame that needs it; the time between the last reader of a body and the deletion of its name; a compaction; the
-bodies written again; and each operation of a full disk. At each, the run is cut before the operation, and what the
+bodies written again; and each operation of a full disk, with the cut of a file and what makes room. At each, the run is cut before the operation, and what the
 disk may have kept of the unsynced writes is tried in many ways. The recovery has every answered frame whole, no
 frame twice, every body that is needed, and no file that nobody reads; and it goes on from there.
 
@@ -566,7 +624,7 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   synced (P2, P3): the text of a frame has no zero byte, so no form changes. It rests on a disk that does not give zeros for a sector that it has lost, which has to be said and weighed; (b) the next frame, or a mark in a second file, says
   that the one before was answered: a mark that is not synced proves nothing by its absence, and one that is synced doubles the cost of a commit. *Recommended:* (a) in 0.2.x, with its proof beside point 1 of the claim and the images of the gate `crash` for it.
 - **OS-8. What is over by age can use up the last room of a full disk.** Each record that becomes too old gets a frame of its own, or shares it with the few that are due at the same moment: about 385 bytes for the frame, and 42 for each
-  record. Where a body that is needed holds the segments, no compaction can follow, and these frames win nothing. Measured: with 400 records that stay and 27 KB of room, the room was gone within a second, in about 60 frames for 97 records, and
+  record. Where bodies that are needed are the most of what the segments have, no compaction can follow, and these frames win nothing. Measured before a few short bodies no longer held a file (section 6): with 400 records that stay and 27 KB of room, the room was gone within a second, in about 60 frames for 97 records, and
   17 records past their age stayed until there was room. Nothing is lost by it, and a compaction that wins nothing no longer takes a part of it (section 6). Ways: (a) while the disk is full, the run takes away what is over by age in one frame for each beat,
   with up to 256 records, in place of one as soon as a record is due; the 97 would take 5 KB; (b) the clock is then put on record with such a frame alone; (c) the store keeps the last part of the room (64 KB of the reserve) for the frames that
   let a whole file go. (a) and (b) are in the run (`ages` and `beat` of log/reader.ts), (c) is in the store. *Recommended:* (a) in 0.2.x, since it is small and changes no form; then (c), which is the one that gives a bound, with a gate that fills the disk to the last byte.

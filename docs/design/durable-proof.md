@@ -2221,7 +2221,8 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
    report). An `OPEN` frame starts a run; a `COMMIT` with the nonce of a run older than the last `OPEN` is a second
    writer: stop and report. With fencing (durable-op6.md 4.4), each segment is read up to its seal, a frame beyond it
    is void (a notice), a `COMMIT` must carry its segment's generation, and nothing is truncated: a torn tail is
-   classified as below and left outside the seal.
+   classified as below and left outside the seal. (A store with logs may cut off what is behind a seal when the disk is
+   full, once the seal is durable: log-store.md, section 6.)
 3. At the first frame that is incomplete or whose hash fails (the steps below describe the layout without fencing;
    with fencing nothing is truncated and the side file is linked, not renamed: 6.7, facts 1 and 6, and durable-op6.md 4.4):
    - if a valid frame follows it, in its segment or a later one, it is **damage inside the log**: stop and report (a
@@ -2387,7 +2388,8 @@ index, which is what the engine serves. Six facts, each a property of the code:
    every recovery classifies the side files again and quarantines their instances, so the quarantine outlives the
    compaction that deletes the segment; a header that does not hold, over bytes not zero where a crash leaves none,
    is damage and stops recovery (a crash never cuts a header, 6.3: it leaves a header whole, or zeros). Every seal is
-   `fdatasync`ed before the next is appended, so a crash tears at most the last frame. Nothing is truncated.
+   `fdatasync`ed before the next is appended, so a crash tears at most the last frame. Nothing
+   within a seal is truncated, and what is behind one only on a full disk, in a store with logs (log-store.md, section 6).
 
 **The crash points**, as G4 enumerates them (before every file operation of two runs, of their fences, compactions,
 stop records, clean stop and lock, and inside recovery itself):

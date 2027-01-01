@@ -108,6 +108,8 @@ export class MemoryStore implements Store {
   /** the components that have a view, by name */
   views(): ReadonlyMap<string, MemoryStore> { return this.all.views; }
   id(): string { return this.all.sid; }
+  /** how many instances there are, of every component, and things of the logs */
+  many(): number { return this.xs.size + [...this.all.views.values()].reduce((n, v) => n + v.xs.size, 0) + [...this.all.logs.values()].reduce((n, l) => n + l.many, 0); }
   view(component: string): MemoryStore {
     let v = this.all.views.get(component);
     if (!v) this.all.views.set(component, (v = new MemoryStore({}, { all: this.all, component })));
