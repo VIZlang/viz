@@ -13,6 +13,7 @@ import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { REPO_ROOT } from "../lib/run.js";
 import { OutOfTurn, overHttp } from "./http.js";
 import { LATE_ACK } from "./late-ack.js";
+import type { Action } from "../../packages/vizlang/src/run/step.js";
 import { Did, Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
 
 const args = process.argv.slice(2);
@@ -110,25 +111,45 @@ async function one(name: string, svc: string, comp: string, what: "example" | "e
 async function wrongEnds() {
   const of = (name: string) => ["service.viz", "component.viz"].map((f) => read(path.join(REPO_ROOT, "test", "conformance", "cases", name, f))), WRONG: [what: string, f: (d: Did) => Did][] = [
     ["a violation", (d) => ({ ...d, violation: d.violation ? "deadlock" : "property p" })], ["an outcome", (d) => ({ ...d, outcome: "deferred" })], ["an event", (d) => ({ ...d, events: [...d.events, "jobs!Ack"] })],
-    ["a reply", (d) => ({ ...d, replies: [["r", JSON.stringify({ port: "p", reply: { message: "M", fields: {} } })]] })], ["the state", (d) => d],
+    ["a reply", (d) => ({ ...d, replies: [["r", JSON.stringify({ port: "p", reply: { message: "M", fields: {} } })]] })], ["the state", (d) => d], ["a message sent", (d) => d],
   ];
   for (const [target, svc, comp] of [["deliver jobs: crossed by the Ack", LATE_ACK[0][1], LATE_ACK[0][2]], ["violation property spent", ...of("always")], ["violation property handled", ...of("broker")]]) {
     const pair = load(svc, comp), trace = traces(pair).traces.find((t) => t.target === target), g = await loadGenerated(pair, tmp, `wrong-${target}`);
     if (!trace) { failures++; console.log(`FAIL no trace to "${target}"`); continue; }
     for (const [what, f] of [["nothing", (d: Did) => d] as const, ...WRONG]) {
-      const net = inProcess(g, pair.service, "e"), { deliver, dead, snapshot } = net;
+      const net = inProcess(g, pair.service, "e"), { deliver, dead, snapshot, drain } = net;
       let last = false, over = false;
       net.step = (k) => { last = k === trace.steps.length - 1; };
       const spoils = (d: Did) => { over = last; return last ? f(d) : d; };
       net.deliver = async (...a) => spoils(await deliver(...a));
       net.dead = async (...a) => spoils(await dead!(...a));
       net.snapshot = async () => { const s = await snapshot(); return over && what === "the state" ? { ...s, variables: { spoilt: true } } : s; };
+      const p = pair.service.ports.find((x) => x.provided)!, one = [...p.contract.messages.values()].find((m) => !m.fields.length && !p.contract.trans.get(p.contract.initial)!.has(`?${m.name}`));
+      net.drain = async () => [...await drain(), ...(over && what === "a message sent" ? [{ entity: "e", port: p.name, msg: one!.name, values: [], id: "spoilt", ...(p.contract.key ? { key: "#1" } : {}) }] : [])];
       const diff = await compare(pair, trace, net);
       if ((diff === null) !== (what === "nothing")) { failures++; console.log(`FAIL the trace to "${target}" with ${what} wrong at its end: ${diff ?? "the comparison does not see it"}`); }
     }
   }
 }
 await wrongEnds();
+
+/** Runs of the broker that the runtime follows, and that no search above is sure to come to: `compare` has to call no difference */
+async function rightRuns() {
+  const J = { port: "jobs", key: "#1" }, job: Action = { type: "env_send", ...J, msg: "Job", values: [] }, next: Action = { type: "deliver", ...J }, again: Action = { type: "redeliver", ...J }, go = (yes: boolean): Action[] => [{ type: "env_send", port: "ctl", msg: "Go", values: [yes] }, { type: "deliver", port: "ctl" }];
+  const lost = (index: number): Action => ({ type: "lose", ...J, queue: "from_component", index }), of = (name: string) => LATE_ACK.find(([x]) => x === name)!, [, one, answers] = of("a late Ack");
+  const given: Action[] = [job, next, again, ...go(false), { type: "env_receive", ...J }, again, next];
+  for (const [name, svc, comp, acts] of [
+    ["a late Ack lost behind a Nack, and the one before it taken", one.replace("redeliver on jobs", "redeliver on jobs, dup 1 on jobs, loss 1 on jobs"), answers,
+      [job, next, again, ...go(true), next, lost(0), again, { type: "resend", ...J }, ...go(false), next, ...go(true), lost(1), { type: "env_receive", ...J, late_ack: "taken" }]],
+    ["the last send of a message that was given up", of("a late Ack, dead_letter")[1], answers, given],
+    ["the same, with dedup", of("a late Ack, dedup")[1], answers, given],
+    ["an Ack that comes after the broker gave the message up", of("a late Ack, dead_letter")[1], answers, [job, next, again, ...go(false), next, ...go(true), { type: "env_receive", ...J }, { type: "env_receive", ...J }, again]],
+  ] as [string, string, string, Action[]][]) {
+    const pair = load(svc, comp), diff = await compare(pair, { target: name, steps: acts.map((act) => ({ act, externals: [] })) }, inProcess(await loadGenerated(pair, tmp, `right-${name}`), pair.service, "e"));
+    if (diff) { failures++; console.log(`FAIL ${name}: ${diff}`); }
+  }
+}
+await rightRuns();
 
 const ex = path.join(REPO_ROOT, "examples");
 for (const d of fs.readdirSync(ex).sort()) {

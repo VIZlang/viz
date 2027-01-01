@@ -68,7 +68,7 @@ Options:
                    marked in "acceleration". When the accelerated search stops at a
                    limit, the search without it runs too: no verdict is lost.
   --brokers MODE   how the search treats brokers (ports with redeliver or
-                   dead_letter): "reference" (the default) or "native". Given, the
+                   dead_letter, or that read a log): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port
                    with the reductions made on it ("layers") and the conditions it
                    fails. With a reduction ("B": the order of the port's

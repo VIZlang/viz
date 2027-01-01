@@ -366,3 +366,4 @@ type.log_excludes
 type.log_truncated
 type.log_window
 type.log_append_contract
+runtime.log_unsupported

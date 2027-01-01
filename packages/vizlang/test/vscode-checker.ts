@@ -19,7 +19,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-vscode-")), modules = pat
 try {
   // the extension beside the examples its tests read, as in the repository
   const here = path.join(tmp, "editors", "vscode"), checker = path.join(here, "checker"), pkg = path.join(tmp, "packages", "vizlang");
-  for (const f of ["src", "test", "scripts", "package.json", "tsconfig.checker.json"]) fs.cpSync(path.join(ext, f), path.join(here, f), { recursive: true });
+  for (const f of ["src", "syntaxes", "test", "scripts", "package.json", "tsconfig.checker.json"]) fs.cpSync(path.join(ext, f), path.join(here, f), { recursive: true });
   for (const f of ["src", "tz", "package.json"]) fs.cpSync(path.join(root, "packages", "vizlang", f), path.join(pkg, f), { recursive: true });
   fs.copyFileSync(path.join(root, "tsconfig.base.json"), path.join(tmp, "tsconfig.base.json"));
   fs.symlinkSync(path.join(root, "node_modules"), modules, "junction");

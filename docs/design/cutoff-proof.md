@@ -262,7 +262,7 @@ So "nothing else can happen" is judged for the instance. In a system of many ins
 | `inconclusive` | says nothing of one instance, so nothing of many, whatever stopped the search: its budget, or a number at or beyond 2^53, where those of the checker are not exact (`limit.beyond_exact`) |
 
 **Time that cannot pass** is not a result of `viz check`. `viz run` refuses an `advance` beyond a deadline (the timer has to fire first) and beyond the range of a date clock. By Lemma 7 (b) the first is not for good if the lag is above 0.
-With a lag of 0 it can be: then no run goes past that instant, with one instance as with many, and the verdict is about what comes before (O6). In the runtime the clock does not wait: a deadline that passed is a breach of the lag, and a step outside a date range is refused. Each is of one instance.
+With a lag of 0 it can be: then no run that comes there goes past that instant, with one instance as with many, and the verdict is about what comes before (O6). In the runtime the clock does not wait: a deadline that passed is a breach of the lag, and a step outside a date range is refused. Each is of one instance.
 
 ### 7.2 What comes with a result
 

@@ -201,6 +201,9 @@ come for a service that is not `durable`, which it did not in 0.1.
   a client may read (`read`). A service says who may send and read (`from`, `allow`). `viz check` proves the deadlines. Reads and senders
   are served by both adapters. Programs with `request` run in process only, and both adapters refuse them.
   [Spec](docs/spec.md#requests-reads-and-senders-02), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
+- **Logs**: `log on p` says that the peer of a port is a log. A port that the component provides reads it, with the model of `redeliver`, and
+  one that it requires appends to it in the step that sends. The contracts are in `std/log.viz`. `serveHttp` serves a program that only reads;
+  one that appends runs in process only, and `serveDurable` refuses both. [Spec](docs/spec.md#logs-02), [design](docs/design/0.4-log.md).
 
 **Dates and zones**
 

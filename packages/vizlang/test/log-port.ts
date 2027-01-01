@@ -5,6 +5,9 @@
 //             random ones, both give the same result, counts and counterexample included, in each form of the search and in `viz run`
 //   appends   on a port that it requires (W1): the whole graph against a reference that does not know the word. It is today's
 //             port with room for all, whose peer takes what is there at the end of each step, and forgets what is over
+//   runtime   the generated service and the in-process runtime: every transition of the programs that append, each step compared with the
+//             model, what goes out to the log with its values included; `most`, the bound of a step's appends, is never below what a step
+//             of the graph has; and the runtimes without a log refuse a program that needs one
 //   copy      consume, transform and produce in one step: proved, and its mutants not
 //   rows      what a proof assumes of a log, and what the rows mean: a reader that breaks the first one breaks a proved property, and a
 //             reader that keeps it does not
@@ -18,8 +21,13 @@ import { type OracleResult, check as plain, disposeWorkers, runComponent } from 
 import { parse } from "../src/lang/parser.js";
 import { Semantics, type State } from "../src/run/step.js";
 import { buildModel } from "../src/lang/typecheck.js";
-import { Runtime } from "../src/runtime/index.js";
-import { load as loadFiles, loadGenerated } from "../../../test/conformance/harness.js";
+import { describe } from "../src/openapi/index.js";
+import { generateTs } from "../src/gen/ts.js";
+import { validateModule } from "../src/gen/validate/index.js";
+import { DurableRuntime } from "../src/runtime/durable/index.js";
+import { serveHttp } from "../src/runtime/http.js";
+import { Runtime, type RuntimeError } from "../src/runtime/index.js";
+import { compareAppends, inProcess, load as loadFiles, loadGenerated, traces } from "../../../test/conformance/harness.js";
 import { brokerPrograms, corpus, load, type Program } from "./broker-corpus.js";
 import { Explorer, graph, type Graph } from "./broker-explorer.js";
 import { generateBroker } from "./broker-random.js";
@@ -158,6 +166,9 @@ function bare(r: OracleResult): string {
   if (typeof o.reason === "string") o.reason = o.reason.replace("with 'log'", "with 'redeliver'");
   return JSON.stringify(o);
 }
+/** The texts of a run with a log in the words of one with a broker: who keeps the message, and that it gives it again. A run with a log that names a broker is left as it is, and is found */
+const inBrokerWords = (text: string) => (/\bthe broker of '|\bits broker kept|\bbefore the broker takes |\bdelivers again /.test(text) ? `a broker is named: ${text}` : text.replace(/\bthe log of ('[^']*') gives ((?:(?! again).)*) again, not acknowledged \(log\)/g, "the broker of $1 delivers again $2, not acknowledged (redeliver)")
+  .replace(/\bthe log of '/g, "the broker of '").replace(/\bits log kept/g, "its broker kept").replace(/\bbefore the log takes/g, "before the broker takes"));
 type Form = [name: string, opts: CheckOptions];
 const FORMS: Form[] = [["the search", {}], ["every order", { everyOrder: true }], ["--brokers reference", { brokers: "reference" }], ["--brokers native", { brokers: "native" }], ["--accelerate", { accelerate: true }], ["--engine bdd", { engine: "bdd" }]];
 const MAX = 3000;
@@ -175,16 +186,16 @@ function readBad(p: Read, check: Check, forms: Form[], met?: Record<string, numb
     const a = check(p.svc, p.comp, { maxStates: MAX, ...opts }), b = check(withLog(p.svc), p.comp, { maxStates: MAX, ...opts });
     if (b.result === "error" && a.result !== "error" && b.errors[0].code === "type.log_window") { count("with a window, refused"); return null; }
     if (a.result === "error") { count(`refused alike: ${a.errors[0].code}`); if (b.result !== "error" || a.errors[0].code !== b.errors[0].code) return `${form}: ${JSON.stringify(a).slice(0, 200)} and ${JSON.stringify(b).slice(0, 200)}`; if (!a.errors[0].code?.startsWith("limit") && opts.engine === undefined) return null; continue; }
-    if (bare(a) !== bare(b)) return `${form}: ${bare(a).slice(0, 300)} and ${bare(b).slice(0, 300)}`;
+    if (bare(a) !== inBrokerWords(bare(b))) return `${form}: ${bare(a).slice(0, 300)} and ${bare(b).slice(0, 300)}`;
     count(`${form}: ${a.result}`);
     if (form === "the search" && a.result === "violation") {
       const ra = runComponent(p.svc, p.comp, { trace: JSON.parse(JSON.stringify(a.steps)) }), rb = runComponent(withLog(p.svc), p.comp, { trace: JSON.parse(JSON.stringify(a.steps)) });
-      if (JSON.stringify(ra) !== JSON.stringify(rb)) return `viz run: ${JSON.stringify(ra).slice(0, 300)} and ${JSON.stringify(rb).slice(0, 300)}`;
+      if (JSON.stringify(ra) !== inBrokerWords(JSON.stringify(rb))) return `viz run: ${JSON.stringify(ra).slice(0, 300)} and ${JSON.stringify(rb).slice(0, 300)}`;
       count("viz run, the counterexample");
     }
     if (form === "the search") {
       const [ra, rb] = [p.svc, withLog(p.svc)].map((s) => JSON.stringify(runComponent(s, p.comp, { seed: 7, steps: 25 })));
-      if (ra !== rb) return `viz run by chance: ${ra.slice(0, 300)} and ${rb.slice(0, 300)}`;
+      if (ra !== inBrokerWords(rb)) return `viz run by chance: ${ra.slice(0, 300)} and ${rb.slice(0, 300)}`;
       count("viz run, by chance");
     }
   }
@@ -237,6 +248,22 @@ const DIRECTED: [string, { svc: string; comp: string }, string][] = [
   ["three messages, one in each step", append3("Open ? Head -> In  In ? Put -> Out  Out ? End -> Open", 1, "if n == 0 { n = 1  x = m  send out[m]!Head } else if n == 1 { n = 2  send out[x]!Put(b) } else if n == 2 { n = 0  send out[x]!End }"), "proved"],
   ["three messages, two in one step", append3("Open ? Head -> In  In ? Put -> Out  Out ? End -> Open", 1, "if n == 0 { n = 1  x = m  send out[m]!Head  send out[m]!Put(b) } else if n == 1 { n = 0  send out[x]!End  send out[m]!Head  send out[m]!Put(b)  send out[m]!End }"), "proved"],
 ];
+/** What the word hides of today's port (docs/design/log-proof.md, 8.1), and nothing else: a program for each of the three, whose failure is only that what it sends waits to be taken */
+const waits = (out: string, steps: string) => ({ svc: `type MsgKey = opaque\ntype Body = opaque
+contract Entries { key m: MsgKey  message Entry(b: Body)  message Ack  queue 1  protocol { initial Ready  Ready ? Entry -> Working  Working ! Ack -> Done } }
+contract Append { key m: MsgKey  message Put(b: Body)  ${out} }
+service Copy {
+  provides jobs: Entries max 1
+  requires out: Append max 1
+  faults { redeliver on jobs, log on out }
+}
+`, comp: `component Map for Copy {\n  on jobs[m]?Entry(b) { ${steps}  send jobs[m]!Ack }\n}\n` });
+const HIDDEN: [failure: string, { svc: string; comp: string }][] = [
+  ["queue_full", waits("queue 1  protocol { initial Open  Open ? Put -> Open }", "send out[m]!Put(b)  send out[m]!Put(b)")],
+  ["too_many_conversations", waits("queue 9  protocol { initial Open  Open ? Put -> Open }", "send out[m]!Put(b)")],
+  ["send_outside_protocol", waits("queue 9  protocol { initial Open  Open ? Put -> Done }", "send out[m]!Put(b)  send out[m]!Put(b)")],
+];
+const hiddenBad = (check: Check) => (i: number): string | null => { const [want, g] = HIDDEN[i], a = check(g.svc, g.comp, {}), b = check(g.svc.replace(", log on out", ""), g.comp, {}) as unknown as Obj; return a.result === "proved" && b.kind === want ? null : `with the word ${a.result}, without it ${String(b.kind ?? b.result)}`; };
 /** The reference: `p` is the program without the word on `out`, with room for all. At the end of each step the peer takes what is on its way, and a conversation at the start of the
  *  contract is not there. An end is the start, in its contract: a second message of the step opens the conversation again. `max` is asked of the events, one by one, by what the contract says */
 class AtOnce extends Explorer {
@@ -262,15 +289,36 @@ class AtOnce extends Explorer {
     });
   }
 }
+/** The explorer, and the most messages that one step of the graph sends on each port */
+class Counted extends Explorer {
+  readonly top = new Map<string, number>();
+  override successors(s: State) {
+    const l = super.successors(s);
+    for (const x of l) { const n = new Map<string, number>(); for (const e of x.events) if (e.dir === "!") n.set(e.port, (n.get(e.port) ?? 0) + 1); for (const [p, k] of n) this.top.set(p, Math.max(k, this.top.get(p) ?? 0)); }
+    return l;
+  }
+}
+/** Each port that appends has a bound, which no step of the graph is above; `met`: how near it is */
+function mostBad(x: Counted, met?: (most: number, seen: number) => void): string | null {
+  for (const p of x.p.service.ports) {
+    const seen = x.top.get(p.name) ?? 0;
+    if (!p.append) { if (p.most !== undefined) return `port '${p.name}', which does not append, has most ${p.most}`; continue; }
+    if (p.most === undefined || p.most < seen) return `most on '${p.name}' is ${p.most}, and a step sends ${seen}`;
+    met?.(p.most, seen);
+  }
+  return null;
+}
 const edges = (g: Graph) => JSON.stringify(g.nodes.map((x, i) => [g.keys[i], x.check, x.goals, x.outs]));
-interface Appends { nodes: number; result: string }
+interface Appends { nodes: number; result: string; most: [number, number][] }
 /** What differs between W1 and the reference on the graph of a program, or null; and between that graph and what `check` counts */
 function appendBad(svc: string, comp: string, check: Check, Sem: typeof Semantics, met?: (x: Appends) => void): string | null {
   const max = Number(/requires out: Append max (\d+)/.exec(svc)?.[1] ?? 1), roomy = (s: string) => s.replace(/requires out: Append( max \d+)?/, "requires out: Append max 9").replace(/(contract Append .*?)queue 1(.*)/, (_m, x: string, y: string) => `${x}queue 9${y.replaceAll("-> Done", "-> Open")}`).replace(/faults \{ (.*) \}/, (_m, x: string) => { const fs = x.split(", ").filter((y) => y !== "log on out"); return fs.length ? `faults { ${fs.join(", ")} }` : ""; });
   const dup = /, dup 1/.test(svc), ref = dup ? roomy(svc).replace("dup 1", "dup 1 on jobs") : roomy(svc);
-  const a = graph(new Explorer(load("with the word", svc, comp), Sem), 4000), b = graph(new AtOnce(load("without it", ref, comp), max), 4000);
+  const x = new Counted(load("with the word", svc, comp), Sem), a = graph(x, 4000), b = graph(new AtOnce(load("without it", ref, comp), max), 4000);
   if (!a || !b) return a === b ? null : "one of the two graphs is larger than 4000 states";
   if (edges(a) !== edges(b)) { const i = a.nodes.findIndex((_x, k) => JSON.stringify([a.keys[k], a.nodes[k]]) !== JSON.stringify([b.keys[k], b.nodes[k]])); return `the graphs have ${a.keys.length} and ${b.keys.length} states; state ${i}: ${JSON.stringify([a.keys[i], a.nodes[i]]).slice(0, 500)} and ${JSON.stringify([b.keys[i], b.nodes[i]]).slice(0, 500)}`; }
+  const near: [number, number][] = [], low = mostBad(x, (...y) => { near.push(y); });
+  if (low) return low;
   const bad = a.nodes.some((x) => x.check || x.outs.some((o) => o.to < 0)), sound = [...new Set(a.nodes.flatMap((x) => [x.check, ...x.outs.filter((o) => o.to < 0).map((o) => o.obs)]).filter(Boolean))];
   for (const [form, opts] of FORMS) {
     if (opts.engine) continue;
@@ -278,9 +326,67 @@ function appendBad(svc: string, comp: string, check: Check, Sem: typeof Semantic
     const got = v.result === "violation" ? `${v.kind}${v.property !== undefined ? ` of ${v.property}` : ""}` : v.result === "error" ? v.errors[0].message : v.result;
     if (bad ? !sound.includes(got) : got !== "proved" || (form !== "--brokers native" && (v as { states: number }).states !== a.keys.length)) return `${form}: ${got}, ${(v as { states?: number }).states} states; the graph has ${a.keys.length} states and ${sound.join(", ") || "nothing wrong"}`;
     if (v.result === "violation") { const w = runComponent(svc, comp, { trace: JSON.parse(JSON.stringify(v.steps)) }) as Obj; if (w.result !== "violation" || w.kind !== v.kind || w.property !== v.property) return `viz run: ${JSON.stringify(w).slice(0, 300)}, and not ${got}`; }
-    if (form === "the search") met?.({ nodes: a.keys.length, result: got });
+    if (form === "the search") met?.({ nodes: a.keys.length, result: got, most: near });
   }
   return null;
+}
+
+// ------------------------------------------------------------------ the generated service, and the runtimes
+/** `most` of the ports `out` and `log`, where a step is a loop, a branch or a timer. `seen`: the most that a step of the graph sends on them, where the graph is small */
+const LOOPS: [name: string, body: string, most: [number, number], seen?: [number, number]][] = [
+  ["nothing", "", [0, 0], [0, 0]],
+  ["the longer of two branches", "if ok(b) { send out[m]!Put(b) } else { send out[m]!Put(b)  send out[m]!Put(b)  send log[m]!Put(b) }", [2, 1], [2, 1]],
+  ["each port by itself", "if ok(b) { send out[m]!Put(b) } else { send log[m]!Put(b)  send log[m]!Put(b) }", [1, 2], [1, 2]],
+  ["a loop over a set, and one after it", "add m to held  for k in held { send out[k]!Put(b) }  send out[m]!Put(b)", [3, 0], [3, 0]],
+  ["a branch in a loop", "add m to held  for k in held { if ok(b) { send out[k]!Put(b) } else { send log[k]!Put(b)  send log[k]!Put(b) } }", [2, 4], [2, 4]],
+  ["a loop in a loop", "add m to held  many[m] = { n: 0 }  for k in held { for j in many { send out[j]!Put(b) }  send log[k]!Put(b) }", [6, 2]],
+  ["guards that exclude each other are not seen", "if m in held { send out[m]!Put(b) }  if not (m in held) { send out[m]!Put(b) }", [2, 0], [1, 0]],
+];
+const loop = (body: string) => ({ svc: `type MsgKey = opaque\ntype Body = int[0..0]
+contract Entries { key m: MsgKey  message Entry(b: Body)  message Ack  queue 1  protocol { initial Ready  Ready ? Entry -> Working  Working ! Ack -> Ready } }
+contract Append { key m: MsgKey  message Put(b: Body)  queue 1  protocol { initial Open  Open ? Put -> Open } }
+service Copy {
+  provides jobs: Entries max 1
+  requires out: Append
+  requires log: Append
+  external ok(b: Body): bool
+  faults { log on jobs, log on out, log on log }
+}
+`, comp: `component Map for Copy {\n  var held: set MsgKey max 2\n  var many: map MsgKey -> { n: int[0..1] } max 3\n  on jobs[m]?Entry(b) { ${body}  send jobs[m]!Ack }\n}\n` });
+const loopBad = (build: typeof buildModel, Sem: typeof Semantics) => (i: number): string | null => {
+  const [, body, want, seen] = LOOPS[i], g = loop(body), ps = build(parse(g.svc, "service"), parse(g.comp, "component")).service.ports, got = ["out", "log"].map((p) => ps.find((x) => x.name === p)!.most);
+  if (JSON.stringify(got) !== JSON.stringify(want)) return `most ${JSON.stringify(got)}, and not ${JSON.stringify(want)}`;
+  if (!seen) return null;
+  const x = new Counted(load("a loop", g.svc, g.comp), Sem);
+  if (!graph(x, 4000)) return "more than 4000 states";
+  const top = ["out", "log"].map((p) => x.top.get(p) ?? 0);
+  return mostBad(x) ?? (JSON.stringify(top) === JSON.stringify(seen) ? null : `a step sends ${JSON.stringify(top)}, and not ${JSON.stringify(seen)}`);
+};
+/** Two handlers: the bound is that of the one that sends more, whichever comes first */
+const twoBad = (build: typeof buildModel): string | null => { const { svc, comp } = loop("send out[m]!Put(b)"), got = build(parse(svc.replace("message Ack  queue", "message Other  message Ack  queue").replace("-> Working  Working", "-> Working  Ready ? Other -> Working  Working"), "service"), parse(comp.replace(/\}\n$/, "  on jobs[m]?Other { send out[m]!Put(0)  send out[m]!Put(0)  send jobs[m]!Ack }\n}\n"), "component")).service.ports.find((p) => p.name === "out")!.most; return got === 2 ? null : `most ${got}, and not 2`; };
+/** Every transition of a program in the runtime, each step as the model has it */
+async function playBad(svc: string, comp: string, dir: string, name: string, R: typeof Runtime, met?: (traces: number) => void): Promise<string | null> {
+  const pair = loadFiles(svc, comp), gen = await loadGenerated(pair, dir, name), all = traces(pair, 2000);
+  for (const t of all.traces) { const bad = await compareAppends(pair, t, inProcess(gen, pair.service, "e", R)); if (bad) return `${t.target}: ${bad}`; }
+  met?.(all.traces.length);
+  return null;
+}
+/** The code and the port of the refusal of a program by a runtime that has no log, or "it runs" */
+async function refusal(f: () => unknown): Promise<string> {
+  try { const x = await f(); await (x as { close?: () => Promise<void> }).close?.(); return "it runs"; } catch (e) { const x = e as RuntimeError; return `${x.code} ${JSON.stringify(x.coded?.values ?? null)}`; }
+}
+async function refusals(dir: string, make: { serve: typeof serveHttp; Durable: typeof DurableRuntime; describe: typeof describe }): Promise<[string, string, string][]> {
+  const { serve, Durable } = make, both = await loadGenerated(loadFiles(service(BOTH), COPY), dir, "both"), reads = await loadGenerated(loadFiles(service("log on jobs"), COPY), dir, "reads"), none = await loadGenerated(loadFiles(service("redeliver on jobs"), COPY), dir, "none"), appends = await loadGenerated(loadFiles(service("redeliver on jobs, log on out"), COPY), dir, "appends");
+  const ask = { port: 0, peers: {} }, durable = (g: unknown) => refusal(() => { new Durable(g as never, { store: {} as never, generation: 1 } as never); return {}; }), no = (port: string) => `runtime.log_unsupported {"port":"${port}"}`;
+  return [
+    ["serveHttp, of a program that appends", await refusal(() => serve(both, {} as never, ask)), no("out")], ["serveHttp, of one that only reads", await refusal(() => serve(reads, { externals: {} } as never, ask)), "it runs"],
+    ["the durable runtime, of a program that appends and reads", await durable(both), no("jobs")], ["the durable runtime, of one that only reads", await durable(reads), no("jobs")], ["the durable runtime, of one without a log", await durable(none), "it runs"],
+    ["the durable runtime, of one that only appends", await durable(appends), no("out")],
+    ...([["serveHttp", "log on jobs, log on out", "out"], ["serveHttp", "log on jobs", ""], ["serveDurable", "log on jobs", "jobs"], ["serveDurable", "redeliver on jobs, log on out", "out"], ["serveDurable", "redeliver on jobs", ""]] as const).map(([adapter, faults, port]): [string, string, string] => {
+      const d = make.describe(service(faults), COPY, adapter), e = d.result === "error" ? d.errors[0] : undefined;
+      return [`viz openapi for ${adapter}, of one with '${faults}'`, e ? `${e.code} ${JSON.stringify(e.values)} ${e.line === service(faults).split("\n").findIndex((l) => l.includes(`${port}: `)) + 1}` : d.result, port ? `gen.openapi_not_served {"port":"${port}","adapter":"${adapter}"} true` : "described"];
+    }),
+  ];
 }
 
 // ------------------------------------------------------------------ the copy
@@ -307,6 +413,29 @@ const copies: [name: string, comp: string, want: string][] = [
   ["two for one", swap(KEEP, ["send out[m]!Entry(b) }", "send out[m]!Entry(b)  send out[m]!Entry(b) }"]), "once"],
   ["a gap is copied as an entry", swap(KEEP, ["jobs?Truncated { send jobs!Ack", "jobs?Truncated { send out[m]!Entry(new)  send jobs!Ack"]), "once"],
 ];
+/** What the spec and the tour say of the copy: with the `Ack` in the step of the append, a second append needs a second message; with the `Ack` in a later step it does not, and no rule about the `Ack` tells. Of the counterexample to "one
+ *  append at most": how many messages the log has had by then, and the result of the rule about the `Ack` */
+function appendsOf(later: boolean): string {
+  const s = (property: string) => `${STD}
+contract Tick { key m: MsgKey  message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service Copy {
+  provides jobs: Entries
+  ${later ? "provides tick: Tick" : ""}
+  requires out: Append
+  property p: ${property}
+  faults { log on jobs, log on out }
+}
+`, c = later ? `component Map for Copy per m: MsgKey {
+  var busy: bool = false
+  on jobs?Entry(b) { send out[m]!Entry(b)  busy = true }
+  on jobs?Truncated { send jobs!Ack }
+  on tick?Go { if busy { busy = false  send jobs!Ack } }
+}
+` : swap(KEEP, ["if keep(b) { send out[m]!Entry(b) }", "send out[m]!Entry(b)"]);
+  const one = plain(s("at_most 1 out!Entry"), c, {}) as unknown as Obj, acks = plain(s("per jobs!Ack: at_most 1 out!Entry"), c, {}) as unknown as Obj;
+  const sent = ((one.steps ?? []) as { action?: string }[]).filter((x) => /^client of 'jobs' sends Entry/.test(x.action ?? "")).length;
+  return `${String(one.result)} after ${sent} sent, ${String(acks.result)}`;
+}
 const copyBad = (check: Check) => (i: number): string | null => { const [, comp, want] = copies[i], v = check(copyService, comp, {}) as unknown as Obj, got = v.result === "violation" ? v.property : v.result; return got === want ? null : `${String(got)} ${String((v as { errors?: Obj[] }).errors?.[0]?.message ?? "")}, and not ${want}`; };
 
 // ------------------------------------------------------------------ the rows
@@ -341,7 +470,7 @@ const readers: [name: string, say: [string, string, unknown[]][], sent: string, 
 
 /** The rows that a program has for a log, each with its ports, and what each has to say */
 const ROWS: [name: string, svc: string, comp: string, rows: [string, string[], RegExp[]][]][] = [
-  ["a log on both sides", service(BOTH), COPY, [["log_in_order", ["jobs"], [/behind jobs /, /kept until its Ack, also when the log removes it/, /answer to an earlier delivery changes nothing/, /The proof rests on this/]], ["log_gap_told", ["jobs"], [/On jobs, .* it hands over Truncated/, /only for messages that the component has not had/, /No property rests on this/]], ["append_taken", ["out"], [/behind out /, /neither for a full queue there nor for too many conversations/, /No property rests on this/]]]],
+  ["a log on both sides", service(BOTH), COPY, [["log_in_order", ["jobs"], [/behind jobs /, /kept until its Ack, also when the log removes it/, /answer to an earlier delivery changes nothing/, /The proof rests on this/]], ["log_gap_told", ["jobs"], [/On jobs, .* it hands over Truncated/, /only for messages that the component has not had/, /No property rests on this/]], ["append_taken", ["out"], [/behind out /, /no failure that only the wait makes: a full queue there, too many conversations that are over .*, and a message that begins a key's next conversation/, /No property rests on this/]]]],
   ["it only appends", service("log on out"), COPY, [["append_taken", ["out"], []]]],
   ["it only reads", service("log on jobs"), COPY.replace("send out[m]!Put(b)  ", ""), [["log_in_order", ["jobs"], []], ["log_gap_told", ["jobs"], []]]],
   ["a contract without Truncated", service(BOTH, entries(["  message Truncated\n", ""], ["  Ready ? Truncated -> Working", ""])), COPY.replace(/ {2}on jobs\?Truncated.*\n/, ""), [["log_in_order", ["jobs"], []], ["log_gap_told", ["jobs"], [/wait for another\. The log behind jobs, whose contract has no Truncated, removes no message that the component has not had/]], ["append_taken", ["out"], []]]],
@@ -369,10 +498,10 @@ const asideBad = (check: Check) => (i: number): string | null => {
 };
 
 // ------------------------------------------------------------------ the run
-const T = "lang/typecheck.ts", S = "run/step.ts", X = "check/explore.ts";
+const T = "lang/typecheck.ts", S = "run/step.ts", X = "check/explore.ts", B = "check/bound.ts", R = "runtime/index.ts";
 /** Each with the gate that finds it, and the programs of that gate by name or number. A mutant of a rule takes the program, so nothing else refuses it; but for `told`: a later rule
  *  does, and the mutated one is there to say what is wrong */
-const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads" | "appends" | "copy" | "rows" | "aside" | "model", on: (string | number)[]] })[] = [
+const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads" | "appends" | "copy" | "rows" | "aside" | "model" | "loops" | "plays" | "refusals", on: (string | number)[]] })[] = [
   { name: "redeliver beside log is taken", file: T, from: "    if (broker![o.name].log) {", to: '    if (broker![o.name].log && b.kind === "dead_letter") {', by: ["rules", ["redeliver beside it", "redeliver before it"]] },
   { name: "G3: dead_letter beside log is taken", file: T, from: "    if (broker![o.name].log) {", to: '    if (broker![o.name].log && b.kind === "redeliver") {', by: ["rules", ["G3: dead_letter"]] },
   { name: "G3: order none is taken where it reads", file: T, from: "    if (p.contract.orderNone) err(\"type.log_excludes\", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log hands", to: "    if (p.append) err(\"type.log_excludes\", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log hands", by: ["rules", ["G3: order none, where it reads"]] },
@@ -419,10 +548,31 @@ const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads
   { name: "every port that the component requires appends", file: X, from: "service.ports.filter((p) => p.append));", to: "service.ports.filter((p) => !p.provided));", by: ["rows", [2, 4]] },
   { name: "every broker is a log", file: X, from: "Object.hasOwn(service.broker, p.name) && service.broker[p.name].log), names", to: "Object.hasOwn(service.broker, p.name)), names", by: ["rows", [4]] },
   { name: "the gap is told where the contract has no Truncated", file: X, from: "names(read.filter((p) => p.contract.messages.has(TRUNCATED)))", to: "names(read)", by: ["rows", [3]] },
+  { name: "most: the shorter of two branches", file: B, from: "return n + (t > f ? t : f);", to: "return n + (t > f ? f : t);", by: ["loops", [1]] },
+  { name: "most: both branches", file: B, from: "return n + (t > f ? t : f);", to: "return n + t + f;", by: ["loops", [1]] },
+  { name: "most: a loop is one round", file: B, from: "return n + cap.get(s.coll)! * most(s.body);", to: "return n + most(s.body);", by: ["loops", [3]] },
+  { name: "most: a loop sends nothing", file: B, from: '    if (s.k === "for") return n + cap.get(s.coll)! * most(s.body);\n', to: "", by: ["loops", [3]] },
+  { name: "most: every port together", file: B, from: "return s.port === port ? n + 1n : n;", to: "return n + 1n;", by: ["loops", [1]] },
+  { name: "most: the first handler alone", file: B, from: "(b > a ? b : a), 0n);\n  return top", to: "(a > 0n ? a : b), 0n);\n  return top", by: ["plays", [-1]] },
+  { name: "what a step appends is not handed over", file: R, from: "          emitted.push({ j, k: e.key, id: o.id });\n          sent.push(o);\n        } else", to: "        } else", by: ["plays", [0]] },
+  { name: "it goes out without its key", file: R, from: "${++this.seq}`, key: e.key! };", to: "${++this.seq}` };", by: ["plays", [0]] },
+  { name: "it goes out as on a queue", file: R, from: "if (this.sem.ports[j].append) { // `log on p`", to: "if (false) { // `log on p`", by: ["plays", [0]] },
+  { name: "serveHttp takes a program that appends", file: "runtime/http-frontend.ts", from: "log = logPort(s, false), p", to: "log = undefined as RPort | undefined, p", by: ["refusals", [0]] },
+  { name: "the durable runtime takes one that reads", file: "runtime/frontend.ts", from: "p.append || (reads && !!broker && Object.hasOwn(broker, p.name) && !!broker[p.name].log)", to: "p.append", by: ["refusals", [3]] },
+  { name: "the durable runtime takes one that appends", file: "runtime/frontend.ts", from: "p.append || (reads &&", to: "(reads &&", by: ["refusals", [5]] },
+  { name: "the durable runtime takes no broker's port", file: "runtime/frontend.ts", from: "!!broker[p.name].log)", to: "true)", by: ["refusals", [4]] },
+  { name: "viz openapi describes what serveHttp does not start", file: "openapi/index.ts", from: "at = not ?? log;", to: "at = not ?? (adapter === \"serveHttp\" ? undefined : log);", by: ["refusals", [6]] },
+  { name: "viz openapi describes what serveDurable does not start", file: "openapi/index.ts", from: 'logPort(service, adapter === "serveDurable")', to: "logPort(service, false)", by: ["refusals", [8]] },
+  { name: "viz openapi refuses a reader for serveHttp", file: "openapi/index.ts", from: 'logPort(service, adapter === "serveDurable")', to: "logPort(service, true)", by: ["refusals", [7]] },
+  { name: "a run of a log tells of a broker", file: "run/render.ts", from: 'b[p.name].log ? "log" : "broker"', to: 'b[p.name].log ? "broker" : "broker"', by: ["reads", [15]] },
   { name: "a log is advised to have dead_letter", file: X, from: "    if (b?.log) return [];\n", to: "", by: ["aside", [1]] },
   { name: "a log is advised to have dup and dedup", file: X, from: "    if (p.append || (service.broker && Object.hasOwn(service.broker, p.name) && service.broker[p.name].log)) continue;\n", to: "", by: ["aside", [1]] },
 ];
 
+async function inTemp<T>(f: (dir: string) => Promise<T>): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-port-"));
+  try { return await f(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 const modelBad = (build: typeof buildModel): string | null => { const { service: s } = build(parse(service(BOTH), "service"), parse(COPY, "component")), got = JSON.stringify([Object.entries(s.broker ?? {}).map(([p, b]) => [p, b.redeliver, b.log, b.deadLetter]), s.ports.map((p) => [p.name, p.append ?? null, p.max ?? null])]), want = '[[["jobs",true,true,null]],[["jobs",null,null],["out",true,1]]]'; return got === want ? null : `${got}, and not ${want}`; };
 const ruleOf = (name: string) => { const r = rules.find((x) => x.name === name); if (!r) throw new Error(`log-port: no rule '${name}'`); return r; };
 const fineBad = (check: Check) => (i: number): string | null => { const [, svc, comp = COPY] = fine[i], v = check(svc, comp, { maxStates: 2000 }); return v.result === "error" ? v.errors[0].message : null; };
@@ -434,6 +584,9 @@ if (mutations) {
     // (the mutant takes the program: nothing else refuses it)
     if (gate === "rules") { const l = on.map((x) => { let error = true; const b = ruleBad(ruleOf(String(x)), c, (e) => { error = e; }); return error && !told ? null : b; }); bad = l.includes(null) ? null : l[0]; }
     else if (gate === "model") bad = modelBad(((await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }).buildModel);
+    else if (gate === "loops") { const { buildModel: build } = (await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }; bad = on.map((x) => loopBad(build, Semantics)(Number(x))).find((x) => x !== null) ?? null; }
+    else if (gate === "plays") bad = await inTemp(async (dir) => on[0] === -1 ? twoBad(((await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }).buildModel) : playBad(DIRECTED[Number(on[0])][1].svc, DIRECTED[Number(on[0])][1].comp, dir, "m", ((await imports("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime).catch((e: unknown) => String(e)));
+    else if (gate === "refusals") bad = await inTemp(async (dir) => { const l = await refusals(dir, { serve: ((await imports("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp, Durable: ((await imports("runtime/durable/index.ts")) as { DurableRuntime: typeof DurableRuntime }).DurableRuntime, describe: ((await imports("openapi/index.ts")) as { describe: typeof describe }).describe }); const [what, got, want] = l[Number(on[0])]; return got === want ? null : `${what}: ${got}`; });
     else if (gate === "fine") bad = fineBad(c)(fine.findIndex(([x]) => x === on[0]));
     else if (gate === "copy") bad = copyBad(c)(Number(on[0]));
     else if (gate === "rows") bad = on.map((x) => rowsBad(c)(Number(x))).find((x) => x !== null) ?? null;
@@ -454,17 +607,36 @@ if (mutations) {
     for (const k of ["proved", "violation", "inconclusive"]) line(!!met[`the search: ${k}`], `some are ${k}`);
   }
   console.log("appends");
-  for (const [name, g, want] of DIRECTED) { let got = ""; const b = appendBad(g.svc, g.comp, plain, Semantics, (x) => { got = x.result; }); line(!b && got === want, `${name}: ${b ?? got}`); }
+  HIDDEN.forEach(([failure], i) => { const bad = hiddenBad(plain)(i); line(bad === null, `${failure} of a port of today, where only what waits is in the way: ${bad ?? "with the word, proved"}`); });
+  const met: Record<string, number> = {};
+  for (const [name, g, want] of DIRECTED) { let got = ""; const b = appendBad(g.svc, g.comp, plain, Semantics, (x) => { got = x.result; met[got] = (met[got] ?? 0) + 1; }); line(!b && got === want, `${name}: ${b ?? got}`); }
   {
-    const met: Record<string, number> = {}; let most = 0, all = 0, wrong = 0;
+    let most = 0, all = 0, wrong = 0, exact = 0, above = 0;
     for (let s = 1; s <= COUNT; s++) {
-      const g = generateAppend(s), b = appendBad(g.svc, g.comp, plain, Semantics, (x) => { met[x.result] = (met[x.result] ?? 0) + 1; most = Math.max(most, x.nodes); all += x.nodes; });
+      const g = generateAppend(s), b = appendBad(g.svc, g.comp, plain, Semantics, (x) => { met[x.result] = (met[x.result] ?? 0) + 1; most = Math.max(most, x.nodes); all += x.nodes; for (const [m, seen] of x.most) if (m === seen) exact++; else above++; });
       if (b && wrong++ < 3) line(false, `append ${s}: ${b}`);
     }
     line(!wrong, `${COUNT} programs that append: ${wrong} differ; ${all} states, at most ${most}: ${Object.keys(met).sort().map((k) => `${k} ${met[k]}`).join(", ")}`);
+    line(exact > above, `most: the bound of a step's appends is what a step of the graph has in ${exact}, and higher in ${above}; never lower`);
     for (const k of ["proved", "too_many_conversations", "send_outside_protocol"]) line(!!met[k], `some are ${k}`);
   }
+  console.log("runtime");
+  LOOPS.forEach(([name, , most], i) => { const bad = loopBad(buildModel, Semantics)(i); line(bad === null, `most: ${name}: ${bad ?? JSON.stringify(most)}`); });
+  {
+    const { service: s, component: c } = buildModel(parse(copyService, "service"), parse(KEEP, "component")), code = generateTs(s, c!), of = (x: string) => validateModule(s, c!, x).findings.map((f) => f.rule).join() || "taken";
+    line(/"append":true,"most":1\b/.test(code) && of(code) === "taken" && of(code.replace('"most":1', '"most":0')) === "R65" && of(code.replace('"append":true,', "")) === "R65", `the module has the bound, and viz gen's check refuses it with another one or without the mark: ${of(code)}, ${of(code.replace('"most":1', '"most":0'))}, ${of(code.replace('"append":true,', ""))}`);
+  }
+  { const bad = twoBad(buildModel); line(bad === null, `most: the longer of two handlers: ${bad ?? 2}`); }
+  await inTemp(async (dir) => {
+    let all = 0, wrong = 0;
+    const programs = [...DIRECTED.map(([name, g]) => ({ name, ...g })), ...LOOPS.slice(1).map(([name, body]) => ({ name, ...loop(body) })), { name: "the copy", svc: copyService, comp: KEEP }, ...Array.from({ length: Math.ceil(COUNT / 8) }, (_x, i) => ({ name: `append ${i + 1}`, ...generateAppend(i + 1) }))];
+    for (const [i, p] of programs.entries()) { const bad = await playBad(p.svc, p.comp, dir, `p${i}`, Runtime, (k) => { all += k; }); if (bad && wrong++ < 3) line(false, `${p.name}: ${bad}`); }
+    line(!wrong && all >= 5 * programs.length, `${programs.length} programs in the runtime, ${all} traces, each step as the model has it, and what it appends`);
+    for (const [what, got, want] of await refusals(dir, { serve: serveHttp, Durable: DurableRuntime, describe })) line(got === want, `${what}: ${got}`);
+  });
   console.log("copy");
+  for (const [later, want] of [[false, "violation after 2 sent, proved"], [true, "violation after 1 sent, proved"]] as const) { const got = appendsOf(later); line(got === want, `the Ack in ${later ? "a later step: one message is appended twice" : "the step of the append: each append has a message of its own"}: ${got}`); }
+  { const v = plain(copyService, KEEP, { engine: "bdd" }) as unknown as Obj, got = `${String(v.result)} ${String((v.errors as Obj[] | undefined)?.[0]?.code)}`; line(got === "error type.outside_e4", `--engine bdd refuses a program that appends: ${got}`); }
   copies.forEach(([name], i) => { const bad = copyBad(plain)(i); line(bad === null, `${name}: ${bad ?? copies[i][2]}`); });
   console.log("rows");
   { const bad = modelBad(buildModel); line(bad === null, `the model of a log: ${bad ?? "that of redeliver, and the mark of an append"}`); }
@@ -472,8 +644,7 @@ if (mutations) {
   ASIDE.forEach(([name], i) => { const bad = asideBad(plain)(i); line(bad === null, `${name}${bad ? `: ${bad}` : ""}`); });
   {
     const v = plain(BELL, PAY, {}); line(v.result === "proved", `nothing of a key comes between a message that was refused and the same again: ${v.result}`);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-port-"));
-    try { for (const [i, [name, say, sent, told]] of readers.entries()) { const r = await read(dir, `r${i}`, say, [false, true]); line(r.sent === sent && r.told === told, `a reader: ${name}: it sends ${r.sent}; told: ${r.told || "nothing"}`); } } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    await inTemp(async (dir) => { for (const [i, [name, say, sent, told]] of readers.entries()) { const r = await read(dir, `r${i}`, say, [false, true]); line(r.sent === sent && r.told === told, `a reader: ${name}: it sends ${r.sent}; told: ${r.told || "nothing"}`); } });
   }
 }
 disposeWorkers();

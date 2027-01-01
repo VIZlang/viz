@@ -34,11 +34,16 @@ export const exchangesOf = (d: ExchangesData): Exchanges => ({ x: new Map(d.x), 
 /** Whether a reply of the port is owed to the component's client: a `provides` port with request clauses. */
 export const pairsReplies = (p: RPort): boolean => p.provided && !!p.contract.requests;
 
+/** A port with `log on` that a runtime without a log cannot serve: one that appends, whose message is to be in the log with the step that sends it; and with `reads`, one that reads too */
+export function logPort(service: Pick<RService, "ports" | "broker">, reads: boolean): RPort | undefined {
+  const { ports, broker } = service;
+  return ports.find((p) => p.append || (reads && !!broker && Object.hasOwn(broker, p.name) && !!broker[p.name].log));
+}
+
 /** Until the third part of item 9's M3 is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. And until the log
  *  of a folder is there (docs/design/0.4-log.md), each port with `log on`: what one appends has to be in the commit of its step. */
 export function refuseClauses(service: unknown): void {
-  const { ports, broker } = service as Pick<RService, "ports" | "broker">, p = ports.find(pairsReplies);
-  const log = ports.find((x) => x.append || (broker && Object.hasOwn(broker, x.name) && broker[x.name].log));
+  const s = service as Pick<RService, "ports" | "broker">, log = logPort(s, true), p = s.ports.find(pairsReplies);
   if (log) throw new RuntimeErr(`port '${log.name}' has 'log on ${log.name}', and the durable runtime has no log yet; Runtime runs the program, in process, and hands the host what it appends`, undefined, { code: "runtime.log_unsupported", values: { port: log.name } });
   if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, and the durable runtime does not keep the record of a reply yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });
 }
