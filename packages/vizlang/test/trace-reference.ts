@@ -4,7 +4,8 @@
 // from the checker: neither its sets by conversation, nor what it leaves for later, nor its witness. It is for small programs
 // and short traces, without `new`, pure externals, dates and timelines, whose values have the names of the model.
 import { isRR, type Value } from "../src/lang/typecheck.js";
-import type { Action, Conv, State, StepResult } from "../src/run/step.js";
+import type { Action, Conv, Ded, State, StepResult } from "../src/run/step.js";
+import { unlike } from "../src/trace/says.js";
 import type { TraceEntry, TraceMessage, TraceSent, TraceStep } from "../src/trace/form.js";
 import { semantics, type Pair } from "../../../test/conformance/harness.js";
 import { component } from "./trace-writer.js";
@@ -29,6 +30,12 @@ class Big extends Error {}
 class Done extends Error {}
 
 const text = (v: unknown): string => (Array.isArray(v) ? `[${v.map(text).join()}]` : v && typeof v === "object" ? `{${Object.keys(v).sort().flatMap((k) => ((v as Record<string, unknown>)[k] === undefined ? [] : [`${k}:${text((v as Record<string, unknown>)[k])}`])).join()}}` : JSON.stringify(v) ?? "null");
+
+/** What the reference says, with what the entries say that hangs on no run: the names of the deliveries that an answer is about, and the like, which it does not read (src/trace/says.ts) */
+export function judged(pair: Pair, entries: readonly TraceEntry[], most?: number): Answer {
+  const r = reference(pair, entries, most), no = unlike(semantics(pair), entries, entries.length, entries.flatMap((e) => e.steps ?? []).find((s) => s.after && "ik" in s.after)?.after!.ik as Value ?? null);
+  return r.k === "big" || !no || (r.k === "accepted" ? r.end ?? no.e : r.e) < no.e ? r : { k: "rejected", e: no.e };
+}
 
 export function reference(pair: Pair, entries: readonly TraceEntry[], most = 4000): Answer {
   const sem = semantics(pair, undefined, true), first = sem.initial();
@@ -138,7 +145,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
     return true;
   };
   /** the points after step `st`, each with its result; `ends`: those whose run ends with it */
-  const visible = (ps: Point[], st: TraceStep, ends: Point[], is: (r: StepResult & { k: "violation" }) => boolean): Point[] => {
+  const visible = (ps: Point[], st: TraceStep, ends: Point[], is: (r: StepResult & { k: "violation" }, from: State) => boolean): Point[] => {
     const out: Point[] = [], { act, message: m } = st, i = act.type === "timer" ? -1 : portOf(act.port), port = sem.ports[i], k = "key" in act ? act.key : undefined;
     for (const p0 of ps) {
       let p = p0;
@@ -174,22 +181,29 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
         if (has && (has.m !== m!.msg || !has.a.every((v, f) => port.contract.messages.get(has.m)!.fields[f].type.k === "time" || text(v) === text(m!.values[f])) || !named(n, i, k, mark!, m!))) continue;
         const r = step(p.s, { ...act, ...(index ? { index } : {}) } as Action, st);
         if (!r) continue;
-        if (r.k === "violation") { if (is(r)) ends.push(n); continue; }
-        if (r.k !== "ok" || (r.outcome ?? (act.type === "redeliver" ? "dead_letter" : "received")) !== st.outcome || (act.type === "redeliver" && !r.events.length)) continue;
+        if (r.k === "violation") { if (is(r, p.s)) ends.push(n); continue; }
+        if (r.k !== "ok" || (r.outcome ?? (act.type === "redeliver" ? "dead_letter" : "received")) !== st.outcome || (act.type === "redeliver" && (!r.events.length || st.violated))) continue;
         const sent = (x: { port: string; msg: string; values: Value[]; key?: Value }) => text([x.port, x.msg, x.values, sem.kind[portOf(x.port)] === "keyed" ? x.key : null]);
         const made = r.events.filter((e) => e.dir === "!" && !(sem.ports[portOf(e.port)].provided && isRR(sem.ports[portOf(e.port)])));
         if (text(r.events) !== text(st.events) || text(r.calls ?? []) !== text(st.externals) || (st.outcome !== "replayed" && text(made.map(sent)) !== text(st.sent.map(sent))) || (st.after && near(component(r.state) as unknown as State) !== near(st.after))) continue;
         n.s = r.state;
         if (act.type === "deliver") l!.ci.splice(index, 1);
-        for (const x of st.sent) lane(n, place(portOf(x.port), x.key)).co.push({ id: x.ref ?? x.id });
+        // (an answer that the entry calls stale is one whose time was over as it was sent)
+        let fits = true;
+        for (const x of st.sent) { const { co } = lane(n, place(portOf(x.port), x.key)), d = conv(r.state, portOf(x.port), x.key); co.push({ id: x.ref ?? x.id }); if (x.answers?.stale && d && !d.co[co.length - 1]?.g) fits = false; }
+        if (!fits) continue;
         if (st.outcome === "received" && m) n.recs[`${place(i, k)} ${m.id}`] = st.sent.filter((x) => x.port === port.name && place(i, x.key) === place(i, k)).map((x) => x.id);
         later(n, st.sent);
+        if (((st.after?.dd ?? []) as Ded[]).some((d) => { const had = n.recs[numbers.get(`${place(d.p, d.k)} ${d.id}`) ?? ""]; return had && had.length !== d.r.length; })) continue;
         settle(n);
         out.push(n);
       }
     }
     return out;
   };
+  /** the message of each record: that of the step after which its number is first there */
+  const numbers = new Map<string, string>();
+  for (const st of entries.flatMap((e) => e.steps ?? [])) for (const d of (st.after?.dd ?? []) as Ded[]) { const at = place(d.p, d.k), x = `${at} ${d.id}`; if (!numbers.has(x)) numbers.set(x, `${at} ${st.message?.id}`); }
   /** the record of a message that a broker keeps has the `Ack` of a later step too (rule 12) */
   const later = (n: Point, sent: TraceSent[]) => {
     for (const d of n.s.dd ?? []) {
@@ -209,7 +223,11 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       const ends: Point[] = [];
       for (const st of steps) {
         if (st.sent.some((m) => sentAll.has(m.ref ?? m.id))) return { k: "rejected", e };
-        X = visible(closure(X, held), st, ends, (r) => r.kind === "property" && !!st.violated?.includes(r.property!));
+        X = visible(closure(X, held), st, ends, (_r, from) => {
+          // (the event is a fact: the state after it is one all the same)
+          const d = st.act.type === "redeliver" ? sem.letter(from, portOf(st.act.port), st.act.key ?? null) : null;
+          return !!d && text(d.violated) === text(st.violated) && text([d.event]) === text(st.events) && near(component(d.state) as unknown as State) === near(st.after!);
+        });
         if (ends.length) return { k: "accepted", end: e };
         if (!X.length) return { k: "rejected", e };
         for (const m of st.sent) { held.add(m.ref ?? m.id); sentAll.add(m.ref ?? m.id); }
@@ -221,7 +239,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
           let T = [p];
           const over: Point[] = [], had = new Set<string>();
           for (const [n, st] of tried.entries()) {
-            T = visible(closure(T, had), st, over, (r) => n === tried.length - 1 && r.kind === v.kind && (v.property === undefined || r.property === v.property));
+            T = visible(closure(T, had), st, over, (r) => n === tried.length - 1 && text({ ...v, host: undefined, copy: undefined }) === text({ kind: r.kind, property: r.property, message: r.message, where: r.where, code: r.code, values: r.values }) && text(r.events) === text(st.events) && text(r.calls ?? []) === text(st.externals));
             for (const m of st.sent) had.add(m.ref ?? m.id);
           }
           for (const z of over) { const y = clone(p, p.s.now === undefined ? p.s : { ...p.s, now: tried.at(-1)!.now! }); y.names = z.names.slice(0, p.names.length); keep.set(key(y), y); }

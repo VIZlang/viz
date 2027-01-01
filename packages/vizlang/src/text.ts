@@ -55,7 +55,7 @@ const STOPS: Record<string, string> = { breach: "the runtime noted a breach of t
 function traceReport(r: Obj): string[] {
   const count = (n: unknown, what: string, many = `${what}s`) => `${str(n)} ${n === 1 ? what : many}`, out: string[] = [];
   const more = (n: unknown, what: string) => { if (n !== undefined) out.push(`  and ${count(n, "more instance")} ${what}`); };
-  const at = (o: Obj) => `  ${str(o.instance)}, entry ${str(o.entry)}`;
+  const at = (o: Obj) => (o.instance === undefined ? "  the trace" : `  ${str(o.instance)}${o.entry === undefined ? "" : `, entry ${str(o.entry)}`}`);
   const m = r.malformed as Obj | undefined;
   if (m) {
     const where = [m.file !== undefined ? `${str(m.file)}${m.line !== undefined ? `:${str(m.line)}` : ""}` : "", m.instance !== undefined ? `${str(m.instance)}${m.entry !== undefined ? `, entry ${str(m.entry)}` : ""}` : ""].filter((x) => x);

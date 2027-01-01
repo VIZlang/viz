@@ -3,7 +3,7 @@
 import { LangError } from "../lang/ast.js";
 import { parse } from "../lang/parser.js";
 import { buildModel } from "../lang/typecheck.js";
-import { checkRead, malformedReport, otherProgram, readTrace, type RunStep, type TraceFile, type TraceOptions, type TraceReport } from "./index.js";
+import { alone, checkRead, malformedReport, otherProgram, readTrace, type RunStep, type TraceFile, type TraceOptions, type TraceReport } from "./index.js";
 
 export interface TraceCheckOptions extends Pick<TraceOptions, "limit"> {
   /** check this instance alone */
@@ -21,7 +21,7 @@ export function traceCheck(serviceSrc: string, componentSrc: string, files: Trac
     if (e instanceof LangError) return { report: { result: "error", errors: [e.toJSON()] } };
     throw e;
   }
-  const { service } = model, component = model.component!, t = readTrace(files), error = (code: "trace.other_program" | "trace.no_instance", message: string) => ({ report: { result: "error" as const, message, code } });
+  const { service } = model, component = model.component!, t = readTrace(files, alone(service)), error = (code: "trace.other_program" | "trace.no_instance", message: string) => ({ report: { result: "error" as const, message, code } });
   if (t.k === "malformed") return { report: { ...malformedReport(t, files.length), code: "trace.malformed" } };
   const other = otherProgram(service, component, t);
   if (other) return error("trace.other_program", other);

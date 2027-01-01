@@ -357,6 +357,7 @@ trace.message
 trace.newer_form
 trace.no_instance
 trace.not_kept
+trace.nothing_checked
 trace.other_program
 trace.refusal
 trace.replay

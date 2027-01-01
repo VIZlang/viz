@@ -1,7 +1,7 @@
 // Small programs for the trace checker's tests (test/trace-check.ts), each of which needs one of its rules, and the changes
 // of a trace that the tests make.
 import type { TraceEntry, TraceStep } from "../src/trace/form.js";
-import { chained } from "./trace-writer.js";
+import { chained, settlement, type Given } from "./trace-writer.js";
 
 const K = "type K = opaque\n";
 const JOBS = `${K}contract Deliver { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Ready  Working ! Nack -> Ready } }\n`;
@@ -75,7 +75,7 @@ export function change(entries: readonly TraceEntry[], rnd: (n: number) => numbe
     case 3: if (!st?.message) return null; st.message.id = "m99"; return done("a message of another name");
     case 4: if (!st?.message || steps.length < 2) return null; { const o = some(steps).message; if (!o || o.id === st.message.id) return null; st.message.id = o.id; } return done("the name of another message");
     case 5: if (!e.settles) return null; e.settles.how = some((["taken", "lost", "unknown"] as const).filter((h) => h !== e.settles!.how)); return done("another fate");
-    case 6: { const sent = steps.flatMap((x) => x.sent); if (!sent.length) return null; es.splice(at, 0, { ...e, kind: "settlement", steps: undefined, left: undefined, refusal: undefined, counted: undefined, settles: { ids: [some(sent).id], how: some(["taken", "lost", "unknown"] as const) } }); return done("a fate more"); }
+    case 6: { const sent = steps.flatMap((x) => x.sent); if (!sent.length) return null; es.splice(at, 0, settlement(es, some(sent).id, some(["taken", "lost", "unknown"] as const))); return done("a fate more"); }
     case 7: { const sent = steps.flatMap((x) => x.sent); if (!sent.length) return null; es.splice(at, 0, { ...e, kind: "observation", steps: undefined, left: undefined, refusal: undefined, settles: undefined, counted: [{ id: some(sent).id }] }); return done("a copy counted"); }
     case 8: es.splice(at, 0, structuredClone(e)); return done("an entry twice");
     case 9: if (!st?.sent.length) return null; st.sent.pop(); return done("a message that the entry does not say it sent");
@@ -84,3 +84,55 @@ export function change(entries: readonly TraceEntry[], rnd: (n: number) => numbe
     default: { const x = some(es), y = some(es); if (!x.steps?.[0].message || !y.steps?.[0].message || x === y) return null; [x.steps[0].message, y.steps[0].message] = [y.steps[0].message, x.steps[0].message]; return done("the messages of two steps exchanged"); }
   }
 }
+
+/** Programs with a deadline for an answer that nothing in them makes, so that the peer's word may come after it. In the second a property refuses the step that the word starts, and in the third one
+ *  refuses a step that comes within a unit after the one that opened the deadline */
+const lateC = (more: string, q: number, ways: string) => `contract C { message Ask${more}  message Done  message No  queue ${q}  protocol { initial I  I ? Ask -> W  W ! Done -> I  W ! No -> I${ways} } }\ncontract B { message Q  message R(b: bool)  queue 1  protocol { initial I  I ? Q -> W  W ! R -> I } }\n`;
+const lateS = (more: string) => `service S { provides cli: C  requires b: B  time { timer lag 0ms }  property answered: after cli?Ask respond cli!Done or cli!No within 5ms${more} }`;
+const lateK = (more: string) => `component K for S { on cli?Ask { send b!Q }${more}  on b?R(b) { if b { send cli!Done } else { send cli!No } } }`;
+export const late = [
+  { name: "an answer that is late", svc: lateC("", 1, "") + lateS(""), comp: lateK("") },
+  { name: "an answer that is late, and a step that is refused", svc: lateC("", 1, "") + lateS("  property never_no: never cli!No"), comp: lateK("") },
+  { name: "an answer that is late within a unit that is refused", svc: lateC("  message More", 2, "  W ? More -> W") + lateS("  property never_more: never cli?More"), comp: lateK("  on cli?More { }") },
+];
+/** the same trace, with `ms` more at each instant of its steps from step `s` of entry `k` on, where the first of them is the last one that is checked */
+export function later(entries: readonly TraceEntry[], k: number, ms: number, s = 0): TraceEntry[] {
+  const es = structuredClone(entries) as TraceEntry[];
+  for (const [n, e] of es.entries()) for (const [j, st] of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])].entries()) if (n > k || (n === k && j >= s)) { st.now! += ms; if (st.after) (st.after as { now: number }).now += ms; }
+  return chained(es);
+}
+/** A handler that asks an external, and then has no room for what it counts: the step is refused, with what it asked */
+export const asksFirst = { name: "a handler that asks, and then fails",
+  svc: "contract A { message P  queue 1  protocol { initial I  I ? P -> I } }\nservice S { provides a: A  external more(n: int[0..1]): bool }",
+  comp: "component K for S { var n: int[0..1] = 0  on a?P { if more(n) { n = n + 1 } } }" };
+/** the same trace, of a broker that gives each enqueue an identity of its own: the deliveries have it, and the answers to them */
+export function enqueued(entries: readonly TraceEntry[]): TraceEntry[] {
+  const es = structuredClone(entries) as TraceEntry[];
+  for (const e of es) for (const st of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]) for (const m of [st.message?.delivery !== undefined ? st.message : undefined, ...st.sent.map((x) => x.answers)]) if (m?.id !== undefined) m.enqueued = `of ${m.id}`;
+  return chained(es);
+}
+
+/** a run of a late `Ack` with a `Nack` behind it, which the runtime made once and no run of the model explains: the broker takes an `Ack` of j0 and sends j1, while an answer to
+ *  a later delivery of j0 is on its way */
+export const BEHIND = {
+  name: "a Nack behind a late Ack",
+  svc: `type K = opaque
+contract Deliver { key m: K  message Job(b: int[0..1])  message Ack  message Nack  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> R  W ! Nack -> R } }
+contract Ctl { key m: K  message Go  queue 1  protocol { initial I  I ? Go -> I } }
+contract Alarm { key m: K  message Bad  queue 1  protocol { initial I  I ! Bad -> E } }
+service S { provides jobs: Deliver max 1  provides ctl: Ctl max 1  provides alarm: Alarm max 1  faults { redeliver on jobs }  property same: never alarm!Bad }`,
+  comp: `component C for S per m: K {
+  var n: int[0..5] = 0  var last: int[0..1] = 0
+  on jobs?Job(b) {
+    if n == 0 { n = 1 } else if n == 2 { n = 3  send jobs!Nack } else if n == 3 { n = 4  last = b  send jobs!Nack }
+    else if n == 4 { n = 5  if b != last { send alarm!Bad }  send jobs!Ack } else { send jobs!Ack }
+  }
+  on ctl?Go { if n == 1 { n = 2  send jobs!Ack } } }`,
+};
+export const job = (id: string, b: number): Given => ({ port: "jobs", msg: "Job", values: [b], id });
+export const BEFORE_J1: Given[] = [job("j0", 0), { port: "ctl", msg: "Go", values: [], id: "g1" }, job("j0", 0), job("j0", 0), job("j1", 1)];
+/** two `Nack`s that each pass an `Ack` whose time was over before j0 came again, and then it is taken: where `reorder` of them may */
+export const nacks = (reorder: number) => ({ ...BEHIND, name: `Nacks that pass a late Ack, ${reorder}`, svc: BEHIND.svc.replace("redeliver on jobs", `redeliver on jobs, reorder ${reorder} on jobs`), comp: "component C for S per m: K { var n: int[0..2] = 0  on jobs?Job(b) { if n == 0 { n = 1 } else { send jobs!Nack } }  on ctl?Go { if n == 1 { n = 2  send jobs!Ack } } }" });
+export const PASSES: Given[] = [job("j0", 0), BEFORE_J1[1], job("j0", 0), job("j0", 0), job("j0", 0), job("j1", 1)];
+/** the late `Ack` of j0 is the only way to its end, before which j1 has no room */
+export const LATE_ACK: Given[] = [job("j0", 0), BEFORE_J1[1], job("j0", 0), job("j1", 1)];

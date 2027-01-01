@@ -66,9 +66,17 @@ says("a line cut in the middle of the file", [service, component, file("cut.vizt
 says("a last line cut, by a run that was killed", [service, component, file("killed.viztrace", out.slice(0, -40))], 0, { result: "accepted" });
 says("two files, one of them cut so", [service, component, file("u/a.1.viztrace", [lines[0], lines[1], lines[2].slice(0, 50)].join("\n")), file("u/a.2.viztrace", `${[lines[0], ...lines.slice(2)].join("\n")}\n`)], 0, { result: "accepted" });
 says("an entry of a later form", [service, component, changed("later.viztrace", (es) => { (es[1] as { form: number }).form = 2; })], 3, { result: "inconclusive" }, (r) => JSON.stringify(r).includes("trace.newer_form"));
+// (what comes before a breach is checked, so an instance that begins with one, and a file with no entry, are no answer)
+const nothing = file("nothing.viztrace", `${lines[0]}\n`);
+says("a trace with no entry", [service, component, nothing], 3, { result: "inconclusive", instances: 0, entries: 0, accepted: 0 }, (r) => r.inconclusive?.[0].code === "trace.nothing_checked" && r.inconclusive[0].instance === undefined);
+says("a breach in the first entry", [service, component, changed("breach.viztrace", (es) => { es[0].breach = [{ id: "b1", breach: ["the clock went back"] }]; })], 3, { result: "inconclusive", accepted: 0 }, (r) => r.inconclusive?.[0].code === "trace.nothing_checked" && r.inconclusive[0].entry === 1);
+// (two exports may have one entry, also where nothing crashed between them)
+says("an entry that is there twice", [service, component, file("v/a.1.viztrace", `${lines.slice(0, 3).join("\n")}\n`), file("v/a.2.viztrace", `${[lines[0], ...lines.slice(1)].join("\n")}\n`)], 0, { result: "accepted", entries: 3 });
 says("room for one state", ["--limit", "1", service, component, whole], 3, { result: "inconclusive", accepted: 0 }, (r) => r.inconclusive?.every((x: { code: string }) => x.code === "limit.trace_states"));
 says("room for a hundred", ["--limit=100", service, component, whole], 0, { result: "accepted" });
 says("the files of another component", [service, file("other.viz", COMPONENT.replace("seen: int[0..3]", "seen: int[0..4]")), whole], 2, { result: "error", code: "trace.other_program" });
+// (the header has the variables of the component, and not what its handlers do)
+says("the files of a component with another handler", [service, file("body.viz", COMPONENT.replace("Pong(n)", "Pong(0)")), whole], 1, { result: "rejected" }, (r) => r.rejected?.[0].code === "trace.step" && r.rejected[0].entry === 1);
 says("a component with an error", [service, file("broken.viz", COMPONENT.replace("seen = n", "seen = ")), whole], 2, { result: "error" }, (r) => Array.isArray(r.errors));
 
 // ---- the run that explains it
@@ -95,6 +103,8 @@ line(!fs.existsSync(path.join(tmp, "no.json")), "no file is written where there 
 // ---- in lines, and what is wrong in the arguments
 const lineText = viz("trace", "check", "--text", service, component, wrong);
 line(lineText.status === 1 && /rejected/.test(lineText.stdout) && /trace\.step/.test(lineText.stdout) && !lineText.stdout.startsWith("{"), `--text: ${lineText.stdout.split("\n")[0]}`);
+const noText = viz("trace", "check", "--text", service, component, nothing);
+line(noText.status === 3 && /inconclusive/.test(noText.stdout) && /the trace \[trace\.nothing_checked\]/.test(noText.stdout) && !/undefined/.test(noText.stdout), `--text, of a trace with no entry: ${noText.stdout.split("\n").slice(0, 2).join(" / ")}`);
 for (const [what, args, code] of [
   ["no command", ["trace"], "usage.unknown_command"],
   ["another command", ["trace", "see", service, component, whole], "usage.unknown_command"],

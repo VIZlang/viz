@@ -147,7 +147,7 @@
       "code": "limit.trace_states",
       "area": "limit",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry; or more choices of the full queue for which a step was refused than are tried."
+      "summary": "viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry."
     },
     {
       "code": "runtime.adapter_not_boolean",
@@ -991,7 +991,7 @@
       "code": "trace.malformed",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: a line is damaged, an entry is missing or was changed, or two entries claim one place."
+      "summary": "viz trace check: a line is damaged, an entry is missing or was changed, two entries claim one place, or one settles a message that was never sent, or was settled before."
     },
     {
       "code": "trace.message",
@@ -1018,6 +1018,12 @@
       "summary": "viz trace check: inconclusive from an entry on that was written while the runtime kept no trace: what its steps were is not in it."
     },
     {
+      "code": "trace.nothing_checked",
+      "area": "trace",
+      "rule": "spec.md#checking-a-trace",
+      "summary": "viz trace check: inconclusive, since nothing was checked: the trace has no entry, or its first one records a breach of the assumptions of the proof."
+    },
+    {
       "code": "trace.other_program",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",
@@ -1039,7 +1045,7 @@
       "code": "trace.settlement",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: rejected, since in no run has the message of the component that the entry settles left its queue as it says (taken, lost), or the message was settled before, or was never sent."
+      "summary": "viz trace check: rejected, since in no run has the message of the component that the entry settles left its queue as it says (taken, lost)."
     },
     {
       "code": "trace.start",

@@ -18,8 +18,8 @@ export type Hidden =
   | { type: "lose" | "dup"; queue: "to_component" | "from_component"; index: number }
   | { type: "resend" | "redeliver" };
 /** An action of a run, before step `s` of entry `e` (after the last one, when `s` is their number); without `act`, that step itself, which took the
- *  message at `index` */
-export interface Item { e: number; s: number; act?: Hidden; index?: number }
+ *  message at `index`. `turn`: the actions before one step are made in the order of these numbers, whichever conversation they are of */
+export interface Item { e: number; s: number; act?: Hidden; turn?: number; index?: number }
 
 /** What became of a message that left its queue, while an entry to come says what did: taken by the peer (it, or a copy that the network made of it), lost, ended
  *  (the broker's time for it is over, rule 9), gone with its conversation; `x`: an entry said it was lost, so the broker takes it no more */
@@ -114,6 +114,8 @@ export class Cfgs {
 /** Where a set is asked for, and what the trace says of it */
 export interface Ask {
   e: number; s: number;
+  /** the number of the question: what is found for it comes after what was found for those before */
+  turn: number;
   /** the other conversations of the port that the component is in */
   others: number;
   /** how many values `new` has made */
@@ -149,6 +151,13 @@ export class Sets {
   }
   private brokerOf(p: RPort): { deadLetter?: number } | undefined { const b = this.sem.service.broker; return b && Object.hasOwn(b, p.name) ? b[p.name] : undefined; }
   broker(i: number): boolean { return !!this.brokerOf(this.sem.ports[i]); }
+  /** Whether an opening of the peer that waits may find less room on port `i`: what a broker gives up on needs none, a copy of a message takes some and asks for none, and so does a conversation
+   *  that the component opens. Elsewhere each opening asks for its room, with those before it in the port (3.2, Lemma D) */
+  early(i: number): boolean {
+    if (this.sem.kind[i] !== "keyed") return false;
+    const { contract: { trans, initial } } = this.sem.ports[i], first = [...trans.get(initial)!.keys()];
+    return this.broker(i) || (first.some((dm) => dm[0] === "?") && first.some((dm) => dm[0] === "!"));
+  }
   /** Whether `y` takes room of its port while the component is not in it: what may keep the peer from opening another */
   inWay(i: number, y: Cfg): boolean { return !!y.c && y.c.o === 0 && (!this.broker(i) || y.c.ci.length > 0); }
 
@@ -239,7 +248,7 @@ export class Sets {
       if (ask.used) S0.uk = this.blank.uk!.map((_ks, n) => (n === q.i ? [q.k!] : []));
     }
     const S = this.put(S0, q, y);
-    let act: Action, item: Item = { e: ask.e, s: ask.s, act: a };
+    let act: Action, item: Item = { e: ask.e, s: ask.s, act: a, turn: ask.turn };
     if (a.type === "env_send") {
       const fields = p.contract.messages.get(a.msg)!.fields, by = p.from?.allow.find((x) => x.ev === `?${a.msg}`)?.by;
       const none: Value[] = fields.map(() => null);
@@ -258,7 +267,7 @@ export class Sets {
     const opens = a.type === "env_send" || a.type === "redeliver" ? (this.broker(q.i) ? !c || c.o === 0 : !c) : false;
     if (opens && ask.shut) return [];
     // (a message that waits with the adapter takes room from the next one of its own conversation, unless the broker keeps it)
-    if (opens && ask.opens) use[ask.opens.r] = ask.opens.n + (c && !c.rd && c.ci.length ? 1 : 0);
+    if (opens && ask.opens) use[ask.opens.r] = Math.max(use[ask.opens.r] ?? 0, ask.opens.n + (c && !c.rd && c.ci.length ? 1 : 0));
     let fates = y.fates, copies = y.copies, late = y.late;
     const fate = (tag: string, f: Fate) => { if (ask.settled(tag) && !fates.some((x) => x[0] === tag && x[1] === f)) fates = [...fates, [tag, f] as [string, Fate]].sort(); };
     if (a.type === "env_receive") {
