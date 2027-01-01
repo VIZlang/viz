@@ -692,7 +692,8 @@ service Orders {
   `instances_apart_at_peer`, with each such port: its peer keeps the conversations of two instances apart, also where both use the
   same key, or the port has no key or a hidden one. The checker has one instance, and a peer for it alone. The HTTP adapters name the
   instance in the path of each request, so a peer that looks at the key alone, or has one conversation for all, is not the one
-  that was checked. A component without `per` that runs under several names needs the same of its peers; `viz check` does not
+  that was checked. A port that appends to a log is none of these: the log gives nothing back, and what two instances write there under one
+  key is for its readers ("One writer for each key" in "Logs"). A component without `per` that runs under several names needs the same of its peers; `viz check` does not
   see that it does, so no row says it.
 - Goals are reached in any conversation, and are written without a key.
 
@@ -1834,7 +1835,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
   to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
   service with a port whose broker can send a message again without end once its window has passed (see "Brokers"; nothing is
-  said of a window that reaches back), and every result of a `per` component with a property `for each` value that its instances can break
+  said of a window that reaches back), and every result of a program that reads a log and can send the `Ack` of a message with a window in
+  a later step than the one that took it (see "Logs"), and every result of a `per` component with a property `for each` value that its instances can break
   together (see "Keys, conversations and instances")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
