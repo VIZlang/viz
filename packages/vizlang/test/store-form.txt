@@ -1,0 +1,207 @@
+# What the record of a program says of its contract (src/runtime/store/form.ts), letter by letter, for programs that together have every form of the language. Gate `form` of test/store-folder.ts compares.
+#
+# A folder on a disk somewhere has texts like these, written by an older version, and a start compares them with what this version writes of the same program. So a line that is here does not change: with another
+# text every folder with such a program is refused after the upgrade. A change that cannot be avoided takes the next `format` of the record, and a reader of the old one. What a later version adds to the language
+# is a new program here, and no change of these.
+
+=== service
+type Order = opaque
+type Qty = int[0..4]
+type Phase = enum { Idle, Open }
+type Rank = ordered
+type Grace = duration { 3d, 7d }
+type Day = date 1d in @2027-10-25 .. @2027-11-05 zone -03:00
+type Hour = date 1h in @2027-10-30T00:00 .. @2027-10-31T12:00 zone Europe/Paris
+type Height = timeline back 2 max 3
+contract Desk {
+  key order: Order
+  message Open(n: Qty, rush: bool, by: enum { Van, Foot }, rank: Rank, until: time[1h..2d], day: Day[0..2], at: Height[-1..3], grace: Grace)
+  message Opened(n: Qty)
+  message Late
+  order none
+  queue 3
+  protocol { initial Idle  Idle ? Open -> Busy  Busy ! Opened -> Done  Busy after 5s ! Late -> Done }
+}
+contract Bank {
+  key exchange
+  message Ask(n: Qty)
+  message Yes
+  idempotent Ask
+  protocol { initial Free  Free ? Ask -> Asked  Asked ! Yes -> Free }
+}
+contract Panel {
+  message Count
+  message Counted(n: Qty)
+  protocol { initial Free  Free ? Count -> Busy  Busy ! Counted -> Free }
+}
+service Shop durable {
+  tz 2026f
+  provides cli: Desk max 2 dedup
+  requires bank: Bank
+  provides adm: Panel
+  external allowed(o: Order, n: Qty): bool
+  external pure valid(o: Order): bool
+  property once: for each k: at_most 1 cli[k]?Open
+  property few: at_most 2 bank!Ask within 1h
+  property each_open: per cli?Open: at_most 2 bank!Ask
+  property quiet: after bank?Yes for 3d: never cli!Late
+  property between: after cli?Open until cli!Opened or cli!Late: never adm!Counted
+  property first_open: for each k: first cli[k]?Open(n, _, _, _, _, _, _, _) precedes each cli[k]!Opened(n)
+  property recent: bank!Ask precedes each bank?Yes within 1d
+  property asked: cli?Open precedes bank!Ask
+  property answered: for each k: after cli[k]?Open respond cli[k]!Opened or cli[k]!Late within 6s
+  property shut: after cli!Late never bank!Ask
+  property guarded: bank!Ask(n) only if allowed(_, n) is true
+  property sums: always 2 * count(bank!Ask) bound 5 - 1 <= sum(bank!Ask(n): n) bound 20 + 3
+  property last_one: always last(adm!Counted(n): n) >= first(adm!Counted(n): n)
+  goal open: reach cli?Open, cli!Opened
+  faults { loss any on adm, dup 1 on bank, reorder 2 on bank }
+  time { timer lag 50ms }
+}
+=== component
+component Clerk for Shop {
+  var n: Qty = 0
+  var busy: bool = false
+  var phase: Phase = Idle
+  var by: enum { Van, Foot } = Van
+  var cur: Order
+  var rank: Rank
+  var until: time
+  var grace: Grace = 3d
+  var day: Day
+  var hour: Hour
+  var at: Height
+  var seen: set Order max 3
+  var open: map Order -> { n: Qty, day: Day, ttl: timer } max 2
+  timer slow
+  timer fast
+  on cli[k]?Open(m, rush, how, r, t, d, h, g) {
+    cur = k  n = m  by = how  rank = r  until = t  day = d  at = h  grace = g  hour = now(Hour)
+    if size(open) < 2 { open[k] = { n: m, day: now(Day) }  start open[k].ttl after 1h }
+    start slow after 4s
+  }
+  on adm?Count { send adm!Counted(n)  cancel fast }
+  on bank?Yes { busy = false }
+  on slow { if cur != none { send cli[cur]!Opened(n) } }
+  on fast { }
+  on open[k].ttl { remove open[k] }
+}
+=== form
+service ["Shop",["durable"]]
+component ["Clerk",[]]
+variables ["n",["int[0..4]"]]
+variables ["busy",["bool"]]
+variables ["phase",["enum Phase {Idle, Open}"]]
+variables ["by",["enum {Van, Foot}"]]
+variables ["cur",["opaque Order"]]
+variables ["rank",["ordered Rank"]]
+variables ["until",["time"]]
+variables ["grace",["duration Grace {259200000ms, 604800000ms}"]]
+variables ["day",["date Day of 86400000ms from 1824422400000ms, 12 units, offset -180min"]]
+variables ["hour",["date Hour of 3600000ms from 1824854400000ms, 37 units, zone Europe/Paris"]]
+variables ["at",["timeline Height back 2 max 3"]]
+variables ["seen",["set opaque Order max 3"]]
+variables ["open",["map opaque Order -> {n: int[0..4], day: date Day of 86400000ms from 1824422400000ms, 12 units, offset -180min, ttl: timer} max 2"]]
+timers ["slow",[]]
+timers ["fast",[]]
+clocks ["Day",["date Day of 86400000ms from 1824422400000ms, 12 units, offset -180min"]]
+clocks ["Hour",["date Hour of 3600000ms from 1824854400000ms, 37 units, zone Europe/Paris"]]
+timelines ["Height",["back 2 max 3"]]
+ports ["cli",["provides","dedup","max 2","contract Desk","key order: opaque Order","queue 3","order none","message ?Open(n: int[0..4], rush: bool, by: enum {Van, Foot}, rank: ordered Rank, until: time[3600000ms..172800000ms], day: date Day of 86400000ms from 1824422400000ms, 12 units, offset -180min [0..2], at: timeline Height back 2 max 3 [-1..3], grace: duration Grace {259200000ms, 604800000ms})","message !Opened(n: int[0..4])","message !Late()","initial Idle","state Idle","Idle ?Open -> Busy","state Busy","Busy !Opened -> Done","Busy after 5000ms !Late -> Done","state Done"]]
+ports ["bank",["requires","contract Bank","key exchange","queue 2","message ?Ask(n: int[0..4]) idempotent","message !Yes()","initial Free","state Free","Free ?Ask -> Asked","state Asked","Asked !Yes -> Free"]]
+ports ["adm",["provides","contract Panel","queue 2","message ?Count()","message !Counted(n: int[0..4])","initial Free","state Free","Free ?Count -> Busy","state Busy","Busy !Counted -> Free"]]
+properties ["once",["for each k: opaque Order: at_most 1 cli[k]?Open"]]
+properties ["few",["at_most 2 bank!Ask within 3600000ms"]]
+properties ["each_open",["per cli?Open: at_most 2 bank!Ask"]]
+properties ["quiet",["after bank?Yes for 259200000ms: never cli!Late"]]
+properties ["between",["after cli?Open until cli!Opened or cli!Late: never adm!Counted"]]
+properties ["first_open",["for each k: opaque Order: first cli[k]?Open(n, _, _, _, _, _, _, _) precedes each cli[k]!Opened(n)"]]
+properties ["recent",["bank!Ask precedes each bank?Yes within 86400000ms"]]
+properties ["asked",["cli?Open precedes bank!Ask"]]
+properties ["answered",["for each k: opaque Order: after cli[k]?Open respond cli[k]!Opened or cli[k]!Late within 6000ms"]]
+properties ["shut",["after cli!Late never bank!Ask"]]
+properties ["guarded",["bank!Ask(n) only if allowed(_, n) is true"]]
+properties ["sums",["always (2 * count(bank!Ask) bound 5 - 1) <= (sum(bank!Ask(n): n) bound 20 + 3)"]]
+properties ["last_one",["always last(adm!Counted(n): n) >= first(adm!Counted(n): n)"]]
+goals ["open",["cli?Open then cli!Opened"]]
+faults ["loss on adm",["any"]]
+faults ["dup on bank",["1"]]
+faults ["reorder on bank",["2"]]
+externals ["allowed",["(opaque Order, int[0..4])"]]
+externals ["valid",["(opaque Order)","pure"]]
+time ["timer lag",["50ms"]]
+=== service
+type Basket = opaque
+type Role = enum { Customer, Support }
+contract Till {
+  key fresh basket: Basket
+  message Pay(n: int[0..1])
+  message Paid
+  message Again
+  message Late
+  queue 1
+  protocol { initial Idle  Idle ? Pay -> Paying  Paying ! Paid -> Done  Paying ! Again -> Done  Paying ! Late -> Done }
+  request Pay -> Paid, Again within 2s else Late
+  read Last(b: Basket): bool
+  read Count: int[0..3]
+}
+service Tills {
+  provides till: Till max 1 from Role serve within 1s
+  allow {
+    till?Pay by Customer
+    till@Last by Customer or Support
+    till@Count by any
+  }
+  property seen: for each b: till[b]?Pay(n) from Customer precedes each till[b]!Paid
+  property who: till@Count(_) from w precedes each till?Pay(_) from w
+  property count: till@Count precedes till!Again
+  time { timer lag 0ms }
+}
+=== component
+component Clerk for Tills {
+  var last: Basket
+  var count: int[0..3] = 0
+  read Last(b) = b == last
+  read Count = count
+  on till[b]?Pay(n) from who {
+    if b == last { send till[b]!Again }
+    else { last = b  send till[b]!Paid }
+  }
+}
+=== form
+service ["Tills",[]]
+component ["Clerk",[]]
+variables ["last",["opaque Basket"]]
+variables ["count",["int[0..3]"]]
+ports ["till",["provides","dedup","max 1","serve within 1000ms","from enum Role {Customer, Support}","allow ?Pay by Customer","allow @Last by Customer, Support","allow @Count by any","contract Till","key fresh basket: opaque Basket","queue 1","message ?Pay(n: int[0..1], from: enum Role {Customer, Support})","message !Paid()","message !Again()","message !Late()","initial Idle","state Idle","Idle ?Pay -> Paying","state Paying","Paying !Paid -> Done","Paying !Again -> Done","Paying !Late -> Done","state Done","request Pay -> Paid, Again within 2000ms else Late","read Last(b: opaque Basket): bool","read Count(): int[0..3]"]]
+properties ["seen",["for each b: opaque Basket: till[b]?Pay(n) from Customer precedes each till[b]!Paid"]]
+properties ["who",["till@Count(_, w) from 1 precedes each till?Pay(_, w) from 1"]]
+properties ["count",["till@Count precedes till!Again"]]
+properties ["till.Pay.answered",["for each k: opaque Basket: after till[k]?Pay respond till[k]!Paid or till[k]!Again or till[k]!Late within 2000ms"]]
+time ["timer lag",["0ms"]]
+=== service
+type OrderId = opaque
+type Goods = opaque
+contract Entries { key order: OrderId  message Ordered(goods: Goods)  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Ordered -> Working  Working ! Ack -> Ready  Working ! Nack -> Ready } }
+contract Append { key order: OrderId  message Ordered(goods: Goods)  queue 3  protocol { initial Open  Open ? Ordered -> Open } }
+contract Jobs { key job: OrderId  message Job  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Ready  Working ! Nack -> Ready } }
+service Pass {
+  provides orders: Entries
+  provides jobs: Jobs
+  requires out: Append
+  requires plain: Append max 5
+  faults { log on orders, log on out, redeliver on jobs, dead_letter 5 on jobs }
+}
+=== component
+component Passer for Pass per order: OrderId {
+  on orders?Ordered(goods) { send out[order]!Ordered(goods)  send orders!Ack }
+  on jobs?Job { send jobs!Ack }
+}
+=== form
+service ["Pass",[]]
+component ["Passer",[]]
+per ["order",["opaque OrderId"]]
+ports ["orders",["provides","log","contract Entries","key order: opaque OrderId","queue 1","message ?Ordered(goods: opaque Goods)","message !Ack()","message !Nack()","initial Ready","state Ready","Ready ?Ordered -> Working","state Working","Working !Ack -> Ready","Working !Nack -> Ready"]]
+ports ["jobs",["provides","redeliver","dead_letter 5","contract Jobs","key job: opaque OrderId","queue 1","message ?Job()","message !Ack()","message !Nack()","initial Ready","state Ready","Ready ?Job -> Working","state Working","Working !Ack -> Ready","Working !Nack -> Ready"]]
+ports ["out",["requires","log","max 1","contract Append","key order: opaque OrderId","queue 3","message ?Ordered(goods: opaque Goods)","initial Open","state Open","Open ?Ordered -> Open"]]
+ports ["plain",["requires","max 5","contract Append","key order: opaque OrderId","queue 3","message ?Ordered(goods: opaque Goods)","initial Open","state Open","Open ?Ordered -> Open"]]

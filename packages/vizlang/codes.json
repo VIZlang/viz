@@ -576,7 +576,7 @@
       "code": "runtime.store_other_program",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "serveDurable was given a folder with the state of another program than the module's, or of another version of it: 'stored' and 'given' are their ids, and 'component' the name of the one on record. Nothing is run, and what is stored is kept as it is; 'replaces', with the id stored, goes on from it when the contracts, the properties and the variables are the same.",
+      "summary": "serveDurable was given a folder with the state of another program than the module's, or of another version of it: 'stored' and 'given' are their ids, and 'component' the name of the one on record. Nothing is run, and what is stored is kept as it is; 'replaces', with the id stored, goes on from it when the handlers alone are others: the message names the first other thing in which the two differ (a port, a property, a variable, a timer, or their order).",
       "values": [
         "folder",
         "stored",

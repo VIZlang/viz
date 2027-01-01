@@ -19,9 +19,12 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
   folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
   (`runtime.component_missing`). A start reads every record that is still in the logs, and no step is taken while the files are written anew: where one of them takes more than a second, the host is told,
-  with the number of the records. Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
+  with the number of the records. **`replaces` stands for the handlers alone**, after an upgrade of vizlang as on one version: the folder has on record by what a state is read (the ports, the timers, the properties, the variables
+  with their types, each in its order), in a text that no version changes, and a program with another one is refused (`runtime.store_other_program`) with the first difference in words. Before, after an upgrade, such a program went on with
+  a state that it read as another one. A handler for a message that had none is taken now, on one version too. This is the store under the log. A program without a log writes the same frames as before; the record of its program is longer by 0.5 to 2 KB. Gates: `test/log-store.ts`, the reference model and its
   check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
-  `test/store-folder.ts`. What a loss of power can do that a kill cannot is argued in section 5 of the document, and not tested.
+  `test/store-folder.ts`, and `form` and `program` there for the record of a program. No test cuts the power: at every operation of the gates `crash` and `full` the emulated disk keeps any part of what was not synced, for many of the
+  parts and not for all, and section 5 of the document has the argument, one operation after the other.
 - **The rules of the native log, as functions of its state** (`src/runtime/log/rules.ts`; docs/design/0.4-log.md, and section 1 of
   docs/design/log-proof.md). They say what a group is given next of each key, what of a log a step commits (cursors, floors, appends), what has
   to leave for an append or by age and how a group that has not done it is told (`Truncated`), how a group is registered and removed, which
