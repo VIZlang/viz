@@ -98,6 +98,91 @@ export const own: Own[] = [
       same(says.test(w.formed("copy", other)), true, `${of ? "without" : "with"} the place: ${w.formed("copy", other)}`);
     }
   } },
+  { name: "each part of what an entry of the trace says of a log is read: where it is damaged the line is refused, and a place that no run can have is too", run(kit, { copy }) {
+    const w = open(kit, [copy], { limits: { in: { age: 10_000 } } }), s = w.served[0]!;
+    put(w, "b", "0"); put(w, "a", "0", "n1", "w"); turns(w, 5_000); put(w, "a", "2", "3"); turns(w, 12_000); w.timers(s, "a"); turns(w); put(w, "a", "4"); turns(w); w.end();
+    type Its = { kind?: string; x: string; log: { port: string; log: string; at: number[]; held?: unknown; mark?: unknown }; steps?: { act: object; message: object }[] };
+    const lines = w.lines("copy"), its = lines.flatMap((l, i) => ((JSON.parse(l) as Its).kind === "log" ? [i] : [])), at = (n: number): Its => JSON.parse(lines[its[n]!]!) as Its;
+    const first = its.findIndex((i) => (JSON.parse(lines[i]!) as Its).x === "a"), other = its.findIndex((i) => (JSON.parse(lines[i]!) as Its).x === "b");
+    same(its.slice(first, first + 6).map((_, n) => { const { log } = at(first + n); return `${log.at.join(".")}${log.held ? " held" : ""}${log.mark ? " mark" : ""}`; }), ["0.0.0.1", "0.0.0.2", "0.0.0.2 held", "0.0.0.3", "0.0.0.5 mark", "0.0.0.6"], "the places of the key");
+    /** what is said of the trace whose entries `n` of a log are changed by `f` */
+    const says = (f: (e: Its, n: number) => void, service = copy.service): string => { const k = new Map(its.map((i, n) => [i, n])); return why(() => w.formed("copy", lines.map((l, i) => { const n = k.get(i), e = JSON.parse(l) as Its; if (n !== undefined) f(e, n); return J(e); }), service)).replace(/^"|"$/g, ""); };
+    same(says(() => {}), "ok", "the trace as it is");
+    // what does not have the form of its place is refused by the name of the field, whatever stands there
+    const odd: string[] = [], form = /^form .*an entry whose 'log' is not what form 1 has there: the line is damaged$/;
+    for (let n = first; n < first + 6; n++) for (const p of [[], ["port"], ["log"], ["at"], ...[0, 1, 2, 3].map((k) => ["at", String(k)]), ["held"], ["mark"]]) for (const put of [null, {}, [], [null], 7, 1.5, "z", undefined]) {
+      const name = p.join("."), its = at(n).log as Record<string, unknown>;
+      if (put === undefined && (name === "held" || name === "mark") && its[name] === undefined) continue;
+      const got = says((e, k) => { if (k !== n) return; let o = e as unknown as Record<string, unknown>; const all = ["log", ...p]; for (const q of all.slice(0, -1)) o = o[q] as Record<string, unknown>; if (put === undefined) delete o[all.at(-1)!]; else o[all.at(-1)!] = put; });
+      const fits = put === "z" ? name === "port" || name === "log" : put === 7 ? p.length === 2 : put === undefined && (name === "held" || name === "mark");
+      if (!(put === undefined && !name ? /^form .*not say from where/ : fits ? /^(form|W4) .*(reads none|is not that of|reads the log|last one of its key)/ : form).test(got)) odd.push(`${n - first} ${name} = ${J(put)}: ${got}`);
+    }
+    // (after the last one of its key nothing comes that could say that it is not there)
+    same(odd, ["5 at.0 = 7: ok", "5 at.1 = 7: ok", "5 at.3 = 7: ok"], "what is not refused so");
+    for (const [what, log] of [["three numbers", { at: [0, 0, 0] }], ["five", { at: [0, 0, 0, 1, 0] }], ["one below 0", { at: [0, 0, 0, -1] }], ["a hold that is none", { held: false }], ["a mark that is none", { mark: false }]] as const)
+      same(form.test(says((e, n) => { if (n === first) Object.assign(e.log, log); })), true, what);
+    // what has its form, and says what no run does
+    const step = "form a V: the step is not that of a message from the log of 'jobs': the line is damaged", none = (port: string): string => `form a V: a message from a log on the port '${port}', which reads none: the line is damaged`;
+    for (const [what, n, f, is] of [
+      ["the port is one to which it appends", 0, (e) => { e.log.port = "out"; }, none("out")],
+      ["the step is on another port", 0, (e) => { Object.assign(e.steps![0]!.act, { port: "adm" }); }, step],
+      ["the step is that of a timer", 0, (e) => { e.steps![0]!.act = { type: "timer", timer: "later", port: "jobs" }; }, step],
+      ["there are two steps", 0, (e) => { e.steps!.push(e.steps![0]!); }, step],
+      ["there is none", 0, (e) => { e.steps = []; }, step],
+      ["a message is a mark", 0, (e) => { e.log.mark = true; }, step.replace("a message", "a mark")],
+      ["a mark is a message", 4, (e) => { delete e.log.mark; }, step],
+      ["the first one is given again", 0, (e) => { e.log.held = true; }, "W4 a V: the message 0.0.0.1 of the log 'in' given again on 'jobs', where the last one of its key was none"],
+      ["the next one is given again", 3, (e) => { e.log.held = true; }, "W4 a V: the message 0.0.0.3 of the log 'in' given again on 'jobs', where the last one of its key was 0.0.0.2"],
+      ["one is given twice with no hold", 2, (e) => { delete e.log.held; }, "W4 a V: the message 0.0.0.2 of the log 'in' given on 'jobs', where the last one of its key was 0.0.0.2"],
+      ["one is given after a later one", 3, (e) => { e.log.at[3] = 0; }, "W4 a V: the message 0.0.0.0 of the log 'in' given on 'jobs', where the last one of its key was 0.0.0.2"],
+      ["one of its layout is in another piece", 5, (e) => { e.log.at[2] = 1; }, "W4 a V: the message 0.0.1.6 of the log 'in' given on 'jobs', where the last one of its key was 0.0.0.5"],
+    ] as [string, number, (e: Its) => void, string][]) same(says((e, k) => { if (k === first + n) f(e); }).replace(/^(\w+ a) \d+:/, "$1 V:"), is, what);
+    same(/^W4 [ab] \d+: a message of the log '(in|z)' on 'jobs', which reads the log '(in|z)'$/.test(says((e, n) => { if (n === other) e.log.log = "z"; })), true, "another instance has its messages from another log");
+    same(/^form a \d+: a message from a log on the port 'adm', which reads none/.test(says((e, n) => { if (n === first) e.log.port = "adm"; }, { ...copy.service, broker: { ...copy.service.broker, adm: { redeliver: true } } } as never)), true, "a port whose broker is no log");
+    // a log that is made again counts from 0 in its next life, and so does a new layout, where the key may have another piece
+    for (const begin of [[1, 0, 0], [0, 1, 3]]) same(says((e, n) => { if (n > first + 2) e.log.at = [...begin, n - first - 3]; }), "ok", `from ${begin.join(".")}.0 on`);
+  } },
+  { name: "an export that stops at its limit between two steps on a log, and a file that fails at one: each step is in the trace, and the trace is right", run(kit, { copy }) {
+    const has = (w: DurableWorld): string => w.lines("copy").map((l) => { try { const e = JSON.parse(l) as { kind?: string; log?: { at: number[] } }; return e.log ? String(e.log.at[3]) : e.kind ? "" : "new"; } catch { return "half"; } }).filter(Boolean).join(" "), its = (w: DurableWorld): DurableWorld["its"] extends Map<string, infer I> ? I : never => w.its.get("copy")!;
+    {
+      const w = open(kit, [copy]), got: unknown[] = [], exports = (most: number): void => { const { entries, more } = its(w).dr.exportTrace(most); got.push([entries, more]); };
+      w.away = true; put(w, "a", "0", "1", "2"); turns(w); exports(1); exports(1); put(w, "a", "3"); turns(w); exports(1); w.stop(); w.open(); exports(2);
+      // (the next run has it that the first two are in a file, from the commit after them)
+      same([got, has(w)], [[[1, true], [1, true], [1, true], [2, false]], "new 0 1 2 new 2 3"], "what each export had"); w.away = false; w.quiet(); w.end();
+    }
+    for (const how of ["it is cut", "it is not", "the cut fails"]) for (const at of ["a line", "the sync"]) {
+      const w = kit.world!([copy]) as DurableWorld, exports = (): string => why(() => its(w).dr.exportTrace().entries).replace(/^Error: (the trace's file takes no more lines|the disk is full).*$/, "$1");
+      let n = 0;
+      w.file = (lines) => {
+        let synced = lines.length, late = false;
+        const no = (): never => { throw new Error("the disk is full"); };
+        return {
+          write: (l) => { if (l.includes('"kind":"log"') && ++n === 2) { if (at === "a line") { lines.push(l.slice(0, 40)); no(); } late = true; } lines.push(l); },
+          sync: () => { if (late) { late = false; no(); } synced = lines.length; }, ...(how !== "it is not" && { cut: () => { if (how !== "it is cut") no(); lines.length = synced; } }),
+        };
+      };
+      w.open(); put(w, "a", "0", "1"); turns(w); const got = [exports(), exports()]; put(w, "a", "2"); turns(w); got.push(exports()); w.stop(); w.open(); got.push(exports());
+      const no = "the trace's file takes no more lines", cut = how === "it is cut";
+      same([got, has(w)], cut ? [["the disk is full", "4", "2", "2"], "new 0 1 2 new 2"] : [["the disk is full", no, no, "6"], `new 0 ${at === "a line" ? "half" : "1"} new 0 1 2`], `the file fails at ${at}, and ${how}`); w.end();
+    }
+  } },
+  { name: "a unit that is refused with no line: one that found no room in a log, and in process one whose line the file does not take", run(kit, { copy }) {
+    const w = open(kit, [copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), { dr } = w.its.get("copy")!;
+    w.blind = true; w.holds("out", "h1"); w.logs.append("out", [{ log: "out", key: '"#z"', body: ["Entry", "#z"] }] as never);
+    const unit = (): string => why(() => w.go(() => dr.receiveUnit("a", "adm", ["#0", "#1"].map((b) => ({ msg: "Put", values: [b], id: b }))).outcome)), kinds = (lines: string[]): (string | undefined)[] => lines.map((l) => (JSON.parse(l) as { kind?: string }).kind);
+    put(w, "a", "w"); turns(w); const before = w.commits, first = unit();
+    same([first, w.commits - before], ['"refused"', 0], "a unit of two, and there is room for one"); w.frees("out", "h1", 1);
+    same(unit(), '"taken"', "and then for both"); turns(w); dr.exportTrace();
+    same([kinds(w.lines("copy")), w.formed("copy", w.lines("copy"))], [[undefined, "log", "unit", "settlement"], "ok"], "the trace");
+    // (in process each message is the host's: what `log on` says is that the broker gives it again)
+    const lines: string[] = [], told: string[] = [];
+    let at: string | undefined;
+    const rt = new kit.runtime.Runtime(copy.generated, { externals: { pay: () => true, slow: () => false }, output: () => {}, onNotice: () => {}, onBreach: () => {}, onViolation: (_x, v) => { told.push(v.kind); }, trace: (l) => { if (at && l.includes(`"kind":"${at}"`)) { at = undefined; throw new Error("the disk is full"); } lines.push(l); } });
+    const give = (id: string): string => why(() => rt.receive("a", "jobs", "Entry", ["#0"], { id, delivery: 1 }).outcome), five = (): string => why(() => rt.receiveUnit("a", "jobs", [0, 1, 2, 3, 4].map((k) => ({ msg: "Entry", values: [`#${k}`], id: `u${k}`, delivery: 1 }))).outcome);
+    same([give("1"), (at = "delivery", give("2")), give("2"), (at = "refusal", five()), told.length, five(), told], ['"received"', "Error: the disk is full", '"received"', "StepError: the disk is full", 0, '"refused"', ["queue_full"]], "in process");
+    // (the attempt that has no line told of a breach: the next line comes after it. No store has the instances of this trace)
+    same([kinds(lines), open(kit, [copy]).formed("copy", lines)], [[undefined, "delivery", "delivery", "observation", "refusal"], "ok"], "the trace in process");
+  } },
   { name: "a program with a log has to be given one; and no name of the host's own for its instances", run(kit, { copy }) {
     const store = (): never => { const s = new kit.store.MemoryStore(); s.fence(1); return s.view("copy") as never; };
     same(why(() => new kit.durable.DurableRuntime(copy.generated, { store: store(), generation: 1 })).includes("has 'log on jobs', and serveDurable has no log: serveFolder serves the program"), true, "without the logs");

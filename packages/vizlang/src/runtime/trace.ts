@@ -21,7 +21,7 @@ import { stateHash } from "./store/rule.js";
 import type { CommitRecord, StateRecord } from "./store/types.js";
 import { Semantics, type Call, type Event, type State } from "../run/step.js";
 import { hear, refusing, rejected } from "./hooks.js";
-import type { Value } from "../lang/typecheck.js";
+import { TRUNCATED, type Value } from "../lang/typecheck.js";
 
 /** The form of the entries that this version writes, in each of them. A reader refuses an entry with a number, a kind, an act or an
  *  outcome that it does not know, and leaves out a field that it does not know: a later version may add a field that binds nothing
@@ -369,10 +369,16 @@ const ofStep = objectOf({
   act: objectOf({ type: isText, "port?": isText, "lines?": listOf((v) => isWhole(v) || (typeof v === "string" && /^-?\d+$/.test(v))) }), outcome: isText, "message?": objectOf({ msg: isText, values: listOf(isAny), "id?": isText }),
   events: listOf(objectOf({ dir: isText, msg: isText, port: isText })), sent: listOf(objectOf({ port: isText, msg: isText, id: isText, "ref?": isText })), "now?": isWhole, "after?": ofAfter,
 });
+/** where a message is in a log: the life of the log, its layout, the piece, the offset */
+type Place = NonNullable<TraceEntry["log"]>["at"];
+const ofPlace: Is = (v) => Array.isArray(v) && v.length === 4 && v.every((n) => isWhole(n) && n >= 0), isTrue: Is = (v) => v === true;
+/** whether a message of a key may be at `q` after the one at `p`: a layout has each key in one piece */
+const after = (p: Place, q: Place): boolean => (p[0] !== q[0] ? p[0] < q[0] : p[1] !== q[1] ? p[1] < q[1] : p[2] === q[2] && p[3] < q[3]);
 const ofTaken = objectOf({ "keys?": listOf(isText), ids: listOf(isText) });
 const ofEntry: [field: keyof TraceEntry, is: Is][] = [
   ["steps", listOf(ofStep)], ["refusal", objectOf({ steps: listOf(ofStep), violation: objectOf({ kind: isText }) })], ["answered", listOf(objectOf({ port: isText, "id?": isText, outcome: isText }))],
   ["settles", ofTaken], ["left", ofTaken], ["breach", listOf(objectOf({ id: isText, breach: listOf(isText) }))], ["notes", listOf(isText)],
+  ["log", objectOf({ port: isText, log: isText, at: ofPlace, "held?": isTrue, "mark?": isTrue })],
 ];
 /** what this version does not know of the entry `e` (`FORM`), so that it can conclude nothing from it; null when there is nothing */
 function unknownIn(e: TraceEntry): string | null {
@@ -474,8 +480,12 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
     breaches.set(b.id, t);
   }
   const portOf = (name: string) => sem.ports.findIndex((p) => p.name === name);
-  const broker = (sem.service as { broker?: Record<string, { redeliver?: unknown }> }).broker;
+  const broker = (sem.service as { broker?: Record<string, { redeliver?: unknown; log?: unknown }> }).broker;
   const redelivers = (port: string) => !!broker && Object.hasOwn(broker, port) && !!broker[port].redeliver;
+  /** whether the port has its messages from a log (`log on` where the component reads) */
+  const readsLog = (port: string) => !!broker && Object.hasOwn(broker, port) && !!broker[port].log;
+  /** the log of each port that reads one: it is the same for as long as the store is there */
+  const logs = new Map<string, string>();
   /** whether a message of port `i` may be taken after a later one of its queue (`order none`, or a `reorder` budget), and so a copy of it too (rule 7) */
   const anyOrder = (i: number) => sem.ports[i].contract.orderNone || sem.faults.some((f) => f.kind === "reorder" && f.ports.includes(i) && f.n !== 0);
   /** the ids of the replies `sent` but for one `Ack`: each list that leaves one out */
@@ -499,6 +509,8 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
     // the messages of each unit that are neither settled nor taken off. A unit is what one commit appended to one queue; on a port with `redeliver` each message is one (Q1)
     const open = new Map<string, number>(), unitOf = (a: { v: number; c: string; port: string; key?: Value }, k: string) => canonical(redelivers(a.port) ? [k] : [a.v, a.c, a.port, a.key ?? null]);
     const counts = (u: string, by: number) => { open.set(u, (open.get(u) ?? 0) + by); };
+    /** of each port that reads a log and each key: where the last message was */
+    const places = new Map<string, Place>();
     let prev: Json | undefined;
     /** the `dedup` records that the entries had, each as the last one had it, by port, conversation and number */
     const records = new Map<string, string>();
@@ -511,6 +523,18 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
       const each = [...(e.steps ?? []), ...(e.refusal?.steps ?? [])], strange = [...each.flatMap((s) => [...("port" in s.act || s.act.type !== "timer" ? [(s.act as { port?: string }).port ?? ""] : []), ...s.sent.map((y) => y.port)]), ...(e.answered ?? []).map((a) => a.port)].find((name) => portOf(name) < 0);
       if (strange !== undefined) return fail("form", e, `the port '${strange}', which the service does not have: the line is damaged`);
       if (each.some((s) => s.act.type === "deliver" && !s.message)) return fail("form", e, "a delivery with no message: the line is damaged");
+      if (e.log) {
+        const { port, log, at, held, mark } = e.log, [s, ...more] = e.steps ?? [];
+        if (!readsLog(port)) return fail("form", e, `a message from a log on the port '${port}', which reads none: the line is damaged`);
+        // (what a log gives is one delivery on its port, and only the log itself says that messages are gone)
+        if (!s || more.length || s.act.type !== "deliver" || s.act.port !== port || (s.message!.msg === TRUNCATED) !== !!mark) return fail("form", e, `the step is not that of ${mark ? "a mark" : "a message"} from the log of '${port}': the line is damaged`);
+        // W4, of a message that has no id: its log and its place name it. Those of a key are given in their order, and the last one again after a hold alone
+        const k = canonical([port, s.message!.key ?? null] as Json), had = places.get(k), its = logs.get(port) ?? log;
+        if (its !== log) return fail("W4", e, `a message of the log '${log}' on '${port}', which reads the log '${its}'`);
+        if (held ? canonical(had ?? null) !== canonical(at) : had && !after(had, at)) return fail("W4", e, `the message ${at.join(".")} of the log '${log}' given${held ? " again" : ""} on '${port}', where the last one of its key was ${had?.join(".") ?? "none"}`);
+        logs.set(port, log);
+        places.set(k, at);
+      }
       for (const a of e.answered ?? []) if (a.id !== undefined) ofPort(a.port).add(a.id);
       for (const s of e.steps ?? []) {
         const pi = s.act.type === "deliver" ? portOf(s.act.port) : -1;

@@ -155,7 +155,7 @@ the same entry is the same bytes everywhere). Its fields:
 | `left` | the messages that it took off their queues with no word of a transport: their outbox `keys` and `ids`. A lazy receipt, or a late `Ack` that the broker passed |
 | `counted`, `beyond` | the copies the commit counted before a hand-off again (Theorem 1'): each copy's outbox `key` and message `id`; and, where they go past the `dup` budget or are out of place, the `id` of that finding and the number of `copies` past it |
 | `losses` | the losses that the commit counted against the `loss` budgets (Q12): the `port`, `key`, and the `id` of the message; `n`, 1 for a message of the component settled `lost`, and for a message of a broker the number of its sends that reached no step; `over`, how many of them are past the budget, and then `finding`, the id of their breach. No version writes it yet (M6d) |
-| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone |
+| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone (each is `true`, or is not there). Where the step is refused the entry is a `refusal`, and has no place: the message comes again |
 | `readings` | for `observation`: the counters' readings the monitors kept (`observeLines`), and the ledgers' changes: data of the monitors, which bind no counter of the model (3.1) |
 | `refusal` | for `refusal`: `steps`, what was tried and is not kept, each with no `after` (the state is the one before), the last one with the outcome `violation`; and the `violation` (`kind`, `property`, and for a `runtime_error` its `message`, `where`, `code`, `values`; `copy`, the id of a copy that no `dup` is left for; `host`, when no step of the model gives it, 3.2) |
 | `breach` | the breaches the commit recorded, each with its id (PO11 restated) |
@@ -331,6 +331,11 @@ and the entry; it says the log or the store is damaged, not that the run left th
   durable runtime keeps the id for as long as the record. The runtime keeps the last `records` records of the port and those that the model keeps, and which ones these are is not in the trace (3.1): so there W4 takes an id again from where its record *may* have gone, which is after `records` further messages with a record on its port
   (and, in the durable runtime, more than `ids` ids; in process the record alone answers a copy). What it does not see there is an id that is taken again although its record was still there, past so many messages (section 9, "An id that is taken again while its record is kept"). A port with request clauses has `dedup`, and a
   request that it rejects has a record too.
+  *A message from a log* has no id: its log and its place name it. A port reads one log, in all entries of the store.
+  For each key of an instance each place is after the one before it: in a later life of the log, or in a later layout of
+  the same life, or in the same piece at a greater offset. With `held` it is the same place as the one before it, and
+  without `held` it never is. A place that is further on than it was is seen at the next message of its key, and not
+  in the last entry of a key: how far a key has come is in the log of the store, and not in the trace.
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with (a message that is taken again, as W4 allows, has a new record, with the replies of that take); on a port with `redeliver` one `Ack` more may be among them, since the record takes the late `Ack` of its
   message (rule 12 of f9-redelivery-proof.md).
@@ -356,7 +361,9 @@ and the entry; it says the log or the store is damaged, not that the run left th
 - **W8, breaches.** Each breach id appears with one content.
 
 Before any of them, an entry that this version cannot read is no entry of a well-formed log (2.6): a `form`, a `kind`, an
-act or an outcome that it does not know, a `start`, a `short` one. Nor is a line that is damaged: one with a field that these rules read and that is not what it is in form 1 (a list that is no list, a number that is no whole one), a step on a port that the service does not have, a delivery with no message. It is refused under `form`, by the name of the field, since the rules below would skip it or stop with an error of their own.
+act or an outcome that it does not know, a `start`, a `short` one. Nor is a line that is damaged: one with a field that these rules read and that is not what it is in form 1 (a list that is no list, a number that is no whole one), a step on a port that the service does not have, a delivery with no message,
+a message from a log on a port that reads none, or one whose entry has any other step than its one delivery on that
+port (of `Truncated` with a `mark`, and of another message without). It is refused under `form`, by the name of the field, since the rules below would skip it or stop with an error of their own.
 
 **Lemma W' (the runtime writes well-formed logs).** Under SA1 to SA4, every log the durable runtime and its exporter
 write passes W1 to W8, where no run that exported nothing kept fewer ids or records than the headers say (section 9, "The horizons of a run that exported nothing"). *Proof.* W1: an entry is a function of its record (2.2), and records are insert-only (2.1). W2:
@@ -365,7 +372,11 @@ record's own commit entry of `live` left empty (I2-F5's fix), which is the input
 record computed its `hstate` (`prepare` in `src/runtime/store/rule.ts`); the record read is the one written (SA3). W2's
 head: the state record is the one the last commit wrote, and the same input gives its `hstate`. W3: SA2g. W4: the
 runtime takes an id once while it has it (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4). It gives a port's ids their numbers in the order of its steps, each of which has its entry, and lets go of the oldest past the horizon, so the checker's count is the runtime's; on a `dedup` port an id goes with its record at the earliest, and that is
-one of the last `records` of the port until so many messages more have one. The exception is a
+one of the last `records` of the port until so many messages more have one.
+A log gives a key the first of its messages that is not done, and those that are done are all before it (Lemma 2 of
+log-proof.md; their order is that of Lemma 1 of 0.4-log.md). While an instance holds a message its key is given no
+other, and that one with `held`. And a port that reads a log goes over to no other one while its instances are there
+(`runtime.log_group`, in the spec and in 4.4 of 0.4-log.md). The exception is a
 `provides` port without `dedup`, where a copy runs the handler and the runtime compares its id with `lastId`, recording
 the breach when it is not the last, unless the port's order allows it and the commit that first took the id, which the
 response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
@@ -1003,7 +1014,7 @@ these rest):
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
 | G10 | the trace checker: (i) the log of every run of G1, G1' and G9 accepted (Corollary 4.1), its witness replayed by `viz run`; (ii) every mutated log (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; (iii) the bounded check PO4-B (7.3) | PO4 |
-| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`) | PO4 |
+| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`). With a log: each part of what an entry says of it, damaged, and a place that no run can have; an export that stops at its limit between two of its steps, a file that fails at one, and a unit that is refused with no line (`test/log-durable.ts`) | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
 ### 7.2 The mutations

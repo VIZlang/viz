@@ -34,6 +34,8 @@ export class DurableWorld extends World {
   /** nobody has the book of what was done before */
   blind = false;
   breach: ((x: string, failed: string[]) => void) | undefined;
+  /** the file that a run writes the trace of a component to, which has these lines, where it is one that can fail */
+  file: ((lines: string[]) => TraceModule.TraceSink) | undefined;
   /** of each commit that was asked for: what it is of, and at which point */
   readonly kinds = new Map<number, { kind: string; at: number }>();
   /** what was wrong, where a function of the host heard it */
@@ -68,7 +70,7 @@ export class DurableWorld extends World {
         schedule: (t) => { it.timers.set(key(t), t); }, unschedule: (t) => { it.timers.delete(key(t)); }, transport: (h) => { it.units.push(h); }, onOwed: (x) => { it.owed.add(x); }, onUnknown: () => {},
         onBreach: (x, b) => { bad(`${x}: ${b.join(", ")}`); }, onStoreBreach: (x, b) => { if (this.breach) this.breach(x, b.failed); else bad(`${x}: ${b.failed.join("; ")}`); }, onNotice: (n) => { this.notices.push(n); },
         hook: (p) => { this.passed.set(p, (this.passed.get(p) ?? 0) + 1); this.point(); },
-        trace: () => ({ write: (line: string) => { it.lines.push(line); }, sync: () => {} }),
+        trace: () => this.file?.(it.lines) ?? { write: (line: string) => { it.lines.push(line); }, sync: () => {} },
       }, { logs: { run: this.logs, served: this.bound(prog) } });
       return { prog, name, store } as Served;
     });
@@ -85,7 +87,8 @@ export class DurableWorld extends World {
     const p = this.served.find((s) => s.store === store)!, e = this.all_.trace.entryOf(x, T.commit) as unknown as TraceModule.TraceEntry, after = this.all_.durable.payloadOf(T.state)!.inst!, steps = e.steps ?? [], s = steps[0];
     this.kinds.set(this.commits, { kind: e.kind, at: this.points });
     if ((e.kind === "log") !== !!e.log) throw new Wrong(`an entry of the kind ${e.kind}${e.log ? "" : ", which does not say from where in the log its message is"}: ${J(e)}`);
-    if (steps.length > 1) throw new Wrong(`an entry that this world has no model for: ${J(e)}`);
+    // (a unit: what is asked of it is asked of its trace, in a story where nobody has the book)
+    if (steps.length > 1 && !this.blind) throw new Wrong(`an entry that this world has no model for: ${J(e)}`);
     const acts: Action[] = [], key = (k?: Value): { key?: Value } => (k === undefined ? {} : { key: k });
     // (whoever sends the next message had the answer to the one before it)
     for (const k of e.left?.keys ?? []) { const m = this.all_.durable.messageOf(store.read(x).records.get(k) as OutboxEntry); acts.push({ type: "env_receive", port: m.port, ...key(m.key) } as Action); }
@@ -156,9 +159,9 @@ export class DurableWorld extends World {
   }
   /** the lines of the trace of a component, so far */
   lines(name: string): string[] { return [...this.its.get(name)!.lines]; }
-  /** what the form of a trace says of these lines of a component */
-  formed(name: string, lines: string[]): string {
-    const s = this.served.find((q) => q.name === name)!, { service, component } = s.prog, impl = new DslComponent(component, service);
+  /** what the form of a trace says of these lines of a component; of another service, where one is given */
+  formed(name: string, lines: string[], service = this.served.find((q) => q.name === name)!.prog.service): string {
+    const s = this.served.find((q) => q.name === name)!, { component } = s.prog, impl = new DslComponent(component, service);
     const sem = new Semantics(service, impl, { ...(component.per ? { per: component.per.type } : {}), timers: component.timers ?? [], entryTimers: entryTimersOf(impl.variables()) });
     const r = this.all_.trace.wellFormed(lines, { sem, heads: new Map<string, StateRecord | null>(s.store.list().map((x) => [x, s.store.read(x).state])) });
     return r.ok ? "ok" : `${r.rule} ${r.x ?? ""} ${r.v ?? ""}: ${r.why}`;
