@@ -110,8 +110,9 @@ let tmpRoot: string | null = null; // made when it is needed first, removed at t
 const tmpDir = (name: string): string => { tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-engine-")); return path.join(tmpRoot, `${name}-${fs.readdirSync(tmpRoot).length}`); };
 async function load(mu?: Mutation): Promise<Eng> {
   if (!mu) return await import("../src/runtime/store/engine/index.js");
-  const dir = tmpDir(mu.name);
+  const dir = path.join(tmpDir(mu.name), "store");
   fs.cpSync(storeDir, dir, { recursive: true });
+  fs.cpSync(path.join(storeDir, "..", "log"), path.join(dir, "..", "log"), { recursive: true });
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8"), n = src.split(mu.from).length - 1;
   if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
   checkNames(mu.name, mu.file, src, src.replace(mu.from, () => mu.to));
@@ -740,8 +741,9 @@ function gateEdges(E: Eng, f: Fails): void {
 // ---------------------------------------------------------------------------------------------------------------
 // gate form
 
-/** the hash of the files of the chain of gate `crash`, as the first version that had logs wrote them: one that writes others has another number of the format, and reads these (log-store.md 4) */
-const FORM = "93bf807a9213363995de447445834fcc894036aef374086419b2b4c9fbd44590";
+/** the hash of the files of the chain of gate `crash`, as the first version that had logs wrote them: one that writes others has another number of the format, and reads these (log-store.md 4).
+ *  (Set again once, before any version had logs: `hprev` is the `hstate` of the commit before, item2-proof.md I2-F5 (a). The frames, their places and lengths stayed the same, and four hashes in them changed) */
+const FORM = "622cafd016fb28021793ef4fe75e17dc9833f313f6bdfcc8fe11bbb8cbd90c6d";
 function gateForm(E: Eng, f: Fails): void {
   Object.assign(E.SIZES, { portion: 1200, room: 2048 });
   const t = new Two(E, new Emu(), f, "c"), files = new Map<string, Buffer>();

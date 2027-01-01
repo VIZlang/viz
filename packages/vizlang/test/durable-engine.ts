@@ -208,8 +208,9 @@ const tmpDir = (name: string): string => {
 };
 async function load(mu?: Mutation): Promise<Eng> {
   if (!mu) return await import("../src/runtime/store/engine/index.js");
-  const dir = tmpDir(`mutant-${mu.name}`);
+  const dir = path.join(tmpDir(`mutant-${mu.name}`), "store");
   fs.cpSync(storeDir, dir, { recursive: true });
+  fs.cpSync(path.join(storeDir, "..", "log"), path.join(dir, "..", "log"), { recursive: true });
   const f = path.join(dir, "engine", mu.file);
   let src = fs.readFileSync(f, "utf8");
   const was = src;
@@ -764,7 +765,7 @@ function gateEdges(E: Eng, f: Fails): void {
     f.ok(kept.length > 0 && kept.every(Boolean), `a stop record is durable once written (${kept.filter(Boolean).length} of ${kept.length} images have it)`);
     a.close();
     const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5)),
-      ...[() => { a.stop(1, { why: "y" }); }, () => { a.stop(3, { why: "y" }); }, () => a.stopRecord(1), () => a.stops(), () => a.newest(), () => a.last(), () => a.heir(), () => a.lost(), () => { a.mark(); }, () => a.current(), () => a.look()].map((g) => attempt(() => { g(); return "ok"; }))].map(String);
+      ...[() => { a.stop(1, { why: "y" }); }, () => { a.stop(3, { why: "y" }); }, () => a.stopRecord(1), () => a.stops(), () => a.recorded(), () => a.last(), () => a.heir(), () => a.lost(), () => { a.mark(); }, () => a.current(), () => a.look()].map((g) => attempt(() => { g(); return "ok"; }))].map(String);
     f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)) && !emu.list().includes("STOP-3"), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
     E.release(emu, 1, "c1");
     const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });

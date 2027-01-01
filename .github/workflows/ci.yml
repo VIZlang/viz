@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [general, long, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4, f9-runtime-1, f9-runtime-2, f9-runtime-3, f9-runtime-4, f9-runtime-5, broker-units-1, broker-units-2, broker-units-3, broker-units-4]
+        part: [general, long, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4, f9-runtime-1, f9-runtime-2, f9-runtime-3, f9-runtime-4, f9-runtime-5, broker-units-1, broker-units-2, broker-units-3, broker-units-4, log-engine-1, log-engine-2]
     runs-on: ubuntu-latest
     defaults:
       run:
