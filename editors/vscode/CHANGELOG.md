@@ -16,6 +16,8 @@
 - "VIZ: Choose Service for This Component", for a component whose service is in another folder.
 - Settings `viz.maxStates` and `viz.timeoutSeconds`.
 
+- The words of `faults` beside `loss` and `dup`: `reorder`, `redeliver`, `dead_letter` and `log`, and `on`.
+
 ### Fixed
 
 - The bundled checker is built and loads again: the build gives the modules that find a file beside them

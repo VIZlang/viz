@@ -197,6 +197,8 @@ export class Renderer {
     const c = this.conv(s, i, a);
     const k = c ? c.k : a.key;
     const lab = this.label(i, k);
+    // (who keeps the message: with `log on p` a log does what a broker does with `redeliver on p`)
+    const b = this.sem.service.broker, by = b && Object.hasOwn(b, p.name) && b[p.name].log ? "log" : "broker";
     // a refusal that a property forbids is still a refusal: the step's events say so
     const outcome = r.k === "ok" ? r.outcome : r.k === "violation" && r.events.some((e) => e.dir === "~" && e.msg === "Refused") ? "refused" : undefined;
     if (a.type === "timeout") {
@@ -216,7 +218,7 @@ export class Renderer {
       }
       case "env_send": return `${this.envName(i, k)} sends ${this.showMsg(p, { m: a.msg, a: a.values })}`;
       case "env_receive": {
-        if (a.late_ack === "taken") return `the broker of '${lab}' takes the late Ack to ${this.showMsg(p, c!.rd!)} after all: the time of its delivery had ended`;
+        if (a.late_ack === "taken") return `the ${by} of '${lab}' takes the late Ack to ${this.showMsg(p, c!.rd!)} after all: the time of its delivery had ended`;
         const m = (c ? c.co : s.co[i])[a.index ?? 0];
         const late = a.late_ack ? " (FAULT: the network reorders: a late Ack still in flight)" : this.order(i, a.index);
         if (outcome === "discarded") return `${this.envName(i, k)} discards the copy of ${this.showMsg(p, m)} (${m.m} is idempotent)${late}`;
@@ -242,16 +244,16 @@ export class Renderer {
       case "dup": {
         const m = (a.queue === "to_component" ? (c ? c.ci : s.ci[i]) : (c ? c.co : s.co[i]))[a.index];
         const where = a.queue === "to_component" ? "to the component" : "from the component";
-        if (a.type === "lose" && m.l) return `the time of the ${c!.nk !== undefined && c!.nk === this.sem.service.broker?.[p.name]?.deadLetter ? "last " : ""}delivery on '${lab}' ends before the broker takes ${this.showMsg(p, m)}, which a later step sent`;
+        if (a.type === "lose" && m.l) return `the time of the ${c!.nk !== undefined && c!.nk === this.sem.service.broker?.[p.name]?.deadLetter ? "last " : ""}delivery on '${lab}' ends before the ${by} takes ${this.showMsg(p, m)}, which a later step sent`;
         return `FAULT: the network ${a.type === "lose" ? "loses" : "duplicates"} ${this.showMsg(p, m)} (${where} on '${lab}')`;
       }
       case "resend":
-        if (a.from !== undefined) return `FAULT: the client of '${a.port}' resends a message that its broker kept`; // (as for "redeliver")
+        if (a.from !== undefined) return `FAULT: the client of '${a.port}' resends a message that its ${by} kept`; // (as for "redeliver")
         return `FAULT: the client of '${lab}' resends ${this.showMsg(p, (c ? c.last : s.last[i])!)}`;
       case "redeliver":
-        if (a.from !== undefined) return `the broker of '${a.port}' delivers again a message that it kept`; // (the search's; a counterexample has `viz run`'s words)
+        if (a.from !== undefined) return by === "log" ? `the log of '${a.port}' gives a message again that it kept` : `the broker of '${a.port}' delivers again a message that it kept`; // (the search's; a counterexample has `viz run`'s words)
         if ((r.k === "ok" || r.k === "violation") && r.events.some((e) => e.msg === "DeadLetter")) return `the broker of '${lab}' gives up on ${this.showMsg(p, c!.rd!)}: it had its last delivery, and no Ack came (dead_letter)`;
-        return `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
+        return by === "log" ? `the log of '${lab}' gives ${this.showMsg(p, c!.rd!)} again, not acknowledged (log)` : `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
     }
   }
 

@@ -3,6 +3,19 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **`log on p`: a port at a log** (LG2 of docs/design/0.4-log.md; docs/spec.md, "Logs"). One word, in `faults`, for both sides. On a port that the
+  component provides it is the model of `redeliver`, with no change: the verdict, the counts and the counterexample are the same, in each form
+  of the search. Only the sentence of a counterexample says "the log" where that of `redeliver` says "the broker". On a port that it requires, an
+  append is taken in the step that sends it, and has no answer. `redeliver`, `dead_letter`, `dedup` and `order none` are refused beside it
+  (`type.log_excludes`). `Truncated` in the contract is the gap, a message like any other (`type.log_truncated`). A message with a value that is right
+  for a time only needs it, and a part of the component that ends with an `Ack` (`type.log_window`). An append port has the appended
+  messages alone (`type.log_append_contract`). The contracts are in `std/log.viz`. `assumes` has three rows more: `log_in_order`, on which the
+  verdict rests, `log_gap_told` and `append_taken`. The generated module has `most` on each append port, the most messages that one step can append
+  there. In process the runtime hands an append to `output` with the step, and it needs no `settle`. `serveHttp` serves a port that reads and refuses
+  one that appends, the durable runtime refuses each program with the word (`runtime.log_unsupported`), and `viz openapi` says so
+  (`gen.openapi_not_served`). No verdict of a program without `log` changes. What is claimed of a log of somebody else (section 9 of
+  docs/design/log-proof.md) is argued and searched, and not proved: `test/broker-log-reader.ts` has one reader, runs it on small logs against the
+  rules of the model and by chance against the runtime, and finds a run that is not in the model when one of its rules is taken out.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The

@@ -217,7 +217,7 @@ suggests. The language reference is [spec.md](spec.md).
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
   - The contract takes one message of a conversation at a time (`type.broker_second_message`). A partitioned log that is read again from
-    its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
+    its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"). One that is read key by key is: `log on p`.
   - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
     with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
     their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
@@ -225,6 +225,11 @@ suggests. The language reference is [spec.md](spec.md).
   - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
   - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
     else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
+  - **Logs (`log on p`, 0.2).** The durable runtime has no log yet, so it refuses a program with the word, and `serveHttp` refuses one that appends. Such a program
+    runs in process, and the host puts what `output` gives it into the log (docs/spec.md, "Logs"; the log in the store is in docs/design/0.4-log.md).
+  - That a reader which keeps the rules of docs/spec.md, "Logs", is the broker of the model before a log of somebody else is open: it is argued, and
+    searched with one key and up to three messages (`test/broker-log-reader.ts`), and not proved. What closes it is a proof for any number of messages that also covers what the
+    runtime makes of each delivery (docs/design/log-proof.md, 9.1). A log in the store needs no such reader.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
     adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
     it: no reply is then taken for received, and each stays in flight until the transport settles it

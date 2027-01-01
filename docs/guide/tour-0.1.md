@@ -153,6 +153,27 @@ The broker sends a job until it has the worker's `Ack`, three times at most: a `
 to its dead-letter queue, the event `jobs~DeadLetter`. `component.viz` has one instance for each job. It retries a failing job twice and then parks it, and
 proves. `component-always-nack.viz` refuses every failing job, and `handled` fails.
 
+A log keeps the messages of a key in their order, also once they are read. `log on p` (0.2) says that the peer of the port is one. A port
+that the component provides reads it, and one that it requires appends to it. The contracts are in
+[std/log.viz](../../packages/vizlang/std/log.viz). This component copies one log to another:
+
+```
+service Copy {
+  provides jobs: Entries
+  requires out: Append
+  faults { log on jobs, log on out }
+  property one_for_an_ack: per jobs!Ack: at_most 1 out!Entry
+}
+component Map for Copy per m: MsgKey {
+  on jobs?Entry(b) { send out[m]!Entry(b)  send jobs!Ack }
+  on jobs?Truncated { send jobs!Ack }
+}
+```
+
+It proves. A message comes again until its `Ack`, as from a broker, and the append is a part of the step that makes it. So send both in one
+step: if the `Ack` comes in a later one, the log can give the message again in between, and one message is appended twice. `Truncated`
+says that messages of the key are missing. What runs such a program today is in [the spec](../spec.md#logs-02).
+
 ## Timelines
 
 [examples/htlc-deadline](../../examples/htlc-deadline) watches a block height, the kind of counter a blockchain

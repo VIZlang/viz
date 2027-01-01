@@ -264,6 +264,15 @@
       "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
     },
     {
+      "code": "runtime.log_unsupported",
+      "area": "runtime",
+      "rule": "spec.md#logs-02",
+      "summary": "serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet.",
+      "values": [
+        "port"
+      ]
+    },
+    {
       "code": "runtime.missing_entry",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",

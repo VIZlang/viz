@@ -864,6 +864,22 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   return null;
 }
 
+/** `compare`, of a program that appends to a log (`log on p` on a port that it requires): what a step appends is on no queue, neither in the model nor in the runtime, so it is taken off
+ *  what the runtime hands out, and compared, in the order of the trace, with what the model's steps send there: the port, the key, the message and its values */
+export async function compareAppends(pair: Pair, trace: Trace, net: Transport): Promise<string | null> {
+  const to = new Map(pair.service.ports.filter((p) => p.append).map((p) => [p.name, p])), got: unknown[] = [], want: unknown[] = [];
+  const bad = await compare(pair, trace, { ...net, async drain() { return (await net.drain()).filter((o) => !to.has(o.port) || (got.push([o.port, o.key, o.msg, o.values]), false)); } });
+  if (bad) return bad;
+  const sem = semantics(pair), begin = sem.initial();
+  let s = begin.k === "ok" ? begin.state : null;
+  for (const t of trace.steps) {
+    const r = s && sem.step(s, t.act, t.externals);
+    s = r?.k === "ok" ? r.state : null;
+    if (r?.k === "ok") for (const e of r.events) if (e.dir === "!" && to.has(e.port)) want.push([e.port, e.key, e.msg, datesOf(to.get(e.port)!.contract.messages.get(e.msg)!.fields, e.values, "out")]);
+  }
+  return strictEqual(got, want) ? null : `the runtime appends ${strictText(got)}, the model ${strictText(want)}`;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Theorem 1' of docs/design/durable-proof.md (4.7): the run of the model with the copies a runtime handed.
 
