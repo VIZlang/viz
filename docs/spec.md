@@ -550,7 +550,9 @@ service Orders {
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
-  per instance).
+  per instance). Over another type it is allowed, and it is for each value within one instance: with
+  `for each c: at_most 1 pay[c]!Charge` in a component `per o: Order`, no order charges a card twice, and two orders may each
+  charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
 - Goals are reached in any conversation, and are written without a key.
@@ -576,9 +578,11 @@ breadth-first search (`src/check/keyed.ts`):
 - The counterexample's `protocol` lists the component's state in each conversation it takes part in
   (`"cli[#1]": "Busy"`); `in_flight` names queues as `'cli[#1]'`.
 - **Cutoff.** For a `per` component the verdict of one instance is the verdict of any number of them: the
-  instances share no variable and no queue, a property is per instance, and an instance's run depends only
-  on the messages of its own key. The differential test (`test/differential/run-keyed.ts`) checks the
-  checker's verdict against a concrete explorer with 1, 2 and 3 instances on random programs.
+  instances share no variable and no queue, and a property is per instance. They may share the clock, the counters of
+  timelines, the fault budgets and the function behind a `pure` external, and the verdict is the same. The proof, with what it
+  asks of the peers, is [docs/design/cutoff-proof.md](design/cutoff-proof.md). Two differential tests (`test/differential/run-keyed.ts` and
+  `test/differential/run-instances.ts`) check the checker's verdict against 1, 2 and 3 instances on random programs, and
+  `test/instances-apart.ts` checks that two instances of one runtime do what each does alone.
 
 ## Maps, sets and loops (0.1)
 

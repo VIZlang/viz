@@ -23,8 +23,8 @@ service's `faults` allow (docs/spec.md, "Semantics", rules 1 to 8, and "Brokers"
 **single check**, and write `M(C)` for its transition system. The single check is already compositional in one
 direction: the contract of a port is the only thing the component assumes about the other side.
 
-For a `per k: K` component, the per-instance cutoff (docs/design/0.1-language.md, "The per-instance cutoff theorem",
-and "Step 4 as built", "The cutoff, written out") makes the check of one instance exact for any number of instances.
+For a `per k: K` component, the per-instance cutoff (docs/design/0.1-language.md, "The per-instance cutoff theorem";
+the proof is docs/design/cutoff-proof.md) makes the check of one instance exact for any number of instances.
 Its restrictions R1 to R5 say that instances share nothing, and R5 says that properties and goals are per instance.
 
 ### 1.2 The model of a system
@@ -162,7 +162,7 @@ invisible to i (α_i unchanged) or a step of `M(C_i)` from `α_i(s)` to `α_i(s'
    protocol state allows the message, or j's own step is `send_outside_protocol`, which is j's violation, not i's;
    the queue is below its limit, or j's step is `queue_full`; the values are of the contract's field types, and the
    free peer offers every such value (integers in range, ordered values at every rank and gap, opaque values present
-   in i's state or absent; an absent value is any fresh one up to renaming, Lemma 3 of the cutoff).
+   in i's state or absent; an absent value is any fresh one up to renaming, Lemma 4 of cutoff-proof.md).
 3. **The other end j takes from the link** (j's rules 3 to 5): rule 2 of `M(C_i)`, the peer receives; if j's
    protocol state does not allow the message, j rejects it (rule 4) and the free peer ignores it (rule 2): both leave
    the peer state unchanged.
@@ -240,9 +240,9 @@ Let `Sys_n` be `Sys` where the environment uses at most n distinct keys, and `Sy
   link or a boundary `requires` port is created only by a send of the slice's own instance (P2, P3), and one on a
   boundary `provides` port is routed to the instance of key k (R2), so the slices are disjoint and every state of
   `Sys` is the union of its slices, the budgets, the clock and the timelines.
-- **Lemma B (renaming).** As the cutoff's Lemma 2, for the product: every component's handlers treat opaque values
+- **Lemma B (renaming).** As Lemma 3 of cutoff-proof.md, for the product: every component's handlers treat opaque values
   by equality only (P4), so a bijection on opaque values maps runs of `Sys` to runs of `Sys`.
-- **Lemma C (fresh values).** As the cutoff's Lemma 3: in `Sys_1` the boundary peers offer every value present in
+- **Lemma C (fresh values).** As Lemma 4 of cutoff-proof.md: in `Sys_1` the boundary peers offer every value present in
   the slice and one absent one, and `new` is absent from the slice; values held only by other slices are absent
   from the slice of `#1`, so a run that uses them is equal, up to a renaming fixing the slice, to one that uses
   fresh values.
@@ -390,7 +390,7 @@ expected. Theorem 3 sidesteps C1: the key view makes the coupling a free choice,
   quantified variables; its value is that VIZ's type rules (R1 to R4, P2) make that case syntactic.
 - **Data independence.** Wolper (POPL 1986) showed that a program that only copies and compares a data type can be
   checked with a small domain for properties about one datum; Lazić (with Nowak and Roscoe) extended it. VIZ's
-  renaming of opaque values (the cutoff's Lemmas 2 and 3) is this argument, and Lemma C uses it again.
+  renaming of opaque values (Lemmas 3 and 4 of cutoff-proof.md) is this argument, and Lemma C uses it again.
 - **Symmetry reduction.** Ip and Dill (scalarsets in Murφ), Emerson and Sistla, and Clarke, Enders, Filkorn and Jha.
   The canonical renaming of the explicit search is a symmetry reduction; Theorem 2 is stronger, since it removes the
   other keys instead of merging their permutations.

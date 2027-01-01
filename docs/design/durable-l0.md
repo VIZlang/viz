@@ -89,8 +89,8 @@ numbers ids and tells copies, it keeps `dedup` records and prunes them, it reads
 schedules timers and timeouts with generations, it holds the messages it sent until the transport settles them, and it
 forgets closed conversations. L0 says that all of this, with the handler, is a run of the model.
 
-Per instance: instances share nothing (`Runtime.instances`, one `Instance` per entity), and 0.1's cutoff theorem
-carries a statement on one instance to many. Everything below is about one entity `x`.
+Per instance: instances share nothing (`Runtime.instances`, one `Instance` per entity; docs/design/cutoff-proof.md, Lemma 9), and the
+cutoff theorem carries a verdict on one instance to many. Everything below is about one entity `x`.
 
 ### 1.2 What L0 is not about
 

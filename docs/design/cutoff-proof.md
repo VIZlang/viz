@@ -1,0 +1,326 @@
+# One instance stands for any number: the cutoff theorem
+
+`viz check` explores one instance of a `per` component and says that its result holds for any number of them. This document
+proves that step for the language as it is now: keys and conversations, faults, maps and sets, time, dates, timelines, `pure`
+externals, `new`, brokers, `dedup`, request clauses, reads and senders. It replaces the sketch of
+[0.1-language.md](0.1-language.md) ("The per-instance cutoff theorem", "The cutoff, written out"), which was written before most of these.
+
+**What it rests on.** It starts from the system of one instance as the step function defines it (`Semantics` in
+`packages/vizlang/src/run/step.ts`). That `viz check` searches this system exactly (names, zones, brokers, faults) is proved
+elsewhere: [item4-proof.md](item4-proof.md), [f6b-proof.md](f6b-proof.md), [item9-proof.md](item9-proof.md),
+[f9-redelivery-proof.md](f9-redelivery-proof.md), [reorder-takes.md](reorder-takes.md), [item3-proof.md](item3-proof.md). This document
+adds the step from one to many, and nothing else.
+
+**How to read it.** Each lemma says what it uses, and where the code makes its hypotheses true. Each says "proved" (an argument from the
+code read here) or "checked by running" (a test, named). Names of functions are in `step.ts` unless another file is named, and the numbers
+after them are lines at the time of writing: look for the name.
+
+## 1. The result in brief
+
+- **No form of the language breaks the theorem** (section 6), and no program was found where two instances do what one cannot (section 9).
+- The old statement was right, and its proof was short of three things. It spoke of one shared fault budget, one clock and one counter as if
+  that were the only system. The runtime counts some of them for each instance. Section 2 takes the loosest and the tightest system, and proves
+  the theorem for all between them.
+- It said that a reply finds its instance "by a hidden exchange id". That is so for `key exchange` only. On a `requires` port with a `key`, the
+  peer has to tell apart two instances that use the same key. This is a hypothesis on the peer (H3), which the HTTP adapter meets.
+- It said nothing of an idle instance with time. Lemma 7 does.
+- **A property says something of one instance.** That is also so of `for each c:` over a type that is not the instance's key. Two instances may
+  each do once what `at_most 1` allows once (section 7.3, with a program).
+
+## 2. The systems
+
+**The system of one, `S_1`.** Its states are those of `State` (57), its first state is `initial` (891) with the instance key `#1`, and its steps
+are those of `step` (1137) for the actions of `enabled` (961), with time passing between them as `invariants` (739) lets it. An *answer* is what an
+external returns in a step.
+
+A run with real values is a run of the same step function in which opaque values come from an infinite set, and ordered ones from a dense order
+without ends. `viz check` uses a few names over again. Lemmas 3 and 4 relate the two.
+
+**Instances.** `n` instances have `n` different keys `k_1 … k_n`. Each has a state of its own, of the same shape as in `S_1`. A step of the whole is
+one of these:
+
+- a step of one instance `j`: an action of `enabled` in the state of `j`, with its answers;
+- time passes by `d`, for all those that the clock is shared by, if `invariants` lets each of them;
+- a unit of a date clock ends (`tick`, 1626), for the same ones;
+- a timeline's counter moves (`move`, 1483), for the same ones.
+
+An instance is *idle* in a run if it has no step of its own. Its state is then the initial one, but for the time, the dates and the counters.
+
+**The loosest system, `L_n`.** Nothing is shared: each instance has its own fault budgets, its own clock with its own start, its own counters with
+their own moves back, and its own function behind each `pure` external.
+
+**The tightest system, `T_n`.** All that can be shared is: one budget for each fault, one clock, one start of the dates, one counter for each
+timeline with one budget of moves back, and one function behind each `pure` external.
+
+**A deployment, `S_n`,** is any system whose runs are all runs of `L_n`, and that has every run of `T_n` in which all instances but one are idle. The
+proof needs no more of it.
+
+Examples. The sketch's system had one shared fault budget and one clock. The runtime has one clock, and counts moves back for each instance
+from its own first reading of the counter. An instance is made at its first message, so its dates start later than another's. All of these are between the two.
+
+**Projection.** The projection of a run on instance `j` keeps the steps of `j`, and every passage of time, tick and move that `j` shares. It
+drops the steps of the others. Two passages of time that become neighbours are one.
+
+**Violation of an instance.** Instance `j` has a violation in a run if the run comes to a state where the checks of section 7 fail on the state of `j`,
+or to a step of `j` that ends in a violation.
+
+> **Theorem.** For every `n ≥ 1`, every deployment `S_n` under the hypotheses of section 4, and every kind of violation (with its property):
+> some instance of `S_n` has it in some run if and only if `S_1` has it in some run. And a goal is reached by some instance of `S_n` if and only if `S_1` reaches it.
+
+## 3. What an instance holds, and what it could share
+
+Every part of the state, from `State` (57). "Own" means: the step function reads and writes it in the state of one instance, and nothing else has it.
+
+| Part | What it is | Whose |
+|---|---|---|
+| `v` | the variables, maps and sets with their entry timers | own. The language has no form for a shared variable (R1) |
+| `mv`, `ev`, `ci`, `co`, `last` | protocol states, queues and last message of ports without a key | own |
+| `cv` | the conversations: key, both protocol states, both queues, the timeout's start, what the broker keeps (`rd`), its count of sends (`nk`) | own. Capacity `queue N` is of one conversation. `max N` counts the conversations of one instance (`max`, `sendConv`, `mayOpen`) |
+| `ik` | the instance key | own, and different from every other's (H1) |
+| `mon`, `tc`, `goal` | monitors, their instants, goals | own (`observe`, 2355, moves only those of the state it gets) |
+| `dd` | the records of `dedup` ports | own: a message on a `dedup` port goes to one instance |
+| `uk`, `wk`, `wl` | keys used once (`key fresh`), keys and marks of messages that a broker's search forgot | own |
+| `fg` | names not to be used again | own, and no part of what a state is |
+| `tm`, `dk.ta` | timers, and the dates they wait for | own |
+| `fb` | what is left of each fault budget | **may be shared**: Lemma 2 |
+| `now` | the clock | **shared** (one clock), or of each instance: Lemma 6 |
+| `dk.t`, `dk.h` | the unit that each date clock shows, and its end | **a function of the clock** and of its start: Lemma 6 |
+| `tl.h`, `tl.r` | the counter of each timeline, and the moves back left | **may be shared**: Lemma 6 |
+| `px` | the answers of `pure` externals that still matter | own, but **the function behind it may be shared**: Lemma 5 |
+
+What is not in the state:
+
+| Thing | Whose |
+|---|---|
+| a value of `new`, ids of messages, `key exchange` | different from every other (H2) |
+| an external that is not `pure` | any answer at each call, so nothing is shared |
+| a broker | its queue may hold messages of many instances. What it does to one message is in `cv` of that message's instance. The others can only delay it, and `enabled` lets any delay happen |
+| a sender (`from`, `allow`) | a value that comes with each message or read: judged by itself (`allowed`) |
+| a read | a function of the variables and the key of one instance, and it changes nothing (`checkReads`, 1436) |
+| the lag of timers, and the time in which an `Ack` arrives | a promise of the host for every timer and every delivery (H5) |
+| the peers | any behavior that the contract allows, in each conversation by itself (H3) |
+
+**The step function's own memory.** One object `Semantics` serves every instance of a runtime. Its fields that change are the context of a step (`ck`,
+`lsym`, `ord`, `seenC`, `passed`, `uncut`), which `step` and `letter` put back at the end, and two caches. `readsDone` is kept under the
+variables and the instance key, which is all that a read reads. `dead` depends on the program alone. So a step has the same result whatever ran before it.
+
+## 4. The hypotheses
+
+- **H1. Two instances have two keys.** The typechecker wants the key of a `per` component to be opaque, and every `provides` port to be keyed by its type
+  (`typecheck.ts`, 887 to 902). The runtime refuses a second instance with the key of another (`InstanceKeyTaken`, `runtime/index.ts`). So each message of a client goes to one instance. (A store
+  of an older version may hold two instances with one key. They go on as two instances, each with a state of its own, and the host is told. No step of the proof fails for them, but "one instance for each key" is not so.)
+- **H2. New names are new.** A value of `new`, the id of a message and the key of an exchange are never given twice. In the runtime the first is a random UUID, and the other two
+  have the instance's name, a random text of the run and a count. A host that gives its own source of values has to keep this.
+- **H3. The peer of a `requires` port keeps the conversations of two instances apart,** also where both use the same key. To a peer, a conversation is an
+  instance, a port and a key. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions.
+  A peer that looks at the key alone is another system. [n8-composition.md](n8-composition.md) (4.1, P3) has the same point for two components.
+- **H4. What is declared holds for each instance:** its messages see no more faults than the budgets, its counters move back no more than declared, and each `pure` external is a function.
+- **H5. The host's promises hold for each instance:** the lag of its timers and timeouts, and what a broker's adapter has to do (`assumes` in the result). These are the
+  only place where the number of instances matters in practice. A process with very many timers due at once can miss its lag. The runtime sees that and reports it.
+
+H1 to H3 are about the runtime and its peers. H4 and H5 are the assumptions of every proof of `viz check`, for one instance too.
+
+## 5. The lemmas
+
+### Lemma 1 (one step touches one instance)
+
+*A step of instance `j` depends on the state of `j`, the action, the answers and the clock, and on nothing else. It changes the state of `j` only. Of what may be shared, it
+takes from `fb`, adds to the answers of the `pure` externals, and changes nothing more.*
+
+Proof. `step` gets one state. It copies it (`share`), and every function that it calls gets the copy. The handler gets the variables, the values of the message, the
+key and the instance key (`handle`, 1977). Its sends go to the queues of the same state (`sendPlain`, 2150, and `sendConv`, 2166), in the conversation of the instance key on a `provides` port,
+and of a key that the handler names on a `requires` port. `observe` moves the monitors of the same state. `tidy` (2198) ends conversations and drops records by looking at the same state.
+The fields of `Semantics` carry nothing from one step to another (section 3). The actions that `enabled` lists depend on the one state too.
+`now`, `dk.t`, `dk.h` and `tl` change only in `advance`, `begin`, `tick` and `move`, which are not steps of one instance. ∎ *Proved. Checked by running for the runtime: Lemma 9.*
+
+### Lemma 2 (a larger budget takes nothing away)
+
+*Let `s` and `s'` differ in `fb` only, with at least as much left in `s'`. Every step of `s` is one of `s'`. The results differ in `fb` only, again with at least as much left. And the
+checks on a state give the same for both.*
+
+Proof. A budget is read by `budget` (786) alone. In the rules of the language every use asks that some of it is left, for a fault to be allowed: to lose, to copy, to send again, to take out of order, and
+for a broker to send again while an earlier send is on its way (`again`), or to take a message before a late `Ack` (`passesLate`). No rule asks that none is left. `spend` (790) takes one from both, or leaves
+`any` as it is. A port has at most one budget of each kind (the typechecker), so there is no choice of which to spend. `checkState` (2331) and `toCome` (2308) do not call `budget`.
+
+Two places do ask that none is left: `settleFirst`, and the line of `tidy` that forgets `last`. Both are under `brokerSearch`, the option of the search. They make the search of `S_1` shorter, and are no rules of `S_1`
+([f9-redelivery-proof.md](f9-redelivery-proof.md), Lemma T and "What the search forgets"). ∎ *Proved.*
+
+### Lemma 3 (names do not matter)
+
+*Let `π` be one-to-one on opaque values, and keep the order on ordered ones. If `s` goes to `t` by an action and its answers, `π(s)` goes to `π(t)` by the action under `π`, with the same answers. Checks and monitors give the same.*
+
+Proof. An opaque value can be stored, sent and compared for equality, and an ordered one also for order (the type rules). Neither has a literal in the program: an initial value is a constant, and these types have
+none but `none` (`type.initial_not_constant`). The step function treats a value in the same way. Ids of messages are only compared too. ∎ *Proved here for the language. The checker's canonical form uses the same fact.*
+
+### Lemma 4 (runs with names used again, and runs with real values)
+
+*(a) Each run of an instance with real values, under `π` chosen step by step, is a run of `S_1`. (b) For each run of `S_1` there is one with real values that is the same under such `π`, in which a value
+that left the state never comes back.*
+
+Proof. Keep a one-to-one map between the values in the state now and the names in the state of `S_1`.
+
+(a) A value that comes with a message or an answer of `new` is in the state or not. If it is, its name is there, and the environment of `S_1` offers it. If not, `S_1` offers a name that is not in its state (and for an
+ordered value, one in each gap), and the map is extended. It does not matter where the value was before. It may have been in this state and have gone. Another instance may have it, or it may be another instance's key. To `S_1` all these are one case:
+a value that the state does not hold. By Lemma 3 the step is the same.
+
+(b) Each time that `S_1` takes a name that is not in the state, take a real value that the run never had. There is always one, and for ordered values one in the same gap.
+By induction the map stays one-to-one, and Lemma 3 gives each step. The run has finitely many values, so those of an ordered type can be moved, in their order, into any infinite total order: the values need not be dense. ∎ *Proved.*
+
+### Lemma 5 (`pure` externals: one function, for one instance or for all)
+
+*(a) In a run where the answers are those of a function, the projection on `j` is allowed by the memo of `j`. (b) For a run of (b) in Lemma 4 there is one function for the whole run that gives each of its answers.*
+
+Proof. (a) Each answer in the memo `px` of `j` was given by the function to `j`, so a call with the same arguments gets it again. What another instance asked before is not in the memo of `j`. The step then lets the answer be true or false, and the function's is one of them.
+
+(b) `forget` (2416) drops an answer only if one of its opaque or ordered arguments is nowhere else in the state. In the run of Lemma 4 (b) such a value never comes back, so the
+call is never made again. An answer with other arguments only (`int`, `bool`, `enum`, dates, `none`) is never dropped. So two calls with the same arguments in this run have the same answer, and the answers make a function. An instant or a
+value of a timeline cannot be an argument (`type.external_instant_param`, `type.external_timeline_param`). ∎ *Proved. Checked by running: `shared.ts` has one memo for all instances.*
+
+So the check of one instance covers what two see of one function. Two instances that ask the same question get the same answer. That only takes runs away, and the runs that
+the theorem needs (all others idle) stay.
+
+### Lemma 6 (time, dates and timelines under projection)
+
+*Let a run of `S_n` be given. Its passages of time, ticks and moves, as `j` has them, are allowed in `S_1` between the steps of `j`.*
+
+Proof. Time passes in the whole only if the invariants of each instance allow it, so those of `j` do. Dropping the steps of others between two passages joins them. The joined one is allowed: `invariants`
+says that `now - h` is at most `b` at the end, for the same `h`, and the first part was no more. The same holds for an owed `respond … within` (`alarms`, 757): it fails at the same instant.
+
+A date clock shows a function of the clock (`Clocks.at`), and each end of a unit is a tick, which `j` has too. The start (`begin`, 1610) is any instant of the range. If `j` is made later than others, its start is a later instant, which is also in the range.
+Before its first message it is idle, and by Lemma 7 (a) nothing of its own happens.
+
+Each move of a counter that `j` shares is a move for `j`. There are at most `N` back, each by at most `R`, so `j` has no more than its budget. In the runtime `j` sees the counter only at its own steps, as one move from its last reading. Several moves that end
+further on are one move forward. With `max` at least 2, two moves back can be one of more than `R` to `j`. `S_1` has them as two moves, so the theorem holds, but the runtime reports a breach there that did not happen (O6). ∎ *Proved. That zones are exact for the one instance is in item4-proof.md and f6b-proof.md.*
+
+### Lemma 7 (nobody stops time for the others)
+
+*(a) An idle instance has no deadline of its own. (b) An instance at a deadline can take a step that removes it, so no instance stops time for good.*
+
+Proof. (a) `invariants` lists: armed timers (`tm`, and timers of map entries), the timeouts of conversations (`te` in `cv`), and the ends of date units. At the start every timer is off, every map is empty and there is no conversation (`initial`). Only a step of the instance
+changes that. A timer that waits for a date (`dk.ta`) is set by a handler too. A contract with a timeout has a key (`type.timeout_needs_key`), so a timeout is always of a conversation. What is left is the end of a unit. That is the same instant for every instance with the same start, and `tick` is allowed then.
+An idle instance owes no response, so it has no alarm.
+
+(b) At the deadline of a timer, `enabled` lists its firing, whatever the rest of the state is. The same holds for a timeout in the state that has it. At the end of a unit it is the tick. At the end of the range of a date clock nobody goes on: that is where time ends
+in `S_1` too, and no violation. A firing may be a violation of that instance: then the theorem speaks of it. ∎ *Proved. Checked by running: `shared.ts` fails if an instance holds time back and has no step.*
+
+(b) is not needed for the theorem. It says that the theorem is not empty: others do not cut the runs of `j` short.
+
+### Lemma 8 (the checks are of one instance)
+
+*Deadlock, obligation, the evaluation of reads, and the end of a goal are functions of the state of one instance, without `fb`.*
+
+Proof. `checkState` gets one state. It looks at the reads (`v`, `ik`), at what is still to come (`toCome`: queues, protocol states, conversations, used keys, timers), at the monitors and at the protocol states. A goal is done when its position in `goal` is its length.
+By Lemma 2 `fb` is not read. ∎ *Proved.*
+
+So "nothing else can happen" is judged for the instance. In a system of many instances, others may go on for ever. A deadlock of the whole system would be a weaker check, and is not the one that VIZ makes.
+
+## 6. The proof of the theorem
+
+**Only if (many to one).** Take a run of `S_n` in which `j` has a violation. It is a run of `L_n`. Take its projection on `j`.
+
+1. Between two steps of `j`, the others change nothing of `j` but what is shared (Lemma 1). Of that, `fb` may have less left than in `S_1`, where only the faults of `j` were spent. By Lemma 2, `S_1` allows the step all the same.
+2. The answers are allowed by Lemma 5 (a). Time, dates and counters are allowed by Lemma 6.
+3. So the projection is a run of one instance with real values and the key `k_j`. By Lemma 4 (a), with `k_j` named `#1`, it is a run of `S_1`.
+4. The monitors moved on the events of `j` only, and they are the same. The violation is a step of `j`, or a check on its state (Lemma 8, and Lemma 2 for `fb`), or an alarm at the same instant (Lemma 6). So `S_1` has it. A goal reached by `j` is reached in `S_1` in the same way.
+
+**If (one to many).** Take a run of `S_1` with a violation. By Lemma 4 (b) there is one with real values, where no value comes back. Name its instance key `k_1`, and let the instances 2 to `n` be idle. This is a run of `T_n`:
+
+1. Every step is one of instance 1. The faults are those of the one budget. By Lemma 5 (b) the answers come from one function.
+2. Time passes as far as instance 1 lets it, and the others do not stop it (Lemma 7 (a)). All have the same start, so each tick is one of all. Each move of a counter is one of all, within the one budget.
+3. The idle instances use no value, so the values of `new` and the ids are new in the whole.
+
+`S_n` has this run by its definition, and instance 1 has the violation in it. ∎
+
+**Without `per`.** The runtime also runs a component without `per` for several names (entities), each with a state of its own. The same proof holds: there is no instance key, and H1 is not needed. Each `provides` port belongs to the instance that the message is sent to.
+
+## 7. Each kind of result
+
+### 7.1 Violations and proofs
+
+| Result | Why one instance decides it |
+|---|---|
+| property | monitors of one instance, moved by its events (Lemmas 1, 3). `… within D`: by its events, and by alarms (Lemma 6) |
+| obligation, deadlock | Lemma 8 |
+| `send_outside_protocol`, `queue_full`, `missing_handler`, `too_many_conversations` | the end of a step of one instance; the queue and the count are its own (Lemma 1) |
+| `runtime_error` | the same. In an initial value every instance has it when it is made, and so has `S_1`. In a read: Lemma 8 |
+| `unreachable_goal` | the theorem's second sentence. No instance of any number reaches the goal if and only if `S_1` does not. The goal is of one instance: two that reach half of it each do not reach it |
+| `proved` | no violation in `S_1`, so none in any instance, for any number |
+| `inconclusive` | says nothing of one instance, so nothing of many |
+
+**Time that cannot pass** is not a result of `viz check`. `viz run` refuses an `advance` beyond a deadline (the timer has to fire first) and beyond the range of a date clock. Lemma 7 (b) says that the first is never for good.
+In the runtime the clock does not wait: a deadline that passed is a breach of the lag, and a step outside a date range is refused. Each is of one instance.
+
+### 7.2 What comes with a result
+
+- **`assumes`, `faults`, `range`, `tz`** are read from the program (`assumptions` and `faultBudgets` in `check/explore.ts`). They are assumed for each instance. `one_state_per_key` also names the one thing that a deployment with several processes must do.
+- **`faults`.** A `proved` with `loss 2` holds if each instance loses at most 2 of its messages. If all together lose at most 2, it holds too.
+- **Warnings** are read from the program, but for the one of two loops (`check/two-loops.ts`). That one searches one conversation with a service at each end, so it is the same for any number.
+- **The number of states** is that of `S_1`.
+
+### 7.3 What a property of a `per` component does not say
+
+A property sees the events of one instance. `for each` over the instance's own key type is refused, since each property already is (`type.for_each_per_instance`). Over another type it is allowed, and it is **for each value within one instance**. An example:
+
+```
+type Order = opaque
+type Card = opaque
+contract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }
+contract Pay { key c: Card  message Charge  protocol { initial I  I ? Charge -> I } }
+service S { provides cli: Cli  requires pay: Pay max 1
+  property once: for each c: at_most 1 pay[c]!Charge }
+
+component X for S per o: Order { var done: bool
+  on cli?Pay(c) { if not done { done = true  send pay[c]!Charge } } }
+```
+
+`viz check` says `proved`, and that is right: no order charges a card twice. In the runtime, `order-1` and `order-2` with the same card send `Charge` once each, so the card is charged twice (`test/instances-apart.ts` runs this program). That is no fault of the theorem. But a reader may take the property for one on all orders.
+Section 10 has a proposal. To say "one charge for a card, whatever the orders", make the card the key of the component, or keep the orders in a `map` of one instance.
+
+A property on several instances at once, and a system of several components, are not covered. The second is N8 ([n8-composition.md](n8-composition.md)).
+
+## 8. The runtime
+
+### Lemma 9 (the instances of one runtime are apart)
+
+*In one runtime, each call on entity `a` returns what it would have returned, and leaves the instance of `a` as it would have been, if no call on other entities had been made, for the same readings of the clock and the counters, and the same answers of the host.*
+
+Why. All that the runtime keeps of an instance is in `Instance` (`instanceIn`, `runtime/index.ts`: state, messages in flight, ids seen, generations of timers, deadlines told, replies), each table made new for each instance. The tables of `Runtime` are by entity (`instances`, `holds`, `cuts`, `despite`, `asked`) or
+by instance key (`owners`). `seq` is one count for all: it makes ids different, and only that. An entry on another entity can come inside a step, from a function of the host: what the step has in hand (`made`, `current`, `freshThrew`, the context of `Semantics`, the log of undo) is put back after each such call (`exclusive`, the source of `new`, `apply`).
+An entry on the same entity is refused there (`runtime.reentrant_delivery`).
+
+*Checked by running: `test/instances-apart.ts`. The argument above is a reading of the fields, and not a proof: the runtime is long.*
+
+**The adapters.** Over HTTP, the queues to a peer are by entity, port and key (`runtime/http.ts`), and the answers kept for retries are by entity and port (`keptAnswers`: 1,024 for each, so one instance does not push out those of another). The durable runtime keeps what it has in hand of an instance under that instance's name. *Read, and not
+run with two instances side by side by the tests of this document* (section 10).
+
+The runtime never removes an instance by itself. A host that does (`importInstance(entity, null)`) ends it, with what was on its way to it, and a later message makes a new one. That is a new instance in the theorem, if nothing sent to the old one comes later.
+
+## 9. What was run
+
+**The system of several instances** (`test/differential/run-instances.ts`, `shared.ts`). `shared.ts` searches `T_n`: each instance is stepped by the step function, and the budgets, the clock (as a region of all instants), the dates, the counters and one memo are shared. The verdict of `viz check` is compared with that of `T_1`, `T_2` and `T_3`.
+The programs come from ten families: those of the other generators, each written as a `per` component (`perOf`), and two new ones (`generate-per.ts`) for `pure` externals and timelines. A list of 28 forms of the language (every fault, broker, clock, collection, clause) has to be reached with two instances, or the test fails.
+
+- 150 programs in each family (seeds 5000 to 5149): no disagreement. Compared with two instances: 202 proofs and 702 violations. With three: 100 and 471. In 299 s.
+- `--broken`: a system that also shares the variables, `max`, the queues, the monitors, or that lets an instance with nothing due hold back time. And a checker that gives a timer no lag. Each of the six is found.
+
+**The runtime** (`test/instances-apart.ts`). Traces of the model are each run alone, and written down to the letter: what each call returned, what it asked of the host, and the whole instance after it. Then two or three are played in one runtime, mixed, and also inside each other's calls. Each has to give what it gave alone.
+
+- 821 programs in 3,179 mixed runs, 380,258 calls, 51,795 of them inside another entity's: no difference.
+- `--mutations`: ten changes of the runtime or the step function that let instances share something. Each is found.
+
+**The older one,** `run-keyed.ts`, compares `viz check` with one, two and three instances that share a fault budget, on programs with keys and the faults of 0.1. It has no time, brokers, timelines or `pure` externals. All three step an instance by the step function itself, so none of them tests that function: this is for the differential tests of one instance and the conformance suite.
+
+**What they cost in `npm test`:** `run-instances.ts --count 20` 40 s, `--broken` 4 s, `instances-apart.ts --count 8` 27 s, `--mutations` 12 s, one after the other, with another program running on the machine. With 20 programs in each family
+every one of the 28 forms is still reached with two instances.
+
+**What these tests do not show.** They take small programs, and two or three instances. In `shared.ts` a counter goes up to 7. A disagreement that needs more would not be seen. That is what the proof is for.
+
+## 10. Open items
+
+- **O1. Ordered values with two instances.** `shared.ts` takes no type `ordered`, so Lemma 4 is not checked by running for them (it is for one instance, by `test/ordered.ts`). To close it: give `shared.ts` a pool of ranks, as the reference of `ordered.ts` has.
+- **O2. The adapters side by side.** The traces over HTTP, and those of the durable runtime, run one entity after the other. To close it: let the two harnesses take two traces at once, as `instances-apart.ts` does in memory.
+- **O3. Lemma 9 is a reading.** To close it: a check in the build that every field of `Runtime` is in a list with its kind (by entity, by key, of a step, of the program), so that a new field cannot come in unseen.
+- **O4. `for each` in a `per` component** (section 7.3). A proposal for the owner: a warning with the result, "for each c: within one instance; two instances are not compared". The verdict stays.
+- **O5. H3 is not in the output.** A proposal for the owner: an entry of `assumes` for a `requires` port with a `key` in a `per` component: the peer tells two instances apart that use the same key.
+- **O6. A breach that did not happen.** With `type H = timeline back 2 max 2`, a counter that goes from 10 to 8 and then to 6 between two steps of an instance keeps to its declaration. The runtime sees one move back by 4, and reports a breach of A2 (`observeLines`). No proof
+  depends on it: it is a report too many (`test/instances-apart.ts` shows it). To close it: a breach only if the move is longer than `R` times the moves left, and the moves that it needs taken from these.

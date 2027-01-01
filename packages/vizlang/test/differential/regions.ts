@@ -35,7 +35,7 @@ function placeOf(v: number, exact: boolean, K: number[]): number {
   return exact && K.includes(v) ? 2 * below + 1 : 2 * below;
 }
 
-class Region {
+export class Region {
   /** `df`: for a pair "a|b" with one clock beyond M, the place of x_a - x_b, kept from the moment it went beyond: a
    *  difference does not change as time passes, so this is the relation ≈ of the design ("Why exact" in D2) */
   constructor(public cl: Map<number, Reg> = new Map(), public df: Map<string, number> = new Map()) {}
@@ -122,7 +122,7 @@ class Region {
 }
 
 /** The clock of a step over regions. */
-class RegionClock implements StepClock {
+export class RegionClock implements StepClock {
   private k = 0;
   /** the windows asked for, in ms, each with the instant chosen */
   windows: { lo: number; hi: number; h: number }[] = [];
