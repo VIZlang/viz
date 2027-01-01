@@ -1947,6 +1947,177 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(e && !fs.existsSync(path.join(dir, "STOP-1")), "the stop record of the run that serves is written");
     same([b.runtime.stopRuns([1], o), said.length], [{ written: [1], already: [] }, 1], "the operator's stop record");
   },
+  /** the trace of a run in files (docs/design/item2-proof.md, 2.3): whatever step of the file system a run is killed after, or in the middle of, the files and the store have together each thing that a client was answered, and
+   *  the next run puts what no file has into a file of its own */
+  trace: async (w) => {
+    const { traceFile, traceFiles } = await import(w.code.at("index.ts")) as typeof import("../src/runtime/index.js"), { wellFormed } = await import(w.code.at("trace.ts")) as typeof import("../src/runtime/trace.js");
+    const { Runtime } = await import(w.code.at("index.ts")) as typeof import("../src/runtime/index.js"), g = await program(), sem = new Runtime(g).sem, dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    type Entry = import("../src/runtime/index.js").TraceEntry;
+    /** the files of `dir`, each as its lines: the last one is what stands after the last line's end */
+    const filesOf = (dir: string): string[][] => fs.readdirSync(dir).sort().map((n) => fs.readFileSync(path.join(dir, n), "utf8").split("\n"));
+    /** what is wrong with the trace in `dir` of the store of `s`, once all is exported: each of `ids` is in it, as the message of a step */
+    const wrong = (s: { runtime: import("../src/runtime/durable/index.js").DurableRuntime }, dir: string, ids: string[]): string | null => {
+      const st = (s.runtime as unknown as { store: Store }).store, t = wellFormed(filesOf(dir), { sem, heads: new Map(st.list().map((x) => [x, st.read(x).state])) });
+      if (!t.ok) return `${t.rule} on '${t.x}' v${t.v}: ${t.why}`;
+      const has = new Set([...t.entries.values()].flat().flatMap((e: Entry) => (e.steps ?? []).map((y) => y.message?.id))), no = ids.filter((id) => !has.has(id));
+      return no.length ? `no entry of ${no.join()}` : null;
+    };
+    // killed after each step of the file system, and in the middle of each line of the trace
+    {
+      const data = fresh(), traces = fresh(), answered: string[] = [], taken = new Map<string, { data: string; traces: string; ids: string[] }>(), ours = new Set<number>();
+      fs.mkdirSync(traces);
+      let taking = false, half = 0;
+      const take = () => {
+        if (!taking) return;
+        taking = false;
+        try {
+          const all = [data, traces].map((d) => (fs.existsSync(d) ? fs.readdirSync(d).flatMap((n): [string, Buffer][] => { try { return [[n, fs.readFileSync(path.join(d, n))]]; } catch { return []; } }) : []));
+          const key = all.map((its) => its.map(([n, b]) => `${n}:${b.length}`).join()).join("|");
+          if (taken.has(key) || !holds(data)) return;
+          const to = { data: fresh(), traces: fresh(), ids: [...answered] };
+          taken.set(key, to);
+          for (const [d, its] of [[to.data, all[0]!], [to.traces, all[1]!]] as const) { fs.mkdirSync(d); for (const [n, b] of its) fs.writeFileSync(path.join(d, n), /^LOCK-\d+$/.test(n) ? JSON.stringify({ ...JSON.parse(b.toString()), pid: dead }) : b); }
+        } finally { taking = true; }
+      };
+      const after = <K extends "linkSync" | "fsyncSync" | "openSync">(name: K, f: () => Promise<void>): Promise<void> => patched(name, (real) => ((...a: unknown[]) => { const r = (real as unknown as (...a: unknown[]) => unknown)(...a); if (name === "openSync") { if (String(a[0]).endsWith(".viztrace")) ours.add(r as number); else ours.delete(r as number); } take(); return r; }) as unknown as (typeof fs)[K], f);
+      await after("linkSync", () => after("fsyncSync", () => after("openSync", () => patched("writeSync", (real) => ((...a: [fd: number, b: Buffer, at: number, len: number, pos: number]) => {
+        // (a line of the trace is written in two parts, as a file system may)
+        const mine = taking && ours.has(a[0]) && a[3] > 1;
+        if (mine) { half++; a[3] >>= 1; }
+        const n = real(...a);
+        take();
+        return n;
+      }) as never, async () => {
+        let i = 0;
+        for (const [runs, stop] of [[["add", "add", "export", "add", "export", "add"], false], [["add", "export", "add"], true], [["add", "export", "export"], false]] as const) {
+          const s = await w.serve(data, { trace: traceFiles(traces) });
+          taking = true;
+          for (const what of runs) if (what === "export") s.runtime.exportTrace(); else { const id = `m${i += 1}`; same((await add(s.url, i % 3 ? "e" : "f", id)).status, 200, `the answer of ${id}`); answered.push(id); }
+          await s.idle();
+          await s.close({ stop });
+          taking = false;
+        }
+      }))));
+      must(taken.size > 60 && half > 12 && answered.length === 7, `${taken.size} runs that were killed, ${half} lines in two parts, and ${answered.length} answers`);
+      for (const at of taken.values()) {
+        const names = fs.readdirSync(at.traces).map((n) => `${n.replace(/^.*\.(\d+\.viztrace)$/, "$1")} (${fs.statSync(path.join(at.traces, n)).size})`).join(", "), s = await w.serve(at.data, { trace: traceFiles(at.traces) });
+        s.runtime.exportTrace();
+        same(wrong(s, at.traces, at.ids), null, `the trace of a run that was killed with the files ${names || "(none)"}, and ${at.ids.length} answers, once the next run has exported`);
+        await s.close();
+      }
+    }
+    // a disk that is full in the middle of a line, or fails at its sync: the export says so, the file is as it was, the service goes on, and the next export has what this one had not
+    const EIO = (what: string) => Object.assign(new Error(`${what}: i/o error`), { code: what });
+    for (const [what, over] of [["a line that is cut by a full disk", 0], ["a sync that fails", 1], ["a line that is cut, and cannot be taken off", 2]] as const) {
+      const traces = fresh(), data = fresh(), s = await w.serve(data, { trace: traceFiles(traces) }), ids = ["1", "2", "3"];
+      await add(s.url, "e", "1");
+      let e: unknown;
+      const no = (() => { try { s.runtime.exportTrace(); return null; } catch (x) { return (x as { code?: string }).code; } })();
+      fs.mkdirSync(traces);
+      same([no, s.runtime.exportTrace().entries > 0], ["ENOENT", true], "an export into a folder that is not there, and once it is");
+      const file = path.join(traces, fs.readdirSync(traces)[0]!), was = fs.readFileSync(file, "utf8");
+      await add(s.url, "e", "2");
+      let hit = 0;
+      const broken = (name: "writeSync" | "fsyncSync" | "ftruncateSync", f: () => Promise<void>) => patched(name, (real) => ((fd: number, b: Buffer, at: number, len: number, pos: number) => {
+        hit++;
+        if (name === "writeSync") (real as typeof fs.writeSync)(fd, b, at, len >> 1, pos);
+        throw EIO(name === "writeSync" ? "ENOSPC" : "EIO");
+      }) as never, f);
+      const fails = async () => { try { s.runtime.exportTrace(); } catch (x) { e = x; } };
+      await (over === 1 ? broken("fsyncSync", fails) : over === 2 ? broken("writeSync", () => broken("ftruncateSync", fails)) : broken("writeSync", fails));
+      const text = fs.readFileSync(file, "utf8");
+      must((e as { code?: string } | undefined)?.code === (over === 1 ? "EIO" : "ENOSPC") && hit > 0, `${what}: the export throws ${String(e)}`);
+      must(over === 2 ? text.length > was.length && text.startsWith(was) : text === was, `${what}: the file has ${text.length} characters, and had ${was.length}`);
+      same((await add(s.url, "e", "3")).status, 200, `${what}: the service goes on`);
+      let again: unknown;
+      try { s.runtime.exportTrace(); } catch (x) { again = x; }
+      if (over === 2) {
+        must(/takes no more lines: an earlier one failed/.test(String(again)) && fs.readFileSync(file, "utf8") === text, `${what}: the file takes no line more (${String(again)})`);
+        await s.close();
+        const next = await w.serve(data, { trace: traceFiles(traces) });
+        next.runtime.exportTrace();
+        same([fs.readdirSync(traces).length, wrong(next, traces, ids)], [2, null], `${what}: the next run`);
+        await next.close();
+      } else same([again, wrong(s, traces, ids)], [undefined, null], `${what}: the next export`);
+      await s.close();
+    }
+    // what no export has is in the store: a run that could write no file, one with no trace, and one after them
+    {
+      const data = fresh(), traces = fresh();
+      fs.mkdirSync(traces);
+      const one = await w.serve(data, { trace: () => ({ write: () => { throw EIO("ENOSPC"); }, sync: () => {} }) });
+      await add(one.url, "e", "1"); await add(one.url, "e", "2");
+      let e: unknown;
+      try { one.runtime.exportTrace(); } catch (x) { e = x; }
+      await add(one.url, "e", "3");
+      await one.close();
+      const two = await w.serve(data, { trace: traceFiles(traces) });
+      const n = two.runtime.exportTrace().entries;
+      same([(e as { code?: string }).code, n > 3, wrong(two, traces, ["1", "2", "3"])], ["ENOSPC", true, null], `a run whose file took no line, and the next one, which exports ${n} entries`);
+      await two.close();
+      const names = fs.readdirSync(traces), three = await w.serve(data, { trace: traceFiles(traces) });
+      three.runtime.exportTrace();
+      same([names.length, fs.readdirSync(traces).sort().map((f) => f.replace(/^[0-9a-f]+/, "S"))], [1, ["S.1.viztrace", "S.2.viztrace"]], "a file for each run, by the store's id and a number");
+      await three.close();
+      const e2 = (() => { try { traceFiles(traces)("../up"); return null; } catch (x) { return String(x); } })();
+      must(/a store id that is no file name/.test(String(e2)), `a store id that is no file name: ${e2}`);
+    }
+    // in process: each line is written and synced before the step has any effect, and a line that the disk does not take refuses its step
+    {
+      const file = `${fresh()}.viztrace`, out: string[] = [], order: string[] = [];
+      let full = false, syncs = 0;
+      await patched("fsyncSync", (real) => ((fd: number) => { syncs++; order.push("sync"); real(fd); }) as never, () => patched("writeSync", (real) => ((fd: number, b: Buffer, at: number, len: number, pos: number) => { if (full) { real(fd, b, at, len >> 1, pos); throw EIO("ENOSPC"); } order.push("line"); return real(fd, b, at, len, pos); }) as never, async () => {
+        const rt = new Runtime(g, { trace: traceFile(file), output: (o) => { order.push("out"); out.push(o.id); } });
+        const go = (id: string) => { try { return rt.receive("e", "cli", "Add", [1], { id }).outcome; } catch (x) { return (x as { code?: string }).code; } };
+        const first = go("1"), n = fs.readFileSync(file, "utf8").length;
+        for (const id of out.splice(0)) rt.settle("e", "cli", id);
+        full = true;
+        const second = go("2"), now = fs.readFileSync(file, "utf8").length, state = rt.snapshot("e")!.variables.n;
+        full = false;
+        same([first, second, state, go("2"), rt.snapshot("e")!.variables.n, now > n], ["received", "ENOSPC", 1, "received", 2, true], "a step whose line the disk does not take, and the same message again");
+      }));
+      same(order.slice(-3), ["line", "sync", "out"], `each line is synced before the message is handed out (${order.join()})`);
+      const t = wellFormed(fs.readFileSync(file, "utf8").split("\n").slice(0, -1), { sem });
+      must(t.ok && syncs > 3, `the file of a run in process, after a full disk: ${t.ok ? `${syncs} syncs` : `${t.rule}: ${t.why}`}`);
+      const e = (() => { try { traceFile(file); return null; } catch (x) { return (x as { code?: string }).code; } })();
+      same(e, "EEXIST", "a file that is there");
+    }
+    // the trace's files that are open: none once the run has ended, or the host has closed the one of a run in process, which takes no line after that. And none where the folder's own sync fails: no file is left, so the next try makes it
+    {
+      const data = fresh(), traces = fresh(), file = path.join(traces, "one.viztrace"), folder = `${fresh()}.folder`, open = new Map<number, string>(), saw: unknown[] = [];
+      fs.mkdirSync(traces);
+      fs.writeFileSync(folder, "");
+      const tries = <T>(f: () => T): T | string => { try { return f(); } catch (x) { return (x as { code?: string }).code ?? String(x).replace(/^.*(takes no more lines: it was closed)$/, "$1"); } };
+      // (a folder is synced where the system can. So that each system plays this, the code is told that it is on such a one, and another file stands for the folder, which not every system opens)
+      const on = process.platform, synced = <T>(f: () => T): T => { Object.defineProperty(process, "platform", { value: "linux" }); try { return f(); } finally { Object.defineProperty(process, "platform", { value: on }); } };
+      await patched("openSync", (real) => ((f: string, flags: string) => { const fd = f === traces ? real(folder, "r+") : real(f, flags); if (f === traces || f.endsWith(".viztrace")) open.set(fd, path.basename(f)); return fd; }) as never, () => patched("closeSync", (real) => ((fd: number) => { open.delete(fd); real(fd); }) as never, async () => {
+        for (const how of ["close", "stop"] as const) {
+          const s = await w.serve(data, { trace: traceFiles(traces) });
+          await add(s.url, "e", how);
+          synced(() => s.runtime.exportTrace());
+          const was = open.size;
+          if (how === "stop") s.runtime.stop();
+          await s.close();
+          saw.push(was, open.size);
+        }
+        same(saw.splice(0), [1, 0, 1, 0], "the trace's files that are open in a run that has exported, and once it has ended");
+        const to = synced(() => traceFile(file)), rt = new Runtime(g, { trace: to, output: () => {} }), go = (id: string) => tries(() => rt.receive("e", "cli", "Add", [1], { id }).outcome);
+        saw.push(go("1"), open.size);
+        to.close();
+        saw.push(open.size);
+        // (another file may have the number of the one that is closed)
+        const size = fs.statSync(file).size, other = path.join(traces, "other"), fd = fs.openSync(other, "wx");
+        to.close();
+        saw.push(go("2"), rt.snapshot("e")!.variables.n, fs.statSync(file).size - size, fs.statSync(other).size, tries(() => { fs.closeSync(fd); return "open"; }));
+        same(saw.splice(0), ["received", 1, 0, "takes no more lines: it was closed", 1, 0, 0, "open"], "a run in process whose file the host closes");
+        for (const make of [() => { traceFile(path.join(traces, "two.viztrace")).close(); }, () => { (traceFiles(traces)("S") as { close(): void }).close(); }]) {
+          let bad = true;
+          await patched("fsyncSync", (real) => ((n: number) => { if (bad) { bad = false; throw EIO("EIO"); } real(n); }) as never, async () => { synced(() => { saw.push(tries(make), open.size, tries(make), open.size); }); });
+        }
+        same([...saw, fs.readdirSync(traces).filter((n) => /^(two|S)/.test(n)).sort().join()], ["EIO", 0, undefined, 0, "EIO", 0, undefined, 0, "S.1.viztrace,two.viztrace"], "a file whose folder could not be synced, and the next try");
+      }));
+    }
+  },
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2053,7 +2224,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the code of what is not known is that of a later run", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "coded(\"runtime.store_taken\", `${what}${more}; whether" }] },
   { name: "the code of a peer's word is that of a later run in the folder", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; no later", to: "coded(\"runtime.store_taken\", `${what}${more}; no later" }] },
   { name: "a run of a later version has no code", gate: "format", edits: [{ from: "coded(\"runtime.store_taken\", `a later version of vizlang has the folder${met}`, { folder: this.folder }, cause)", to: "new Error(`a later version of vizlang has the folder${met}`)" }] },
-  { name: "an own error as the hand-offs end leaves the store unstopped", gate: "ends", edits: [{ file: "durable/index.ts", from: "} finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }", to: "} finally { /* nothing */ }\n    this.store.stop(this.g, { reason, nonce: this.nonce, effects });" }] },
+  { name: "an own error as the hand-offs end leaves the store unstopped", gate: "ends", edits: [{ file: "durable/index.ts", from: "} finally { try { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); } finally { this.closeTrace(); } }", to: "} finally { /* nothing */ }\n    this.store.stop(this.g, { reason, nonce: this.nonce, effects });" }] },
   { name: "the end of a fenced run hangs on its stop", gate: "ends", edits: [{ from: "if (this.engine.beaten && !this.ended) setImmediate(", to: "if (!this.g) setImmediate(" }, { from: "the run ends all the same)\n    if (r === \"fenced\") setImmediate(", to: "the run ends all the same)\n    if (!this.g) setImmediate(" }] },
   { name: "a later run that has ended is told as one that serves", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "ended: g > 0, lock }", to: "ended: false, lock }" }] },
   { name: "that a later run has ended is said by the first list", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "if (g && !names.includes(`STOP-${g}`)) return { g, ended: false, lock: 0 };", to: "if (g) return { g, ended: names.includes(`STOP-${g}`), lock: 0 };" }] },
@@ -2193,6 +2364,19 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the bodies are not written again", gate: "components", edits: [{ from: "    if (r === \"ok\") this.tend();\n", to: "" }] },
   { name: "the bodies are written again by one frame", gate: "components", edits: [{ from: "if (r === \"more\") this.tend();", to: "if (r === \"more\") return;" }] },
   { name: "the operator ends the run that serves", gate: "operator", edits: [{ file: "durable/index.ts", from: "generations.find((g) => g >= this.g)", to: "generations.find((g) => g > this.g)" }] },
+  { name: "a line of the trace is not synced", gate: "trace", edits: [{ file: "trace.ts", from: "sync(): void { this.sure(() => { fs.fsyncSync(this.fd); }); this.synced = this.end; }", to: "sync(): void { this.synced = this.end; }" }] },
+  { name: "a line that a full disk cut stays in the file of the trace", gate: "trace", edits: [{ file: "trace.ts", from: "try { fs.ftruncateSync(this.fd, this.synced); } catch { this.broken = e ?? new Error(\"unknown\"); }", to: "" }] },
+  { name: "a file of the trace takes lines after one that could not be taken off", gate: "trace", edits: [{ file: "trace.ts", from: "catch { this.broken = e ?? new Error(\"unknown\"); }", to: "catch { /* nothing */ }" }] },
+  { name: "a line whose file failed is not written again", gate: "trace", edits: [{ file: "durable/index.ts", from: "        sink.write(canonical(entryOf(x, r)));\n", to: "        m.exported.add(commitKey(r.v, r.c));\n        sink.write(canonical(entryOf(x, r)));\n" }] },
+  { name: "a run goes on with the trace's file of the one before", gate: "trace", edits: [{ file: "trace.ts", from: "try { fd = fs.openSync(file, \"wx\"); }", to: "try { fd = fs.openSync(file, \"a\"); }" }] },
+  { name: "a run in process writes over the trace that is there", gate: "trace", edits: [{ file: "trace.ts", from: "fs.openSync(file, \"wx\"), file);", to: "fs.openSync(file, \"w\"), file);" }] },
+  { name: "a line of a run in process is not synced before its step", gate: "trace", edits: [{ file: "trace.ts", from: "Object.assign((line: string) => { to.write(line); to.sync(); }", to: "Object.assign((line: string) => { to.write(line); }" }] },
+  { name: "the trace's file stays open after the run", gate: "trace", edits: [{ file: "trace.ts", from: "close: () => { hear(to.close?.(), rejected(\"trace\", [])); }", to: "close: () => {}" }] },
+  { name: "a file of the trace that is closed is closed again, by a number that another has", gate: "trace", edits: [{ file: "trace.ts", from: "if (this.closed) return; this.closed = true;", to: "this.closed = true;" }] },
+  { name: "a file of the trace takes lines after it was closed, by a number that another has", gate: "trace", edits: [{ file: "trace.ts", from: "    if (this.closed) throw new Error(", to: "    if (this.closed && this.broken) throw new Error(" }] },
+  { name: "a file whose folder could not be synced stays open", gate: "trace", edits: [{ file: "trace.ts", from: "[() => { fs.closeSync(fd); }, () =>", to: "[() =>" }] },
+  { name: "a file whose folder could not be synced stays there", gate: "trace", edits: [{ file: "trace.ts", from: ", () => { fs.unlinkSync(file); }]", to: "]" }] },
+  { name: "any text is the id of a store in the name of a file", gate: "trace", edits: [{ file: "trace.ts", from: "if (!/^[A-Za-z0-9_-]+$/.test(store)) throw", to: "if (!store) throw" }] },
 ];
 let copies = 0;
 async function codeOf(edits: Edit[]): Promise<Code> {

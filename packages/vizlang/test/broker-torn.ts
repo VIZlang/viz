@@ -889,17 +889,17 @@ export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string
 }
 
 const OWED = [DUE[0].replace("service S { provides a: D requires o: O", "contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires o: O requires n: N"), "component C for S { var n: int[0..5] = 0 var l: int[0..5] = 0 var y: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { n = min(n + 1, 5) y = ok() send n!Did } on o?Late { l = min(l + 1, 5) send n!Did } }"] as const;
-/** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
+/** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes, and of an answer that leaves the outcome unknown, says that nothing was sent or defers the unit, at each one until the adapter's pause has begun; and of an answer that is cut twice, as it is settled and as the pause begins (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
  *  had done, and `onError` and `onOwed` hear of the cut once; a message that was cut is sent again by its sender, and the timers of its step fire. Then what goes on for long, what the host threw, a wake of the host's, a close and a restart */
 export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp: string, on: string, open: () => Any, every = 1): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(...OWED), tmp, "owed"), back: (() => void)[] = [], tell = console.error, errors = new Map<string, string[]>(), owed = new Map<string, number>();
-  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0, moves = 0;
+  let armed = false, again = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0, moves = 0;
   const wrap = (x: Any, name: string, k: string) => {
     const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
     if (k === "constructor" || typeof f !== "function") return;
     back.push(() => { Object.defineProperty(x, k, d); });
     Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
-      if (armed && !inside) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      if (armed && !inside) { inside = true; const hit = ++count === at || (again && count > at && k === "holdUnit"); if (hit) { where ||= `${name}.${k}`; armed = again && count === at; } inside = false; if (hit) throw new Cut(FULL); }
       return Reflect.apply(f, this, a) as unknown;
     } });
   };
@@ -919,14 +919,16 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
   const said: string[] = [];
   console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
   try {
-    const ENTRIES = ["fire", "timeout", "receive", "answered", "goesOn"];
+    const ENTRIES = ["fire", "timeout", "receive", "answered", "goesOn"], UNHEARD = ["unknown", "unsent", "deferred", "twice"];
     const names = new Map<string, { n: number; where?: string; calls?: number; refused?: boolean }>();
     const cutting = (rt: Any) => {
       for (const k of ENTRIES) {
         const f = rt[k];
         rt[k] = function (...a: unknown[]) {
-          const mine = names.get(`${k} ${String(a[0])}`);
+          const as = k === "answered" ? UNHEARD.find((w) => String(a[0]).startsWith(w)) ?? k : k, mine = names.get(`${as} ${String(a[0])}`);
           if (!mine || mine.calls !== undefined) return f.apply(rt, a);
+          if (as !== k && as !== "twice") a[3] = as;
+          again = as === "twice";
           count = 0; at = mine.n; where = ""; armed = true;
           try { const d = f.apply(rt, a); mine.refused = d?.violation?.kind === "runtime_error"; return d; } finally { armed = false; mine.calls = count; mine.where = where; }
         };
@@ -937,18 +939,18 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     const send = (e: string) => { for (let k = 0; k < 2; k++) try { s.runtime.receive(e, "a", "Inc", [], { id: e, retry: k > 0 }); return; } catch { /* its sender sends it again */ } };
     const until = (is: () => boolean) => comes(is, () => moves);
     // (one in the code of the component is an answer: the step is refused, and is not made again)
-    const refused = (e: string) => ENTRIES.some((k) => names.get(`${k} ${e}`)?.refused);
+    const refused = (e: string) => [...ENTRIES, ...UNHEARD].some((k) => names.get(`${k} ${e}`)?.refused);
     const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every((e) => refused(e) || done(e))); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1 && done(e) && got.get(e)!.size === 2); }); };
     await play(["warm"]);
     for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
     for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
     for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
     wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
-    for (const k of ENTRIES) {
+    for (const k of [...ENTRIES, ...UNHEARD]) {
       names.set(`${k} ${k}0`, { n: Infinity });
       if ((await play([`${k}0`])).length) return { bad: `serveDurable, ${on}, ${k}: with no cut, a timer has no step`, runs };
-      const calls = names.get(`${k} ${k}0`)!.calls!, by = k === "answered" ? 3 * every : every, all = Array.from({ length: Math.ceil(calls / by) }, (_x, n) => `${k}${n * by + 1}`);
-      if (calls < (k === "goesOn" ? 1 : 100)) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
+      const calls = names.get(`${k} ${k}0`)!.calls!, by = k === "answered" || k === "twice" ? 3 * every : every, all = Array.from({ length: Math.ceil(calls / by) }, (_x, n) => `${k}${n * by + 1}`);
+      if (calls < (k === "goesOn" ? 1 : UNHEARD.includes(k) ? 20 : 100)) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
       for (const e of all) names.set(`${k} ${e}`, { n: Number(e.slice(k.length)) });
       const of = (e: string) => names.get(`${k} ${e}`)!, says = (e: string) => { const v = vars(e); return `${of(e).where} (${e}: ${v?.n}, ${v?.l}, sent ${got.get(e)?.size ?? 0}, told ${errors.get(e)?.length ?? 0}, owed ${owed.get(e) ?? 0})`; };
       for (let n = 0; n < all.length; n += 100) {

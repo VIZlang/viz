@@ -454,7 +454,7 @@ export interface RuntimeOptions {
   /** The trace of the run (docs/design/item2-proof.md section 2), read when the runtime is made: called with each line of it, first a header and then one
    *  entry in JSON for each step made (of a unit, one for all its steps), each step refused and each settlement, before the host is given
    *  anything of it. So it returns once the line is durable (`traceFile` makes one that writes a file, and syncs each line). One that throws leaves what the line says undone, and
-   *  its error is thrown. It must not call the runtime */
+   *  its error is thrown: it is to have left nothing of the line, since the next one would follow it. It must not call the runtime */
   trace?: (line: string) => void;
 }
 
@@ -782,7 +782,7 @@ interface Met { hook: string; args: unknown[]; e: unknown }
 /** What the steps of a unit give their host, kept until the last one is made, each in the order in which it came: the messages taken off (`off`), the timers to
  *  arm (`waited`: whether it waited for a settlement) and to drop (none), the messages sent and their ids, what the hooks are to be told (`step`: only when the
  *  unit is taken), and of the breaches the identities (`found`) and the texts */
-interface UnitMade { off: (readonly string[])[]; arms: { t: Scheduled; waited?: boolean }[]; sent: Outbound[]; ids: Set<string>; tells: { step?: true; tell: (met: Met[]) => void }[]; found: (string | null)[]; breach: string[]; /** and of the steps what the trace has, where one is kept */ told?: Told }
+interface UnitMade { off: (readonly string[])[]; arms: { t: Scheduled; waited?: boolean }[]; sent: Outbound[]; ids: Set<string>; tells: { step?: true; /** of a refusal: its violation */ refused?: Violation; tell: (met: Met[]) => void }[]; found: (string | null)[]; breach: string[]; /** and of the steps what the trace has, where one is kept */ told?: Told }
 /** the fields of a `Runtime` of which the runtime of a unit (`Runtime.apart`) has its own */
 type UnitOwn = "instances" | "holds" | "last" | "cuts" | "despite" | "parts" | "giving" | "waits" | "left" | "handed" | "opts" | "tap";
 
@@ -1066,10 +1066,10 @@ export class Runtime {
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
     this.native = nativeOf.has(opts);
-    const tap = tapOf.get(opts);
+    const tap = tapOf.get(opts), trace = this.opts.trace;
     // (the entry of such a step says where the log has its message, and only the commit knows that)
-    if (this.native && !tap && this.opts.trace) throw new Error("internal error: the trace of a port that reads a log of the store is the durable runtime's");
-    if (!tap && this.opts.trace) this.lines = new TraceLines((text) => { saidDone(this.opts.trace?.(text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
+    if (this.native && !tap && trace) throw new Error("internal error: the trace of a port that reads a log of the store is the durable runtime's");
+    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
@@ -1366,14 +1366,14 @@ export class Runtime {
     if (made.told && !threw && !turned) try { this.lines!.unit(entity, made.told); } catch (e) { threw = { e }; }
     if (threw || turned) {
       if (view.last?.cut) hold.cut = view.last.cut;
-      // (of a unit that is refused the trace has what was tried, where a violation did it, and what was found)
-      if (made.told) try {
-        const seen: Seen = { breach: made.breach, notes: [] };
-        if (turned?.violation) this.lines!.refused(entity, made.told.steps, violationOf(turned.violation), seen); else this.lines!.ends(entity, seen);
-      } catch (e) { met.push({ hook: "trace", args: [], e }); }
-      this.keepsOf(view, entity, i, opts.key, its, had, made.found, turned);
+      // (of a unit that is refused the trace has what was tried, where a violation did it, and what was found. As with a single message, a refusal that the trace does not take is none:
+      // the unit ends with the trace's error, the host is told of no violation, and the unit may be given again)
+      const violation = turned?.violation, seen: Seen = { breach: made.breach, notes: [] };
+      if (made.told && violation) try { this.lines!.refused(entity, made.told.steps, violationOf(violation), seen); } catch (e) { threw = { e }; }
+      if (made.told && (threw || !violation)) try { this.lines!.ends(entity, seen, true); } catch (e) { met.push({ hook: "trace", args: [], e }); }
+      this.keepsOf(view, entity, i, opts.key, its, had, made.found, threw ? undefined : turned);
       hold.p = null;
-      for (const t of made.tells) if (!t.step) t.tell(met);
+      for (const t of made.tells) if (!t.step && !(threw && violation && t.refused === violation)) t.tell(met);
       // (a StepError that a function of the host let through is an error like another)
       const e = threw && (isA(threw.e, StepError) && !ofHost(threw.e) ? threw.e.cause : threw.e);
       if (!threw && !met.length) return answer;
@@ -1422,8 +1422,8 @@ export class Runtime {
    * (`Object.create`), so a value of `new`, an id, the claim on a key or the count of a notice is never made twice. `test/unit-receive.ts` has the list of the fields, and fails for one that is not on it.
    */
   private apart(entity: string, had: Instance | undefined, made: UnitMade): Runtime {
-    const step = (tell: (met: Met[]) => void) => { made.tells.push({ step: true, tell }); }, tells = (hook: string, args: unknown[], call: () => void) => {
-      made.tells.push({ tell: (met) => { try { call(); } catch (e) { met.push({ hook, args, e }); } } });
+    const step = (tell: (met: Met[]) => void) => { made.tells.push({ step: true, tell }); }, tells = (hook: string, args: unknown[], call: () => void, refused?: Violation) => {
+      made.tells.push({ ...(refused ? { refused } : {}), tell: (met) => { try { call(); } catch (e) { met.push({ hook, args, e }); } } });
     };
     const host = this.opts, view = Object.create(this) as Runtime, keeps = this.lines && keeping();
     made.told = keeps?.kept;
@@ -1442,7 +1442,7 @@ export class Runtime {
         onOccurrences: (x: string, ids: (string | null)[]) => { made.found.push(...ids); tells("onOccurrences", [x], () => { host.onOccurrences?.(x, ids); }); },
         onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
         // (a late response is noted as told only where there is a hook to tell: `passTime`)
-        get onViolation() { const tell = host.onViolation; return tell && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { tell.call(host, x, v, d); }); }); },
+        get onViolation() { const tell = host.onViolation; return tell && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { tell.call(host, x, v, d); }, v); }); },
         onNotice: (text: string) => { tells("onNotice", [text], () => { giveNotice(host, text); }); },
         // (these two are of a step that is made, and so of a unit that is taken)
         onNoted: (x: string, text: string) => { step(() => { this.sayOne(x, text); }); },
@@ -1741,6 +1741,7 @@ export class Runtime {
   private unstepped(entity: string, hold: Hold, fresh: string[], report: boolean, d: Delivery): Delivery {
     const { rec } = hold;
     if (!rec || rec.told) return d;
+    rec.told = true;
     const { port, key } = rec.act as { port: string; key?: Value };
     this.tap!.none(entity, { port, ...(key !== undefined ? { key } : {}), ...(rec.message!.id !== undefined ? { id: rec.message!.id } : {}), outcome: d.outcome, ...(d.reason !== undefined ? { reason: d.reason } : {}), ...(d.code !== undefined ? { code: d.code } : {}) },
       { report, bare: d.outcome === "deferred" || d.outcome === "replayed" || d.outcome === "pending" || !!d.replayed }, this.seen(fresh));
@@ -1955,7 +1956,7 @@ export class Runtime {
         this.unmade(fresh);
         hold.alone?.();
         let sunk: { h: unknown } | undefined;
-        try { this.tap?.ends(entity, this.seen(fresh)); } catch (h) { sunk = { h }; }
+        try { this.tap?.ends(entity, this.seen(fresh), true); } catch (h) { sunk = { h }; }
         this.sayNoted(entity, fresh);
         // (of a dead letter that a delivery inferred, before its own step threw)
         for (const m of hold.met ?? []) {
@@ -3370,6 +3371,8 @@ export class Runtime {
         this.atStart(inst, i, qk);
         dropped();
         const armed = this.ledgerKept(entity, inst, i), d = answer({ outcome: "ended" });
+        // (the trace's line first: one that throws leaves the message held, and the report to be told again)
+        this.unstepped(entity, hold, fresh, true, d);
         this.handsOver(hold);
         hold.done = d;
         this.arms(entity, inst, armed, (hold.met ??= []));

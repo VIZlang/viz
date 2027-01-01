@@ -769,6 +769,17 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { await s.close(); }
     }
   }
+  // an export of the trace from the trace's own file, which the export around it is writing
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { DurableRuntime } = await import("../src/runtime/durable/index.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    let inner: unknown = null;
+    const rt: { start(): void; exportTrace(): { entries: number; more: boolean } } = new DurableRuntime(g, { store: new MemoryStore(), generation: 1, transport: () => {}, onUnknown: () => {}, trace: () => ({ write: () => { try { rt.exportTrace(); } catch (e) { inner = e; } }, sync: () => {} }) });
+    rt.start();
+    rt.exportTrace();
+    expect("runtime.reentrant_export", "DurableRuntime.exportTrace from the trace's own file", inner instanceof RuntimeError ? { code: inner.code, values: inner.coded?.values } : { code: String(inner) });
+  }
   // the durable HTTP adapter with a response horizon of one commit (docs/design/durable-proof.md 3.7, Q10): a retry of a
   // request whose commit left it is not run, and refused with 500 and the code
   {

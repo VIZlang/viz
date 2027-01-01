@@ -126,7 +126,7 @@ const mutations: Mutation[] = [
   { name: "what was appended is sent too", file: R, from: "rest: sent.filter((o) => mine(o) === undefined)", to: "rest: [...sent]" },
   { name: "an id, and the side of the peer, are kept for a port that reads", file: I, from: "return !!this.brokerOf(i)?.redeliver && !this.fromLog(i);", to: "return !!this.brokerOf(i)?.redeliver;" },
   { name: "what was answered stays on its way", file: I, from: "        if (this.fromLog(j)) continue;\n", to: "" },
-  { name: "a step from a log is in a trace as one of a client", file: I, from: "if (this.native && !tap && this.opts.trace) throw", to: "if (!this.native && !tap && !this.opts) throw" },
+  { name: "a step from a log is in a trace as one of a client", file: I, from: "if (this.native && !tap && trace) throw", to: "if (!this.native && !tap && !this.opts) throw" },
   { name: "a client sends to a port that reads a log", file: I, from: "if (!log && this.fromLog(i)) throw", to: "if (!log && i < 0) throw" },
 ];
 /** each part of the gate, short: what it finds, or null */
