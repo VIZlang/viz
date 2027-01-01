@@ -1286,6 +1286,14 @@ const scripts: Script[] = [
     h.answers.reverse(); await h.settle("unknown");
     is([say(await h.send("j1", { n: 2, ...(enq ? { enq } : {}) })), h.notices.length], ["ignored acknowledged", told], "the second delivery");
   } })),
+  { name: "L5: a copy that runs once the broker took the last Nack is stale, and what the broker says of its Ack changes nothing", p: { faults: `${N1}, dup 1 on jobs`, max: 4 }, async run(h, is) {
+    next = "nack"; await h.send("j", { n: 1 }); await h.settle();
+    next = "ack"; const g = say(await h.send("j", { n: 1 }));
+    // (over HTTP the record of the request answers, and nothing runs)
+    is([g, h.answers.map((a) => [a.msg, a.stale])], h.http ? ["received again", []] : ["received", [["Ack", "true"]]], "the copy");
+    if (!h.http) await h.settle("unknown");
+    next = "nack"; is([say(await h.send("j2", { n: 1 })), say(await h.report("j")), h.breaches, h.notices], ["received inferred", "ignored told", [], []], "the next message shows the dead letter");
+  } },
   { name: "L5: a settlement that comes once more changes nothing", p: { faults: N1, back: "P", regret: true, both: true }, async run(h, is) {
     if (!h.data) return;
     next = "ack"; await h.send("j1", { n: 1 });
@@ -2241,6 +2249,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5, clause 3: an Ack that is not known does not wait for a Nack sent after it", "(this.inOrder(i) ? all.slice(0, n) : all).some((y) => !y.ack)", "(i >= 0 ? all.slice(0, n) : all).some((y) => !y.ack)", I, "L5: out of order, an Ack that is not known waits for a Nack that was sent after it"),
   m("L5, clause 3: out of order the first one sent decides", "(this.inOrder(i) ? all[0].ack : all.some((x) => x.ack))", "all[0].ack", I, "L5: out of order, neither is known"),
   m("L5, clause 4: a message that settled speaks for the Nack before it", "this.answerSettles(entity, inst, s, j, qk, conv, ids, k, how, fresh);", "[...earlier.filter((x) => q[x].m === \"Nack\"), k].map((x) => this.answerSettles(entity, inst, s, j, qk, conv, ids, x, how, fresh)).some(Boolean);", I, "L5: a message between them"),
+  m("L5: a copy that runs once the broker took the last Nack is an answer to it", "(a.is === \"copy\" && this.gaveUp(i, c))", "(a.is === \"copy\" && N === -1)", I, "L5: a copy that runs once the broker took the last Nack"),
   m("L5: a settlement that comes once more counts", "    if (off?.h) return;\n", "", I, "L5: a settlement that comes once more"),
   m("L5: a Nack that was refused before the Ack was taken is not told", "if (kept.no === a.d) {", "if (kept.no === -1) {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the refusal"),
   m("L5: a Nack that was refused after the Ack was taken is not told", "return ids.length ? {", "return ids.length > 99 ? {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the Ack settles first"),

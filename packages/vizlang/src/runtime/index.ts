@@ -2906,8 +2906,8 @@ export class Runtime {
   /** The delivery `a` on the state that its step starts from: the message `head` waits in the conversation `c` */
   private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {
     const N = this.brokerOf(i)!.deadLetter;
-    // (a message that is over has no mark of an `Ack` that may come too late: `gone` in step.ts)
-    if (a.is === "stale") { head.g = 1; delete (head as { l?: 1 }).l; }
+    // (a message that is over has no mark of an `Ack` that may come too late: `gone` in step.ts. And a copy of one of which only the dead letter is left is stale: rule 6)
+    if (a.is === "stale" || (a.is === "copy" && this.gaveUp(i, c))) { head.g = 1; delete (head as { l?: 1 }).l; }
     if (a.is !== "new") head.d = 1;
     if (a.is === "again" && N !== undefined) c.nk = Math.min(a.name.d, N);
     if (a.is !== "new") return;

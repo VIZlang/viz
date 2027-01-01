@@ -26,6 +26,10 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **A dead letter could be missed on a port with `dead_letter` and `dup`.** The broker takes the `Nack` of the last delivery, so only the dead letter is left. A copy of that message that the network made then
+  runs, and the component sends its `Ack`. The runtime took that `Ack` for an answer to the message. When the broker did not know it (`unknown`), the message ended as acknowledged, the next one of the key ran with no `~DeadLetter` before it, and a
+  `precedes` property that `viz check` had proved broke, with no breach. Now that copy is stale, as it is in the model (rule 6): its `Ack` goes out with `VIZ-Answers-Stale` and changes nothing. No verdict changes, and
+  nothing else that the runtime does. `packages/vizlang/test/f9-runtime.ts` has a script on all seven hosts, and a mutation.
 - **A broker was told a breach that it did not make, on a port with `dead_letter` and `dup`.** A message comes, the component sends its `Ack` in a later step, and the broker does not know it
   (`unknown`). A further send of the message that was on its way then runs as a copy, as the port's `dup` allows. When the broker reported the message as given up, the runtime said
   `broker_sends_lost`: it took the send that had run for one that reached no step. Now the ledger keeps the count of a send that runs as a copy, and a send that is missing before it is told at that
