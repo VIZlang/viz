@@ -171,9 +171,13 @@ are this document's.
   asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
-  PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
+  PO4, section 8); `hprev`, the SHA-256 of the state record it replaced, taken with the hash of the commit record
+  that wrote it in that commit's own `live` entry left empty (item2-proof.md I2-F5, decision (a), built in M6b), so
+  that `hprev` is the `hstate` of the commit that wrote the record replaced; `hstate`, the SHA-256 of the state record it
   wrote, taken with the hash of this commit record in its own `live` entry (2.2) left empty: that entry holds the
-  commit record's hash, which holds `hstate`, so neither hash can cover the other.
+  commit record's hash, which holds `hstate`, so neither hash can cover the other. Both are one function of a state
+  record (`stateHash`, `src/runtime/store/rule.ts`), so a chain of commit records links `hprev` to the predecessor's
+  `hstate` and can be verified from the records alone (the log's rule W2, item2-proof.md 2.4).
 - **The outbox entries** `O(x, v, c, j)`, `j = 1..n`: the messages the commit sent, in order: the `Outbound` of
   `index.ts` (entity, port, message, values, id, key) and the queue it belongs to (port and conversation).
 
@@ -186,14 +190,17 @@ commit of the runtime deletes one.
 
 `man` of a state record of version `v` written by commit `c`:
 - `v` and `c`;
-- `hprev`: the SHA-256 of the state record it replaced (as the design asks; section 5.6 says what it is used for);
+- `hprev`: the SHA-256 of the state record it replaced, its writer's own `live` entry left empty: the `hstate` of the
+  commit that wrote it (2.1; section 5.6 says what it is used for);
 - `input`: the ids of its input (one, or a unit's messages for a unit receipt, 3.7), or none;
 - `n` and `hout`: the number of its outbox entries and the SHA-256 of their sequence;
 - `live`: the set of keys, each with the SHA-256 of its record, of every commit record and outbox entry the instance
   must hold after this commit, each outbox entry with its status, `unsettled` or `settled`, and each commit record
   that has an input with the input's id and its status, `pending` (its acknowledgement may have been given, and its
-  executor has not marked it since) or `acknowledged` (section 3.4). A status is a field of the manifest, not of the
-  record: changing it changes no record and no record's hash.
+  executor has not marked it since) or `acknowledged` (section 3.4), and, with an export (item2-proof.md 2.3, M6b),
+  each commit record marked `exported` once the exporter has appended its entry and synced the export file (the
+  deletion rule's clause D3 releases a commit record only once so marked). A status is a field of the manifest, not
+  of the record: changing it changes no record and no record's hash.
 
 `live` extends the design's manifest. It is what lets one state record name the records of earlier versions that are
 still kept (an outbox entry waits in its queue across many commits, a commit record waits out its response
@@ -904,7 +911,8 @@ a run hands a message from its entry only, so no receiver took it, and none will
 begun is handed again as one whose outcome is unknown. An answer that commits nothing (no connection was made, the outcome is not known, the receiver deferred it, or refused it after an attempt that may have arrived) lets its publisher go first
 and asks for the next try after that. An error between the two was not marked, as the publisher was free: the unit stayed in the store, with no wake and no word, until the next step of the instance (shown). The publisher has the last attempt whose next
 try was asked for (`Pub.asked`), and the last one that was answered (`Pub.got`). Both are set by assignments alone, and the rule (`cutAnswer`) is asked at each place where an answer ends: in `done`, its outermost frame, of one with a turn of its own; where the
-answers that waited for the window are taken; and at the end of a hand-off that was answered within it, where one that was cut before it was kept counts as unknown. An entry that such an error cuts while answers wait for its window leaves them where they are, and marks `x`:
+answers that waited for the window are taken; at the end of a hand-off that was answered within it, where one that was cut before it was kept counts as unknown; and where a settlement that was cut asks for the next try, since a function of the host (`binds`, say) may have cut
+that settlement, and then `done` gets the host's error and not the one of the asking (shown: the unit was left to nobody). An entry that such an error cuts while answers wait for its window leaves them where they are, and marks `x`:
 its next entry settles them. Each of these places marks the publisher first (`Pub.cut`, an assignment too), and then calls what marks `x`. That call needs room in the stack: that of about ten small calls, and of some hundreds the first time, when the engine has to
 compile it. An answer in a turn of its own has the room: it begins on a stack that is almost empty, so an error of a full stack comes far above `done`. Each answer of `serveDurable` has such a turn, but the one of a port with no peer URL: that one comes within the hand-off, in the turn of the request,
 the timer or the wake whose step made it. A host whose transport answers within the hand-off has the room that its own call left.
@@ -912,14 +920,15 @@ the timer or the wake whose step made it. A host whose transport answers within 
 wake handed the unit beside the request that was still open, a copy that the host was told of (shown). A transport that throws says that no answer is to come: its unit is handed again, counted as a copy, since the transport may have sent it. So one that has sent
 must not throw. That of `serveDurable` begins its tries in a turn of their own, after all that could throw.
 The adapter holds a unit until the wake that it plans for it; where the error comes
-before the wake is planned, the hold goes with it, or the wake that pays `x` would find the unit held: a unit that its receiver deferred goes again after `retryDelay` then, and not when the receiver asked. Each wake is kept before it is planned, so no timer outlives its wait or the adapter.
-(Checked by `waitTorn`, over HTTP: the four answers, cut at each internal call, and at the next one too while the answer runs; a long `Retry-After`; and a step cut from its hand-off on, with a slow receiver. And by `answerTorn`, the durable runtime alone: a hand-off with no answer yet or with one
-within it, and one or two answers that wait for the window of a message that commits nothing; and a second error at the next internal call.)
+before the wake is planned, the hold goes with it, or the wake that pays `x` would find the unit held (shown: it stayed in flight for the rest of the run): a unit that its receiver deferred goes again after `retryDelay` then, and not when the receiver asked. The hold is taken where it
+is let go, in `wait`, so that no error comes between the two. The mark itself ends no hold: one that the transport has asked for stays, since its unit is not to be handed again in this run (shown: a mark that ended each hold had it handed again). Each wake is kept before it is planned, so no timer outlives its wait or the adapter.
+(Checked by `waitTorn`, over HTTP: the four answers, cut at each internal call, and at the next one too while the answer runs; a long `Retry-After`; and a step cut from its hand-off on, with a slow receiver; once more with a cut as each function of the adapter begins. And by `answerTorn`, the durable runtime alone: a hand-off with no answer yet or with one
+within it, and one or two answers that wait for the window of a message that commits nothing; an answer whose settlement the host cuts first; one whose unit the transport holds; and a second error at the next internal call.)
 Three things are open here. (1) *Two errors in a row*, the second in the call that marks `x`: the publisher is marked and `x` is not owed, so the unit waits for the next wake or step of `x` (checked: the wake hands it; an answer for another queue does not). The HTTP adapter would close it by asking, after each answer, whether a publisher of `x` is marked and `x` not owed:
-it is at the bottom of the stack then. (2) *A host that calls `wake` from its own `onUnknown`*, where that call is cut before its entry has begun: the error goes to the host through its own function, so it counts as the host's, and the unit waits in the same way (shown). `wake` would close it by marking `x` itself
-then, as the HTTP adapter does for its timers. (3) *A `close` in the same turn as a hand-off*, before anything was sent: the store does not say that nothing was, so the next run counts its hand-off as a copy, and may tell of one beyond `dup` (shown; no message is lost or sent twice). A record at the close, of the units
+it is at the bottom of the stack then. (2) *An error of the runtime within the host's own `onUnknown` or `onDeferred`*, before the host has planned the next try, or as it calls `wake` there: the error goes to the host through its own function, so it counts as the host's. `x` is not owed, and the unit waits in the same way (shown). A host that held the unit first (`HandOff.hold`)
+holds it still, so no wake hands it: that waits for the host to let it go, for a step where it held with `steps`, or for the next run (shown). Each error out of these two functions would close it, whosever it is, if it marked `x` and ended the hold that was taken within. (3) *A `close` in the same turn as a hand-off*, before anything was sent: the store does not say that nothing was, so the next run counts its hand-off as a copy, and may tell of one beyond `dup` (shown; no message is lost or sent twice). A record at the close, of the units
 whose last attempt wrote nothing, would close it. The end of an entry frees its instance by a plain write, so an error there keeps it from nobody.
-The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. A try of a hand-off that throws is told so too, for each unit. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer that takes its unit, cut at each internal call of the two runtimes.)
+The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. A try of a hand-off that throws is told so too, for each unit. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer of the transport, cut at each internal call of the two runtimes, up to the start of the adapter's pause for a unit that it is to hand again; and an answer cut twice, the second time there.)
 
 Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark, also when an entry
 taken meanwhile has paid, since the queue the error cut may have had its turn: the wake the host was asked for hands it.
@@ -1615,7 +1624,8 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    otherwise (EA2), and `α` changes as the rule changes the state (durable-l0.md, case T13); before that take, the
    early sends of lemma F that `ρ`'s lineage made before it (messages that arrive later), each an `env_send` that
    waits in the queue to the component and changes nothing of `α` (4.4).
-8. **A step refused as a violation.** It commits nothing (or an observation commit, which changes no component part).
+8. **A step refused as a violation.** It commits nothing of the step: only its refusal entry (item2-proof.md, Q3), an
+   observation commit, which changes no component part.
    For a violation that the step function gave (T11 of durable-l0.md), by L0 the model's step from `α(K)` is the same
    violation (`ρ` chosen, as `E` ends there, with `G` empty on the step's queues: lemma F), so `ρ` followed by that step
    ends in the violation; the observation of `E` records the refusal at that point, as `viz run` records the violation.
@@ -2088,9 +2098,11 @@ with fencing, outside W-ext and W-peer, and, with R6, at all.
   Evidence: gates `texts` of `packages/vizlang/test/durable-store.ts` and `durable-engine.ts` (both functions written a second time, a chain
   whose bytes are those of the version before the change, each way to change a value, how often a long text is written, strings cut at every
   place of a pair, texts not canonical and damaged) and their mutations.
-- **`hprev`**, the hash of the replaced state record, cannot be checked by K0 to K5: the record it names is gone once
-  replaced. It is kept for the audit of the engine's log (every state record is in the log until compaction, so a
-  tool can verify the chain from the log), and for N4 in 0.4. PO2 does not use it; the design's manifest keeps it.
+- **`hprev`**, the hash of the replaced state record (its writer's own `live` entry left empty, I2-F5 (a)), cannot be
+  checked by K0 to K5: the record it names is gone once replaced. It equals the `hstate` of the commit that wrote that
+  record, which its commit record keeps: so the chain of an instance's commit records (and of the log's entries,
+  item2-proof.md W2) is verified from the records alone, with no state record but the head. It is kept for that
+  audit, for the audit of the engine's log, and for N4 in 0.4. PO2 does not use it; the design's manifest keeps it.
 - **NU, nonce uniqueness.** A commit id is (the run's nonce, a counter). Two runs with one nonce could write the same
   keys, and P2's lost-update witness needs distinct keys. The nonce is 128 bits from `crypto.randomBytes`; the
   probability that two of n runs share one is below n²/2^129. A durable counter of runs would not do: two processes

@@ -455,7 +455,7 @@ const WAITS = ["contract D { message Go queue 2 protocol { initial I I ? Go -> I
  *  A receiver that asks for a long wait (`held`): no timer is left but those of the units that wait still. A receiver that is slow (`handed`), and the error at each call of the step from its hand-off on: no unit is on its way twice at one time.
  *  And an error at each call of the mark itself: the next mark has the instance woken */
 export async function waitTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any; S: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
-  const gen = await loadGenerated(load(...WAITS), tmp, "waits"), back: (() => void)[] = [], tell = console.error, seen = new Map<string, number>(), got = new Map<string, number>(), owed = new Map<string, number>(), asked = new Set<string>(), flying = new Map<string, number>(), twice = new Set<string>(), long = new Set<unknown>(), timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  const gen = await loadGenerated(load(...WAITS), tmp, "waits"), back: (() => void)[] = [], tell = console.error, seen = new Map<string, number>(), got = new Map<string, number>(), owed = new Map<string, number>(), asked = new Set<string>(), flying = new Map<string, number>(), twice = new Set<string>(), long = new Set<unknown>(), own: Record<string, () => void> = {}, timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
   let armed = false, inside = false, count = 0, at = 0, row = 1, where = "", its = "", after = false, moves = 0, runs = 0;
   const apart = <T>(f: () => T): T => { const was = inside; inside = true; try { return f(); } finally { inside = was; } };
   const wrap = (x: Any, name: string, k: string) => {
@@ -516,6 +516,8 @@ export async function waitTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any; S: Any
     for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
     wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
     for (const k of ["then", "catch", "finally"]) wrap(Promise.prototype, "Promise", k);
+    // (and, in a build that calls `vizCut` as each function of the adapter begins, there too: `CUTS` of test/broker-units.ts)
+    (globalThis as Any).vizCut = (k: string) => { if (!armed || inside) return; if (!own[k]) { own[k] = () => {}; wrap(own, "serveDurable", k); } own[k]!(); };
     // (the timers of a long wait, from the time that they are planned until they are taken back)
     globalThis.setTimeout = Object.assign((f: () => void, ms?: number, ...a: unknown[]) => { const h = timers.set(f, ms, ...a); if (ms !== undefined && ms > 500_000 && ms < 700_000) long.add(h); return h; }, timers.set) as typeof setTimeout;
     globalThis.clearTimeout = ((h: Any) => { long.delete(h); timers.clear(h); }) as typeof clearTimeout;
@@ -530,6 +532,8 @@ export async function waitTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any; S: Any
       if (not.length) return { bad: `serveDurable, an answer '${kind}': ${not.length} are '${names.get(not[0])!.how}'`, runs };
       if (left.length) return { bad: `serveDurable, an answer '${kind}' cut at each of ${calls} internal calls, ${row} in a row: ${left.length} units are not handed again, or are owed for nothing, cut at ${left.map((e) => `${names.get(e)!.where} (${e}: taken ${got.get(e) ?? 0}, owed ${owed.get(e) ?? 0})`).join(", ")}`, runs };
       const wait = [of(0), ...es].filter((e) => !got.has(e)).length;
+      // (a unit that was cut, and is taken since, has its timer until that answer is settled: the peer has counted it before)
+      if (kind === "held") await comes(() => long.size === wait, () => moves);
       if (kind === "held" && (long.size !== wait || !wait || wait > es.length / 2)) return { bad: `serveDurable, a receiver that asks for a long wait: ${long.size} timers for ${wait} units that wait`, runs };
     }
     // a step cut from its hand-off on
@@ -559,13 +563,14 @@ export async function waitTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any; S: Any
     if (marks.length < 5 || !await comes(() => marks.every((e) => woken.has(e)), () => moves)) return { bad: `serveDurable, a mark cut at each of ${marks.length} internal calls, and then another: ${marks.filter((e) => !woken.has(e)).join(", ")} not woken`, runs };
     await s.close();
     if (long.size) return { bad: `serveDurable, closed: ${long.size} timers live`, runs };
-  } finally { armed = false; for (const f of back.reverse()) f(); globalThis.setTimeout = timers.set; globalThis.clearTimeout = timers.clear; console.error = tell; await s.close(); await down(); }
+  } finally { armed = false; for (const f of back.reverse()) f(); delete (globalThis as Any).vizCut; globalThis.setTimeout = timers.set; globalThis.clearTimeout = timers.clear; console.error = tell; await s.close(); await down(); }
   return { bad: null, runs };
 }
 
 const ANSWERS = ["contract D { message Go message Both message Ext queue 9 protocol { initial I I ? Go -> I I ? Both -> I I ? Ext -> I } } contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires n: N requires m: N external ok(): bool }", "component C for S { on a?Go { send n!Did } on a?Both { send n!Did send m!Did } on a?Ext { if ok() { send m!Did } } }"] as const;
 /** The durable runtime alone, with a host that wakes an instance for each `onUnknown`, `onDeferred` and `onOwed`. An error of the runtime itself comes at each internal call from the moment the transport has a unit, or answers, until the entry ends:
- *  a step hands a unit, and no answer comes yet; the transport answers within the hand-off, and keeps the error that it gets, and the store may fail at the read after it; and an answer, or two, come while a message has the window, whose external then throws, so that the message commits nothing.
+ *  a step hands a unit, and no answer comes yet; the transport answers within the hand-off, and keeps the error that it gets, and the store may fail at the read after it; and an answer, or two, come while a message has the window, whose external then throws, so that the message commits nothing;
+ *  and an answer comes in a turn of its own: also one whose settlement a function of the host cuts first, and one whose unit the transport holds, which no wake hands until it lets go.
  *  Each unit that is not settled has then an attempt with no answer, or its next try was asked for, or the instance is owed; no unit is handed while an attempt of it has no answer; and in the end each is settled. With a second error at the next internal call the instance may be owed nothing: then its next wake hands the unit again */
 export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(...ANSWERS), tmp, "answers") as never, back: (() => void)[] = [], tell = console.error;
@@ -582,11 +587,12 @@ export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tm
   /** one run: what its stage does, with the error at call `n`. How many calls there are, and what is wrong after it */
   const run = (stage: string, how: string, n: number): { calls: number; bad: string | null } => {
     const tries: Attempt[] = [], asked = new Set<string>(), twice: string[] = [], breaches: string[] = [], kept = new mod.S.MemoryStore();
-    let owed = 0, id = 0, fails = false, within: ((a: Attempt) => void) | undefined, ok: (() => boolean) | undefined;
+    let owed = 0, id = 0, fails = false, throws = false, letGo: (() => void) | undefined, within: ((a: Attempt) => void) | undefined, ok: (() => boolean) | undefined;
     at = n; where = "";
     const unitOf = (h: DurT.HandOff) => h.keys.join(), out = () => tries.filter((a) => !a.said);
     const store = new Proxy(kept, { get: (_o, k) => { const f = kept[k]; return typeof f !== "function" ? f : (...a: unknown[]) => apart(() => { if (fails && k === "read") { fails = false; throw new Error("the store cannot be read"); } return f.apply(kept, a); }); } });
     const rt = new mod.D.DurableRuntime(gen, { store, generation: 1, clock: () => 0, externals: { ok: () => ok!() }, onNotice: () => {}, onViolation: () => {}, onLost: () => {}, onBreach: (_x: string, b: string[]) => { breaches.push(...b); }, onOwed: () => { owed++; },
+      binds: () => { if (throws) { throws = false; throw new Error("the host's binds"); } return false; },
       onUnknown: (_x: string, h: DurT.HandOff) => { apart(() => asked.add(unitOf(h))); }, onDeferred: (_x: string, h: DurT.HandOff, release: () => void) => { apart(() => { asked.add(unitOf(h)); release(); }); },
       transport: (h: DurT.HandOff) => { const a = apart(() => { const unit = unitOf(h), b = { h, unit, said: false }; if (out().some((o) => o.unit === unit)) twice.push(unit); tries.push(b); return b; }), f = within; within = undefined; f?.(a); } } as never);
     // (as `serveDurable` does: the error of an answer is told, and kept from the runtime)
@@ -596,7 +602,8 @@ export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tm
     rt.start();
     if (stage === "a step hands it, with no answer yet") { within = arm; go("Go"); }
     else if (stage.startsWith("its hand-off answers it")) { within = (a) => { arm(); say(a, how); fails = stage.endsWith("fails"); }; go("Go"); fails = false; }
-    else if (stage === "an answer in a turn of its own") { go("Go"); const a = out()[0]!; arm(); say(a, how); }
+    else if (stage.startsWith("an answer in a turn of its own")) { go("Go"); const a = out()[0]!; throws = stage.endsWith("throws first"); arm(); say(a, how); throws = false; }
+    else if (stage === "one whose unit the transport holds") { go("Go"); const a = out()[0]!; letGo = a.h.hold(); arm(); say(a, how); }
     else {
       go(stage === "two that wait for the window" ? "Both" : "Go");
       const all = out();
@@ -609,6 +616,11 @@ export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tm
     if (nobody.length && row === 1) return { calls, bad: `${on}: a unit is left with no attempt, no next try and nothing owed` };
     if (owed > 1) return { calls, bad: `${on}: the instance is owed ${owed} times` };
     if (nobody.length) owed = 1; // (the next wake, whoever asks for it)
+    if (letGo) { // (no wake hands it)
+      for (let k = 0; k < 2; k++) quiet(() => { rt.wake("e"); });
+      if (tries.length > 1) return { calls, bad: `${on}: a unit is handed again while its transport holds it` };
+      letGo();
+    }
     // the host goes on: a wake for what was asked for and owed, and each attempt is taken. (First the wake: the attempt with no answer yet is on its way then)
     for (let k = 0; k < 12 && (owed || asked.size || out().length); k++) {
       if (owed || asked.size) { owed = 0; asked.clear(); quiet(() => { rt.wake("e"); }); } else say(out()[0]!, "taken");
@@ -627,7 +639,7 @@ export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tm
   try {
     // (two that settle their units make thousands of calls: each third)
     for (const [stage, how, every, errors] of [["a step hands it, with no answer yet", "taken", 1], ["its hand-off answers it", "unsent", 1], ["its hand-off answers it", "unknown", 1], ["its hand-off answers it", "deferred", 1], ["its hand-off answers it, and a read fails", "taken", 1], ["one that waits for the window", "unsent", 1], ["two that wait for the window", "unknown", 1], ["two that wait for the window", "taken", 3],
-      ["an answer in a turn of its own", "unknown", 1, 2], ["an answer in a turn of its own", "unsent", 1, 2], ["its hand-off answers it", "unknown", 1, 2], ["one that waits for the window", "unsent", 1, 2]] as [string, string, number, number?][]) {
+      ["an answer in a turn of its own, and the host throws first", "taken", 1], ["one whose unit the transport holds", "unknown", 1], ["an answer in a turn of its own", "unknown", 1, 2], ["an answer in a turn of its own", "unsent", 1, 2], ["its hand-off answers it", "unknown", 1, 2], ["one that waits for the window", "unsent", 1, 2]] as [string, string, number, number?][]) {
       row = errors ?? 1;
       const { calls, bad } = run(stage, how, Infinity);
       if (bad || calls < 20) return { bad: `${stage}, '${how}', with no cut: ${calls} calls, ${bad ?? "too few"}`, runs };
@@ -756,7 +768,7 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
       RegExp.prototype.test = how.includes("cannot be made") ? function (this: RegExp, x: string) { if (String(x).startsWith("viz runtime: the settlement")) throw new Cut(FULL); return test.call(this, x); } : test;
       const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
       const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
-      rt.settle = function (...a: unknown[]) { tries++; within = !late; try { inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); };
+      rt.settle = function (...a: unknown[]) { tries++; within = !late; let r: unknown; try { r = inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); return r; };
       const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
       try {
         rt.receive("f", "a", "Inc", [], { id: "1" });
@@ -1077,17 +1089,17 @@ export async function dueTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string
 }
 
 const OWED = [DUE[0].replace("service S { provides a: D requires o: O", "contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires o: O requires n: N"), "component C for S { var n: int[0..5] = 0 var l: int[0..5] = 0 var y: bool = false timer T on a?Inc { send a!Done send o!Out start T after 5ms } on T { n = min(n + 1, 5) y = ok() send n!Did } on o?Late { l = min(l + 1, 5) send n!Did } }"] as const;
-/** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
+/** `serveDurable`, on the store that `open` gives: the same at each internal call of the two runtimes, and of an answer that leaves the outcome unknown, says that nothing was sent or defers the unit, at each one until the adapter's pause has begun; and of an answer that is cut twice, as it is settled and as the pause begins (what the store itself does is its own: rule O of durable-proof.md 3.9, `owes` of test/durable-runtime.ts). A firing that was cut is made once in the end, whatever the commit
  *  had done, and `onError` and `onOwed` hear of the cut once; a message that was cut is sent again by its sender, and the timers of its step fire. Then what goes on for long, what the host threw, a wake of the host's, a close and a restart */
 export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp: string, on: string, open: () => Any, every = 1): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(...OWED), tmp, "owed"), back: (() => void)[] = [], tell = console.error, errors = new Map<string, string[]>(), owed = new Map<string, number>();
-  let armed = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0, moves = 0;
+  let armed = false, again = false, inside = false, count = 0, at = 0, where = "", throws = false, asked = 0, runs = 0, moves = 0;
   const wrap = (x: Any, name: string, k: string) => {
     const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
     if (k === "constructor" || typeof f !== "function") return;
     back.push(() => { Object.defineProperty(x, k, d); });
     Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
-      if (armed && !inside) { inside = true; const hit = ++count === at; if (hit) { where = `${name}.${k}`; armed = false; } inside = false; if (hit) throw new Cut(FULL); }
+      if (armed && !inside) { inside = true; const hit = ++count === at || (again && count > at && k === "holdUnit"); if (hit) { where ||= `${name}.${k}`; armed = again && count === at; } inside = false; if (hit) throw new Cut(FULL); }
       return Reflect.apply(f, this, a) as unknown;
     } });
   };
@@ -1107,14 +1119,16 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
   const said: string[] = [];
   console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
   try {
-    const ENTRIES = ["fire", "timeout", "receive", "answered", "goesOn"];
+    const ENTRIES = ["fire", "timeout", "receive", "answered", "goesOn"], UNHEARD = ["unknown", "unsent", "deferred", "twice"];
     const names = new Map<string, { n: number; where?: string; calls?: number; refused?: boolean }>();
     const cutting = (rt: Any) => {
       for (const k of ENTRIES) {
         const f = rt[k];
         rt[k] = function (...a: unknown[]) {
-          const mine = names.get(`${k} ${String(a[0])}`);
+          const as = k === "answered" ? UNHEARD.find((w) => String(a[0]).startsWith(w)) ?? k : k, mine = names.get(`${as} ${String(a[0])}`);
           if (!mine || mine.calls !== undefined) return f.apply(rt, a);
+          if (as !== k && as !== "twice") a[3] = as;
+          again = as === "twice";
           count = 0; at = mine.n; where = ""; armed = true;
           try { const d = f.apply(rt, a); mine.refused = d?.violation?.kind === "runtime_error"; return d; } finally { armed = false; mine.calls = count; mine.where = where; }
         };
@@ -1125,18 +1139,18 @@ export async function owedTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any }, tmp:
     const send = (e: string) => { for (let k = 0; k < 2; k++) try { s.runtime.receive(e, "a", "Inc", [], { id: e, retry: k > 0 }); return; } catch { /* its sender sends it again */ } };
     const until = (is: () => boolean) => comes(is, () => moves);
     // (one in the code of the component is an answer: the step is refused, and is not made again)
-    const refused = (e: string) => ENTRIES.some((k) => names.get(`${k} ${e}`)?.refused);
+    const refused = (e: string) => [...ENTRIES, ...UNHEARD].some((k) => names.get(`${k} ${e}`)?.refused);
     const play = async (es: string[]) => { for (const e of es) send(e); await until(() => es.every((e) => refused(e) || done(e))); await wait(30); return es.filter((e) => { const v = vars(e); return !(v?.n === 1 && v.l === 1 && done(e) && got.get(e)!.size === 2); }); };
     await play(["warm"]);
     for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
     for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
     for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
     wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
-    for (const k of ENTRIES) {
+    for (const k of [...ENTRIES, ...UNHEARD]) {
       names.set(`${k} ${k}0`, { n: Infinity });
       if ((await play([`${k}0`])).length) return { bad: `serveDurable, ${on}, ${k}: with no cut, a timer has no step`, runs };
-      const calls = names.get(`${k} ${k}0`)!.calls!, by = k === "answered" ? 3 * every : every, all = Array.from({ length: Math.ceil(calls / by) }, (_x, n) => `${k}${n * by + 1}`);
-      if (calls < (k === "goesOn" ? 1 : 100)) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
+      const calls = names.get(`${k} ${k}0`)!.calls!, by = k === "answered" || k === "twice" ? 3 * every : every, all = Array.from({ length: Math.ceil(calls / by) }, (_x, n) => `${k}${n * by + 1}`);
+      if (calls < (k === "goesOn" ? 1 : UNHEARD.includes(k) ? 20 : 100)) return { bad: `serveDurable, ${on}, ${k} makes ${calls} calls`, runs };
       for (const e of all) names.set(`${k} ${e}`, { n: Number(e.slice(k.length)) });
       const of = (e: string) => names.get(`${k} ${e}`)!, says = (e: string) => { const v = vars(e); return `${of(e).where} (${e}: ${v?.n}, ${v?.l}, sent ${got.get(e)?.size ?? 0}, told ${errors.get(e)?.length ?? 0}, owed ${owed.get(e) ?? 0})`; };
       for (let n = 0; n < all.length; n += 100) {

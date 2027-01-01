@@ -716,6 +716,13 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["the Ack is said to be sent, after a stop that leaves it unknown", "whose Ack the component had made, and which may have taken that Ack, and", "whose Ack the component had sent, and", { shape: { now: [], later: ["Ack"], letter: 2 }, host: "durable", at: [[1, "unsent"], [2, "stop"], [2, "unsent"], [2, "ends"], [2, "next"], [2, "report"]] }],
   ["the broker is said to hold a later message", "while another message of the same key has not ended for the runtime.", "while it holds a later message of the same key.", { shape: { now: ["Ack"], later: [], letter: 2 }, host: "process", at: [[0, "slow"], [0, "nextFails"], [0, "next"]] }],
   ["the sends that a report after an Ack shows as missing take nothing off the loss", "      this.holes(L, i, lost, true);\n      if (!this.tellLate(", "      if (!this.tellLate(", { shape: { now: ["Ack"], later: ["Nack"], letter: 2, fault: "loss" }, host: "process", at: [[0, "next"], [2, "ends"]] }],
+  ["with a dup and no order, a send that the port's dup explains no more is told to nobody", "const from = last - dup;", "const from = last - dup - 1;", { shape: { now: ["More"], later: ["Ack"], fault: "dup", loose: true }, host: "process", named: true, takes: true, at: [[2, "report"], [3, "nextFails"], [4, "again"]] }, BR],
+  ["with a dup and no order, a send that the port's dup still explains is called lost", "const from = last - dup;", "const from = last - dup + 1;", { shape: { now: ["More"], later: ["Ack"], fault: "dup", loose: true }, host: "process", named: true, at: [[2, "report"], [3, "nextFails"]] }, BR],
+  ["with a dup and no order, a send that was lost is told at the next one and again at the report", "[Math.max(a, from), b]", "[a, b]", { shape: { now: ["Nack"], later: [], letter: 4, fault: "dup", loose: true }, host: "process", named: true, at: [[1, "againFails"], [1, "again"], [2, "again"], [3, "report"]] }, BR],
+  ["with a dup, no order and no dead_letter, the sends that are missing are not kept", "const x = d !== undefined && (arrival.is", "const x = d !== undefined && N !== undefined && (arrival.is", { shape: { now: ["More"], later: ["Ack"], fault: "dup", loose: true }, host: "process", named: true, takes: true, at: [[2, "report"], [3, "nextFails"], [4, "again"]] }],
+  ["with a dup and no order the report tells no send that was lost, of a message that is held", "const n = kept?.d === undefined ? 0 : notCome(kept, N!);", "const n = kept?.d === undefined || this.sendsPass(i) ? 0 : notCome(kept, N!);", { shape: { now: ["Nack"], later: [], letter: 2, fault: "dup", loose: true }, host: "process", named: true, at: [[1, "againFails"], [1, "report"]] }],
+  ["the same, of a message whose end the next one showed", "const n = was.inferred === 2 && reason === \"limit\" ? notCome(was, N!) : 0;", "const n = 0;", { shape: { now: ["Nack"], later: [], letter: 2, fault: "dup", loose: true }, host: "process", named: true, at: [[1, "next"]] }],
+  ["the same, of a message whose Ack was not known", "was.how === \"presumed\" ? notCome(was, N!) : 0;", "was.how === \"presumed\" && !this.sendsPass(i) ? notCome(was, N!) : 0;", { shape: { now: [], later: ["Ack"], letter: 2, fault: "dup", loose: true }, host: "process", named: true, at: [[1, "ends"], [2, "report"]] }],
   ["a held message sent again is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note", { shape: { now: [], later: ["Ack", "Nack"], letter: 2 }, host: "process", at: [[1, "againFails"], [1, "ends"], [1, "slow"], [3, "op"], [3, "again"]] }],
   ["the same, for one whose Ack was not known", 'N !== undefined ? "maybe"', 'N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? "maybe"', { shape: { now: [], later: ["Ack", "Nack"], letter: 2 }, host: "process", at: [[1, "againFails"], [1, "ends"], [1, "slow"], [3, "op"]] }],
   ["a notice is told once", "    this.adds(fresh, this.textOf(kind, i, key, { id: of.id }, what));\n", "    const seen = ((this as { seen?: Set<string> }).seen ??= new Set<string>()), text = this.textOf(kind, i, key, { id: of.id }, what);\n    if (seen.has(text)) return;\n    seen.add(text);\n    this.adds(fresh, text);\n", { shape: { now: [], later: ["Nack"], letter: 1 }, host: "process", at: [[1, "report"], [1, "reportTwice"], [1, "opFails"]] }],
@@ -780,7 +787,7 @@ const UN = "runtime/undo.ts" as Mutation["file"];
 const ALONE: (Mutation & { on: string })[] = ([
   ["a step that is cut is not undone", "    undo(hold.undo);\n", "", "per key: a first"],
   ["a step is undone once the host has something of it", "    this.handsOver(hold);\n    // the step is done", "    // the step is done", "per key: a second"],
-  ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
+  ["a report is undone once the host has something of it", "    this.handsOver(hold);\n    if (of) hold.ended = ", "    if (of) hold.ended = ", "asks for a timer again"],
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
   ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
   ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
@@ -835,6 +842,8 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["the tries of a hand-off begin before all else is done", "    sending.add(run);\n    begins = true;\n", "    begins = true;\n    sending.add(run);\n", "waits", HT],
   ["a wake is planned before it is kept", "    wakes.add(its);\n    part(ms);\n", "    part(ms);\n    wakes.add(its);\n", "waits", HT],
   ["an instance whose wake could not be planned is woken no more", "    wake(entity, retryDelay, () => { again.delete(entity); });\n    again.add(entity);", "    again.add(entity);\n    wake(entity, retryDelay, () => { again.delete(entity); });", "waits", HT],
+  ["an error of the runtime as the next try is asked for is not looked for, where the host cut the settlement before", "catch (o) { this.cutAnswer(x, p, token, o); this.keep(errs, o); }", "catch (o) { this.keep(errs, o); }", "answers", "runtime/durable/index.ts"],
+  ["such an error lets go a unit that its transport holds", "    if (ownError(e) && !this.owing(x)) this.owe(x);\n", "    if (ownError(e)) p.hold = undefined;\n    if (ownError(e) && !this.owing(x)) this.owe(x);\n", "answers", "runtime/durable/index.ts"],
   ["a unit whose next try is not planned is held for ever", "      release();\n      throw e;\n", "      throw e;\n", "waits", HT],
   ["a timer of serveDurable is owed twice for one error", " && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x)", ") this.owe(x)", "owed", "runtime/durable/index.ts"],
   ["a timer of serveDurable that was cut before its entry had begun is lost", "&& !runtime.owing(entity)) runtime.owe(entity); };", "&& !runtime.owing(entity)) void entity; };", "owed", HT],
@@ -911,6 +920,25 @@ const ALONE: (Mutation & { on: string })[] = ([
   }
   for (const f of held.match(/(?:\.\.\.seen|\b(?:L|rr)\.\w+|\b(?:inflight|gen|due|peer|replies)\b)(?=[,\]])/g)!) ALONE.push({ ...m(`torn alone: what a step writes to a map stays, ${f}`, `of ${held}) heldMap`, `of ${held.replace(f, f.startsWith("...") ? "...[]" : "new Map()")}) heldMap`, IX), on: "walk" });
 }
+/** `serveDurable` with a call as each function of its own begins, at which `waitTorn` cuts it: they are no methods, and nothing else reaches them */
+const CUTS = (() => {
+  const text = fs.readFileSync(path.join(SRC, HT), "utf8").replace(/\r\n/g, "\n"), from = text.indexOf("export async function serveDurable(");
+  return [...text.slice(from).matchAll(/^ {2,8}const (\w+) = \([^\n]*\)(?:: [^=\n]+)? => \{\n/gm)].map(({ 0: { length }, 1: name, index }): [string, string, Mutation["file"]] => {
+    const head = from + index!, body = head + length;
+    let end = body;
+    while (text.split(text.slice(head, end)).length !== 2) end++;
+    return [text.slice(head, end), `${text.slice(head, body)}(globalThis as any).vizCut?.("${name}");\n${text.slice(body, end)}`, HT];
+  });
+})();
+if (!CUTS.some(([head]) => head.includes("const wait = "))) throw new Error("the functions of serveDurable are not found");
+ALONE.push({ ...m("torn alone: a unit is held before what lets it go is there", "wait(h, retryDelay, () => h.hold(true));", "{ const go = h.hold(true); wait(h, retryDelay, () => go); }", HT), also: CUTS, on: "waits" });
+/** `waitTorn` on a build that has those calls */
+const cutInside = async (): Promise<string | null> => {
+  let found: string | null = "no run";
+  const [[from, to], ...also] = CUTS;
+  await eachMutant([{ ...m("none, with a place to cut in each function of the adapter", from, to, HT), also }], async (_x, _c, get) => { const { bad, runs } = await waitTorn({ D: await get("runtime/durable/index.ts"), S: await get("runtime/store/index.ts"), R: await get("runtime/index.ts"), H: await get("runtime/http-store.ts") } as Mod, tmp); checks += runs; found = bad; }, false, false);
+  return found;
+};
 const EVERY = [...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE];
 if (SHARD !== null && (ONLY || LONG)) throw new Error("--shard takes a part of the test or of all the mutations, with no name and no --long");
 // (a part that is none is refused with either)
@@ -920,7 +948,7 @@ let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http-store.js") };
   if (!MUTATE) {
-    const w = first ? await all(ours, LONG) : null;
+    const w = first ? (await all(ours, LONG)) ?? (await cutInside()) : null;
     if (w) { failures++; console.log(`  FAIL ${w}`); }
   } else await eachMutant(mine, async (x, _c, from, dir) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http-store.ts") } as Mod;

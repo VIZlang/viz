@@ -231,6 +231,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `peerAuth` signs what one durable service sends to another (Ed25519). `settleUnit` and `stopRuns` are for the operator, when a peer does not
   say what it did. [Proof of fencing](docs/design/durable-op6.md).
 - `idHorizon` and `recordHorizon` say how long an id is remembered. `onOwed` and `onDeferred` tell what waits.
+- **A trace of the run**, if you ask for one: with `trace` a runtime writes down each step, with what it read and what came of it, and each step that it refused. `traceFiles` and `exportTrace` put it in files, and
+  `traceFile` does in process. [Spec](docs/spec.md#the-trace-of-a-run), [design](docs/design/item2-proof.md).
 
 **Brokers**
 

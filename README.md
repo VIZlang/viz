@@ -188,6 +188,8 @@ await service.ended;
 - **After a crash** the next start goes on from the folder: a repeated request gets its answer, and what was owed is sent.
   One process at a time serves a folder. See
   [a service that keeps its state in a folder](docs/spec.md#a-service-that-keeps-its-state-in-a-folder).
+- **A trace of the run**, if you ask for one (`trace`): each step with what it read and what came of it, so that the run can be
+  held against the component afterwards. See [the trace of a run](docs/spec.md#the-trace-of-a-run).
 - **With a broker** (`redeliver`, `dead_letter`), the runtime counts the deliveries and reports a dead letter to the
   properties. The adapter to your broker is yours to write. The result of `viz check` lists what it and the broker must do
   (`assumes`), and the runtime reports what it sees done otherwise. See [brokers](docs/spec.md#brokers-01).

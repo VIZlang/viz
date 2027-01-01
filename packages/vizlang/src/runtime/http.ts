@@ -621,7 +621,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
     try {
       for (let cuts = 1; ; cuts++) {
-        try { runtime.settle(o.entity, o.port, own, absent ? "unknown" : end); break; } catch (e) {
+        try {
+          // (PO11: what it found has no caller to hear of it)
+          const { breach } = runtime.settle(o.entity, o.port, own, absent ? "unknown" : end);
+          tellFound(o.entity, breach);
+          break;
+        } catch (e) {
           // an error of the runtime itself took nothing of it, a full stack say: inside `output` it is deeper than the step's own entry, which found its room. Nobody else says it
           // again: once more, with a stack of its own, and then (a getter of the host's `retention` that throws each time) after `retryDelay`, as a timer, until it is taken or the adapter
           // closes. Any other error came once it was settled, of a hook say. It is told where one of `onLost` is, not at every pause: `onError` is given the timer that its error is of
@@ -684,6 +689,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
   const { guarded, within } = hookGuard(opts, apart);
   const told = new Told(guarded);
+  /** what a settlement found, for a host with no `onBreach` */
+  const tellFound = (entity: string, breach: string[] | undefined) => { if (breach?.length && !told.has(breach)) breachToStderr(entity, breach); };
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
@@ -2021,9 +2028,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
    *  again from the notice of the earlier one's answer, and that hand-off is refused at once) */
   const turnOf = new WeakMap<HandOff, number>();
   let turns = 0;
-  const wait = (h: HandOff, ms: number, release: () => void) => {
-    let stop = () => {};
+  const wait = (h: HandOff, ms: number, hold: () => () => void) => {
+    let stop = () => {}, release = () => {};
     try {
+      release = hold(); // (here, so that no error comes between the hold and what lets it go)
       const q = queueOf(h), turn = turnOf.get(h)!;
       // (the later attempt's wait stands: this one has no hold left)
       if ((waits.get(q)?.turn ?? 0) > turn) return;
@@ -2063,10 +2071,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     onUnknown: (x: string, h: HandOff) => {
       recall(h);
       const l = lasting.get(h);
-      if (l === undefined) wait(h, retryDelay, h.hold(true));
+      if (l === undefined) wait(h, retryDelay, () => h.hold(true));
       else if (l !== "held") {
         const { ms, tell } = backoff(h, l.why);
-        wait(h, ms, h.hold());
+        wait(h, ms, () => h.hold());
         if (tell !== undefined) notice(tell);
       }
       opts.onUnknown?.(x, h);
@@ -2079,7 +2087,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // item 9 (item9-proof.md 3.13)
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
-    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
+    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, () => release); opts.onDeferred?.(x, h, release); },
   }), {
     ...internal,
     // (each conversation whose unit was deferred or refused, or threw, and was settled another way, would leave its counts, and its wait until that passed. The wait's wake was
