@@ -805,6 +805,9 @@ model and not as an absolute number, which the world could not read, makes the r
 `absoluteLines`; or `message` for a value on the wire): T9, no action of `ρ`. The model's budget of moves back is
 spent only by `move`; a move before the first step is no move in the runtime, so η's model run has none. ∎
 
+After a breach of A2 no move is left, so each later fall is one too. An instance that a version before stored after a breach may have moves left, and then some of its later falls are not told.
+The theorem speaks of the prefix before the first breach, so nothing rests on them.
+
 ## 5. The statement
 
 ### 5.1 The environment

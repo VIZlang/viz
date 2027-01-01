@@ -35,8 +35,9 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   false report is in 0.1. Found while the cutoff theorem was proved (docs/design/cutoff-proof.md). `test/timeline.ts` compares the runtime with the model's `move` on random readings,
   with three mutations; `test/durable-runtime.ts` has the count in a refused unit and over a restart (gate `f3`), and `test/instances-apart.ts` two instances on one counter.
 - **How the last entry on an entity ended is known after an entry on another entity too.** `cutByClock` and `takenDespite` gave the same answer then, and `halfMade` and `untold`, which the
-  durable runtime asks whether a step that threw may be kept, answered no: they read the entry that ended last, on whatever entity. The durable runtime asks both right after the step, so no run
-  was found that it changes. `test/instances-apart.ts` asks after an entry on another entity, for ten ways in which an entry can end. The same test now fails for a field of the runtime, of an
+  durable runtime asks whether a step that threw may be kept, answered no: they read the entry that ended last, on whatever entity. Both are now asked with the error that the entry threw, as the other two are: an entry that is refused before it begins (a sender
+  that `allow` does not list) got the answer of the one before it. The durable runtime asks right after the step, so no run
+  was found that this changes. `test/instances-apart.ts` asks after an entry on another entity, for ten ways in which an entry can end, and four in which the next one does. The same test now fails for a field of the runtime, of an
   instance, of its state or of the step function that docs/design/cutoff-proof.md has no word on, and for an object that two instances hold.
 - **Two messages of one step were lost where their receiver was served by `serveHttp`.** `serveDurable` hands the messages that one step sends on one queue in one request, `POST {base}/v0/{entity}/{port}`. `serveHttp` answered it 404, so the
   sender settled all of them lost after three tries, with a notice. `serveHttp` now takes such a unit, with and without `authenticate` or `cors`: 200 `"taken"` with the outcome of each message in `deliveries`,

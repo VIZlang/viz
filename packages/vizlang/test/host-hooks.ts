@@ -788,7 +788,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     const job = (id: string, o: Any = {}) => did(() => rt.receive("e", "jobs", "Job", ["#b"], { id, key: "#k", delivery: 1, ...o }));
     const dead = (id: string, o: Any = {}) => did(() => rt.deadLetter("e", "jobs", "Job", ["#b"], { id, key: "#k", ...o }));
     const settle = (how = "taken") => did(() => { const [m] = out.splice(0, 1); rt.settle("e", "jobs", m.ref ?? m.id, how); return { outcome: how }; });
-    return { rt, bad, calls, out, job, dead, settle, taken: () => { const d = rt.takenDespite("e", e); return d ? `${d.outcome}, ${d.events.length} events${d.inferred ? ", and a dead letter before it" : ""}` : "none"; } };
+    return { rt, bad, calls, out, job, dead, settle, half: () => rt.halfMade("e", e), taken: () => { const d = rt.takenDespite("e", e); return d ? `${d.outcome}, ${d.events.length} events${d.inferred ? ", and a dead letter before it" : ""}` : "none"; } };
   };
   const is = (what: string, got: unknown, want: unknown) => { must(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
   {
@@ -822,14 +822,14 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     const x = open(g);
     x.bad.add("schedule"); x.job("1"); x.settle();
     x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
-    is("a report of a dead letter whose timer an error of the engine cuts", [x.dead("1"), x.rt.halfMade("e")], ["threw Maximum call stack size exceeded", true]);
+    is("a report of a dead letter whose timer an error of the engine cuts", [x.dead("1"), x.half()], ["threw Maximum call stack size exceeded", true]);
   }
   // (the same, where the dead letter's own work is cut by an error of the engine: the durable runtime, which has not got all of it then, is told to keep none of it)
   for (const engine of [false, true]) {
     const x = open(g);
     x.bad.add("schedule"); x.job("1"); x.settle(); x.bad.add("ack");
     if (engine) x.rt.hand = () => { throw new RangeError("Maximum call stack size exceeded"); };
-    is(`a dead letter whose timer ${engine ? "an error of the engine" : "the host's schedule"} cuts, and then the delivery's own step throws`, [x.job("2"), x.rt.halfMade("e")], ["threw ack is down", engine]);
+    is(`a dead letter whose timer ${engine ? "an error of the engine" : "the host's schedule"} cuts, and then the delivery's own step throws`, [x.job("2"), x.half()], ["threw ack is down", engine]);
   }
   for (const held of [false, true]) {
     const x = open(g);

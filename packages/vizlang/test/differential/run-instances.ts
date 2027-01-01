@@ -128,7 +128,7 @@ for (const [family, make] of Object.entries(FAMILIES)) {
     if (main.result === "inconclusive") { bump(`${family}: checker over its budget`); continue; }
     let one = 0;
     for (const n of [1, 2, 3]) {
-      if (one > FITS[n - 1]) break;
+      if (one > FITS[n - 1]) { bump(`${family}: ${n} not run, one has too many states`); break; }
       const r = against(g, main, n);
       if (r.why === null) { bump(`${family}: ${n} over the budget`); break; }
       if (r.why) { fail(r.why); break; }
@@ -140,8 +140,16 @@ for (const [family, make] of Object.entries(FAMILIES)) {
   console.log(`  ${family}: ${((Date.now() - t1) / 1000).toFixed(1)} s`);
 }
 if (verbose) for (const [k, v] of [...tally].sort()) if (!k.startsWith("with two")) console.log(`  ${k}: ${v}`);
+// what is not compared, by why, over the families; and by the number of instances, at the count of `npm test` no more than is today
+const why = new Map<string, number>(), programs = (opt("--family") ? 1 : Object.keys(FAMILIES).length) * count;
+for (const [k, v] of tally) if (!/^with two|: agree with/.test(k)) { const w = k.slice(k.indexOf(": ") + 2); why.set(w, (why.get(w) ?? 0) + v); }
+console.log(`  not compared: ${[...why].sort().map(([k, v]) => `${k}: ${v}`).join("; ") || "none"}`);
 const all = (n: number, what: string) => [...tally].filter(([k]) => k.endsWith(`agree with ${n} (${what})`)).reduce((a, [, v]) => a + v, 0);
-for (const n of [1, 2, 3]) console.log(`  the verdict of viz check is that of ${n} instance(s): ${all(n, "proved")} proofs, ${all(n, "violation")} violations`);
+for (const n of [1, 2, 3]) {
+  const left = programs - all(n, "proved") - all(n, "violation"), most = !opt("--family") && from === 1 && count === 20 ? [26, 89, 128][n - 1] : Infinity;
+  console.log(`  the verdict of viz check is that of ${n} instance(s): ${all(n, "proved")} proofs, ${all(n, "violation")} violations; ${left} of ${programs} programs are not compared`);
+  if (left > most) { bad++; console.log(`  FAIL ${left} programs are not compared with ${n} instance(s), and ${most} are recorded`); }
+}
 for (const [what] of FORMS) console.log(`    with two instances, ${what}: ${tally.get(`with two instances, ${what}`) ?? 0}`);
 if (!opt("--family") && count >= 20) {
   const none = FORMS.filter(([what]) => !tally.get(`with two instances, ${what}`)).map(([what]) => what);

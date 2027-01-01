@@ -25,6 +25,7 @@ import * as source from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
 import type { Value } from "../src/lang/typecheck.js";
 import { type Pair, type Trace, type Transport, compare, dateBase, load, loadGenerated, network, observed, traces, watchSends } from "../../../test/conformance/harness.js";
+import { LATE_ACK } from "../../../test/conformance/late-ack.js";
 import { corpus } from "./broker-corpus.js";
 import { generateKeyed } from "./differential/generate-keyed.js";
 import { generateTimed, rng } from "./differential/generate-timed.js";
@@ -50,6 +51,8 @@ class Stage {
   /** the calls going on, the innermost last: each its player, what the host is for it, and what it asked of the host */
   private on: { p: Player; env: Env; left: boolean[]; hooks: unknown[] }[] = [];
   readonly rt: source.Runtime;
+  /** what its step function holds of the program, as it was made */
+  readonly made: string;
   /** the calls made while another was going on */
   nested = 0;
   /** what may run before a function of the host answers: another player's turn */
@@ -87,6 +90,7 @@ class Stage {
     // (two instances may hold one object of these, which the runtime works out once for each port: one that is written in place throws)
     const its = this.rt as unknown as { sem: { ports: unknown[] }; peerStarts(i: number): unknown };
     its.sem.ports.forEach((_p, i) => { frozen(its.peerStarts(i)); });
+    this.made = ofProgram(this.rt);
   }
   busy(p: Player) { return this.on.some((x) => x.p === p); }
   get depth() { return this.on.length; }
@@ -184,7 +188,7 @@ function together(R: Runtimes, pair: Pair, g: source.Generated, lists: { entity:
   };
   st.between = () => { while (st.depth < 3 && rnd() < 0.25 && turn()); };
   while (turn());
-  why ??= tablesApart(st.rt, lists.map((l) => l.entity));
+  why ??= tablesApart(st.rt, lists.map((l) => l.entity)) ?? (ofProgram(st.rt) === st.made ? null : "a step wrote to what the document says no step writes of `Semantics`");
   return { why, nested: st.nested };
 }
 
@@ -196,17 +200,16 @@ const FORMS: [string, (p: Pair) => boolean][] = [
   ["a pure external", (p) => !!p.service.pure?.length], ["an external that is not pure", (p) => p.service.externals.size > (p.service.pure?.length ?? 0)], ["request clauses", (p) => p.service.ports.some((x) => !!x.contract.requests)],
   ["a map or a set", (p) => p.component.vars.some((v) => v.type.k === "map" || v.type.k === "set")], ["new", (p) => /\bnew\b/.test(p.componentSrc)],
 ];
-interface Tally { programs: number; rounds: number; calls: number; nested: number; cut: number; none: string[]; forms: Map<string, number>; failures: string[] }
+interface Tally { programs: number; rounds: number; calls: number; nested: number; cut: number; still: string[]; forms: Map<string, number>; failures: string[] }
 
 let modules = 0;
 /** One program: its traces alone, and `rounds` times two or three of them together. */
 async function program(R: Runtimes, name: string, svc: string, comp: string, tmp: string, rounds: number, seed: number, t: Tally): Promise<void> {
   const rnd = rng(seed);
-  let pair: Pair, all: Trace[];
-  // (only the model runs here. A random program may be one that `perOf` left without its `max`, or that the harness, or the search behind it, has no trace of: it is named, and counted)
-  try { pair = load(svc, comp); all = traces(pair, 800).traces.filter((x) => x.steps.length > 1).sort((a, b) => b.steps.length - a.steps.length); }
-  catch (e) { if (!RANDOM.some(([what]) => name.startsWith(`${what} `))) throw e; t.none.push(`${name}: ${(e as Error).message}`); return; }
-  if (!all.length) return;
+  const pair = load(svc, comp), every = traces(pair, 800).traces, all = every.filter((x) => x.steps.length > 1).sort((a, b) => b.steps.length - a.steps.length);
+  // (the model ends at the first state where a read has no value, which can be the start)
+  if (!all.length && every.some((x) => x.target === "state runtime_error" && !x.steps.length)) { t.still.push(name); return; }
+  if (!all.length) { t.failures.push(`${name} has no trace of two steps`); return; }
   const g = await loadGenerated(pair, tmp, `apart${++modules}`);
   t.programs++;
   for (const [f, has] of FORMS) if (has(pair)) t.forms.set(f, (t.forms.get(f) ?? 0) + 1);
@@ -218,7 +221,8 @@ async function program(R: Runtimes, name: string, svc: string, comp: string, tmp
       const trace = all[Math.floor((rnd() < 0.5 ? rnd() * 0.2 : rnd()) * all.length)], a = await alone(R, pair, g, trace, entity);
       // (a trace that the conformance suite does not hold may part from `viz run`: a `new` takes another name where the runtime keeps a record that
       // the model dropped, and then the rest of the trace names a value that is not there. The calls up to there are played all the same)
-      if (a.why) { t.cut++; if (verbose) console.log(`  (${name}, the trace to "${trace.target}", ends early: ${a.why})`); }
+      if (a.why && /\bnew\b/.test(pair.componentSrc)) { t.cut++; if (verbose) console.log(`  (${name}, the trace to "${trace.target}", ends early: ${a.why})`); }
+      else if (a.why) { t.failures.push(`${name}, alone, the trace to "${trace.target}": ${a.why}`); return; }
       lists.push({ entity, calls: a.calls });
     }
     const got = together(R, pair, g, lists, rnd);
@@ -228,7 +232,8 @@ async function program(R: Runtimes, name: string, svc: string, comp: string, tmp
 }
 
 /** Programs for what the others seldom have: a step that an external, the clock or `avoid` cuts between two `new`, two
- *  reads of the memo, or two instants; and a port of each instance's own, with every table of the runtime in use */
+ *  reads of the memo, or two instants; a port of each instance's own, with every table of the runtime in use; and a read whose
+ *  value breaks a property, or that has none in some state */
 const DIRECTED: [name: string, svc: string, comp: string][] = [
   ["two new around an external", `type Id = opaque
 contract C { key c: Id  message Go(v: Id)  message Out(a: Id, b: Id)  queue 2  protocol { initial I  I ? Go -> J  J ! Out -> I } }
@@ -243,35 +248,54 @@ service S { provides cli: C  external ok(): bool  time { timer lag 2ms }  proper
   `component X for S per id: Id { var t: time  timer tm
   on cli?Go(at) { t = now  if ok() { start tm at at } else { start tm after 3ms } }
   on tm { if ok() and now >= t { send cli!Out } else { t = now + 1ms  start tm after 1ms } } }`],
+  ["a read with no value", `type Id = opaque
+contract C { key c: Id  message Go  message Out  protocol { initial I  I ? Go -> J  J ! Out -> I }  read N: int[0..3]  read Part(d: int[0..1]): int[0..3] }
+service S { provides cli: C  property small: always last(cli@N(x): x) <= 0 }`,
+  `component X for S per id: Id { var n: int[0..3] = 0  read N = n  read Part(d) = 2 / (2 - n + d)
+  on cli?Go { if n < 3 { n = n + 1 }  send cli!Out } }`],
 ];
 
 const argv = process.argv.slice(2), num = (name: string, d: number) => { const i = argv.indexOf(name); return i < 0 ? d : Number(argv[i + 1]); };
 const count = num("--count", 30), from = num("--from", 1), verbose = argv.includes("--verbose");
 if (!(count >= 1)) { console.log(`instances-apart FAILED: --count takes at least one program`); process.exit(1); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-instances-apart-")), t0 = Date.now();
-const fresh = (): Tally => ({ programs: 0, rounds: 0, calls: 0, nested: 0, cut: 0, none: [], forms: new Map(), failures: [] });
+const fresh = (): Tally => ({ programs: 0, rounds: 0, calls: 0, nested: 0, cut: 0, still: [], forms: new Map(), failures: [] });
 const RANDOM: [string, (seed: number) => { service: string; component: string } | null][] = [
   ["keyed", generateKeyed], ["timed", generateTimed], ["frontend", generateFrontend], ["asked", generateAsked], ["lines", generateLines],
   ["broker", (s) => { const g = generateBroker(s, { small: true }), x = { service: g.svc, component: g.comp }; return perOf(x) ?? x; }],
 ];
 /** the programs: those of the repository, and random ones */
-function* pool(): Generator<[name: string, svc: string, comp: string]> {
+function* pool(): Generator<readonly [name: string, svc: string, comp: string]> {
   yield* DIRECTED;
+  yield* LATE_ACK;
   for (const p of corpus()) yield [p.name, p.svc, p.comp];
-  for (let s = from; s < from + count; s++) for (const [what, g] of RANDOM) { const x = g(s); if (x) yield [`${what} ${s}`, x.service, x.component]; }
+  for (let s = from; s < from + count; s++) for (const [what, g] of RANDOM) {
+    const x = g(s);
+    if (!x) throw new Error(`${what} ${s}: no program`);
+    yield [`${what} ${s}`, x.service, x.component];
+  }
+}
+
+/** The traces of `LATE_ACK`'s program `name`, each alone: with a late `Ack` and without one, how many there are, and those that differ from `viz run` */
+async function lateAcks(R: Runtimes, name: string): Promise<Record<"late" | "other", { of: number; no: string[] }>> {
+  const [, svc, comp] = LATE_ACK.find((x) => x[0] === name)!, pair = load(svc, comp), g = await loadGenerated(pair, tmp, `late${++modules}`), got = { late: { of: 0, no: [] as string[] }, other: { of: 0, no: [] as string[] } };
+  for (const trace of traces(pair, 800).traces) {
+    const its = got[trace.steps.some((x) => x.act.type === "env_receive" && x.act.late_ack) ? "late" : "other"], { why } = await alone(R, pair, g, trace, "a");
+    its.of++;
+    if (why) its.no.push(`the trace to "${trace.target}": ${why}`);
+  }
+  return got;
 }
 
 /** Each is a part of an instance that two would share, or a step that one inside it leaves changed; with programs that find it, or the check that does (`by`) */
-const MUTATIONS: (Mutation & { on: string[]; by?: "ends" | "listed" })[] = [
-  { name: "whether a step was left half made is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity)?.half;", to: "return this.last?.of === entity && !!this.partly(entity)?.half;", on: [], by: "ends" },
-  { name: "whether breaches were left untold is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity)?.untold;", to: "return this.last?.of === entity && !!this.partly(entity)?.untold;", on: [], by: "ends" },
+const MUTATIONS: (Mutation & { on: string[]; by?: "ends" | "a late Ack" })[] = [
+  { name: "an `Ack` ends no message that the broker sent again since", file: "runtime/index.ts", from: "if (!c.rd || !this.isHeld(kept, a)) return null;", to: "if (!c.rd || !this.isHeld(kept, a) || a.d < kept!.d) return null;", on: [], by: "a late Ack" },
+  { name: "whether a step was left half made is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity, e)?.half;", to: "return this.last?.of === entity && !!this.partly(entity, e)?.half;", on: [], by: "ends" },
+  { name: "whether breaches were left untold is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity, e)?.untold;", to: "return this.last?.of === entity && !!this.partly(entity, e)?.untold;", on: [], by: "ends" },
   { name: "an entry that returned leaves what one before it left half made", file: "runtime/index.ts", from: "if (part) this.parts.set(entity, part); else this.parts.delete(entity);", to: "if (part) this.parts.set(entity, part);", on: [], by: "ends" },
-  { name: "an entry that an error of the engine cut at its start leaves what one before it left half made", file: "runtime/index.ts", from: "this.cuts.set(entity, { e }); this.parts.delete(entity); throw e; }", to: "this.cuts.set(entity, { e }); throw e; }", on: [], by: "ends" },
-  { name: "a new field of the runtime is on no list", file: "runtime/index.ts", from: "  private readonly parts = new Map<string, Part>();", to: "  private readonly parts = new Map<string, Part>();\n  private readonly more = new Map<string, Part>();", on: [], by: "listed" },
-  { name: "a new field of an instance is on no list", file: "runtime/index.ts", from: "interface Instance {\n", to: "interface Instance {\n  more?: number;\n", on: [], by: "listed" },
-  { name: "a new field of the state is on no list", file: "run/step.ts", from: "export interface State {\n", to: "export interface State {\n  more?: number;\n", on: [], by: "listed" },
-  { name: "the step function adds to a field that is on no list", file: "run/step.ts", from: "    this.readsDone.add(at);", to: "    this.readsDone.add(at);\n    this.timers.push();", on: [], by: "listed" },
-  { name: "a new table of a module is on no list", file: "runtime/index.ts", from: "const tops = new WeakMap<Map<string, number>, number>();", to: "const tops = new WeakMap<Map<string, number>, number>();\nconst moreTables = new Map<string, object>();", on: [], by: "listed" },
+  { name: "what an entry left half made answers for the next one that throws", file: "runtime/index.ts", from: "return p && Object.is(p.e, e) ? p : undefined; }", to: "return p; }", on: [], by: "ends" },
+  { name: "a step adds to what the document gives to the program", file: "run/step.ts", from: "      this.ck = outer.ck;\n      this.lsym = outer.lsym;", to: "      this.ck = outer.ck;\n      this.lsym = outer.lsym;\n      this.bindNames.push([]);", on: ["a timer around an external"] },
+  { name: "a read that has no value gives another", file: "runtime/index.ts", from: "      const v = this.sem.impl.read!(s.v, read, vals, s.ik);\n", to: "      let v: Value = 0;\n      try { v = this.sem.impl.read!(s.v, read, vals, s.ik); } catch { /* as if it had one */ }\n", on: ["a read with no value"] },
   { name: "the deadlines told are one table for all instances", file: "runtime/index.ts", from: "late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(thi", to: "late: new Set(), lagged: ((this as any).all ??= new Set()), peer: new Map(), replies: new Map(), ...(thi", on: ["two new around an external"] },
   { name: "the ids seen are one table for all instances", file: "runtime/index.ts", from: "seen: this.sem.ports.map(() => new Map()), exch", to: "seen: ((this as any).all ??= this.sem.ports.map(() => new Map())), exch", on: ["two new around an external"] },
   { name: "the messages in flight are one table for all instances", file: "runtime/index.ts", from: "return { state, inflight: new Map(),", to: "return { state, inflight: ((this as any).all ??= new Map()),", on: ["two new around an external"] },
@@ -283,6 +307,18 @@ const MUTATIONS: (Mutation & { on: string[]; by?: "ends" | "listed" })[] = [
   { name: "the values made are those of the step inside", file: "runtime/index.ts", from: "      } finally {\n        this.made = made;\n        this.current = s;", to: "      } finally {\n        this.current = s;", on: ["two new around an external"] },
   { name: "the state of the step is that of the step inside", file: "runtime/index.ts", from: "      } finally {\n        this.made = made;\n        this.current = s;", to: "      } finally {\n        this.made = made;", on: ["two new around an external"] },
   { name: "the clock of a step is that of the step inside", file: "run/step.ts", from: "      this.ck = outer.ck;\n      this.lsym = outer.lsym;", to: "      this.lsym = outer.lsym;", on: ["a timer around an external"] },
+];
+
+/** Things that a runtime would keep, each in another form, with no row in the document: `listed` has to find each */
+const [RUNTIME, SEMANTICS, MODULE] = ["  private readonly parts = new Map<string, Part>();\n", "export class Semantics {\n", "const tops = new WeakMap<Map<string, number>, number>();\n"];
+const UNLISTED: [what: string, file: string, at: string, add: string][] = [
+  ...Object.entries({ "a table": "private more = new Map<string, number>();", "a readonly list": "readonly more: string[] = [];", "a static table": "private static readonly more = new Map<string, number>();", "a static count": "static more = 0;",
+    "a function that closes over a table": "private readonly more = ((m) => (k: string) => m.set(k, 1))(new Map<string, number>());" }).map(([what, x]): typeof UNLISTED[number] => [`${what} of the runtime`, "runtime/index.ts", RUNTIME!, `  ${x}\n`]),
+  ["a field of an instance", "runtime/index.ts", "interface Instance {\n", "  more?: number;\n"], ["a field of the state", "run/step.ts", "export interface State {\n", "  more?: number;\n"],
+  ...Object.entries({ "a count": "more = 0;", "a readonly table": "readonly more = new Map<string, number>();", "a readonly list": "readonly more = [0];", "a readonly object": "readonly more = { n: 0 };", "a static count": "static more = 0;" })
+    .map(([what, x]): typeof UNLISTED[number] => [`${what} of the step function`, "run/step.ts", SEMANTICS!, `  ${x}\n`]),
+  ...["new Map<string, number>()", "new Map<string, number>([])", "[] as string[]", "{} as Record<string, number>", "{ n: 0 }", "new Array<string>()", "/a/g", "Object.fromEntries([])"].map((x): typeof UNLISTED[number] => [`${x} of a module`, "runtime/index.ts", MODULE!, `const moreTables = ${x};\n`]),
+  ["a variable of a module", "runtime/index.ts", MODULE!, "let moreTables = 0;\n"],
 ];
 
 /** The programs that the document shows (docs/design/cutoff-proof.md): what it says of each is so */
@@ -309,55 +345,63 @@ async function shown(): Promise<string[]> {
   return no;
 }
 
-/** All that a runtime keeps, by the text of its modules: the fields of `Runtime`, of an instance, of its state and of `Semantics` (one that is not `readonly`, or
- *  that the class adds to), and what each module loaded with them keeps in a variable or in a table of its own */
-function kept(src: string): Map<string, Set<string>> {
+/** All that a runtime keeps, by the text of its modules: the fields of `Runtime`, of an instance and of its state, those of `Semantics` that are no functions, and what each module loaded
+ *  with them keeps in a variable or a `static`, but for a constant that is a number, a text, a function or another name for one. `edit`: one file with another text */
+function kept(src: string, edit?: { file: string; text: string }): Map<string, Set<string>> {
   const all = new Map<string, Set<string>>(["State", "Semantics", "Instance", "Runtime", "modules"].map((k) => [k, new Set()])), done = new Set<string>();
-  const TABLES = ["Map", "Set", "WeakMap", "WeakSet"], ADDS = ["set", "add", "delete", "clear", "push", "pop", "shift", "unshift", "splice", "sort"];
+  const bare = (e: ts.Expression): ts.Expression => (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) ? bare(e.expression) : e);
+  const isFunction = (e: ts.Expression | undefined) => !!e && (ts.isArrowFunction(bare(e)) || ts.isFunctionExpression(bare(e)));
+  const constant = (x: ts.Expression | undefined): boolean => {
+    if (!x) return false;
+    const e = bare(x);
+    if (ts.isBinaryExpression(e)) return constant(e.left) && constant(e.right);
+    if (ts.isPrefixUnaryExpression(e)) return constant(e.operand);
+    // (a pattern with `g` or `y` keeps the place where it stopped)
+    if (ts.isRegularExpressionLiteral(e)) return !/[gy][a-z]*$/.test(e.text);
+    return ts.isLiteralExpression(e) || ts.isTemplateExpression(e) || ts.isIdentifier(e) || isFunction(e) || ts.isClassExpression(e) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(e.kind);
+  };
+  const has = (m: ts.Node, flag: ts.ModifierFlags) => !!(ts.getCombinedModifierFlags(m as ts.Declaration) & flag);
   const visit = (file: string): void => {
     if (done.has(file)) return;
     done.add(file);
-    const sf = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
-    for (const s of sf.statements) {
-      if (ts.isImportDeclaration(s) && !s.importClause?.isTypeOnly && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text.startsWith(".")) visit(path.join(path.dirname(file), s.moduleSpecifier.text.replace(/\.js$/, ".ts")));
-      if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) {
-        const made = d.initializer && ts.isNewExpression(d.initializer) && TABLES.includes(d.initializer.expression.getText()) && !d.initializer.arguments?.length;
-        if (made || !(s.declarationList.flags & ts.NodeFlags.Const)) all.get("modules")!.add(d.name.getText());
-      }
+    for (const s of parsed(file, edit?.file === file ? edit.text : undefined).statements) {
+      if (((ts.isImportDeclaration(s) && !s.importClause?.isTypeOnly) || (ts.isExportDeclaration(s) && !s.isTypeOnly)) && s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text.startsWith(".")) visit(path.join(path.dirname(file), s.moduleSpecifier.text.replace(/\.js$/, ".ts")));
+      if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) if (!(s.declarationList.flags & ts.NodeFlags.Const) || !constant(d.initializer)) all.get("modules")!.add(d.name.getText());
       if (ts.isInterfaceDeclaration(s) && ["State", "Instance"].includes(s.name.text)) for (const m of s.members) all.get(s.name.text)!.add(m.name!.getText());
-      if (!ts.isClassDeclaration(s) || !["Runtime", "Semantics"].includes(s.name!.text)) continue;
-      const its = all.get(s.name!.text)!, written = new Set<string>();
-      // (what a field holds, through the indices: `this.seen[i].push`)
-      const field = (e: ts.Expression): string | undefined => (ts.isElementAccessExpression(e) || ts.isNonNullExpression(e) ? field(e.expression) : ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword ? e.name.text : undefined);
-      const look = (n: ts.Node): void => {
-        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ADDS.includes(n.expression.name.text)) written.add(field(n.expression.expression) ?? "");
-        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isElementAccessExpression(n.left)) written.add(field(n.left) ?? "");
-        ts.forEachChild(n, look);
-      };
-      look(s);
+      if (!ts.isClassDeclaration(s)) continue;
+      const its = ["Runtime", "Semantics"].includes(s.name!.text) ? all.get(s.name!.text)! : undefined;
       for (const m of s.members) {
-        const name = m.name?.getText(), fixed = !!(ts.getCombinedModifierFlags(m as ts.Declaration) & ts.ModifierFlags.Readonly);
-        if (ts.isPropertyDeclaration(m) && !(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) && (s.name!.text === "Runtime" || !fixed || written.has(name!))) its.add(name!);
-        if (ts.isConstructorDeclaration(m)) for (const q of m.parameters) if (ts.getCombinedModifierFlags(q) && s.name!.text === "Runtime") its.add(q.name.getText());
+        if (ts.isPropertyDeclaration(m)) {
+          if (has(m, ts.ModifierFlags.Static)) { if (!has(m, ts.ModifierFlags.Readonly) || !constant(m.initializer)) all.get("modules")!.add(`${s.name!.text}.${m.name.getText()}`); }
+          else if (s.name!.text === "Runtime" || !has(m, ts.ModifierFlags.Readonly) || !isFunction(m.initializer)) its?.add(m.name.getText());
+        }
+        if (ts.isConstructorDeclaration(m)) for (const q of m.parameters) if (ts.getCombinedModifierFlags(q)) its?.add(q.name.getText());
       }
     }
   };
   visit(path.join(src, "runtime", "index.ts"));
   return all;
 }
+const trees = new Map<string, ts.SourceFile>();
+const parsed = (file: string, text?: string): ts.SourceFile => {
+  if (text !== undefined) return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const had = trees.get(file) ?? ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  trees.set(file, had);
+  return had;
+};
 /** The tables of the document that say whose each of them is: name, and what its row says */
 function whose(text: string): Map<string, Map<string, string>> {
   const all = new Map<string, Map<string, string>>();
   for (const [, head, rows] of text.matchAll(/^\| (Part|Of `\w+`|Of the modules) \|[^\n]*\n\|[-|]+\n((?:\|[^\n]*\n)+)/gm)) {
     const its = new Map<string, string>();
-    for (const row of rows!.trim().split("\n")) { const [first, ...rest] = row.slice(1, -1).split(" | "); for (const [, n] of first!.matchAll(/`(\w+)[^`]*`/g)) its.set(n!, rest.at(-1)!.trim()); }
+    for (const row of rows!.trim().split("\n")) { const [first, ...rest] = row.slice(1, -1).split(" | "); for (const [, n] of first!.matchAll(/`((?:[A-Z]\w*\.)?\w+)[^`]*`/g)) its.set(n!, rest.at(-1)!.trim()); }
     all.set(head === "Part" ? "State" : head === "Of the modules" ? "modules" : head!.slice(4, -1), its);
   }
   return all;
 }
 /** That each thing of `kept` has a row in the document, and each row names one: a new field comes in with a word on whose it is */
-function listed(src: string, text: string): string[] {
-  const no: string[] = [], doc = whose(text), now = kept(src);
+function listed(src: string, text: string, edit?: { file: string; text: string }): string[] {
+  const no: string[] = [], doc = whose(text), now = kept(src, edit);
   for (const [of, names] of now) {
     const its = doc.get(of) ?? new Map<string, string>(), what = of === "modules" ? "the runtime's modules" : `\`${of}\``;
     if (!names.size) no.push(`no field of ${what} was found`);
@@ -368,6 +412,11 @@ function listed(src: string, text: string): string[] {
 }
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const proofText = fs.readFileSync(new URL("../../../docs/design/cutoff-proof.md", import.meta.url), "utf8").replace(/\r\n/g, "\n"), tablesOf = whose(proofText).get("Runtime") ?? new Map<string, string>();
+/** the fields of `Semantics` that no step writes by the document, as text */
+function ofProgram(rt: source.Runtime): string {
+  const sem = (rt as unknown as { sem: Record<string, unknown> }).sem, its = [...whose(proofText).get("Semantics")!].filter(([, says]) => says.endsWith("no step writes")).map(([f]) => f);
+  return JSON.stringify(its.map((f) => [f, sem[f]]), (_k, v: unknown) => (v instanceof Map || v instanceof Set ? [...v] : typeof v === "function" || typeof v === "bigint" ? String(v) : v));
+}
 /** What the document says of the fields of a runtime, on one that had entries on `names`: a table by entity, or by instance key, has those names alone; and no
  *  two instances hold one object, but for what the document gives to the program */
 function tablesApart(rt: source.Runtime, names: string[]): string | null {
@@ -412,9 +461,11 @@ service S { provides cli: C  external ok(): bool  time { timer lag 1ms } }`;
     ["a step whose breach an error of the engine keeps from the host", true, [], ["identify"], "taken, half, untold"],
     ["a step that an external ends, with a breach that an error of the engine keeps from the host", true, ["ok"], ["identify"], "untold"],
   ];
-  for (const [name, back, host, own, is] of ROWS) for (const between of ["b returns", "b throws"]) for (const cut of [false, true]) {
-    let on = false, at = 10, now = 1_000;
-    const may = (what: string) => { if (on && host.includes(what)) throw new Error(`${what} is down`); };
+  // the next entry on `a`: what the one before it left is no more. (A sender on a port without `from` is refused before the entry begins; and a host may throw one error twice)
+  const NEXT = { "returns": "-", "an error of the engine cuts at its start": "cut", "is refused before it begins": "-", "the same error of the host ends": "-" };
+  for (const [name, back, host, own, is] of ROWS) for (const between of ["b returns", "b throws"]) for (const [how, after] of Object.entries(NEXT)) {
+    let on = false, at = 10, now = 1_000, fails = host;
+    const down = new Error("the host is down"), may = (what: string) => { if (on && fails.includes(what)) throw down; };
     const rt = new R.Runtime(g, {
       clock: () => { may("clock"); return now++; }, counters: { H: () => at }, externals: { ok: () => { may("ok"); return true; } },
       output: () => { may("output"); }, schedule: () => { may("schedule"); }, unschedule: () => {}, onBreach: () => {},
@@ -428,22 +479,25 @@ service S { provides cli: C  external ok(): bool  time { timer lag 1ms } }`;
     try { rt.receive("a", "cli", "Req", []); } catch (x) { e = x; }
     on = false;
     for (const [k, f] of were) (rt as Record<string, unknown>)[k] = f;
-    const says = () => [rt.cutByClock("a", e) && "cut", rt.takenDespite("a", e) && "taken", rt.halfMade("a") && "half", rt.untold("a") && "untold"].filter(Boolean).join(", ") || "-";
+    const says = () => [rt.cutByClock("a", e) && "cut", rt.takenDespite("a", e) && "taken", rt.halfMade("a", e) && "half", rt.untold("a", e) && "untold"].filter(Boolean).join(", ") || "-";
     const first = says();
-    if (between === "b throws") { on = true; host.push("output"); }
+    if (between === "b throws") { on = true; fails = [...host, "output"]; }
     try { rt.receive("b", "cli", "Req", []); } catch { /* as the row wants it */ }
-    if (between === "b throws") { on = false; host.pop(); }
+    if (between === "b throws") { on = false; }
     const then = says();
     for (const x of first.split(", ")) seen.add(x);
-    // the next entry on `a`, which returns, or which an error of the engine cuts at its start: what the one before it left is no more
     const was = rt.waiting;
-    if (cut) (rt as Record<string, unknown>).waiting = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    if (after === "cut") (rt as Record<string, unknown>).waiting = () => { throw new RangeError("Maximum call stack size exceeded"); };
     let e2: unknown;
-    try { rt.settle("a", "cli", "none"); } catch (x) { e2 = x; }
+    if (how.startsWith("the same")) { at = 10; on = true; fails = ["ok"]; }
+    try { if (after === "cut" || how === "returns") rt.settle("a", "cli", "none"); else rt.receive("a", "cli", "Req", [], how.startsWith("is refused") ? { sender: "x" } : {}); } catch (x) { e2 = x; }
+    if (how.startsWith("the same") && !Object.is(e2, down)) no.push(`${name}: the entry after it ends with ${String(e2)}`);
+    if (how.startsWith("is refused") && !(e2 instanceof Error)) no.push(`${name}: a sender is taken on a port without from`);
+    on = false;
     (rt as Record<string, unknown>).waiting = was;
     try { rt.settle("b", "cli", "none"); } catch { /* as it likes */ }
-    const next = [rt.cutByClock("a", e2) && "cut", rt.halfMade("a") && "half", rt.untold("a") && "untold"].filter(Boolean).join(", ") || "-";
-    if (next !== (cut ? "cut" : "-")) no.push(`${name}, and then an entry that ${cut ? "an error of the engine cuts at its start" : "returns"}: its end is '${next}'`);
+    const next = [rt.cutByClock("a", e2) && "cut", rt.halfMade("a", e2) && "half", rt.untold("a", e2) && "untold"].filter(Boolean).join(", ") || "-";
+    if (next !== after) no.push(`${name}, and then an entry that ${how}: its end is '${next}'`);
     if (first !== is) no.push(`${name}: its end is '${first}', and not '${is}'`);
     if (then !== first) no.push(`${name}: its end is '${first}', and '${then}' once ${between}`);
   }
@@ -458,15 +512,27 @@ try {
     const sound = fresh();
     for (const [name, svc, comp] of DIRECTED) await program(source, name, svc, comp, tmp, 40, 1, sound);
     for (const f of [...sound.failures, ...(sound.cut ? [`${sound.cut} traces end early`] : [])]) { failed++; console.log(`  FAIL without a mutation: ${f}`); }
+    for (const [name] of LATE_ACK) {
+      const { late, other } = await lateAcks(source, name);
+      for (const f of [...late.no, ...other.no, ...(late.of && other.of ? [] : [`${late.of} traces with a late Ack, ${other.of} without`])]) { failed++; console.log(`  FAIL without a mutation: ${name}: ${f}`); }
+    }
     for (const f of [...await ends(source), ...listed(SRC, proofText)]) { failed++; console.log(`  FAIL without a mutation: ${f}`); }
-    await eachMutant(MUTATIONS, async (m, _check, load_, dir) => {
+    await eachMutant(MUTATIONS, async (m, _check, load_) => {
       const { on, by } = m as typeof MUTATIONS[number], R = (await load_("runtime/index.ts")) as Runtimes, t = fresh(), its = [...pool()].filter(([n]) => on.includes(n));
       for (const [name, svc, comp] of its) await program(R, name, svc, comp, tmp, 40, 1, t);
-      if (by) t.failures.push(...by === "ends" ? await ends(R) : listed(dir, proofText));
+      if (by === "ends") t.failures.push(...await ends(R));
+      // (the traces that have no late `Ack` must not find it: then the others are needed)
+      if (by === "a late Ack") for (const [name] of LATE_ACK) { const { late, other } = await lateAcks(R, name); t.failures.push(...late.no); if (other.no.length) { failed++; console.log(`  FAIL ${m.name}: found with no late Ack, by ${name}, ${other.no[0]}`); } }
       const ok = its.length + (by ? 1 : 0) > 0 && t.failures.length > 0;
       if (!ok) failed++;
       console.log(`  ${ok ? "ok  " : "FAIL"} ${m.name}: ${ok ? t.failures[0]!.slice(0, verbose ? 900 : 110) : "NOT FOUND"}`);
     }, true, false);
+    for (const [what, file, at, add] of UNLISTED) {
+      const text = fs.readFileSync(path.join(SRC, file), "utf8").replace(/\r\n/g, "\n");
+      if (text.split(at).length !== 2) throw new Error(`${what}: the text to add to is there ${text.split(at).length - 1} times`);
+      const no = listed(SRC, proofText, { file: path.join(SRC, file), text: text.replace(at, () => `${at}${add}`) });
+      if (!no.length) { failed++; console.log(`  FAIL ${what} on no list: NOT FOUND`); }
+    }
   } else {
   const t = fresh(), rounds = num("--rounds", 4);
   let seed = from;
@@ -479,13 +545,13 @@ try {
   for (const f of t.failures) console.log(`  FAIL ${f}`);
   failed += t.failures.length;
   console.log(`two or three instances of one runtime: ${t.programs} programs, ${t.rounds} runs, ${t.calls} calls, ${t.nested} of them inside a call of another instance; ${t.cut} traces end early`);
-  for (const x of t.none) console.log(`  no trace of ${x}`);
-  if (t.none.length > t.programs / 50) { failed++; console.log("  FAIL too many programs have no trace"); }
+  if (t.still.length) console.log(`  ${t.still.length} programs are not run, since a read has no value in their first state: ${t.still.join(", ")}`);
   for (const [f] of FORMS) console.log(`  with ${f}: ${t.forms.get(f) ?? 0}`);
   for (const [f] of FORMS) if (!t.forms.get(f)) { failed++; console.log(`  FAIL no program has ${f}`); }
-  if (t.cut > t.rounds / 10) { failed++; console.log("  FAIL too many traces end early"); }
+  // (none of either is today, with the seeds of `npm test`)
+  for (const [n, of, what] of [[t.cut, t.rounds, "traces end early"], [t.still.length, t.programs, "programs are not run"]] as const) if (n > (from === 1 && count <= 8 ? 0 : of / 50)) { failed++; console.log(`  FAIL too many ${what}`); }
   if (t.nested < t.calls / 20) { failed++; console.log("  FAIL too few calls inside another"); }
   }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-console.log(`${failed ? `instances-apart FAILED: ${failed}` : argv.includes("--mutations") ? `instances-apart PASSED: each of the ${MUTATIONS.length} mutations is found` : "instances-apart PASSED: each instance does what it does alone"} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+console.log(`${failed ? `instances-apart FAILED: ${failed}` : argv.includes("--mutations") ? `instances-apart PASSED: each of the ${MUTATIONS.length} mutations is found, and each of ${UNLISTED.length} things kept on no list` : "instances-apart PASSED: each instance does what it does alone"} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
 if (failed) process.exit(1);

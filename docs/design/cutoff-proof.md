@@ -108,11 +108,11 @@ variables and the instance key, which is all that a read reads. `dead` depends o
 |---|---|---|
 | `ck`, `lsym`, `ord`, `seenC`, `passed`, `uncut` | the context of a step | the step that runs; put back at its end |
 | `readsDone` | the states whose reads had no error | all, by the variables and the instance key |
-| `dead` | the ports with `dead_letter` that a property or a goal names | the program |
-| `growing` | the reads to count, set by the constructor | the program |
+| `dead` | the ports with `dead_letter` that a property or a goal names, worked out when it is first asked for | the program |
+| `service`, `impl`, `opts` | what the constructor is given | the program, and no step writes |
+| `ports`, `bindNames`, `onlyIf`, `pure`, `kind`, `keyed`, `dedup`, `faults`, `timed`, `dclocks`, `lines`, `clocks`, `lag`, `timers`, `entryTimers`, `cto`, `reads`, `readNames`, `growing`, `ownVars`, `varTypes` | what the constructor works out of them | the program, and no step writes |
 
-Every other field of `Semantics` is `readonly`, and no method adds to one. `test/instances-apart.ts` reads the text of the classes, and fails for a field that
-is in no table here. So does a new field of `State`.
+These are all its fields. `test/instances-apart.ts` reads the text of the class, and fails for a field that is in no table here. So does a new field of `State`. Of the last two rows it also compares the text after each mixed run with the text before.
 
 ## 4. The hypotheses
 
@@ -311,7 +311,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | Of `Runtime` | Whose |
 |---|---|
 | `instances`, `holds`, `waits`, `asked` | by entity |
-| `cuts`, `despite`, `parts` | by entity: how its last entry ended |
+| `cuts`, `despite`, `parts` | by entity: how its last entry ended, with the error that it threw. The one who asks gives the error, so an entry that was refused before it began gets no answer of the one before it |
 | `last` | the last entry that ended, on whatever entity. It is read for its own entity only. For another, `cuts`, `despite` and `parts` have the same |
 | `owners` | by instance key (H1) |
 | `seq`, `given` | one count for all. It makes ids different, and only that. `given` is the count at the last step that stands: an undone step's ids are given again |
@@ -328,11 +328,16 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `tops` | by the table of ids of one instance |
 | `offEarly`, `refusing`, `threw`, `stored` | by one message, violation or error |
 | `ageOf`, `copyOf`, `handedOf`, `leftOf`, `heard`, `layers` | by the options or a function of one host |
+| `Past.of` | by the list of answers, or of names, of one state |
 | `ownComponents` | the program |
 | `formats`, `data`, `vendored` | the time zones |
+| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `ROOM`, `PEER_START_KEEP` | the language and the runtime: constants, which nothing writes |
+| `ACTS` | a constant: a pattern that is used for replacing alone, which starts at the beginning each time |
+| `more` | a function that keeps one number, which nothing writes |
+| `shareHooks`, `searchHooks` | the tests, which set them. A runtime only reads them, but for a count (`compared`) where the environment asks for that check |
 
-*Checked by running: `test/instances-apart.ts`. It fails for a field that has no row above, for a variable of a module or a table that one makes empty without a row, and for a row that names nothing. In each mixed run it also looks at what the runtime holds: a table by entity or by instance key has no other key,
-and no two instances hold one object, but for those of `starts`, which it freezes. What a row says of the others is a reading, and not a proof.*
+*Checked by running: `test/instances-apart.ts`. It fails for a field or a `static` that has no row above, for a variable of a module or any constant of one that is not a number, a text, a pattern or a function, and for a row that names nothing. In each mixed run it also looks at what the runtime holds: a table by entity or by instance key has no other key,
+no two instances hold one object, but for those of `starts`, which it freezes, and the last two rows of `Semantics` are as before. What a row says of the others is a reading, and not a proof.*
 
 **The adapters.** Over HTTP, the queues to a peer are by entity, port and key (`runtime/http.ts`), and the answers kept for retries are by entity and port (`keptAnswers`: 1,024 for each, so one instance does not push out those of another). The durable runtime keeps what it has in hand of an instance under that instance's name. *Read, and not
 run with two instances side by side by the tests of this document* (section 10).
@@ -360,14 +365,16 @@ What is in no such system, and why:
 
 **The runtime** (`test/instances-apart.ts`). Traces of the model are each run alone, and written down to the letter: what each call returned, what it asked of the host, and the whole instance after it. Then two or three are played in one runtime, mixed, and also inside each other's calls. Each has to give what it gave alone.
 
-- `--count 125`, seeds 1 to 125: 816 programs in 3,264 mixed runs, 283,878 calls, 37,982 of them inside another entity's: no difference. In 170 s.
-  Five more random programs, all with a broker, have no trace, and the test names them. Two lose the `max` that they need when they are written as `per` components. Two ask an external more
-  often than the search behind the traces follows. For one the harness has no form: an `Ack` that its broker takes late.
-- `--mutations`: eleven changes of the runtime or the step function that let instances share something, four of how the end of an entry is kept (Lemma 9), and five new fields without a row in the tables. Each is found.
+- `--count 125`, seeds 1 to 125: 830 programs in 3,320 mixed runs, 281,302 calls, 37,933 of them inside another entity's: no difference. In 186 s.
+  Three more random programs are not run, and the test names them: a read has no value in their first state, where `viz run` ends. 30 traces end early: a `new` takes another name than in the model,
+  where the runtime keeps a record that the model dropped. The calls up to there are played. With the seeds of `npm test` there is none of either, and the test fails if one comes.
+- Eight programs acknowledge a job in a later step than the one that took it (`test/conformance/late-ack.ts`), so that the broker can take the `Ack` after the time of its delivery ended.
+- `--mutations`: eighteen changes of the runtime or the step function. Twelve let instances share something, or write to what none may write. Four are of how the end of an entry is kept (Lemma 9). One is found by the traces with a
+  late `Ack` alone, and one by a read that has no value. Then 21 things that a runtime could keep, each added without a row in the tables. Each is found.
 
 **The older one,** `run-keyed.ts`, compares `viz check` with one, two and three instances that share a fault budget, on programs with keys and the faults of 0.1. It has no time, brokers, timelines or `pure` externals. All three step an instance by the step function itself, so none of them tests that function: this is for the differential tests of one instance and the conformance suite.
 
-**What they cost in `npm test`:** `run-instances.ts --count 20` 39 s, `--broken` 6 s, `instances-apart.ts --count 8` 26 s, `--mutations` 18 s, one after the other, with another program running on the machine. With 20 programs in each family
+**What they cost in `npm test`:** `run-instances.ts --count 20` 39 s, `--broken` 6 s, `instances-apart.ts --count 8` 29 s, `--mutations` 41 s, one after the other, with another program running on the machine. With 20 programs in each family
 every one of the 28 forms is still reached with two instances.
 
 **What these tests do not show.** They take small programs, and two or three instances. In `shared.ts` a counter goes up to 7. A disagreement that needs more would not be seen. That is what the proof is for.
@@ -376,7 +383,8 @@ every one of the 28 forms is still reached with two instances.
 
 - **O1. Ordered values with two instances.** `shared.ts` takes no type `ordered`, so Lemma 4 is not checked by running for them (it is for one instance, by `test/ordered.ts`). To close it: give `shared.ts` a pool of ranks, as the reference of `ordered.ts` has.
 - **O2. The adapters side by side.** The traces over HTTP, and those of the durable runtime, run one entity after the other. To close it: let the two harnesses take two traces at once, as `instances-apart.ts` does in memory.
-- **O3. Lemma 9 is a reading.** The test fails for a new field without a row, and for an object that two instances hold in one of its runs. What is open: that each thing "of the step that runs" is put back on every path. To close it: a proof of `exclusive`, `apply` and the source of `new`, with what throws in them.
+- **O3. Lemma 9 is a reading.** The test fails for a new field without a row, and for an object that two instances hold in one of its runs. What is open: that each thing "of the step that runs" is put back on every path; and what the list of names cannot see: what a function of a module keeps in a variable of its own or in a property of itself, and a field that is put on an object from outside its class.
+  To close the first: a proof of `exclusive`, `apply` and the source of `new`, with what throws in them. To close the second: freeze what the rows call constants, and the program, in the mixed runs.
 - **O4. `for each` in a `per` component** (section 7.3). A proposal for the owner: a warning with the result, for each property of a `per` component with `for each` over a type that is not the instance's key. The verdict stays. The entry of `warning_codes`, and its text in `warnings`, for the program of section 7.3:
 
   ```

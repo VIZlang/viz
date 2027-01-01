@@ -235,6 +235,8 @@ export function perOf(p: { service: string; component: string }): { service: str
       component: p.component.replace(/(component\s+\w+\s+for\s+\w+)/, "$1 per inst: InstK"),
     };
   }
+  // (an opening is refused only past a `max`, which the port of the instance's own key does not have)
+  if (new RegExp(`\\b${port}(\\[\\w+\\])?~Refused\\b`).test(p.service + p.component)) return null;
   const names = new Set([...p.component.matchAll(new RegExp(`on\\s+${port}\\[(\\w+)\\]\\?`, "g"))].map((m) => m[1]));
   if (names.size !== 1 || new RegExp(`\\b${port}\\[(?!${[...names][0]}\\])`).test(p.component)) return null;
   const name = [...names][0]!;
