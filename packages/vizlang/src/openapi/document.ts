@@ -7,7 +7,7 @@ import { MAX_BODY } from "../runtime/http.js";
 import { sha256 } from "../runtime/store/index.js";
 import { MAX_INSTANCE_BYTES } from "../runtime/store/types.js";
 import { BLANK, QUERY_INTEGER, TARGET, UNSAFE, type WireField, type WirePort, type WireTable, type WireType } from "../runtime/wire.js";
-import { DELIVERIES, answersOf, type AdapterName, type AnswerRow, type Asked } from "./answers.js";
+import { DELIVERIES, DELIVERIES_OF_BROKERS, answersOf, type AdapterName, type AnswerRow, type Asked } from "./answers.js";
 import { datePattern } from "./dates.js";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -78,8 +78,10 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
 const VIOLATION = object({ kind: { type: "string" }, property: { type: "string" }, code: { type: "string" } }, ["kind"]);
 /** the schema of the body of an answer; `value`, the one of a read's value */
 export function answerSchema(r: AnswerRow, value: Obj = {}, read = ""): Obj {
+  // (a unit that was turned away: what is told of the messages before the last)
+  const each: Obj = { $ref: "#/components/schemas/Delivery" }, away = r.status >= 500 ? { anyOf: [each, { $ref: "#/components/schemas/DeliveryBefore" }] } : each;
   const is: Record<string, Json> = {
-    error: { type: "string" }, violation: VIOLATION, deliveries: { type: "array", items: { $ref: "#/components/schemas/Delivery" } },
+    error: { type: "string" }, violation: VIOLATION, deliveries: { type: "array", items: away },
     read: { const: read }, value, version: { type: "integer", minimum: 0 },
     violated: { type: "array", items: { type: "string" } }, places: { type: "integer", minimum: 0 }, at: { type: "integer", minimum: 0 },
   };
@@ -176,7 +178,11 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
     }
   }
   // (a name without a dot is no message's)
-  if (asked.includes("unit")) schemas.Delivery = { anyOf: DELIVERIES.map((r) => answerSchema(r)) };
+  if (asked.includes("unit")) {
+    const its = [...DELIVERIES, ...(ports.some((p) => p.broker && !p.broker.letters && p.messages.size) ? DELIVERIES_OF_BROKERS : [])];
+    schemas.Delivery = { anyOf: its.map((r) => answerSchema(r)) };
+    schemas.DeliveryBefore = object({ outcome: { enum: [...new Set(its.filter((r) => r.status < 500).map((r) => r.outcome!))] } }, ["outcome"]);
+  }
   return {
     openapi: "3.1.0",
     info: {
@@ -188,7 +194,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
         "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). A number of an ordered type is refused when it is not the number that its double is written as, the shortest decimal of that double: 9007199254740993, which no double is, and 1152921504606846976 (2^60) too, since its double is written 1152921504606847000. Such a value is sent as a string, which is always taken as it is; the service sends each whole number of 2^53 or more in size so.",
         "Who the sender of a request is, the host decides (401), and what that sender may do, the service (403).",
         "This is of requests that are HTTP/1.1. One that is not (a header or a chunk with a wrong form, a Content-Length that is not the body's), or whose path and headers are more than the HTTP server of Node takes (16 KiB together and 2,000 headers, unless the host sets others), is answered by that server, with a status such as 400, 408, 417 or 431, no Content-Type and no body (x-viz-http). A client concludes nothing from such an answer. A header given twice is read as one, with its values joined by a comma and a space.",
-        ...(asked.includes("unit") ? ["A unit of messages is answered 200 also when some of its messages, or all, were not taken: a client that sends units reads the outcome of each in deliveries. Only a message that is deferred (503) or whose step is refused (500) turns the whole unit away."] : []),
+        ...(asked.includes("unit") ? ["A unit of messages is answered 200 also when some of its messages, or all, were not taken: a client that sends units reads the outcome of each in deliveries. Only a message that is deferred (503) or whose step is refused (500) turns the whole unit away: it is the last one in deliveries, and of those before it the outcome alone is told."] : []),
         "x-viz-answers says what a client may conclude from each answer, on the first attempt of a request and on a retry with the same id, while the service has that id on record.",
       ].join(" "),
     },

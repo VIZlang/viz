@@ -190,9 +190,16 @@ function heldCalls(given: object, option: string): object {
 /** F9': what a host without `onViolation` is told of a dead letter that broke a property */
 export const brokenBy = (entity: string, v: { property?: string; message?: string }): string => `a dead letter of '${entity}' broke the property '${v.property}': ${v.message}`;
 
-/** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
- *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */
-export function giveNotice(host: { onNotice?: (notice: string) => void }, its: string | (() => string)): void {
+/** gives a notice to the host's `onNotice`: a notice only, so one that throws, as it is called or as it is read, cuts nothing: its error is written to standard
+ *  error, with the notice, which the host may not have. The option is read once, and `none` has the notice where that read gives no function: a getter may
+ *  give another thing at each read, so a place that asks first whether there is one may lose the notice. (`host` is one of `calledSafely`, which hears a promise that rejects) */
+export function giveNotice(host: { onNotice?: (notice: string) => void }, its: string | (() => string), none?: (text: string) => void): void {
   const text = typeof its === "string" ? its : made(its);
-  try { host.onNotice?.(text); } catch (e) { line(() => `viz runtime: ${new HookError("onNotice", [text], e).message}`); }
+  try {
+    const tell = host.onNotice;
+    if (tell) { tell.call(host, text); return; }
+  } catch (e) { line(() => `viz runtime: ${new HookError("onNotice", [text], e).message}`); return; }
+  none?.(text);
 }
+/** the same, for a notice that is on standard error where the host takes none */
+export const sayNotice = (host: { onNotice?: (notice: string) => void }, its: string | (() => string)): void => { giveNotice(host, its, (text) => { line(() => `viz runtime: ${text}`); }); };

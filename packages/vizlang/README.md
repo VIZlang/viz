@@ -123,7 +123,7 @@ repeated:
 | `internal_error` | 4 | a bug in the checker; please report it |
 
 The output is one JSON object, the same on every run and every machine, so an agent can read it and try again.
-Each error and each limit has a stable `code`.
+Each error and each limit has a stable `code`; an `internal_error` has none.
 
 ## Run what you checked
 

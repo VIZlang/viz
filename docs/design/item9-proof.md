@@ -573,10 +573,11 @@ library reads it.
 **Units, and a VIZ peer's message.** The rows 409 `rejected` and 429 are of a client's request with one message. A unit
 of messages, whoever sends it, is answered 200 with the outcome of each message in `deliveries`, also when none of them
 was taken (durable-l0.md, L0-F16). A deferred message or a refused step turns the whole unit away, with the 503 or the
-500 of that message, which is the last one in `deliveries`. A step that throws does too, with the row 500 `error`,
+500 of that message, which is the last one in `deliveries`; of each before it the answer has the outcome alone. A step that throws does too, with the row 500 `error`,
 which has no `deliveries`. A VIZ peer's message (fencing headers and an id) is a unit
 of one: its 409 or 429 is a 200 with the same body. Both adapters answer so. Of a unit that waits, `serveHttp` says `"outcome": "deferred"`, and `serveDurable` `"refused"`
-(durable-l0.md, L0-F27); and `serveHttp` has one row more, 500 `runtime.recorded_not_run`, `unknown`, for a unit with a message on record after one that is not. Each of these outcomes has the class of its row above.
+(durable-l0.md, L0-F27); and `serveHttp` has one row more, 500 `runtime.recorded_not_run`, `unknown`, for a unit with a message on record after one that is not, on a `provides` port without a broker. Each of these outcomes has the class of its row above.
+On a port whose broker redelivers a message can also be `ignored` (f9-redelivery-proof.md, 9.4 and 9.5): alone with the reason `acknowledged` or `told`, and in a unit with `acknowledged` alone, since `told` needs the broker's identity of the enqueue, for which a unit has no place. Both are 200, and definite.
 
 ### 3.7 The durable mode
 
@@ -977,6 +978,7 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    *A message that its receiver rejected*, or refused past `max`, in a unit that it took (durable-l0.md, L0-F16) is told the same way: the settlement `taken` puts these of the unit in the list, marked `rejected`, with what the receiver said of the last one,
    and the notice says that the receiver did not take them, and that they are settled and not handed again. A receiver outside VIZ whose 2xx answer has no such body says nothing of them, and there is no notice.
    So is *a message that its receiver turned away at each try*, and that a later message of the peer settles all the same (durable-proof.md 3.5): the commit of that step puts it in the list, marked `rejected`.
+   And so is *a unit that was taken by an answer which was not read whole* (durable-l0.md, L0-F27, "Its size"): the settlement puts its messages in the list, marked `unread`, and the notice says that what became of each was not read.
    Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
 3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
    learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.
@@ -986,6 +988,8 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    observation, and so its key); after a commit that threw, once a read of the store says so.
    An entry that the host makes from the clock on the same name may make the instance meanwhile: that is the one there is, and a claim is given up only by the entry that made it, and only when no instance has the key.
    In process that entry may also remove the instance that it made, which frees the key (6), and another name may take it: so after the clock the entry outside tests the key and claims it again, and is refused if another name has it.
+   A unit in process (`receiveUnit`) makes its steps on an instance of its own, which takes the place of the one of its name when the unit is taken, and goes when it is not. A function of the host that the unit calls may ask for a `snapshot` of that name, which makes one meanwhile, with another
+   key where `instanceKey` answers so. The instance that goes gives up its key, unless the one that stays has the same.
 5. *After a crash* the one with a commit in the store has the key. With none, neither has, and the first to come has it. A commit whose answer was lost is in the store or is not,
    and the restart reads which. A run that a later one fenced may hold a claim: its commit is refused, so the claim makes no instance.
 6. *An instance that ended* (its conversations closed, no handler left to run) is still the instance of its key: when its conversation opens again, the model has the same instance, with its variables, and so has the runtime. The durable runtime
@@ -1002,7 +1006,8 @@ points are for the owner's veto; it changes an answer that exists, and the chang
 **Tests** (`test/instance-key.ts`), each point with a mutation: the program of two names `a` and `#a`, proved `at_most 1` for its `Ok`, which gives two `Ok` for `#a` before the
 change, in process, in the durable runtime and over both adapters; the refusal with the store's log and the instances compared before and after; a race from inside `instanceKey` and from
 inside a step or the clock; a commit that throws, applied or not, in the run that goes on and in the next; an entry that commits nothing, then the other name; what the host of a VIZ sender is told; an `instanceKey` that counts its calls, throws, or changes its answer;
-a store with a pair, its notice, and a third name; and the bytes of a store of a program with different keys, against those of the version before.
+a store with a pair, its notice, and a third name; and the bytes of a store of a program with different keys, against those of the version before. For a unit in process, `claims` of `test/unit-receive.ts`: the host asks for this instance or enters another one from each function that the first entry on it calls, and then
+throws, answers what is wrong, or goes on; after each of 2,430 runs the keys that are taken are those of the instances that are there.
 
 ### 3.13 A start that does not name its callers (OI-24 (c))
 
@@ -1549,7 +1554,7 @@ refusal text by refusal text. What the document left open was decided so, by the
 12. *What the requests cannot show* the gate asks of the text: the parameters and the body of each operation, and whether they are needed, are compared with the program, since a header that is not described
    is passed over, and one that is told as not needed is refused by a rule all the same. The class of each answer (`first_attempt`, `retry`) is compared with 3.6, and each refusal is also given to a request that was taken before.
 13. *The answer to a unit* is described by the rule of 3.6, "Units, and a VIZ peer's message", and the gate plays it: units with a message rejected, or refused past `max`, before and after one that is taken, deferred or refused for a
-   violation, sent by a client and by a VIZ peer, to each adapter. The status must be 200, or the one that the rows of a message alone give for the last message of `deliveries`; and the description has no row for a unit that none of these answers is, so one that says 409 for a
+   violation, sent by a client and by a VIZ peer, to each adapter. The status must be 200, or the one that the rows of a message alone give for the last message of `deliveries`, with the outcome alone of each before it; and the description has no row for a unit that none of these answers is, so one that says 409 for a
    unit is found, as an adapter that gives it is.
 
 ### 6.9 PO19
@@ -1892,7 +1897,8 @@ one key; and for each key `k`, the steps of the instances with key `k`, over eve
 `M` has no other name for its key `k`. The test and the claim are in one synchronous sequence with no call of the host in it. (An import makes its instance from the data first, which may throw, and then claims and puts it there.) The clock is read between the claim and the making, and may enter the runtime: on another name with the key `k`, it finds the claim and is
 refused; on `x` itself, it may make the instance, with `k` or with another key that the host then gives, and the entry outside takes that instance and makes none; or make it and then remove it, which takes the pair of `x` out of `M`,
 and another name may then have `k`: so the entry outside tests and claims once more after the clock, with no call of the host between that and the making, and is refused if `M` has another name for `k`. A pair leaves `M` by one function only, which does nothing while the instance of the name has the key;
-and an entry gives up a claim only when it added it, so the claim of the entry outside stands when one inside is cut. So no instance is without its pair, on any path, and two instances with `k` would need two names in `M` for `k`, the second added while the first was there.
+and an entry gives up a claim only when it added it, so the claim of the entry outside stands when one inside is cut. (A unit claims the key of the instance that it makes its steps on, and a `snapshot` within it may make another one of `x`, with a pair of its own. When the unit is taken its instance is put in the place of the other, and then the pair of that one leaves; when it is not, the pair of
+the unit's own leaves. The function that takes a pair out asks for the instance of `x` in the runtime that makes the unit's steps and in the one that the unit is of, so a unit that ends before it has an instance leaves the pair of the one that is there.) So no instance is without its pair, on any path, and two instances with `k` would need two names in `M` for `k`, the second added while the first was there.
 *In the durable runtime.* Let `g` be the generation of the run that makes `x` by a commit answered `ok` or lost and applied. The run fenced the store at its start and then read every instance. An instance made before that fence was read. One made
 after it was made by a run with a generation of at least `g`: the store applies no commit of a lower one (SA2g), and lists every instance that has a record (SA3). If one of a higher generation had fenced the store before the commit of `x`, that commit would be refused, against
 the assumption. So every instance there is at the commit was read at the restart or committed by this run, and is in `M`: this run adds a name at its claim, before the commit, and takes it out only when the store says that nothing of `x` was committed: a commit whose

@@ -1277,8 +1277,8 @@ and settles nothing until the operator declares it `"outside"` in `ports` (under
 for its receiver (O3). A choice where the decision is silent: the sender sends its fencing headers in every mode, signed
 when it has a key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides
 rather than the sender being taken silently for a client outside VIZ. The sender keeps an answer's body up to its own
-`maxBody` to verify it (a VIZ answer is small); a larger one cannot be verified, and is taken as one whose signature
-does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
+`maxBody` to verify it, or up to 64 KiB more than the body of its request, where that is more (durable-l0.md, L0-F27, "Its size"); a larger one with fencing headers cannot be verified, and is taken as one whose signature
+does not verify (one with none of these headers has nothing to verify, and is taken by its status where the port is not bound). A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
 parser drops, a control character, or a character beyond Latin-1, U+00FF, which no header value can hold) is never sent:
 a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
 not written (the try is unwritten, as one whose request cannot be built, and reported with its cause and the ids of its
@@ -1483,8 +1483,9 @@ requires). A 403 of a receiver outside VIZ (no fencing headers, on a port that i
 built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx, D-FT-1), but for one whose body says
 `"outcome": "deferred"`, on a port that is not bound: that is the wire's own word (a `serveHttp` receiver, say) that it
 took and recorded nothing, a proof that the unit was not taken, so the transport tries it again inside the hand-off, at
-the instant asked, outside `attempts`, and counts no copy (durable-l0.md, 6.6; and 3.5 of durable-proof.md, where a later
-message of the peer settles the unit meanwhile). Every other 4xx of a VIZ receiver is a
+the instant asked, outside `attempts`, and counts no copy in this run (durable-l0.md, 6.6, and L0-F27 for the next one; and 3.5 of durable-proof.md, where a later
+message of the peer settles the unit meanwhile). So does a 500 in the words by which a `serveHttp` says that it refused a step, where one can have said them (L0-F27 of durable-l0.md): the unit is tried again
+inside the hand-off, after the waits of a refusal that settles nothing, below. Every other 4xx of a VIZ receiver is a
 refusal as built too, among them the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's
 capacity (durable-proof.md 3.7): given only to a unit none of whose ids the receiver has recorded, after its response
 index is read (a retry of a recorded unit is answered from its record whatever the capacity, so a unit taken under a
@@ -1500,7 +1501,7 @@ the wait does not end either, so the adapter bounds what it costs and tells the 
 every try was refused or never written, the unit is held, a step's wake included, for `retryDelay` the first time and
 twice the wait before each time after, up to 1,024 times `retryDelay` (1 ms in its place when it is 0, so that the
 waits grow); the second such round in a row is reported
-(`onNotice`, with the last answer), once per unit in a run. Another answer between two such rounds, a 2xx that settles
+(`onNotice`, with the last answer), once per unit in a run. (The refusals of a step by a `serveHttp`, above, have the same waits, one after each answer, and the same count; there the third answer is reported.) Another answer between two such rounds, a 2xx that settles
 nothing (one of a stale run of the receiver) included, does not begin them again: they are forgotten when the unit is
 settled. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
 and it ends when its release is called, at a later hold of the unit or with the run. Each hand-off is still counted
@@ -1646,7 +1647,8 @@ answer differs, and another hand-off would only be counted as a copy, or run the
 the ids kept (OP-4). The answer is reported (`onNotice`), so once per unit in a run, and the queue waits behind the
 unit; the next run hands it once more. For Q16 the attempt was answered with the peer's verified headers.
 (`serveHttp` gives the same answer to a unit of which a later message is on record, and an earlier one is not (L0-F27 of durable-l0.md), with no fencing headers. The sender holds the unit by that word too, and tells its host, where a `serveHttp` can
-have said it: a unit of several messages, on a port on which no VIZ store has answered by then. Its records are in memory, and are dropped after 1,024 others, so a unit that was handed on and on would in the end run whole, or once that `serveHttp` was started again. It is held then too: `settleUnit` ends the wait, or the next run.) Every other
+have said it: a unit of several messages, on a port on which no VIZ store has answered by then, and an answer with none of the fencing headers. Its records are in memory, and are dropped after 1,024 others, so a unit that was handed on and on would in the end run whole, or once that `serveHttp` was started again. It is held then too: `settleUnit` ends the wait, or the next run.)
+Where a later message of the peer has settled the unit before such an answer comes, of either receiver, nothing is held, and nothing is told. Every other
 500 of a VIZ receiver stays a refusal as built: it is given only for an input not past its take point (D-FT-1), and it
 proves that of its own attempt only: a receiver that fails before it reads its index says nothing of an earlier attempt,
 so such a 500 does not settle a unit an earlier run handed.
