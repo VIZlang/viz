@@ -408,7 +408,9 @@ id. It has them again in each commit, also in those that change no log.
 id are also those that the run expects, which are those of its own last frame on the log, or those of its opening. A
 pass of an instance is that of P5. A pass of an instance *and* a log: both, and the two name the same last frame of
 this instance in this log, or neither names one. An opening asks it of every instance and every log. A step asks it,
-before its commit and again before it answers, of its instance and of each log that it changes.
+before its commit and again before it answers, of its instance and of each log that it changes. An append from outside
+asks it of its log before it is computed, and so does every other change of a log. (In the code: `doubts` and
+`Logs.open` of `log/reader.ts`. The host asks at the opening before it changes a log.)
 
 **SH (the assumption).** Two contents of a log that are not the same do not have the same sum. It rests on this: a
 fault does not depend on the hashes. Then a content that is not the right one has the right sum with a probability of

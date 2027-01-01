@@ -180,9 +180,37 @@ async function starts(H: Hosting): Promise<string | null> {
     if (f.log("sent").limits.age !== 5 * HOUR) return "the limits of another log are not changed";
     other.h.close();
   }
-  // (the disk is full, and no log at all)
+  {
+    // A store that did a part of a frame: the sum of a log is not the one on record. The opening asks it of every log, before it changes one, and a run before it computes the next frame on one, also an append from outside
+    let part = true;
+    const f = new Folder(binding), as = (s: MemoryStore) => butFor(s, { log: ((name: string) => { const l = s.log(name); return l && name === "orders" && part ? (Object.assign(Object.create(l) as typeof l, { found: () => "0".repeat(64) })) : l; }) as never });
+    start(H, f, asks).h.close();
+    const was = f.text(), clock = J(f.store.times()), wider: Asks = { ...asks, create: false, logs: { ...asks.logs, orders: { age: 5 * HOUR } } }, no = await caught(() => start(H, f, wider, { as }));
+    if (codeOf(no) !== "runtime.store_damaged" || !no!.message.includes("its check found: L1: what the log orders has") || f.text() !== was || J(f.store.times()) !== clock) return `other limits for a log whose check finds something: ${codeOf(no)}: ${no?.message}`;
+    const append = (h: Host, log: string) => caught(() => h.logs[log]!.append("Entry", "#k", { b: "#" })), shut = /^nothing is done on the log orders in this run: its check found: L1/, one = start(H, f, { ...asks, create: false }, { as });
+    if (one.notices.length !== 1 || !one.notices[0]!.startsWith("log_damaged: the log orders: its check found: L1")) return `a log whose check finds something: the host is told ${J(one.notices)}`;
+    if (!shut.test((await append(one.h, "orders"))?.message ?? "") || (await append(one.h, "sent")) !== null) return "the log whose check finds something takes an append, or another one does not";
+    one.h.close(); part = false;
+    const two = start(H, f, { ...asks, create: false }, { as }), before = await append(two.h, "orders");
+    part = true;
+    const after = [await append(two.h, "orders"), (part = false, await append(two.h, "orders"))];
+    if (before !== null || !after.every((e) => shut.test(e?.message ?? "")) || (await append(two.h, "sent")) !== null) return `a check that finds something as the run goes on: ${J([before, ...after].map((e) => e?.message))}`;
+    two.h.close();
+  }
+  {
+    // the disk is full, and nothing is to be changed: the start goes on without its first frame, and the time is on record with the first frame that finds room
+    let room = false;
+    const f = new Folder(binding), as = (s: MemoryStore) => butFor(s, { change: ((...a: Parameters<MemoryStore["change"]>) => (room ? s.change(...a) : "full")) as never });
+    start(H, f, asks).h.close();
+    f.now += HOUR;
+    const clock = J(f.store.times()), { h } = start(H, f, { ...asks, create: false }, { as }), put = async () => (await h.logs.orders!.append("Entry", "#k", { b: "#" })).outcome, got = [await put(), J(f.store.times()) === clock];
+    room = true; f.now += 2000;
+    if (J([...got, await put(), f.store.times().clock!.now]) !== J(["full", true, "appended", f.now])) return `a start on a full disk: ${J(got)}, ${J(f.store.times())}`;
+    h.close();
+  }
+  // (the disk is full, and no log at all: what it needs is said)
   const g = new Folder(binding), full = new Proxy(g.store, { get: (s, p) => (p === "change" ? () => "full" : typeof s[p as "id"] === "function" ? s[p as "id"].bind(s) : s[p as "id"]) }), no = await caught(() => new H.Host({ folder: "data", store: full, generation: g.gen, had: [], asks, now: () => g.now }));
-  if (codeOf(no) !== "runtime.store_unusable") return `a start on a full disk: ${codeOf(no)}`;
+  if (codeOf(no) !== "runtime.store_unusable" || !/of the log \w+, which takes \d+ KB\. /.test(no!.message)) return `a start on a full disk: ${codeOf(no)}: ${no?.message}`;
   const none = start(H, new Folder(binding), { create, components: { free: { service: service({}, {}, "", { contracts: "contract Ping {\n  message Hi\n  protocol {\n    initial I\n    I ? Hi -> I\n  }\n}", ports: "  provides cli: Ping" }) } } });
   none.h.close();
   return null;
@@ -571,13 +599,19 @@ async function clock(H: Hosting): Promise<string | null> {
 // ---------------------------------------------------------------- the gates, and the mutations
 
 const GATES: Record<string, (H: Hosting) => Promise<string | null>> = { start: starts, outside, room, left, lag, remove: removes, turns, clock };
-interface Mutation { name: string; gate: string; what: string; from: string; to: string }
+/** `reader`: the text is one of reader.ts, which the host runs on */
+interface Mutation { name: string; gate: string; what: string; from: string; to: string; reader?: true }
 const MUTATIONS: Mutation[] = [
   { name: "start-clock", gate: "start", what: "a start that changes nothing does not put the clock on record", from: "if (!plan.frames.length && names().length) this.frame(now);", to: "" },
   { name: "start-closing", gate: "start", what: "the binding does not know of the time in which the store was closed", from: "closings: clock ? opened(closings, clock, now) : []", to: "closings" },
   { name: "start-untold", gate: "start", what: "what a start made is not told", from: "for (const text of plan.notices) this.tell(text);", to: "" },
   { name: "start-one-frame", gate: "start", what: "the changes of a start are of its first log alone", from: "for (const f of plan.frames) this.frame(", to: "for (const f of plan.frames.slice(0, 1)) this.frame(" },
   { name: "start-beat", gate: "start", what: "the clock is on record for a minute, whatever ages there are", from: "next: now + beat(ages)", to: "next: now + 2 * MINUTE" },
+  { name: "start-unchecked", gate: "start", what: "an opening asks no log what its check finds", from: "const doubted = doubts(this.store);", to: "const doubted = this.store.doubted?.() ?? [];" },
+  { name: "start-unchecked-run", gate: "start", what: "the host and its run take the word of the store for it, and ask no check", from: "?? found(checkLog(log, store.log(log)))", to: "", reader: true },
+  { name: "append-unchecked", gate: "start", what: "an append from outside is computed from a log that no check has passed", from: "?? this.wrong(log); if", to: "; if", reader: true },
+  { name: "append-checked-once", gate: "start", what: "a log whose check has found something is used again when it finds nothing", from: "if (why !== undefined) this.shut.set(log, why); return why; }", to: "return why; }", reader: true },
+  { name: "start-full-clock", gate: "start", what: "a start that has nothing to change is refused on a full disk", from: "    if (r === \"full\" && name === undefined) return;\n", to: "" },
   { name: "start-full", gate: "start", what: "a full disk at a start is another run", from: "if (r === \"full\") throw refused(", to: "if (false) throw refused(" },
   { name: "place-life", gate: "outside", what: "a place of another life of the log is read", from: "if (id !== log.id) throw no(", to: "if (false) throw no(" },
   { name: "place-form", gate: "outside", what: "a place with a zero in front is one", from: "(0|[1-9][0-9]{0,14})$/", to: "([0-9]{1,15})$/" },
@@ -636,11 +670,15 @@ const MUTATIONS: Mutation[] = [
 ];
 
 const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime", "log", "host.ts"), text = fs.readFileSync(src, "utf8").replace(/\r\n/g, "\n");
+const readerText = fs.readFileSync(path.join(path.dirname(src), "reader.ts"), "utf8").replace(/\r\n/g, "\n");
 /** the host with this text, beside the other files of src as they are */
-async function mutated(dir: string, name: string, its: string): Promise<Hosting> {
-  const file = path.join(dir, `${name}.mts`);
-  fs.writeFileSync(file, its.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${JSON.stringify(pathToFileURL(path.resolve(path.dirname(src), `${p}.ts`)).href)}`));
-  return await import(pathToFileURL(file).href) as Hosting;
+async function mutated(dir: string, name: string, its: string, reader?: string): Promise<Hosting> {
+  const write = (as: string, t: string, own?: string): string => {
+    const file = path.join(dir, `${as}.mts`);
+    fs.writeFileSync(file, t.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${JSON.stringify(own !== undefined && p === "./reader" ? own : pathToFileURL(path.resolve(path.dirname(src), `${p}.ts`)).href)}`));
+    return pathToFileURL(file).href;
+  };
+  return await import(write(name, its, reader === undefined ? undefined : write(`${name}-reader`, reader))) as Hosting;
 }
 const t0 = Date.now();
 for (const [name, gate] of Object.entries(GATES)) {
@@ -655,11 +693,11 @@ if (!failures) {
   let found = 0;
   try {
     for (const m of mine) {
-      const n = text.split(m.from).length - 1;
+      const of = m.reader ? readerText : text, n = of.split(m.from).length - 1;
       if (n !== 1) { say(false, `mutation ${m.name}: the text to replace occurs ${n} times`); continue; }
-      const its = text.replace(m.from, () => m.to);
-      checkNames(m.name, "host.ts", text, its);
-      const H = await mutated(dir, m.name, its), by: [string, string][] = [];
+      const its = of.replace(m.from, () => m.to);
+      checkNames(m.name, m.reader ? "reader.ts" : "host.ts", of, its);
+      const H = await (m.reader ? mutated(dir, m.name, text, its) : mutated(dir, m.name, its)), by: [string, string][] = [];
       for (const g of FIND ? Object.keys(GATES) : [m.gate]) { try { const bad = await (ENGINE ? onDisk(() => GATES[g]!(H)) : GATES[g]!(H)); if (bad) by.push([g, bad]); } catch (e) { by.push([g, `it throws: ${String(e)}`]); } }
       if (FIND) console.log(`${m.name}: ${by.map(([g, bad]) => `${g} (${bad.slice(0, 140)})`).join("; ") || "NOT FOUND"}`);
       if (by.some(([g]) => g === m.gate)) found++; else say(false, `mutation ${m.name}: the gate ${m.gate} does not find it`);

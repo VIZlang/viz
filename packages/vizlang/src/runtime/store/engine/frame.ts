@@ -6,8 +6,8 @@
 //   then    SHA-256(header) (43 characters of base64url) | body | SHA-256(header || body) (43)
 //
 // A frame that changes a log, or that is of a component other than the first, has the type WIDE (docs/design/log-store.md 4). Behind its instance the header has a "," and what else the frame
-// is of: the number of the component, and of each log, with a "," between them; or "*" for the logs, when there are too many for a header. Its body is in two parts: 8 hexadecimal digits with the length of
-// the first one, the first one (canonical JSON), and the texts of the bodies of records, one behind the other, each of which is read later by its place in the file alone.
+// is of: the number of the component, and of each log that was there before the frame, with a "," between them; or "*N" for the logs, when they are too many for a header: any of the N that were there. Its body is in
+// two parts: 8 hexadecimal digits with the length of the first one, the first one (canonical JSON), and the texts of the bodies of records, one behind the other, each of which is read later by its place in the file alone.
 //
 // The magic number is "VIZ" and the number of the format, one character. Whatever a later format changes, this stays: its files keep the names
 // `log-N.viz` and `BASE-N`, and each begins with "VIZ" and another number (the digits, then the small letters). So each version tells the files of
@@ -66,9 +66,9 @@ export function frameOf(type: FrameType, x: string, body: string[]): Buffer {
   return Buffer.concat([head, sha(head), ...bs, sha(head, bs)]);
 }
 
-/** A frame with texts: of the instance `x` ("": none), and of `of`, the numbers of its component and of its logs. `texts`: where its first text begins, from the start of the frame */
-export function wideFrame(type: typeof FT.WIDE | typeof FT.MOVED, x: string, of: number[], head: string[], texts: Buffer[]): { frame: Buffer; texts: number } {
-  const all = `,${of.join(",")}`, its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*`;
+/** A frame with texts: of the instance `x` ("": none), and of `of`, the numbers of its component and of its logs, of the `had` that there are before it. `texts`: where its first text begins, from the start of the frame */
+export function wideFrame(type: typeof FT.WIDE | typeof FT.MOVED, x: string, of: number[], had: number, head: string[], texts: Buffer[]): { frame: Buffer; texts: number } {
+  const all = `,${of.join(",")}`, its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*${had}`;
   const one = head.map((s) => Buffer.from(s, "utf8")), n = one.reduce((a, b) => a + b.length, 0), len = 8 + n + texts.reduce((a, b) => a + b.length, 0);
   if (n > 0xffffffff || len > 0xffffffff) throw new RangeError(`a body of ${len} bytes: a frame holds at most ${0xffffffff}`);
   if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes`);
@@ -92,7 +92,7 @@ export const unplaced = (bytes: Uint8Array): number => { let i = 0; while (i < b
 
 /** `of`: of a WIDE frame, the numbers of its component and of its logs; `texts`: where its first text begins */
 export interface Frame { type: FrameType; x: string; body: Json; start: number; end: number; of?: Of; texts?: number }
-/** `logs`: null, when they are not named for their number */
+/** `logs`: of a header with "*N" the numbers below N. null: "*" alone, as a build before the release of 0.2.0 wrote it */
 export interface Of { component: number; logs: number[] | null }
 
 /** What lies at an offset of a file:
@@ -158,8 +158,8 @@ export function at(buf: Uint8Array, off: number): At {
 /** whether a byte is one of what a WIDE frame is of */
 const isOf = (c: number): boolean => c === 0x2c || c === 0x2a || (c >= 0x30 && c <= 0x39);
 function ofOf(b: Buffer): Of | null {
-  const m = /^,(\d+)((?:,\d+)*|,\*)$/.exec(b.toString("latin1"));
-  return m && { component: Number(m[1]), logs: m[2] === ",*" ? null : m[2]!.split(",").slice(1).map(Number) };
+  const m = /^,(\d+)(?:((?:,\d+)*)|,\*(\d*))$/.exec(b.toString("latin1"));
+  return m && { component: Number(m[1]), logs: m[2] !== undefined ? m[2].split(",").slice(1).map(Number) : m[3] ? Array.from({ length: Number(m[3]) }, (_, i) => i) : null };
 }
 
 /** the whole frames of a file from its start, up to `bad`: the end of the last (its length if every byte is in a

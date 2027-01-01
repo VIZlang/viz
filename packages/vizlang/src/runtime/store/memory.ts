@@ -50,8 +50,9 @@ function plainKey(r: StateRecord | StoredRecord, entry: boolean): void {
 /** What a store takes of `T` before it changes anything. The four parts of `T`, the fields of its records and the keys to delete are each read
  *  once, and each record is encoded once: what lies deeper in a record is read by that encoding alone. Throws if a record of `T` is not JSON, if
  *  a key would not be made of plain values, or if one is there twice. This runs what the caller's `T` runs when it is read (an accessor, which
- *  may call the store): so a store asks again after it whether the commit still stands */
-export function takeTxn(x: string, T: Txn): Taken {
+ *  may call the store): so a store asks again after it whether the commit still stands. `g`: the generation of the commit. On a store with a log its record has to say the same: the sum of a log has the generation that appended each record, and a
+ *  start takes it from the frame */
+export function takeTxn(x: string, T: Txn, g: number): Taken {
   const { state, commit, outbox, del, logs, clock } = T, S = readOnce(state), recs = new Map<RecordKey, string>();
   plainKey(S, false);
   const taken: Taken = { reg: canonical(S), v: S.v, recs, del: [...del] };
@@ -62,7 +63,10 @@ export function takeTxn(x: string, T: Txn): Taken {
     const k = keyOf(r);
     if (recs.has(k)) throw new Error(plain(`insert of an existing key ${k} of ${x}`));
     recs.set(k, canonical(r));
-    if (one === commit && (logs?.length || clock)) taken.on = takeLogs(S.c, (r as CommitRecord).gen, logs, clock);
+    if (one !== commit || !(logs?.length || clock)) continue;
+    const { gen } = r as CommitRecord;
+    if (gen !== g) throw new TypeError(`a commit of the generation ${g} on a store with a log, whose record says ${typeof gen === "number" ? gen : typeof gen}`);
+    taken.on = takeLogs(S.c, g, logs, clock);
   }
   return taken;
 }
@@ -146,7 +150,7 @@ export class MemoryStore implements Store {
     // before anything changes, so a commit that throws leaves the store as it was; so is the instance id (an id the
     // engine's frames cannot carry exactly is refused by both stores alike)
     checkInstance(x);
-    const t = takeTxn(x, T), since = this.refuses(x, expect, g); // (a commit or a fence that an accessor of T made)
+    const t = takeTxn(x, T, g), since = this.refuses(x, expect, g); // (a commit or a fence that an accessor of T made)
     if (since) return since;
     if (this.moved(t.on)) return "conflict";
     this.checkNew(x, t);

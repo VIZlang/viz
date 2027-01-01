@@ -268,7 +268,7 @@ export class Reader {
     const by = { x, ...(this.c.of !== undefined && { of: this.c.of }) };
     return this.store.logs().flatMap((name) => {
       const log = this.store.log(name), wrong = this.shut(name) === undefined && (D.state?.man.logs?.[name] || log?.last(by)) ? checkLog(name, log, this.logs.known(name), { state: D.state, ...by }) : [];
-      if (wrong.length) this.logs.shut.set(name, `its check found: ${wrong.join("; ")}`);
+      if (wrong.length) this.logs.shut.set(name, found(wrong)!);
       return wrong;
     });
   }
@@ -314,6 +314,14 @@ function handed(inst: InstanceData | null, i: number): Map<Key, boolean> {
 
 // ---------------------------------------------------------------- the store
 
+/** what a check found, as a log is shut for it */
+const found = (wrong: readonly string[]): string | undefined => (wrong.length ? `its check found: ${wrong.join("; ")}` : undefined);
+/** The logs on which nothing is done in a run, each with why: one of which the store may have lost a frame that it had answered for, and one whose check finds something. An opening asks this of every log: the host before it changes one, and the
+ *  run, which has the same answer */
+export function doubts(store: LogStore): { log: string; why: string }[] {
+  const of = new Map((store.doubted?.() ?? []).map(({ log, why }) => [log, why]));
+  return store.logs().flatMap((log) => { const why = of.get(log) ?? found(checkLog(log, store.log(log))); return why === undefined ? [] : [{ log, why }]; });
+}
 /** A step, or an append from outside, that found no room. `seen`: the count of each log when it was last asked. `from`: not before this time */
 interface Waiting { logs: readonly string[]; rows: readonly Took[]; appends: readonly Append[]; seen: Map<string, number>; from?: number; again: () => void; still?: true }
 
@@ -360,7 +368,7 @@ export class Logs {
     this.store = store as LogStore;
     this.g = o.g;
     this.at = { t: Math.max(Math.floor(o.now()), this.store.times().least), m: this.heard = o.lasts() };
-    this.shut = new Map((store.doubted?.() ?? []).map(({ log, why }) => [log, why]));
+    this.shut = new Map(doubts(this.store).map(({ log, why }) => [log, why]));
     for (const name of this.store.logs()) { const { seen, c } = this.store.log(name)!; this.frames.set(name, { seen, c }); }
   }
   /** nothing is done any more: another run has the store, or a frame was refused, or the host stopped it */
@@ -422,7 +430,9 @@ export class Logs {
   // -------------------------------- a commit
 
   /** throws where nothing is done on one of the logs */
-  open(logs: readonly string[]): void { for (const log of logs) { const why = this.shut.get(log); if (why !== undefined) throw new LogShut(log, why); } }
+  open(logs: readonly string[]): void { for (const log of logs) { const why = this.shut.get(log) ?? this.wrong(log); if (why !== undefined) throw new LogShut(log, why); } }
+  /** What a check of the log finds, asked before any change of it is computed (Lemma S); then nothing more is done on it */
+  private wrong(log: string): string | undefined { const why = found(checkLog(log, this.store.log(log), this.known(log))); if (why !== undefined) this.shut.set(log, why); return why; }
   /** the rules for a step, or for an append from outside: nothing of it goes to a log for which an older step waits */
   ask(rows: readonly Took[], appends: readonly Append[], clock: Clock, who: { gen: number; c: CommitId; by?: { of?: string; x: string; v: number } }, name?: string): Part | "full" | Broken {
     const into = [...new Set(appends.map((a) => a.log))]; this.open(into); const refuse = (seen: readonly string[]): "full" => { this.refused = { logs: into, rows, appends, seen: new Map(seen.map((l) => [l, this.store.log(l)!.seen])) }; return "full"; };

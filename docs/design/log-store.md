@@ -1,6 +1,7 @@
 # The store under the log (LG1)
 
-Status: built for 0.2.0, as [0.4-log.md](0.4-log.md) 9.1 says it, and not yet used by the runtime. The code is in
+Status: built for 0.2.0, as [0.4-log.md](0.4-log.md) 9.1 says it. The logs of `serveFolder`
+([guide](../guide/logs.md)) are in it, and a folder of `serveDurable` is a store of one component and no log. The code is in
 `packages/vizlang/src/runtime/store/`: `types.ts` (the interface), `logs.ts` (what a log is to a store, its sum and its
 check), `memory.ts` and `rule.ts` (the reference model), `engine/` (the files) and `folder.ts` (a folder of several
 components). The tests are `test/log-store.ts`, `test/log-engine.ts`, and the gate `components` of
@@ -19,7 +20,8 @@ This document is for whoever changes the store or reads its files. What a log is
 - *A log has one sum over all that it has.* The one who commits says what the sum will be. A store that did a part of a
   commit is found out at the next check (Lemma S).
 - *Bodies are not kept in memory.* Each is read by its position, and compared with its hash.
-- *A full disk is an answer* (`full`) on a store that has a log, and the run goes on. What makes room is still done.
+- *A full disk is an answer* (`full`) on a store that has a log, and the run goes on. What makes room is still done, after
+  a restart too, as long as the disk has the little that it takes (section 6).
 - *A folder can have several components,* each with its own instances, program and stop. Fence, clock and logs are of
   all.
 - *A program without a log writes the bytes that it wrote before,* and its run ends on a full disk as it did.
@@ -35,7 +37,7 @@ The types are in `types.ts`, each with its comment. Beside what a store had:
 | `log(name)`, `logs()`, `body(log, at)` | the log as it is now, to be read and not kept; the names; one body, read from the disk |
 | `times()` | the clock on record, the closings (section 8), and `least`, below which no clock is taken |
 | `identity()` | the store, the incarnation (a new one for each run), the generation, and the identity of each log: for a host that keeps them outside the folder |
-| `doubted()` | the logs of which an answered frame may be lost. *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()`. The host tells them at each start (`log_damaged`) |
+| `doubted()` | the logs of which an answered frame may be lost: those that the header of a damaged last frame names, each of which was there before that frame (section 4). *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()`. The host tells them at each start (`log_damaged`), and with them those whose check finds something |
 | `view(component)` | the same store for another component of the folder |
 
 *Answers.* `conflict`: the instance has another version, or a log another count, than the commit names. `fenced`: a
@@ -79,8 +81,11 @@ less than 2^128 work. Who can write to the folder has to be trusted, as before.
 1. *A commit without an instance changes one log.* Of two, one could be applied without the other, each log would be
    right by itself, and no state names both. `change` takes one part.
 2. *Two rows of frames are enough because each commit is computed from a log that passed its check, and is checked
-   before the next.* If up to n commits follow each other with no check between (S9), n + 1 rows are needed: with two,
-   an answered commit can be lost and no check says so. The check itself takes any number of rows.
+   before the next.* The host asks the check of every log at an opening, before it changes one (`doubts` of
+   `log/reader.ts`), and its run asks that of a log before it computes any change of it, for a step as for an append
+   from outside (`Logs.open`). A log whose check finds something takes nothing more. If up to n commits follow each
+   other with no check between (S9), n + 1 rows are needed: with two, an answered commit can be lost and no check says
+   so. The check itself takes any number of rows.
 3. *The sum is over canonical text, and not over bytes on the disk.* So another form on the disk changes no sum.
 4. *The clock is outside the sums.* When the store lost the last one, a wait gets up to 15 minutes more and never less.
    But then a run has to begin no earlier than `least`, which is the clock on record *and* the time of the last record
@@ -98,17 +103,29 @@ members in the two frames that begin a file.
 that has a log is one, since it has the clock.
 
 ```
-VIZ1 | 0x07 | length of the body, 8 hex digits | instance, base64url | ,component,log,log… | .
+VIZ1 | 0x07 | length of the body, 8 hex digits | instance, base64url | ,component,log,log…  or  ,component,*N | .
 SHA-256 of all that, 43 characters
 length of the first part, 8 hex digits | the first part, JSON | body of a record | body of a record | …
 SHA-256 of header and body, 43 characters
 ```
 
 - The instance is empty when the commit has none. The component is its number (section 7). A log is named by its
-  number: its place in the order in which the logs were made. When the numbers would take more than 96 characters,
-  `,component,*` is there in place of them: "any log".
+  number: its place in the order in which the logs were made. **Only a log that was there before the frame is named, and
+  not one that the frame makes.** When the numbers would take more than 96 characters, `,component,*N` is there in
+  place of them: "any of the N logs that were there".
+- *A number is never given again.* No log is ever taken out of the store: one that is made again keeps its number, and
+  has the next life. A snapshot has the logs in the order of their numbers, so they are the same after it. (The gates
+  compare that order with the one in which the logs were made, after each frame, compaction and start.)
 - Why the numbers are in the header: a last frame whose body is damaged is known by its header alone. It names what
-  has to wait until somebody has looked at it, one instance and these logs, and everything else goes on.
+  has to wait until somebody has looked at it, one instance and these logs, and everything else goes on. *A frame that
+  names nothing* made a log, or put the clock on record. Nothing that is there would be another without it, whether it
+  was answered or not. So the start that finds it says so once, and nothing waits. If it named the log that it made, by a
+  number that was not given yet, a log that is made later would have that number, and would be stopped for it.
+- *A damaged frame of a build from before the release of 0.2.0* may name the log that it makes, or have `*` alone. That
+  header does not say which logs were there. A start refuses it with words, as the last frame and as a side file:
+  a `*` without its number, or a number that no log had before the frame. A whole frame of such a build is read as any
+  other, since its body says what it did. One case cannot be told: a side file whose number another log got later, and
+  whose segment a compaction has taken. Then that log waits until somebody has looked at the file.
 - The first part is the canonical text of `{T, c, clock, expect, g, logs, nonce, of, x}`, less what the commit does not
   have. `T` is the transaction of the instance as in a COMMIT. `logs` has the parts: `{log, seen, sum, changes}`, in
   which an append has `hash` and `len` in place of its body.
@@ -149,8 +166,10 @@ number of the component, when it is not the first. A stop record of several comp
 5. The gate `form` of `test/log-engine.ts` has the hash of all the files of one fixed chain of commits, with each type
    of frame in it. A change of a byte fails it. Whoever changes it on purpose takes another number, and keeps this
    chain as a test of reading. (Before 0.2.0 is released no such file is anyone's, so until then the hash is set again:
-   once so far, when `hprev` of a commit became the `hstate` of the one before it, I2-F5 (a) of item2-proof.md. Every
-   frame kept its place and its length, and only hashes in them changed.)
+   twice so far. First when `hprev` of a commit became the `hstate` of the one before it, I2-F5 (a) of item2-proof.md:
+   every frame kept its place and its length, and only hashes in them changed. Then when the header of a frame ceased to
+   name the log that the frame makes, for the reason above: with that number put back the hash is the one before, so
+   nothing else changed.)
 
 What is planned for later and needs another number: several commits under one `fsync` (S9, the place of a frame in its
 group), and a compact form of the state (S12 (b)).
@@ -180,7 +199,7 @@ MiB in one frame; the folder calls it in turns of their own, so steps come betwe
 twice what is alive of the bodies, beside the open segment and the short ones.
 
 *A body that is damaged* is an error of this one read. The run goes on, and the log is not stopped for it. Who asked is
-told the file and the offset.
+told the file and the offset. A group whose next message it is does not go on with that key, and the host is told.
 
 *A file system that does not give this.* The store needed hard links before there were logs: a file gets its name by an
 exclusive link, which is what makes one run win. So exFAT, and mounts without links, were refused before too. New is
@@ -231,14 +250,16 @@ in which a log has a body by the frames that a start takes.
 6. *Bodies written again:* the frame with the copies is synced in a segment with its own second name (point 3), and the
    old name goes with a later frame (point 4). Until then both are there, and the log says which is read. If that frame
    is lost or damaged, nothing else named the copies, and the old place is read.
-7. *A frame that was cut by a full disk* is shorter than the frame: a write that ends with "no room" did not write all.
-   So whatever P2 leaves of it ends before the frame does, and it is never whole, with or without the seal. That the next
-   segment is on record before `full` is the answer is for the other side: the frames that are answered afterwards are in
-   it. If P1 loses the next segment before that, nothing in it was answered.
+7. *A frame that was cut by a full disk* is shorter than the frame. So whatever P2 leaves of it ends before the frame
+   does, and it is never whole, with or without the seal. That the next segment is on record before a frame behind it is
+   answered is for the other side: if P1 loses that segment before, nothing in it was answered. Where the next segment
+   finds no room either, `full` is the answer all the same, since the part that is there is no frame, and no frame is
+   written behind it: the next commit makes the segment first. *If the disk said "no room" and all bytes of the frame are
+   there,* the seal makes them void; and where no segment can be made to have that seal the run ends with no answer, as
+   when it is killed there. A start then takes the frame.
 8. *The reserve* is never read. If P1 brings a deleted one back, or loses one that was made, a start deletes it, and
    makes its own. On a file system that gives the room of a deleted file back later (or never, when a snapshot of the
-   file system has it) the next segment may not find room: the run ends, and that is the case of a reserve that is used
-   up.
+   file system has it) the next segment may not find room: that is the case above.
 9. *The clock, the closings and the numbers of the components* are in frames, and in the first frames of files that are
    made whole. They have no other place.
 
@@ -249,6 +270,19 @@ was deleted after `body-n` was made, so `body-n` is there, and while `log-n` is 
 full disk makes one more segment, whose entry is under the old assumption.
 
 *What is outside:* a disk that answers an `fsync` and did not do it, and one that loses what it had.
+
+**A loss of power can stop a log although nothing is lost.** When the power goes inside the append of a frame that is
+longer than a sector, the disk may have its header and lack a part of its body (P2). Nobody had an answer from that
+frame. But it looks as one that was answered, and of which the disk lost a part later: a start cannot tell the two from
+each other. It takes the worse one, puts the bytes into a side file (`tail-N-L.viz`), and stops what the header names:
+one instance, and these logs. *They stay so at every start, until somebody acts.* After a kill this does not happen.
+
+What to do: the notice of each start (`log_damaged`) names the log and the file. Did somebody get an answer whose message
+or step is not there, and was the last thing before the machine went down? For an append from outside the one who sent it
+knows; for a step, its client, or whoever received what it sent. If nobody did, the frame was never answered: close the
+service and move the file out of the folder. The frame counts as not made then, whoever waited for it sends again, and
+the next start goes on with the log. If somebody did, the disk has lost what it had: the file is moved away too, and that
+one step or message has to be made again by who had the answer. What is open about it is OS-7.
 
 ## 6. When the disk is full
 
@@ -263,26 +297,61 @@ less). When an append finds no room:
    frame that was answered;
 3. the folder is synced, and only then the answer is `full`.
 
-While there is no reserve, the store writes only what makes room: a part in which a record leaves and nothing comes.
-Any other commit first tries to make the reserve again, and is answered `full` when that fails. A compaction makes it
-again too.
+Each commit that comes then tries to make the reserve again, and so does a compaction. When that fails the disk is still
+full, and the store writes only what is small and keeps the logs going:
+
+| While the disk is full and there is no reserve | |
+|---|---|
+| `change` without the body of a record: the clock alone, a record that leaves, a row, a group, limits, a new log | written |
+| `change` with a body: an append, or a `keep` with its body | `full` |
+| `commit`, a step of an instance | written only if a record leaves by it and it brings no body; else `full` |
+| any of them, where the disk has no byte for a small frame either | `full`. Nothing of it counts, the run goes on, and the same frame can be tried again |
+
+The clock is among them because nothing leaves by age before the time is on record.
+
+**What makes the room.** A record that has left gives nothing back by itself. A file goes when no log has a body in it,
+and after a compaction. So while the disk is full a compaction comes as soon as the log since the last snapshot,
+together with the files in which there is no body any more, is longer than 4 KB and than the snapshot, in place of 16
+MiB. It needs room for the new snapshot, and is put off while there is none.
+
+**What the store does needs a little room itself:** some hundred bytes for a frame that takes something away, and the
+snapshot, which is as large as all that is alive without the bodies. The reserve is that room while a run goes on. A
+start has no reserve, since it deletes what the run before it kept, and makes its own with the first log that it finds
+when there is 1 MiB. Until then it has what the disk has. Where that is used up everything is answered `full`, nothing
+is lost, and it goes on as soon as the disk has room.
+
+**A start on a full disk** goes on. It writes its lock, the first frames of its segment and its marks: 2 to 4 KB in
+bytes for two small components, and more in blocks of the file system. When it finds no room even for these it is refused
+(`runtime.store_unusable`), and the error says how much it needs: 64 KB and twice the records of its programs, which is
+more than any start takes. What the host writes then is the clock alone, when nothing is to be changed. If that is
+`full` the start goes on all the same, the time is on record with the first frame that finds room, and nothing leaves by
+age before. A start that has to change something (to make a log, to register a group, to set other limits) and finds no
+room for it is refused with the log and the size.
+
+**Another program has the reserve open,** as a virus scanner or a backup may on Windows. Then it cannot be deleted, or
+its room is free only when that program closes it. That is no end of the run: the answer is `full`. When there is room
+again the run makes a reserve with a second name, `tmp-g-…-ROOM.k`, and the first one is deleted by the next
+compaction, or the next start.
 
 **A frame that was torn by the full disk is never read later as whole.** What is there of it lies behind the seal.
 
-- *Once `full` is the answer,* the seal is durable. A start reads the old segment up to it and no further, whatever
+- *Once `full` is the answer,* the seal is durable, but for the case below in which it is owed. A start reads the old segment up to it and no further, whatever
   the bytes behind it are. It takes the length from the first frame of the next segment, and that frame has a hash.
 - *Before that there was no answer.* A crash between the append and the seal leaves the old segment as the last one. A
   start judges its tail as after any crash. A part of a frame is void, and is sealed by that start. A whole frame
   applies, as it does today when a run is killed between its append and its answer: the one who sent it was told
   nothing.
-- *The reserve is used up, or another program took its room, and the next segment cannot be made:* the run ends with an
-  error, and no commit is answered. The same when a second error of the disk comes at any operation of the seal. Then
-  the second case holds.
+- *The next segment finds no room either,* since another program took the room of the reserve, or has it open: `full` is
+  the answer, and the seal is owed. Nothing is written behind the part that is there, and the next commit makes the
+  segment before anything else. A start in between has the second case, and the part is no whole frame. Only if all
+  bytes of the frame are there does the run end with an error and no answer: then the second case holds.
+- *Any other error of the disk* at an operation of the seal ends the run, with no answer. Then the second case holds.
 - *The `fsync` says that the disk is full* (some file systems say it only there): the run ends, as before. After a
   failed `fsync` nobody knows what is on the disk, and trying again does not say it.
 
 The gate `full` cuts the append at each part of a frame, lets each operation that follows fail in its turn, with both
-"no room" and "input/output error", and crashes each of these runs before each of its operations.
+"no room" and "input/output error", and crashes each of these runs before each of its operations. It has the cases of a
+reserve that another program took or has open, of a whole frame with "no room", and of a start on a full disk.
 
 *What the host is told:* once, that the disk is full, and once, that there is room again.
 
@@ -378,10 +447,11 @@ snapshot. The reserve for a full disk (section 6) holds 1 MiB, so that frame has
   act, so a later run may not read that it has stopped.
 - *The run ends for all* when a later run has the folder, when a peer says that there is a later run, and when the disk
   fails.
-- *A damaged last frame* stops what its header names: the one instance, of the one component, and the logs of the frame
-  (`quarantined()`, `doubted()`). An instance of the same name in another component goes on. So do the other logs.
+- *A damaged last frame* stops what its header names: the one instance, of the one component, and those logs of the frame
+  that were there before it (`quarantined()`, `doubted()`). An instance of the same name in another component goes on. So do the other logs.
 - *A breach of a log* (its check fails) stops the log for every component that uses it: no step that changes it is made.
-  Steps of their instances that do not touch it go on. That is for the runtime to do. The store names the log.
+  Steps of their instances that do not touch it go on. That is for the runtime to do. The store names the log. Every
+  opening asks the check of every log, so such a log is told and stopped by each later run from its start.
 
 ## 8. Times at which the store was closed
 
@@ -429,6 +499,9 @@ What follows from it:
   *Nothing is said of a `room` by its number:* it is in bytes, and a record counts with 256 bytes and more. So 100 MB of
   room is nearly 400,000 records with a body of a few bytes, and 10,000 of 10 KB. A notice from the number would be
   wrong for most, and one that is measured is right on every machine.
+- *The check of a log costs 4 µs,* with 100,000 records as with 1,000: the sum of what is there is kept as the records come
+  and go, and made once at an opening, which is the row of the hashes above. So an opening asks it of every log, and a run
+  before each change of one, for nothing that shows.
 - *A commit* has beside its state and its `fsync` a SHA-256 and a short text for each thing that it changes, twice: once
   by the one who commits and once by the store. An append costs 0.17 ms in all here, with its frame.
 - *A program without a log* pays nothing: its commits take the way that they took, and no body is hashed twice.
@@ -438,9 +511,9 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 52 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 73 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 31 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 36 mutations | the table of section 7, a full disk, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -468,6 +541,9 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   the stored state, for each of the four changes (the word gained or lost, by a port that reads or one that appends), which is refused where a message waits on the queue, is in hand, or has
   a client that waits for its answer; and a proof that each converted state is one that the new program reaches itself. Until then it takes another name in the folder, and the logs stay
   (docs/guide/logs.md, "When the program changes"). *Recommended:* the conversion for a port that appends and gains the word first, since a service that exists comes to a log that way.
+- **OS-7. A loss of power in an unanswered frame stops its log until somebody acts** (section 5). Ways to tell such a frame from one that was answered: (a) a sector of it that is all zeros, where the file has its full length, was never
+  synced (P2, P3): the text of a frame has no zero byte, so no form changes. It rests on a disk that does not give zeros for a sector that it has lost, which has to be said and weighed; (b) the next frame, or a mark in a second file, says
+  that the one before was answered: a mark that is not synced proves nothing by its absence, and one that is synced doubles the cost of a commit. *Recommended:* (a) in 0.2.x, with its proof beside point 1 of the claim and the images of the gate `crash` for it.
 - **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an
   error of a timer without `onError`, one of a request without `onRequestError`, a breach of the store that a restart finds, a hook that threw, and a stop record that could not be written. An operator sees
   the instance, and has to know of which component it is. Ways: (a) `serveFolder` gives the name beside the internals of the log, and each line of a service, of the adapter (`http.ts`, `http-frontend.ts`) and of the

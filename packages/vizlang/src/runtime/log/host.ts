@@ -15,7 +15,7 @@ import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import { commitId, newNonce, type Change, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
 import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType, type Plan } from "./bind.js";
-import { Logs, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
+import { Logs, doubts, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
 import { beat, before, done, opened, read, remove, report, step, type Count, type Full } from "./rules.js";
 
 // ---------------------------------------------------------------- what a host has
@@ -179,7 +179,7 @@ export class Host {
     this.store = heard(store as LogStore, (d) => { this.hear(d); });
     const names = (): string[] => this.store.logs(), { least } = this.store.times(), own = Math.floor(host()), now = Math.max(own, least), plan = planOf(o, this.store, own);
     this.bound = plan.bound;
-    const doubted = this.store.doubted?.() ?? [];
+    const doubted = doubts(this.store);
     for (const { log, why } of doubted) if (plan.frames.some((f) => f.log === log)) throw refused("runtime.store_damaged", `the folder ${JSON.stringify(o.folder)} cannot be served so: this start would change the log ${log}, and ${why}. Until then it can be served as it was before, and then what does not touch that log goes on`, { folder: o.folder, why: `the log ${log}: ${why}` });
     for (const f of plan.frames) this.frame(now, f.log, f.changes);
     if (!plan.frames.length && names().length) this.frame(now);
@@ -203,7 +203,9 @@ export class Host {
   private frame(now: number, name?: string, changes: readonly Change[] = []): void {
     const { o, store } = this, c = this.id(), ages = store.logs().flatMap((n) => store.log(n)!.limits.age ?? []);
     const r = store.change(o.generation, { c, clock: { now, next: now + beat(ages) }, ...(name !== undefined && { log: partOf(name, store.log(name), changes, { gen: o.generation, c }).part }) });
-    if (r === "full") throw refused("runtime.store_unusable", `the folder ${JSON.stringify(o.folder)} cannot be served: its disk has no room for what this start writes. Nothing that was there is lost, and the next start goes on with it`, { folder: o.folder, why: "the disk is full" });
+    // (the clock alone: the first frame that finds room has it, and nothing leaves by age before)
+    if (r === "full" && name === undefined) return;
+    if (r === "full") throw refused("runtime.store_unusable", `the folder ${JSON.stringify(o.folder)} cannot be served: its disk has no room for what this start writes of the log ${name!}, which takes ${4 + Math.ceil(JSON.stringify(changes).length / 1024)} KB. Nothing that was there is lost, and the next start goes on with it`, { folder: o.folder, why: "the disk is full" });
     if (r !== "ok") throw new Error(plain(`the run has the folder no more: a frame of its start was answered '${r}'`));
   }
 
