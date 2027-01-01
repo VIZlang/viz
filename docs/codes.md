@@ -40,7 +40,7 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | `syntax.expected_declaration` | The parser expected 'type', 'contract', 'service' or 'component'. | `found` | [spec](spec.md) |
 | `syntax.expected_direction` | The parser expected '?' or '!'. |  | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `syntax.expected_duration` | The parser expected a duration, an integer and a unit with no space (250ms, 5s). | `found` | [time-01](spec.md#time-01) |
-| `syntax.expected_fault` | The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter'. | `found` | [faults](spec.md#faults) |
+| `syntax.expected_fault` | The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver', 'dead_letter' or 'log'. | `found` | [faults](spec.md#faults) |
 | `syntax.expected_in` | A 'for' without 'in'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `syntax.expected_integer` | The parser expected an integer literal. | `found` | [spec](spec.md) |
 | `syntax.expected_name` | The parser expected a name that is not a keyword. | `found` | [spec](spec.md) |
@@ -131,7 +131,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.dead_letter_needs_redeliver` | 'dead_letter N' on a port without 'redeliver'. | `port`, `n` | [brokers-01](spec.md#brokers-01) |
 | `type.dedup_on_requires` | 'dedup' on a 'requires' port. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.duplicate_bind` | A name bound twice in one event. | `name` | [properties](spec.md#properties) |
-| `type.duplicate_broker_fault` | 'redeliver' or 'dead_letter' written twice on one port. | `port` | [brokers-01](spec.md#brokers-01) |
+| `type.duplicate_broker_fault` | 'redeliver', 'dead_letter' or 'log' written twice on one port. | `port` | [brokers-01](spec.md#brokers-01) |
 | `type.duplicate_contract` | A contract declared twice. | `contract` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.duplicate_duration` | A duration repeated in a duration type. |  | [time-01](spec.md#time-01) |
 | `type.duplicate_enum_value` | A value repeated in one enum. | `value` | [types](spec.md#types) |
@@ -195,6 +195,10 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.key_type` | The key of a send of the wrong type. | `port`, `type`, `found` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_window` | A contract key whose type has a window. |  | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.keyed_port_needs_max` | A keyed port without 'max N'. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
+| `type.log_append_contract` | 'log on p' on a 'requires' port whose contract has more than appended messages: one from the peer, a timeout, a request clause, a read, or the message 'Truncated'. | `port`, `contract`, `message` | [logs-02](spec.md#logs-02) |
+| `type.log_excludes` | 'log on p' beside what a log does not have: 'redeliver', 'dead_letter', 'dedup' or 'order none' where the component reads it; 'loss', 'dup', 'reorder' or 'order none' where it appends. | `port`, `with` | [logs-02](spec.md#logs-02) |
+| `type.log_truncated` | A port that reads a log has the message 'Truncated' with fields, sent by the component, or not allowed in the initial state. | `port`, `contract` | [logs-02](spec.md#logs-02) |
+| `type.log_window` | A port that reads a log has a message with an instant, or with a date or a timeline value that has a window, and a contract without 'Truncated', or one in which the component's part can end without an 'Ack'. | `port`, `contract`, `message`, `field` | [logs-02](spec.md#logs-02) |
 | `type.map_field_timeline` | A field of a map entry that is a timeline value. | `field` | [timelines-01](spec.md#timelines-01) |
 | `type.max_needs_key` | 'max' on a port whose contract declares no visible key. | `contract`, `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.message_direction_conflict` | A message used with both directions, '?' and '!'. | `message` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
@@ -320,6 +324,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.log_too_small` | A limit of a log is too small ('has', 'needs', in bytes): 'room', for what one step of a component can append at once, or for one message; 'largest', for the texts that a component is given by another log and appends to this one; 'key', for those that it appends as a key. | `log`, `limit`, `has`, `needs` | [components-and-logs-in-one-folder](spec.md#components-and-logs-in-one-folder) |
 | `runtime.log_type` | A port does not fit what its log takes ('why'): it would append a message, or a value, that is not of the log; or the log has one that its contract does not take wherever the log goes on ('message': which one). Of a new log: nothing says what it takes, or its components do not agree on it ('component' and 'port' are then null, and 'message' where it is no single one). | `component`, `port`, `log`, `message`, `why` | [components-and-logs-in-one-folder](spec.md#components-and-logs-in-one-folder) |
 | `runtime.log_unbound` | A port with 'log on' for which the host names no log, or a log that it names for a port without 'log on'. | `component`, `port` | [components-and-logs-in-one-folder](spec.md#components-and-logs-in-one-folder) |
+| `runtime.log_unsupported` | serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet. | `port` | [logs-02](spec.md#logs-02) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |

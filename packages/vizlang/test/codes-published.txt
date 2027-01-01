@@ -359,3 +359,7 @@ runtime.log_form
 warning.two_loops
 warning.window_redelivered
 limit.beyond_exact
+type.log_excludes
+type.log_truncated
+type.log_window
+type.log_append_contract

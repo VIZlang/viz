@@ -2438,7 +2438,11 @@ export class Runtime {
       for (const e of r.events) {
         if (e.dir !== "!") continue;
         const j = this.port(e.port);
-        if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
+        if (this.sem.ports[j].append) { // `log on p`: no queue has it, since the log takes it in the step that sends it. It goes out at its place among the others, and no settlement is waited for
+          const o: Outbound = { entity, port: e.port, msg: e.msg, values: [...datesOf(this.sem.ports[j].contract.messages.get(e.msg)!.fields, e.values, "out")] as Value[], id: `${entity}:${this.run}:${++this.seq}`, key: e.key! };
+          emitted.push({ j, k: e.key, id: o.id });
+          sent.push(o);
+        } else if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
       }
       // F1: a new `dedup` record keeps the ids of its replies (the messages the step sent on its port and conversation)
       const rec = dedId !== undefined && act.type === "deliver" ? r.state.dd?.find((x) => x.p === i && x.k === dedK && x.id === dedId) : undefined;
