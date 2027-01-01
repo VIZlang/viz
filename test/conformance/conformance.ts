@@ -2,7 +2,7 @@
 // run against `viz run` and against the runtime with the code `viz gen` wrote; both must agree at every step.
 //
 //   tsx test/conformance/conformance.ts [--count N] [--http]
-//       the examples, the cases in test/conformance/cases, the exactness cases and N random pairs of the differential test (default 100); with --http,
+//       the examples, the cases in test/conformance/cases, the programs of late-ack.ts, the exactness cases and N random pairs of the differential test (default 100); with --http,
 //       the runtime also runs behind its HTTP adapter, every message over a socket
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +11,9 @@ import { generate } from "../../packages/vizlang/test/differential/generate.js";
 import { unitStart, wallAt } from "../../packages/vizlang/src/lang/dates.js";
 import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { REPO_ROOT } from "../lib/run.js";
-import { Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
+import { OutOfTurn, overHttp } from "./http.js";
+import { LATE_ACK } from "./late-ack.js";
+import { Did, Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
 
 const args = process.argv.slice(2);
 const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 100);
@@ -19,16 +21,20 @@ const http = args.includes("--http");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-conformance-"));
 const read = (p: string) => fs.readFileSync(p, "utf8");
 
-let pairs = 0, ran = 0, failures = 0, partial = 0, examplesFull = 0;
+let pairs = 0, ran = 0, failures = 0;
 const missing: string[] = [];
+
+/** What the suite leaves out: each is told, and the suite fails where it is more than `most`. The programs and the seeds are fixed, so more is a change of a generator, of the search or of the adapter */
+const LEFT = { loads: "random pairs that do not load", cut: "searches cut at their budget", here: "programs that run in process only", turn: "traces that have no run over HTTP: a message of their queue waits for the answer to one before it (each peer apart)", steps: "protocol transitions of the examples with no trace" };
+const left: Record<keyof typeof LEFT, number> = { loads: 0, cut: 0, here: 0, turn: 0, steps: 0 };
+const most: typeof left = { loads: 0, cut: 27, here: 6, turn: 8, steps: 10 };
 
 /** A way to reach the runtime: one setup per pair, one session (its own entity) per trace, each done before the next begins. */
 type Net = (p: Pair, g: Awaited<ReturnType<typeof loadGenerated>>) => Promise<{ session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }>;
 const nets: [string, Net][] = [["in process", async (p, g) => ({ session: (e) => inProcess(g, p.service, e), close: async () => {} })]];
-if (http) {
-  const { overHttp } = await import("./http.js");
-  nets.push(["http", (p, g) => overHttp(g, p.service)]);
-}
+if (http) nets.push(["http", (p, g) => overHttp(g, p.service)]);
+/** the programs of late-ack.ts run over this one too: their traces ask the peer for messages out of turn, and keep some without an answer */
+const SLOW: [string, Net] = ["http, a slow peer", (p, g) => overHttp(g, p.service, 20)];
 
 /** the zones of the program's clocks whose wall clock shows again, inside the ranges, what it has shown: by a scan of every
  *  minute, with none of the harness's own reading of the tables */
@@ -51,24 +57,32 @@ const GOES_BACK: Record<string, string[]> = {
 };
 const unread = new Set(Object.keys(GOES_BACK));
 
-async function one(name: string, svc: string, comp: string, example = false) {
+/** `what`: an example or a case, whose targets are told; a pair of test/exactness; a random pair, which has nothing to run if it does not typecheck (the others must load); or a program of late-ack.ts */
+async function one(name: string, svc: string, comp: string, what: "example" | "exact" | "random" | "late") {
   let pair: Pair;
   try { pair = load(svc, comp); } catch (e) {
-    // a generated pair that does not typecheck has nothing to run; an example or a case must load
-    if (example) { failures++; console.log(`FAIL ${name}: does not load: ${(e as Error).message}`); }
+    if (what === "random") left.loads++;
+    else { failures++; console.log(`FAIL ${name}: does not load: ${(e as Error).message}`); }
     return;
   }
   pairs++;
-  const t = traces(pair);
-  if (!t.complete) partial++;
+  const t = traces(pair), example = what === "example";
+  if (!t.complete) left.cut++;
+  if (!t.traces.length) { failures++; console.log(`FAIL ${name}: no trace`); }
+  if (what === "late") for (const x of [/^broker late Ack taken jobs$/, /^deliver jobs.*, after a late Ack$/, ...(name.includes("reorder") ? [/^broker late Ack passed jobs$/] : [])])
+    if (!t.traces.some((y) => x.test(y.target))) { failures++; console.log(`FAIL ${name}: no trace to ${x}`); }
   const g = await loadGenerated(pair, tmp, `${pairs}-${name}`);
   const only = nets.length > 1 && inProcessOnly(name, pair.service);
-  for (const [netName, make] of only ? nets.slice(0, 1) : nets) {
+  if (only) left.here++;
+  for (const [netName, make] of only ? nets.slice(0, 1) : http && what === "late" ? [...nets, SLOW] : nets) {
     const setup = await make(pair, g);
     let n = 0;
     for (const tr of t.traces) {
       let diff: string | null;
-      try { diff = await compare(pair, tr, await setup.session(`t${++n}`)); } catch (e) { diff = `error: ${(e as Error).message}`; }
+      try { diff = await compare(pair, tr, await setup.session(`t${++n}`)); } catch (e) {
+        if (e instanceof OutOfTurn) { left.turn++; console.log(`  ${name} [${netName}]: the trace to "${tr.target}" has no run over HTTP`); continue; }
+        diff = `error: ${(e as Error).message}`;
+      }
       ran++;
       if (diff) {
         failures++;
@@ -86,39 +100,69 @@ async function one(name: string, svc: string, comp: string, example = false) {
     if ([...back].sort().join() !== [...must].sort().join()) { failures++; console.log(`FAIL ${name}: the zones whose clock goes back inside its ranges are ${back.join() || "none"}, not ${must.join() || "none"}`); }
     for (const z of back) if (![...covered].some((x) => x.endsWith(` in a stretch shown again in ${z}`))) { failures++; console.log(`FAIL ${name}: the clock of ${z} goes back, and no trace has a step in the stretch it shows again`); }
     const miss = allTransitions(pair.service).filter((x) => !covered.has(x));
-    if (!miss.length) examplesFull++;
-    else missing.push(...miss.map((m) => `${name}: ${m}`));
+    missing.push(...miss.map((m) => `${name}: ${m}`));
     console.log(`  ${name}: ${t.traces.length} traces, ${t.states} states${t.complete ? "" : " (search cut at its budget)"}, ` +
       `${miss.length ? `${miss.length} protocol transition(s) not reached` : "every protocol transition reached"}`);
   }
 }
+
+/** `compare` ends at a delivery that the `Ack` crossed, and at a violation; a dead letter that is one stands. It must look at all that the runtime reports of that last step: here each is made wrong, one at a time */
+async function wrongEnds() {
+  const of = (name: string) => ["service.viz", "component.viz"].map((f) => read(path.join(REPO_ROOT, "test", "conformance", "cases", name, f))), WRONG: [what: string, f: (d: Did) => Did][] = [
+    ["a violation", (d) => ({ ...d, violation: d.violation ? "deadlock" : "property p" })], ["an outcome", (d) => ({ ...d, outcome: "deferred" })], ["an event", (d) => ({ ...d, events: [...d.events, "jobs!Ack"] })],
+    ["a reply", (d) => ({ ...d, replies: [["r", JSON.stringify({ port: "p", reply: { message: "M", fields: {} } })]] })], ["the state", (d) => d],
+  ];
+  for (const [target, svc, comp] of [["deliver jobs: crossed by the Ack", LATE_ACK[0][1], LATE_ACK[0][2]], ["violation property spent", ...of("always")], ["violation property handled", ...of("broker")]]) {
+    const pair = load(svc, comp), trace = traces(pair).traces.find((t) => t.target === target), g = await loadGenerated(pair, tmp, `wrong-${target}`);
+    if (!trace) { failures++; console.log(`FAIL no trace to "${target}"`); continue; }
+    for (const [what, f] of [["nothing", (d: Did) => d] as const, ...WRONG]) {
+      const net = inProcess(g, pair.service, "e"), { deliver, dead, snapshot } = net;
+      let last = false, over = false;
+      net.step = (k) => { last = k === trace.steps.length - 1; };
+      const spoils = (d: Did) => { over = last; return last ? f(d) : d; };
+      net.deliver = async (...a) => spoils(await deliver(...a));
+      net.dead = async (...a) => spoils(await dead!(...a));
+      net.snapshot = async () => { const s = await snapshot(); return over && what === "the state" ? { ...s, variables: { spoilt: true } } : s; };
+      const diff = await compare(pair, trace, net);
+      if ((diff === null) !== (what === "nothing")) { failures++; console.log(`FAIL the trace to "${target}" with ${what} wrong at its end: ${diff ?? "the comparison does not see it"}`); }
+    }
+  }
+}
+await wrongEnds();
 
 const ex = path.join(REPO_ROOT, "examples");
 for (const d of fs.readdirSync(ex).sort()) {
   const dir = path.join(ex, d);
   if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
   for (const f of fs.readdirSync(dir).sort()) {
-    if (f.endsWith(".viz") && f !== "service.viz") await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), true);
+    if (f.endsWith(".viz") && f !== "service.viz") await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), "example");
   }
 }
 const cases = path.join(REPO_ROOT, "test", "conformance", "cases");
 for (const d of fs.readdirSync(cases).sort()) {
   const dir = path.join(cases, d);
-  await one(`test/conformance/cases/${d}`, read(path.join(dir, "service.viz")), read(path.join(dir, "component.viz")), true);
+  await one(`test/conformance/cases/${d}`, read(path.join(dir, "service.viz")), read(path.join(dir, "component.viz")), "example");
 }
+for (const [name, svc, comp] of LATE_ACK) await one(name, svc, comp, "late");
 const exact = path.join(REPO_ROOT, "test", "exactness");
 for (const d of fs.readdirSync(exact).sort()) {
   const dir = path.join(exact, d);
-  if (fs.existsSync(path.join(dir, "service.viz"))) await one(`test/exactness/${d}`, read(path.join(dir, "service.viz")), read(path.join(dir, "component.viz")));
+  if (fs.existsSync(path.join(dir, "service.viz"))) await one(`test/exactness/${d}`, read(path.join(dir, "service.viz")), read(path.join(dir, "component.viz")), "exact");
 }
 for (let seed = 1; seed <= count; seed++) {
   const g = generate(seed);
-  await one(`seed ${seed}`, g.service, g.component);
+  await one(`seed ${seed}`, g.service, g.component, "random");
 }
 if (unread.size) { failures++; console.log(`FAIL not run: ${[...unread].join()}`); }
 fs.rmSync(tmp, { recursive: true, force: true });
 
-console.log(`conformance: ${pairs} pairs, ${ran} trace runs (${nets.map((n) => n[0]).join(", ")}), ${partial} search(es) cut at the budget`);
+left.steps = missing.length;
+console.log(`conformance: ${pairs} pairs, ${ran} trace runs (${nets.map((n) => n[0]).join(", ")})`);
 if (missing.length) console.log(`  protocol transitions of the examples not reached:\n    ${missing.join("\n    ")}`);
+for (const [k, what] of Object.entries(LEFT) as [keyof typeof LEFT, string][]) {
+  console.log(`  left out: ${left[k]} ${what}`);
+  // (with more random pairs than the default there may be more of the first two)
+  if (left[k] > most[k] + (k === "loads" || k === "cut" ? Math.max(0, count - 100) / 5 : 0)) { failures++; console.log(`FAIL ${what}: ${left[k]}, and ${most[k]} are recorded`); }
+}
 if (failures) { console.log(`conformance FAILED: ${failures} difference(s)`); process.exit(1); }
 console.log("conformance PASSED: the generated code in the runtime and viz run agree on every trace");

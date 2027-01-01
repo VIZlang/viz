@@ -10,9 +10,9 @@
 //     present in the state and one value that is not ("fresh"). Conversations are not sorted: the canonical form is
 //     partial, two symmetric states may differ in the order of their conversations, which costs states and never
 //     exactness.
-//   - one instance. A `per` component is checked as one instance, with key #1: by the per-instance cutoff theorem of
-//     the design, it has a violation if and only if the system with any number of instances has one. The
-//     differential test compares this with the reference explorer running 1, 2 and 3 concrete instances.
+//   - one instance. A `per` component is checked as one instance, with key #1: by the per-instance cutoff theorem
+//     (docs/design/cutoff-proof.md), it has a violation if and only if the system with any number of instances has one. Two
+//     differential tests compare this with 1, 2 and 3 instances (run-keyed.ts and run-instances.ts).
 // A `for each k:` property is decided by a monitor that guesses its key: when a value of the key's type enters the
 // state for the first time, the search tries both watching it from then on and not; one watched key at a time is
 // enough, since a violation of "for every k" is a violation for one k.

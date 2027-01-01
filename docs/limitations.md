@@ -21,7 +21,7 @@ suggests. The language reference is [spec.md](spec.md).
 - **Alternatives that bind values** must bind the same names, with the same types, in every alternative;
   fields of different types cannot be joined.
 - **No properties across instances.** In a `per` component, every property is about one instance, and the cutoff
-  theorem carries the verdict for one instance to any number of them: a property proved for one instance holds for
+  theorem ([proof](design/cutoff-proof.md)) carries the verdict for one instance to any number of them: a property proved for one instance holds for
   every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
   orders, cannot be written. A `for each` over another key than the instance's is for each value within one instance too, and `viz check` warns where
   that can be misread (`warning.for_each_in_one_instance`). The way around it is a map in one component, whose `max N` then bounds the entities it

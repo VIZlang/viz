@@ -65,7 +65,7 @@ VIZ makes correctness something a machine decides, not something a reviewer hope
    or in a folder.
 
 Every state space is finite, or reduces exactly to a finite one: ranges and capacities are declared, keys are covered by
-a cutoff theorem, and time by clock zones.
+a [cutoff theorem](docs/design/cutoff-proof.md), and time by clock zones.
 
 ## A first look
 

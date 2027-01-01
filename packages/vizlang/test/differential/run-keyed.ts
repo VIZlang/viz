@@ -12,7 +12,7 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generateKeyed } from "./generate-keyed.js";
 import { RefResult, referenceKeyed } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -69,8 +69,9 @@ for (const seed of sh.seeds) {
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`keyed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
-const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
+// (the instances that are too many for the budget: bounded at the count of `npm test` alone, and by the floor below)
+const skipped = leftOut(tally, { from, count }, { 60: 3 }) ?? leftOut(tally, { from, count }, { 60: 35 }, /^not run with/, Infinity);
 if (disagreements) { console.log(`keyed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`keyed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
+if (skipped) { console.log(`keyed differential test FAILED: ${skipped}`); process.exit(1); }
 if ((tally.get("agree with 3 instance(s)") ?? 0) < count / 10) { console.log("keyed differential test FAILED: too few programs ran with 3 instances"); process.exit(1); }
 console.log("keyed differential test PASSED: the checker agrees with the reference on every program and instance count");

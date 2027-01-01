@@ -18,7 +18,7 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generate } from "./generate.js";
 import { referenceKeyed } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -216,8 +216,8 @@ for (const seed of sh.seeds) {
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`faults differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
-const skipped = [...tally].filter(([k]) => k.includes("skipped")).reduce((a, [, v]) => a + v, 0);
+const skipped = leftOut(tally, { from, count }, { 40: 7 }, /skipped/);
 if (disagreements) { console.log(`faults differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`faults differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
+if (skipped) { console.log(`faults differential test FAILED: ${skipped}`); process.exit(1); }
 if (![...tally.keys()].some((k) => k.startsWith("writers: compared with the program in order"))) { console.log("faults differential test FAILED: no reordering program was compared with its in-order form"); process.exit(1); }
 console.log("faults differential test PASSED: both ways of writing a fault agree, and the checker agrees with the reference");
