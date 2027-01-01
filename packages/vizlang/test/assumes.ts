@@ -182,7 +182,7 @@ const warnsWrong = (chk: typeof check): string | null => {
     if (codes.length !== (warns ? 1 : 0) || texts.length !== codes.length) return `${what}: ${JSON.stringify(codes)}`;
     if (!warns) continue;
     if (JSON.stringify(codes[0]) !== JSON.stringify({ code: CODE, values: { property: "once", variable: "c", type: "Card", component: "X", instance: "Order" } })) return `${what}: ${JSON.stringify(codes[0])}`;
-    if (texts[0] !== "property 'once' is checked for each c: Card in one instance of 'X' at a time, and there is an instance for each Order: two that each keep it can break it together, with the same c") return `${what}: ${texts[0]}`;
+    if (texts[0] !== "property 'once' is checked for each c: Card in one instance of 'X' at a time, and there is an instance for each Order: two that each keep it can break it together, with the same c. For a rule on all of them, make c the instance key, or use a map in one component") return `${what}: ${texts[0]}`;
   }
   return null;
 };

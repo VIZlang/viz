@@ -791,13 +791,18 @@ component C for S {
 - **Timers.** `timer T` declares one; it needs a handler `on T { … }`. `start T after D` arms it at now + D,
   `start T at E` at the instant E (an instant already past fires at once); arming it again re-arms it, and
   `cancel T` disarms it. A timer fires at some instant in [deadline, deadline + lag].
-  *A lag of 0 and a timer that is due again at once.* With `timer lag 0ms` and `on t { start t at now }`, no time passes in the model while `t`
-  goes on so: it fires again and again at one instant, and another timer that is due 5 ms later never fires. `never cli!Ok` is then `proved`
-  though that timer sends `Ok`. The verdict is right for the model and says nothing of what comes later; in the runtime the clock goes on. `viz check` warns of
-  such a program (`warning.time_stands_still`), with the timers, or the contract timeouts of `0ms`, that can fire for ever at one instant; no
-  verdict changes. It looks for them in the states that the search reached, so a program in which a condition always ends such a run has no
-  warning, and a result that ended the search early (`inconclusive`, or a violation that is not an unreachable goal) has none either. It also warns where an answer of an external or a message would end
-  the run, since nothing says when that comes. Give the timer a lag of 1 ms or more, or start it at a later instant.
+  *A lag of 0 and a timer that is due again at once.* With `timer lag 0ms` and `on t { start t at now }`, no time
+  passes in the model while `t` goes on so: it fires again and again at one instant, and another timer that is due
+  5 ms later never fires. `never cli!Ok` is then `proved` though that timer sends `Ok`. The verdict is right for
+  the model and says nothing of what would come later in such a run; in the runtime the clock goes on. `viz check`
+  warns of such a program (`warning.time_stands_still`), with the timers, or the contract timeouts of `0ms`, that
+  can fire for ever at one instant; no verdict changes. It looks for them in the states that the search reached, so
+  a program in which a condition always ends such a run has no warning, and a result that ended the search early
+  (`inconclusive`, or a violation that is not an unreachable goal) has none either. It also warns where an answer
+  of an external or a message would end the run, since nothing says when that comes: what comes after such an end
+  is checked, and a goal there can be reached. Set `timer lag` to 1 ms or more, start one of the timers at a later
+  instant, or give the timeout a longer time. (docs/design/at14-proof.md, 5.1, has the proof that the warning comes
+  for these programs and for no other.)
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not

@@ -92,7 +92,7 @@ refused". The model is in ["Brokers" of the spec](docs/spec.md#brokers-01), and 
 **New warnings, with no change of the result or of the exit code.** `warning.two_loops`: two services on this contract can come to wait
 for each other. `warning.window_redelivered`: a broker can send a message again after its instant has passed.
 `warning.for_each_in_one_instance`: a property `for each` value, in a `per` component, that two instances can break together though each keeps it.
-`warning.time_stands_still`: with a lag of 0, a timer that is due again at once, so that nothing later was checked. The key `warnings` can so
+`warning.time_stands_still`: with a lag of 0, a timer that is due again at once, for ever: what would come later in such a run is not checked. The key `warnings` can so
 come for a service that is not `durable`, which it did not in 0.1.
 
 #### The output of the commands

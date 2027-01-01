@@ -196,7 +196,7 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { /** `--brokers native`: how many steps of the rebuilt counterexample had to be looked for in the stored order (item3-proof.md, 9.2) */ looks?: number; /** the states of the first search and of the second, where the second ran (f9-redelivery-proof.md, "What the search forgets") */ second?: [number, number]; states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number };
+  stats?: { /** `--brokers native`: how many steps of the rebuilt counterexample had to be looked for in the stored order (item3-proof.md, 9.2) */ looks?: number; /** the states of the first search and of the second, where the second ran (f9-redelivery-proof.md, "What the search forgets") */ second?: [number, number]; states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number; /** `warning.time_stands_still`: the places whose firings at one instant were looked at, after the search */ still?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
@@ -282,12 +282,15 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   return out;
 }
 
-/** What fires for ever at one instant (src/check/standing.ts): each name once, in the order of the firings */
+/** What fires for ever at one instant (src/check/standing.ts): each name once, in the order of the firings. Other runs can go past that instant, with what comes later in the search:
+ *  the text says what is not checked of such a run alone */
 function standingWarning(due: string[]): { text: string; code: WarningCode; values: Record<string, unknown> } {
-  const all = [...new Set(due)], named = all.map((x) => (/[?!]/.test(x) ? `the contract timeout '${x}'` : `timer '${x}'`));
+  const all = [...new Set(due)], named = all.map((x) => (x.includes("?") ? `the contract timeout '${x}'` : `timer '${x}'`));
   const again = all.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]} can fire one after the other for ever at one instant` : `${named[0]} can fire again and again at one instant, each time due at once`;
+  const outs = all.filter((x) => x.includes("?")).length, ways = !outs ? `or start ${all.length > 1 ? "one of the timers" : "the timer"} at a later instant`
+    : outs === all.length ? `or give ${outs > 1 ? "one of the timeouts" : "the timeout"} a longer time` : "start a timer at a later instant, or give a timeout a longer time";
   return { code: "warning.time_stands_still", values: { timers: all },
-    text: `from some instant on, ${again}, with a lag of 0: no time passes while it goes on so, and nothing that would come later was checked. Give the timers a lag, or a later instant` };
+    text: `from some instant on, ${again}, with a lag of 0: while it goes on so, no time passes, and what would come later in such a run is not checked. Set 'timer lag' to 1ms or more, ${ways}` };
 }
 
 /** F10: what a `durable` service lacks of the profile for durable backends: `dup` on every port (a crash after the

@@ -46,6 +46,6 @@ export function instanceWarnings(service: RService, component: RComponent): { te
     if (!each || eachAlone(p) || !comesFromOutside(service, each.type)) return [];
     const type = typeName(each.type), instance = typeName(per.type);
     return [{ code: "warning.for_each_in_one_instance" as const, values: { property: name, variable: each.name, type, component: component.name, instance },
-      text: `property '${name}' is checked for each ${each.name}: ${type} in one instance of '${component.name}' at a time, and there is an instance for each ${instance}: two that each keep it can break it together, with the same ${each.name}` }];
+      text: `property '${name}' is checked for each ${each.name}: ${type} in one instance of '${component.name}' at a time, and there is an instance for each ${instance}: two that each keep it can break it together, with the same ${each.name}. For a rule on all of them, make ${each.name} the instance key, or use a map in one component` }];
   });
 }

@@ -2930,7 +2930,7 @@
       "code": "warning.time_stands_still",
       "area": "warning",
       "rule": "spec.md#time-01",
-      "summary": "With a lag of 0, timers can fire for ever at one instant, each time due at once: no time passes while they do, and nothing that would come later was checked.",
+      "summary": "With a lag of 0, timers can fire for ever at one instant, each time due at once: while they do, no time passes, and what would come later in such a run is not checked.",
       "values": [
         "timers"
       ]

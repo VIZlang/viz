@@ -34,7 +34,7 @@ import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_R
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
-import { type Place, endless, mayStand, wayBack } from "./standing.js";
+import { Chain, type Place, rounds, wayBack } from "./standing.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, MAX_CONSTANT, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
@@ -684,7 +684,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (c) return c;
     }
     for (const a of sem.enabled(s, values)) {
-      if (still && a.type !== "timer" && a.type !== "timeout") continue;
+      if (still && nameOf(a) < 0) continue;
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
       let runs = 0;
       while (stack.length) {
@@ -912,20 +912,21 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** for the self-check, what the text keys kept: the keys of the states, and the states of each discrete text */
   const selfStates = new Set<string>(), selfDiscrete = new Map<string, number[]>();
   /** With time: adds a successor unless its zone is inside a stored zone of its discrete part (so also when the state
-   *  is stored: a zone is inside an equal one). */
-  const add = (k: Stored, from: number, h: number) => {
+   *  is stored: a zone is inside an equal one). Returns the state that has it. */
+  const add = (k: Stored, from: number, h: number): number => {
     const same = (byRecord[k.d] ??= []), id = disc.length;
     // (tests: offered for each successor that is not the same state as one stored)
     if (opts.discrete && !same.some((i) => zones[i].encode() === k.zone.encode())) opts.discrete.add(host ? store.decode(k.d) as string : JSON.stringify(store.decode(k.d)));
-    let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);
-    for (let i = 0; i < same.length && !known; i++) { scanned++; known = k.zone.within(zones[same[i]]); }
+    let at = same.length > ZoneTable.FEW ? exact.find(k.d, k.zone) : -1;
+    for (let i = 0; i < same.length && at < 0; i++) { scanned++; if (k.zone.within(zones[same[i]])) at = same[i]; }
+    const known = at >= 0;
     if (selfCheck) {
       const text = selfKeys[k.d], key = `${text}|${k.zone.encode()}`, ids = selfDiscrete.get(text) ?? [];
       // what the text keys decided: a state with this key, or a zone around it among those with its discrete text
       if (known !== (selfStates.has(key) || ids.some((i) => k.zone.within(zones[i])))) selfFail("states of a discrete part", id);
       if (!known) { selfStates.add(key); ids.push(id); selfDiscrete.set(text, ids); }
     }
-    if (known) return;
+    if (known) return at;
     if (k.skip) skips.set(id, k.skip);
     same.push(id);
     disc.push(k.d);
@@ -933,6 +934,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     parent.push(from);
     how.push(h);
     if (same.length > ZoneTable.FEW) for (const i of same.length === ZoneTable.FEW + 1 ? same : [id]) exact.add(i);
+    return id;
   };
   let transitions = 0;
 
@@ -1741,19 +1743,27 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   if (!timed) internState(stands(init), -1, 0);
   else add(keyOf(init, new Zone()), -1, 0);
 
-  /** `warning.time_stands_still`, where the program can have such a run by its text (nothing of a host's component is read): the states that were
-   *  reached with a deadline due at that instant, and the discrete parts that its firing leads to with one due at once again */
-  const arrived: number[] | null = timed && opts.still && mayStand(service, host ? null : decl) ? [] : null, dueAgain = new Map<number, Set<number>>();
-  const dueNow = (s: State, z: Zone): boolean => sem.invariants(s).some((x) => z.allows(0, z.pos(x.h), le(-x.b)));
+  /** `warning.time_stands_still` (src/check/standing.ts): the deadlines that can come due for ever at one instant, by the text, and the graph of their firings in the search */
+  const atOnce = timed && opts.still ? rounds(service, decl, !host) : null, chain = atOnce && new Chain(atOnce.starts);
+  const nameOf = (a: Action): number => (!atOnce ? -1 : atOnce.names.indexOf(a.type === "timer" ? a.timer : a.type === "timeout" ? `${a.port}?${a.msg}` : ""));
+  /** those of them that are due in a state at the instant where it was reached */
+  const dueNow = (s: State, z: Zone): number[] => {
+    const out: number[] = [], see = (name: string, h: number): void => { const k = atOnce!.names.indexOf(name); if (k >= 0 && z.allows(0, z.pos(h), le(0))) out.push(k); };
+    s.tm!.forEach((h, k) => { if (h !== null) see(sem.timers[k], h); });
+    for (const x of sem.armedEntries(s)) see(`${x.map}.${x.field}`, x.h);
+    s.cv?.forEach((cs, i) => { for (const c of cs) if (c.te !== undefined && c.te !== null) for (const x of sem.cto[i].get(c.mv)!) if (x.d === 0) see(`${sem.ports[i].name}?${x.msg}`, c.te); });
+    return out;
+  };
   /** The timers and timeouts that can fire for ever at one instant, in a state that the search found */
   const standing = (): string[] | null => {
-    const on = endless(dueAgain);
-    if (!arrived || !on.size) return null;
-    try { return wayBack(arrived.filter((id) => on.has(disc[id])).map((id) => ({ d: disc[id], zone: zones[id] })), (p) => {
+    const ids = chain ? [...chain.loops()].sort((a, b) => a - b) : [], on = new Set(ids.map((id) => disc[id]));
+    if (!ids.length) return null;
+    try { return wayBack(ids.map((id) => ({ d: disc[id], zone: zones[id] })), (p) => {
       const out: { name: string; to: Place }[] = [];
+      if (opts.stats) opts.stats.still = (opts.stats.still ?? 0) + 1;
       expand(stored(p.d), p.zone, () => [], (x) => {
         const to = keyOf(x.n, x.zone!, x.atoms);
-        if (on.has(to.d)) out.push({ name: x.a.type === "timer" ? x.a.timer : `${(x.a as { port: string }).port}?${(x.a as { msg: string }).msg}`, to });
+        if (on.has(to.d)) out.push({ name: atOnce!.names[nameOf(x.a)], to });
       }, undefined, undefined, () => false, true);
       return out;
     }); } catch (e) {
@@ -1782,8 +1792,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const values = valuesOf(s, fresh(present.length), present);
     const lim = stateLimit(s, values);
     if (lim) return stopped(limitResult(lim));
-    const due = arrived !== null && dueNow(s, zones[id]);
-    if (due) arrived.push(id);
+    const due = atOnce ? dueNow(s, zones[id]) : [];
     if (selfOrbit) {
       const list = (t: State): string[] => {
         const out: string[] = [];
@@ -1811,9 +1820,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (!timed) internState(stands(x.n), id, k++);
       else {
         const own = keyOf(x.n, x.zone!, x.atoms);
-        if (due && (x.a.type === "timer" || x.a.type === "timeout") && dueNow(x.n, x.zone!)) dueAgain.set(r, (dueAgain.get(r) ?? new Set()).add(own.d));
+        const name = due.length ? nameOf(x.a) : -1, after = due.includes(name) ? dueNow(x.n, x.zone!) : [];
         const known = count();
-        for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) add(next, id, k);
+        for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) {
+          const at = add(next, id, k);
+          // (a successor with a deadline due at once is never skipped: its firing is another thing that can happen)
+          if (after.length && next === own) chain!.step(id, due, name, at, after);
+        }
         if (mayMiss && (byReturn.has(id) || comesBack(x.a))) for (let j = known; j < count(); j++) byReturn.add(j);
         k++;
       }

@@ -1,8 +1,9 @@
 // Time that stands still (`warning.time_stands_still`; src/check/standing.ts): with a lag of 0, timers that are due again at the instant where they
-// fire can fire for ever there, and nothing that comes later is in the search.
+// fire can fire for ever there, and what would come later in such a run is not in the search. The proof: docs/design/at14-proof.md, 5.1.
 //   1. programs written for it, with the names that the warning has, and programs that are near to one and have none;
 //   2. random programs, each against a search of its own over concrete instants: the warning comes for each program with a state from which timers alone can fire
 //      for ever at one instant, and for no other. Each state from which time never passes, whatever happens, is among them or leads to one;
+//      and a program without the warning costs next to nothing: what is looked at after the search is counted;
 //   3. the runtime, whose clock goes on: the property that was proved fails there;
 //   4. mutations.
 //   npx tsx test/standing.ts [--count N] [--from SEED]
@@ -11,7 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { check } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
-import { mayStand } from "../src/check/standing.js";
+import { explore } from "../src/check/explore.js";
+import { rounds } from "../src/check/standing.js";
 import { handlesOf, renameHandles, timeSlots } from "../src/check/timed.js";
 import { parse } from "../src/lang/parser.js";
 import { buildModel, type Value } from "../src/lang/typecheck.js";
@@ -52,6 +54,10 @@ const PROGRAMS: [what: string, service: string, component: string, want: string[
   ["once a second message came, before it is due or then", svc({ go: "(at: time[0ms..3ms])" }), "component X for S { var went: bool  var two: bool  timer t  on cli?Go(at) { if went { two = true } else { went = true  start t at at } }  on t { if two { start t at now } } }", ["t"]],
   ["a timer that starts the one that goes on", svc(), comp(AGAIN, { start: "start w at now", more: "on w { start t at now }" }).replace("timer u\n", "timer u  timer w\n"), ["t"]],
   ["twice round to the same state", svc(), comp(`odd = not odd  ${AGAIN}`, { vars: "var odd: bool  " }), ["t"]],
+  // `w` starts nothing, and `t` goes on only after it: both fire for ever
+  ["a timer that waits for one that it starts", svc(), comp(`if odd { odd = false  ${AGAIN}  start w at now }`, { vars: "var odd: bool = true  ", more: "on w { odd = true }" }).replace("timer u\n", "timer u  timer w\n"), ["t", "w"], "violation"],
+  ["in a loop over the entries of a map", svc({ decl: KEYS, go: "(k: K)" }), "component X for S { var m: map K -> { t: timer } max 1  var went: bool  timer u  on cli?Go(k) { if not went { went = true  m[k] = { }  start m[k].t at now  start u after 5ms } }  on m[k].t { for j in m { start m[j].t at now } }  on u { send cli!Ok } }", ["m.t"]],
+  ["a timer, and a contract timeout of 0 ms", svc({ decl: ASK, ports: "requires risk: R  " }), comp("send risk!Ask", { more: "on risk?Late { start t at now }" }), ["t", "risk?Late"]],
   ["in one branch", svc(), comp(`if went { ${AGAIN} } else { cancel u }`), ["t"]],
   ["in the other branch", svc(), comp(`if not went { cancel u } else { ${AGAIN} }`), ["t"]],
   ["a timer of the entries of a map", svc({ decl: KEYS, go: "(k: K)" }), "component X for S { var m: map K -> { t: timer } max 1  var went: bool  timer u  on cli?Go(k) { if not went { went = true  m[k] = { }  start m[k].t at now  start u after 5ms } }  on m[k].t { start m[k].t at now }  on u { send cli!Ok } }", ["m.t"]],
@@ -71,11 +77,14 @@ const PROGRAMS: [what: string, service: string, component: string, want: string[
   // the state after it is the state before, with fewer instants: no run fires there a second time
   ["an instant to come that is used up", svc({ go: "(a: time[0ms..3ms], b: time[0ms..3ms])" }), comp(USED(""), INSTANTS), null, "violation"],
   ["the same, and 1 ms later again", svc({ go: "(a: time[0ms..3ms], b: time[0ms..3ms])" }), comp(USED(" else { start t after 1ms }"), INSTANTS).replace("  start u after 5ms", ""), null],
+  ["the same, and then a timer that goes on", svc({ go: "(a: time[0ms..3ms], b: time[0ms..3ms])" }), comp(USED(" else { start w at now }"), { ...INSTANTS, more: "on w { start w at now }" }).replace("timer u\n", "timer u  timer w\n"), ["w"]],
   ["the end of a range of dates, before the answer is due", svc({ decl: DAY }), comp("if now(Day) < d { start t at d }", { vars: "var d: Day  ", start: "d = @2027-01-05T01:00  start t at d" }).replace("after 5ms", "after 5h"), null],
 ];
 const textOf = (due: string[]): string => {
   const n = due.map((x) => (x.includes("?") ? `the contract timeout '${x}'` : `timer '${x}'`));
-  return `from some instant on, ${n.length > 1 ? `${n.join(" and ")} can fire one after the other for ever at one instant` : `${n[0]} can fire again and again at one instant, each time due at once`}, with a lag of 0: no time passes while it goes on so, and nothing that would come later was checked. Give the timers a lag, or a later instant`;
+  const outs = due.filter((x) => x.includes("?")).length, one = due.length === 1;
+  const ways = outs && outs < due.length ? "start a timer at a later instant, or give a timeout a longer time" : outs ? `or give ${one ? "the timeout" : "one of the timeouts"} a longer time` : `or start ${one ? "the timer" : "one of the timers"} at a later instant`;
+  return `from some instant on, ${n.length > 1 ? `${n.join(" and ")} can fire one after the other for ever at one instant` : `${n[0]} can fire again and again at one instant, each time due at once`}, with a lag of 0: while it goes on so, no time passes, and what would come later in such a run is not checked. Set 'timer lag' to 1ms or more, ${ways}`;
 };
 const programsWrong = (chk: typeof check): string | null => {
   for (const [what, s, c, want, result = "proved"] of PROGRAMS) for (const opts of [{}, { accelerate: true }, { brokers: "native" }]) {
@@ -90,8 +99,44 @@ const programsWrong = (chk: typeof check): string | null => {
   }
   return null;
 };
+/** Programs with no such run, whose timers lead back to a discrete state beside another that is due: what the search found is enough, and nothing is looked at after it. And
+ *  the timers that can go on for ever by the text (`rounds`) */
+const TRIES = (x: string, later: string): string => `on ${x} { if n${x} < 2 { n${x} = n${x} + 1  start ${x} at now } else { n${x} = 0  start ${x} after ${later} } }`;
+const QUIET: [what: string, service: string, component: string, names: string[] | null][] = [
+  ["a periodic timer beside one that tries again three times", svc(), `component X for S { var nt: int[0..2] = 0  timer t  timer hb\n on cli?Go { start t at now  start hb at now }  ${TRIES("t", "3ms")}  on hb { start hb after 1ms } }`, ["t"]],
+  ["two that try again three times, and then wait", svc({ go: "(at: time[0ms..3ms])" }), `component X for S { var nt: int[0..2] = 0  var nu: int[0..2] = 0  timer t  timer u\n on cli?Go(at) { start t at now  start u at at }  ${TRIES("t", "3ms")}  ${TRIES("u", "2ms")} }`, ["t", "u"]],
+  // (one stored state has `u` due and `u` with 2 ms to wait, so its firings lead back there with `t` due)
+  ["the same, where a message starts the first while the other waits", svc(), `component X for S { var went: bool  var nt: int[0..2] = 0  var nu: int[0..2] = 0  timer t  timer u\n on cli?Go { if went { start t at now } else { went = true  start u after 2ms } }  ${TRIES("t", "3ms")}  ${TRIES("u", "2ms")} }`, ["t", "u"]],
+  ["periodic timers alone", svc(), "component X for S { timer t  timer u\n on cli?Go { start t at now  start u at now }  on t { start t after 2ms }  on u { start u after 3ms } }", null],
+];
+const quietWrong = (chk: typeof check, by: typeof rounds): string | null => {
+  for (const [what, s, c, names] of QUIET) for (const opts of [{}, { accelerate: true }]) {
+    const stats: { still?: number } = {}, r = run(chk, s, c, { ...opts, stats }), m = buildModel(parse(s, "service"), parse(c, "component")), got = by(m.service, m.component!)?.names ?? null;
+    if (r.result !== "proved" || timersOf(r) || stats.still) return `${what}: ${stats.still ?? 0} places looked at, ${r.result}, ${JSON.stringify(timersOf(r))}`;
+    if (JSON.stringify(got) !== JSON.stringify(names)) return `${what}: by the text, ${JSON.stringify(got)}`;
+  }
+  return null;
+};
+/** a host's own component, whose text says that `t` starts nothing, and which starts it at once */
+const hostWrong = (own: typeof explore): string | null => {
+  const m = buildModel(parse(svc(), "service"), parse(comp(""), "component"));
+  class Own extends DslComponent {
+    override run(...a: Parameters<DslComponent["run"]>): ReturnType<DslComponent["run"]> { const r = super.run(...a); return a[1] === "t" ? { ...r, timers: [...(r.timers ?? []), { timer: "t", at: { base: "now", off: 0 } }] } : r; }
+  }
+  const r = own(m.service, new Own(m.component!, m.service)) as unknown as R;
+  return r.result === "proved" && timersOf(r)?.join() === "t" ? null : `${r.result}, ${JSON.stringify(timersOf(r))}`;
+};
 console.log("[programs written for it]");
 { const bad = programsWrong(check); line(bad === null, `${PROGRAMS.length} programs, each with --accelerate and with --brokers native too: ${bad ?? `${PROGRAMS.filter((p) => p[3]).length} with the warning, and its timers`}`); }
+
+{
+  const bad = quietWrong(check, rounds), host = hostWrong(explore);
+  line(bad === null, `${QUIET.length} programs in which timers lead back to a state and none goes on for ever: no warning, and nothing is looked at after the search${bad ? `: ${bad}` : ""}`);
+  line(host === null, `a host's own component that starts a timer at once, which its text does not say: the warning${host ? `: ${host}` : ""}`);
+  // another run goes past that instant, and the text does not deny it
+  const r = run(check, svc({ items: "goal later: reach cli!Ok  property p: at_most 1 cli!Ok" }), comp(`if not ok() { ${AGAIN} }`)) as R & { goals?: string[] }, text = r.warnings?.[0] ?? "";
+  line(r.result === "proved" && r.goals?.join() === "later" && timersOf(r)?.join() === "t" && text.includes("what would come later in such a run is not checked") && !text.includes("nothing"), `a goal that is reached 5 ms later, beside the warning: ${text}`);
+}
 
 // ---------------------------------------------------------------- random programs, against a search over concrete instants
 /** Programs of two timers, an instant, a number and an external, with a lag of 0 in most. Nothing of them breaks a rule, so each search ends */
@@ -166,7 +211,7 @@ function concrete(s: string, c: string): { loop: boolean; stuck: boolean; states
 /** what the checker says of a program, and whether it can have said so by its text alone */
 const said = (s: string, c: string, chk = check): { due: string[] | null; may: boolean; same: boolean } => {
   const m = buildModel(parse(s, "service"), parse(c, "component")), due = timersOf(run(chk, s, c)), quick = timersOf(run(chk, s, c, { accelerate: true }));
-  return { due, may: mayStand(m.service, m.component!), same: (due === null) === (quick === null) };
+  return { due, may: rounds(m.service, m.component!) !== null, same: (due === null) === (quick === null) };
 };
 console.log("[random programs, against a search over concrete instants]");
 /** the first programs of each kind, for the mutations */
@@ -204,7 +249,7 @@ console.log("[in the runtime, and the other programs]");
     line(r.result === "proved" && told.join() === "p at 5 ms", `'never cli!Ok' is proved, and a clock that goes on breaks it: ${told.join(", ") || "nothing"}`);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   const all = corpus(), timed = all.filter((p) => p.service.time), had = timed.filter((p) => timersOf(run(check, p.svc, p.comp)));
-  line(timed.length > 20 && !had.length, `none of the ${timed.length} programs with time of the examples and of the conformance and exactness cases has the warning, and ${timed.filter((p) => mayStand(p.service, p.component)).length} may have it by their text${had.length ? `: ${had.map((p) => p.name).join(", ")}` : ""}`);
+  line(timed.length > 20 && !had.length, `none of the ${timed.length} programs with time of the examples and of the conformance and exactness cases has the warning, and ${timed.filter((p) => rounds(p.service, p.component)).length} may have it by their text${had.length ? `: ${had.map((p) => p.name).join(", ")}` : ""}`);
 }
 
 // ---------------------------------------------------------------- mutations
@@ -223,29 +268,42 @@ console.log("[in the runtime, and the other programs]");
 {
   const T = "check/standing.ts" as const, Y = "check/keyed.ts" as const, E = "check/explore.ts" as const;
   const MUTATIONS: Mutation[] = [
-    { name: "with any lag", file: T, from: "if (!service.time || service.time.lag > 0) return false;", to: "if (!service.time) return false;" },
-    { name: "no timeout of 0 ms", file: T, from: "list.some((x) => x.d === 0)", to: "list.some((x) => x.d < 0)" },
+    { name: "with any lag", file: T, from: "if (!service.time || service.time.lag > 0) return null;", to: "if (!service.time) return null;" },
+    { name: "no timeout of 0 ms", file: T, from: "list.filter((x) => x.d === 0)", to: "list.filter((x) => x.d < 0)" },
+    { name: "a message starts no timeout", file: T, from: "s.k === \"send\" ? outs.get(s.port)!", to: "s.k === \"send\" ? []" },
     { name: "after 0 ms is later", file: T, from: "e.k === \"dur\" && e.v > 0", to: "e.k === \"dur\" && e.v >= 0" },
-    { name: "a timer starts itself only", file: T, from: "t === to || (!seen.has(t) && reaches(t, to, seen.add(t)))", to: "t === to" },
+    { name: "after 1 ms is now", file: T, from: "e.k === \"dur\" && e.v > 0", to: "e.k === \"dur\" && e.v > 9" },
+    { name: "a timer starts itself only", file: T, from: "if (!seen.has(x)) from(x, seen.add(x));", to: "seen.add(x);" },
+    { name: "each timer, where one goes on", file: T, from: "names = all.filter((t) => kept.has(t))", to: "names = kept.size ? all : []" },
+    { name: "only those on the way round", file: T, from: ".flatMap((t) => [...from(t)])), names", to: "), names", also: [["starts: names.map((t) => [...new Set(known ? starts.get(t) ?? [] : all)].map((x) => names.indexOf(x)))", "starts: names.map((t) => [...new Set(known ? starts.get(t) ?? [] : all)].map((x) => names.indexOf(x)).filter((k) => k >= 0))"]] },
     { name: "nothing in the first branch", file: T, from: "[...of(s.then), ...of(s.else)]", to: "of(s.else)" },
     { name: "nothing in the other branch", file: T, from: "[...of(s.then), ...of(s.else)]", to: "of(s.then)" },
-    { name: "only a state that leads to itself at once", file: T, from: "new Set(left.keys())", to: "new Set([...left.keys()].filter((a) => next.get(a)!.has(a)))" },
+    { name: "nothing in a loop over entries", file: T, from: "s.k === \"for\" ? of(s.body)", to: "s.k === \"for\" ? []" },
+    { name: "a host's component does what its text says", file: Y, from: "rounds(service, decl, !host)", to: "rounds(service, decl)" },
+    { name: "the chain ends when another fires", file: T, from: "if (due.includes(next)) this.to", to: "if (!due.length) this.to" },
+    { name: "each firing is one of the chain", file: T, from: "if (due.includes(next)) this.to[this.node(from, next)].push(b);", to: "if (due.includes(next)) { this.to[this.node(from, next)].push(b); this.marked.push([this.node(from, next), b]); }" },
+    { name: "a loop has two states at least", file: T, from: "part[a] === part[b]).map", to: "part[a] === part[b] && this.of[a] !== this.of[b]).map" },
+    { name: "a step between two parts is enough", file: T, from: "this.marked.filter(([a, b]) => part[a] === part[b])", to: "this.marked" },
+    { name: "each deadline is due after a firing", file: Y, from: "after = due.includes(name) ? dueNow(x.n, x.zone!) : []", to: "after = due.includes(name) ? atOnce!.names.map((_x, k) => k) : []" },
     { name: "a place inside one on the way is that one", file: T, from: "p.zone.within(x.zone) && x.zone.within(p.zone)", to: "p.zone.within(x.zone)" },
     { name: "a place on the way is done", file: T, from: "if (!x.open) {", to: "if (x) {" },
     { name: "the timers that lead to the way too", file: T, from: "way.slice(way.findIndex((l) => l.at === x))", to: "way" },
-    { name: "due only where it is due in the whole zone", file: Y, from: "z.allows(0, z.pos(x.h), le(-x.b))", to: "z.allows(0, z.pos(x.h), le(-x.b)) && !z.allows(z.pos(x.h), 0, le(x.b - 1))" },
+    { name: "due only where it is due in the whole zone", file: Y, from: "z.allows(0, z.pos(h), le(0))", to: "z.allows(0, z.pos(h), le(0)) && !z.allows(z.pos(h), 0, le(-1))" },
     { name: "time passes between", file: Y, from: "    if (still) ze = z;\n    else if (timed) {", to: "    if (timed) {" },
-    { name: "any step", file: Y, from: "if (still && a.type !== \"timer\" && a.type !== \"timeout\") continue;", to: "" },
-    { name: "only the first state", file: Y, from: "if (due) arrived.push(id);", to: "if (due && !arrived.length) arrived.push(id);" },
-    { name: "timers only", file: Y, from: "if (due && (x.a.type === \"timer\" || x.a.type === \"timeout\") &&", to: "if (due && x.a.type === \"timer\" &&" },
+    { name: "messages too", file: Y, from: "if (still && nameOf(a) < 0) continue;", to: "if (still && nameOf(a) < 0 && a.type === \"timer\") continue;", also: [["atOnce!.names[nameOf(x.a)], to", "atOnce!.names[nameOf(x.a)] ?? \"cli?Go\", to"]] },
+    { name: "a loop of the graph is enough", file: Y, from: "try { return wayBack(", to: "if (ids.length) return [atOnce!.names[0]];\n    try { return wayBack(" },
+    { name: "from every state of the graph", file: T, from: "on.has(part[n])", to: "part[n] >= 0" },
+    { name: "the state is the one before", file: Y, from: "    if (known) return at;\n", to: "    if (known) return from;\n" },
     { name: "only with a proof", file: E, from: "if (due) warnings.push(", to: "if (due && r.result === \"proved\") warnings.push(" },
     { name: "a timer is named each time it fires", file: E, from: "const all = [...new Set(due)]", to: "const all = due" },
-    { name: "a timeout is called a timer", file: E, from: "/[?!]/.test(x) ? `the contract timeout", to: "x === \"\" ? `the contract timeout" },
+    { name: "a timeout is called a timer", file: E, from: "x.includes(\"?\") ? `the contract timeout", to: "x === \"\" ? `the contract timeout" },
+    { name: "a timeout is told to start later", file: E, from: "ways = !outs ?", to: "ways = true ?" },
   ];
   console.log("[mutations]");
-  await eachMutant(MUTATIONS, (m, mutated) => {
+  await eachMutant(MUTATIONS, async (m, mutated, loaded) => {
     let why: string | null;
-    try { why = programsWrong(mutated) ?? some.filter(([s, c, loop]) => (timersOf(run(mutated, s, c)) !== null) !== loop).map(([s, c]) => `${s}\n${c}`)[0] ?? null; } catch (e) { why = (e as Error).message; }
+    const by = ((await loaded("check/standing.ts")) as { rounds: typeof rounds }).rounds, own = ((await loaded("check/explore.ts")) as { explore: typeof explore }).explore;
+    try { why = programsWrong(mutated) ?? quietWrong(mutated, by) ?? hostWrong(own) ?? some.filter(([s, c, loop]) => (timersOf(run(mutated, s, c)) !== null) !== loop).map(([s, c]) => `${s}\n${c}`)[0] ?? null; } catch (e) { why = (e as Error).message; }
     line(why !== null, `mutation '${m.name}': ${why?.replace(/\s+/g, " ").slice(0, 160) ?? "NOT NOTICED"}`);
   });
 }
