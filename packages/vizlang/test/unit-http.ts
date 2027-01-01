@@ -639,6 +639,49 @@ async function read(code: Code, f: Fails): Promise<void> {
   }
 }
 
+/** That an answer is larger than what is read is told where it settles the unit, and then once: not of one that is no answer, as a stale run of the receiver gave it (R3), nor where the store cuts the settlement; and where the
+ *  run ends after the settlement and before it is told, by the next one (Lemma N) */
+async function judged(code: Code, f: Fails): Promise<void> {
+  const g = await program("judged", "contract C { message M  message N  message X  queue 4  protocol { initial I  I ? M -> P  P ? N -> Q  Q ! X -> I } }\ncontract G { message Go  protocol { initial I  I ? Go -> I } }\nservice V { requires c: C  provides go: G }", "component S for V { on go?Go { send c!M  send c!N }  on c?X { } }");
+  // `none`: how many answers to the second unit settle nothing; `cut`: what the store does to their settlement
+  for (const { what, none, cut } of [{ what: "the answers of a stale run", none: 3 }, { what: "a store that fails at the settlement", none: 2, cut: "not applied" }, { what: "a store that fails after it", none: 0, cut: "applied" }, { what: "a run that ends after the settlement", none: 0, cut: "the end" }] as { what: string; none: number; cut?: "not applied" | "applied" | "the end" }[]) {
+    const store = new code.S.MemoryStore(), own = { commit: store.commit.bind(store), read: store.read.bind(store) }, lines: string[] = [];
+    let fails = false, down = false, s: Served;
+    store.commit = ((...z: Parameters<typeof own.commit>) => {
+      if (!fails) return own.commit(...z);
+      fails = false;
+      if (cut !== "not applied") own.commit(...z);
+      down = cut === "the end";
+      throw new Error("EIO: the disk");
+    }) as typeof store.commit;
+    store.read = ((...z: Parameters<typeof own.read>) => { if (down) throw new Error("EIO: the disk"); return own.read(...z); }) as typeof store.read;
+    const R = (generation: number) => ({ "viz-store": "R", "viz-generation": String(generation) }), big = json({ outcome: "taken", pad: "x".repeat(70_000) });
+    const peer = await stub((n, ms) => {
+      if (n === 1) return { body: tookAll(ms), headers: R(5) };
+      fails = !!cut && (cut !== "not applied" || n - 1 <= none);
+      return { body: big, headers: R(cut || n - 1 > none ? 5 : 4) };
+    });
+    // (told: each notice, with what is in flight then)
+    const run = (generation: number) => served(code, "serveDurable", g, { store, generation, peers: { c: peer.url }, retryDelay: 5, maxBody: 700, onError: () => {} }, { copies: () => false, onNotice: (x: string) => { if (!x.startsWith("peerAuth")) lines.push(`${down ? "?" : inFlight(s)} in flight: ${named(x)}`); } });
+    const error = console.error;
+    console.error = () => {};
+    s = await run(1);
+    try {
+      const go = () => s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
+      await go();
+      await until(() => inFlight(s) === 0);
+      s.rt.receive("e", "c", "X", [], { id: "x", ack: () => {} });
+      await go();
+      await until(() => (cut === "the end" ? down : peer.asked() > none + 1 && inFlight(s) === 0));
+      await pause(30);
+      if (cut === "the end") { const before = lines.length; await s.close(); down = false; f.ok(before === 0, () => `${what}: it told ${json(lines).slice(0, 400)}`); s = await run(2); }
+      await until(() => lines.length > 0);
+      await pause(30);
+      f.ok(lines.length === 1 && lines[0].startsWith("0 in flight") && lines[0].includes("2 messages, the last") && /is settled as taken, and what became of each message .* was not read: the answer is a 200 of more than/.test(lines[0]) && peer.asked() === none + 2, () => `${what}: ${peer.asked()} requests, and the host is told ${json(lines).slice(0, 700)}`);
+    } finally { await s.close(); await peer.close(); console.error = error; }
+  }
+}
+
 /** A later message of the peer settles the unit while its request is under way: the host is told nothing of an answer that comes after it, such as how a wait ends that is none. Where it comes between two tries that were refused, it is told that */
 async function over(code: Code, f: Fails): Promise<void> {
   const g = await program("over", "contract C { message M  message N  message X  queue 4  protocol { initial I  I ? M -> P  P ? N -> Q  Q ! X -> I } }\ncontract G { message Go  protocol { initial I  I ? Go -> I } }\nservice V { requires c: C  provides go: G }", "component S for V { on go?Go { send c!M  send c!N }  on c?X { } }");
@@ -668,7 +711,7 @@ async function over(code: Code, f: Fails): Promise<void> {
   } finally { await s.close(); await peer.close(); }
 }
 
-const GATES = { same, clients, records, turned, despite, brief, cut, held, bare, refusals, read, over, large, apart };
+const GATES = { same, clients, records, turned, despite, brief, cut, held, bare, refusals, read, judged, over, large, apart };
 type Gate = keyof typeof GATES;
 const WHAT: Record<Gate, string> = {
   same: "serveHttp answers a unit as serveDurable does, tells its host the same and leaves the same", clients: "a client that is no durable runtime is answered as before, to the byte; a durable sender with 200, and from its record",
@@ -678,6 +721,7 @@ const WHAT: Record<Gate, string> = {
   bare: "a 500 with no fencing headers and a word of serveHttp: it is taken only where serveHttp can have said it",
   refusals: "a step that serveHttp refuses at each try: no copy is counted, nothing is given up, and the sender's host is told once how the wait ends",
   brief: "a unit that is turned away: of each message before the last the answer has the outcome alone", read: "how much of an answer the sender reads, and what its host is told of a larger one",
+  judged: "that an answer was not read is told once it has settled the unit, and once",
   over: "a unit that the peer's message settled first: the host is told nothing of the answer that comes after it",
   apart: "a peer that has no path for a unit: the sender's host is told what its answer can mean",
 };
@@ -746,9 +790,11 @@ const MUTATIONS: Mu[] = [
   mu("read", "http.ts", "an answer is read up to the size of the request and 64 KiB alone", "Math.max(maxBody, asked + ANSWER_ROOM)", "asked + ANSWER_ROOM"),
   mu("read", "http.ts", "the size of the request does not count", "Math.max(maxBody, asked + ANSWER_ROOM)", "Math.max(maxBody, ANSWER_ROOM)"),
   mu("read", "http.ts", "an answer as large as may be is not read", "if (size <= cap) chunks.push(c); else chunks.length = 0; });", "if (size < cap) chunks.push(c); else chunks.length = 0; });"),
-  mu("read", "http.ts", "the host is not told that an answer was not read", "if (r.unread !== undefined && several && h.live()) notice(", "if (false) notice("),
-  mu("read", "http.ts", "it is told so of a message alone", "if (r.unread !== undefined && several && h.live()) notice(", "if (r.unread !== undefined && h.live()) notice("),
-  mu("over", "http.ts", "it is told so of a unit that was settled before", "if (r.unread !== undefined && several && h.live()) notice(", "if (r.unread !== undefined && several) notice("),
+  mu("read", "http.ts", "the host is not told that an answer was not read", "h.unread = true;", ""),
+  mu("read", "http.ts", "it is told so of a message alone", "if (r.unread !== undefined && several) {", "if (r.unread !== undefined) {"),
+  mu("judged", "http.ts", "it is told so before the answer is judged", "h.unread = true;", "if (h.live()) notice(`${where}: its unit (${h.messages.length} messages, the last '${h.messages.at(-1)!.id}') is settled as taken, and what became of each message of it was not read: the answer is a 200 of more than ${r.unread} bytes`);"),
+  { by: "judged", name: "it is told that the receiver took none of them", file: "runtime/durable/index.ts", from: "(blind ? { unread: true as const } :", to: "(false ? { unread: true as const } :" },
+  mu("over", "http.ts", "it is told so of a unit that was settled before", "h.unread = true;", "notice(`${where}: its unit is settled as taken, by an answer of more than ${r.unread} bytes`);"),
   mu("over", "http.ts", "the host is told that a unit is held which was settled before", "          if (!h.live()) { done(\"unknown\", r.from, undefined, !r.from); return; }\n", ""),
   mu("over", "http.ts", "the same, of a durable receiver", "          if (!h.live()) { done(\"unknown\", r.from, undefined, !r.from); return; }\n", "          if (!h.live() && !r.from) { done(\"unknown\", r.from, undefined, !r.from); return; }\n"),
   mu("cut", "http-frontend.ts", "the answers of a unit are not kept", "if (d && a!.outcome === \"taken\" && !(broker && noStep(d))) keep(", "if (!d) keep("),

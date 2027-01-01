@@ -745,7 +745,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-rejection-is-an-id-taken", what: "Theorem 1' on a unit: the id of a member rejected counts as one taken, of which a copy spends a dup", file: DUR,
     edits: [["const had = inp.had?.[k] ?? before(id);", "const had = inp.had?.[k] || before(id) || inp.ids.indexOf(id) < k;"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "unit-rejection-untold", what: "L0-F16: the host of the sender is not told of a message that its receiver rejected", file: DUR,
-    edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];", "[];"]] },
+    edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [], blind", "[], blind"]] },
   { name: "unit-rejection-copied-unseen", what: "Theorem 1' on a unit: an id rejected on a requires port and then repeated in the unit spends no dup, though its copy is discarded", file: DUR,
     edits: [["const had = inp.had?.[k] ?? before(id);", "const had = before(id) || inp.ids.some((o, j) => j < k && o === id && takes(ds[j]));"]] },
   { name: "unit-copy-is-any-message-taken", what: "Theorem 1' on a unit: on a requires port a reply of a closed exchange, repeated in the unit, spends a dup", file: DUR,

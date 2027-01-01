@@ -205,8 +205,9 @@ export interface Payload {
 
 /** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. With `rejected`,
  *  those messages of a unit settled taken that its receiver rejected, or refused beyond `max` (L0-F16); or those that a later message
- *  of the peer settled though each try of them was turned away (`HandOff.away`): in both, `id` is of the commit that settled them. */
-export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true }
+ *  of the peer settled though each try of them was turned away (`HandOff.away`): in both, `id` is of the commit that settled them.
+ *  With `unread`, a unit settled taken by an answer of which the transport did not read what became of each message (L0-F27). */
+export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true; unread?: true }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
@@ -320,11 +321,13 @@ export interface HandOff {
   hold(steps?: boolean): () => void;
   /** with a `fenced` answer, the receiver's words (they name the fence): the runtime puts them in its notice of what the
    *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3); with a `lost` one, why: in its notice of the unit settled so;
-   *  with a `taken` one that has `rejected`, what the receiver said of those */
+   *  with a `taken` one that has `rejected`, what the receiver said of those, and with one that has `unread`, what was not read */
   words?: string;
   /** with a `taken` answer, the ids of the messages of the unit that the receiver says it rejected, or refused beyond `max`:
    *  they are settled as the others are (the model's peer ignores them, L0-F16), and the host is told of them */
   rejected?: string[];
+  /** with a `taken` answer, that the transport did not read what it says of each message: the host is told so, once the unit is settled by it (L0-F27) */
+  unread?: boolean;
   /** set by a transport while each try of this hand-off was turned away, or never made, so that none can have arrived, and unset by it as the bytes of
    *  the next one leave: `why`, for the host; `seen`, the answering runs of those tries, each judged as with `done`; and `bare`, whether an answer of
    *  one carried no verified fencing headers (by default, when `seen` names none). A later message of the peer may settle the unit then (3.5): its receiver went on
@@ -1308,7 +1311,7 @@ export class DurableRuntime {
   /** the units settled `lost` that a committed payload says nobody was told of, less those this run has told: kept to be told */
   private toTell(m: Mem, lost: Lost[]): void { for (const t of lost) if (!m.lostTold.has(t.id)) m.lost.set(t.id, t); }
   /** item9-proof.md 3.12: tells the host of each unit of `x` settled lost, and why: its messages are gone from their queue;
-   *  and of each message of a unit taken that its receiver rejected (L0-F16) */
+   *  and of each message of a unit taken that its receiver rejected (L0-F16), or that nobody read what became of each (L0-F27) */
   private tellLost(x: string, m: Mem): void {
     // (each taken off before it is told: the host may enter from the notice)
     for (const t of m.lost.values()) {
@@ -1316,6 +1319,7 @@ export class DurableRuntime {
       m.lostTold.add(t.id);
       const { ids, port, why } = t;
       if (t.rejected) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its receiver did not take ${ids.length === 1 ? "the message" : `${ids.length} of its messages, the last`} '${ids[ids.length - 1]}': settled, and not handed again${why !== undefined ? `: ${why}` : ""}`);
+      else if (t.unread) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled as taken, and what became of each message of it, one that the receiver rejected say, was not read${why !== undefined ? `: ${why}` : ""}`);
       else giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
     }
   }
@@ -3585,7 +3589,7 @@ export class DurableRuntime {
     const absent = given === "absent";
     let how = absent ? "taken" as const : given === "kept" ? "lost" as const : given;
     this.hear(p, from, bare);
-    const words = p.h?.words, turned = p.h?.rejected;
+    const words = p.h?.words, turned = p.h?.rejected, unread = p.h?.unread;
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -3684,12 +3688,13 @@ export class DurableRuntime {
           ids.push(o.id);
           this.inner.settle(x, o.port, o.ref ?? o.id, absent && o.answers ? "unknown" : how);
         }
-        // what the host is told of once this is committed: a unit lost; the messages that the receiver of one taken rejected
-        const told = how === "lost" ? ids : Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];
+        // what the host is told of once this is committed: a unit lost; the messages that the receiver of one taken rejected; or a unit taken, of whose messages that was not read
+        const not = how === "taken" && Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [], blind = how === "taken" && !not.length && unread === true;
+        const told = how === "lost" || blind ? ids : not;
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
+          step: "settlement", breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(blind ? { unread: true as const } : how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }
     } finally {

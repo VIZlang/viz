@@ -1483,7 +1483,7 @@ requires). A 403 of a receiver outside VIZ (no fencing headers, on a port that i
 built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx, D-FT-1), but for one whose body says
 `"outcome": "deferred"`, on a port that is not bound: that is the wire's own word (a `serveHttp` receiver, say) that it
 took and recorded nothing, a proof that the unit was not taken, so the transport tries it again inside the hand-off, at
-the instant asked, outside `attempts`, and counts no copy (durable-l0.md, 6.6; and 3.5 of durable-proof.md, where a later
+the instant asked, outside `attempts`, and counts no copy in this run (durable-l0.md, 6.6, and L0-F27 for the next one; and 3.5 of durable-proof.md, where a later
 message of the peer settles the unit meanwhile). So does a 500 in the words by which a `serveHttp` says that it refused a step, where one can have said them (L0-F27 of durable-l0.md): the unit is tried again
 inside the hand-off, after the waits of a refusal that settles nothing, below. Every other 4xx of a VIZ receiver is a
 refusal as built too, among them the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's

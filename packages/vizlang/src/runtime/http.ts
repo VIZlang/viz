@@ -1153,8 +1153,8 @@ export function scheduledName(t: Scheduled): string {
 //     11.5). The tries of one hand-off so never copy the unit: a unit the receiver may have taken is handed again only by
 //     the publisher, which counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries
 //     short: nothing stays armed. Of an answer at most `maxBody` is kept, or 64 KiB more than the request has, where that is
-//     more. A larger 200 to a unit of several takes it by its status, and the host is told that what became of each message was not
-//     read; with keys it cannot be verified, and is no answer (L0-F27, "Its size").
+//     more. A larger 200 to a unit of several takes it by its status, and the host is told, once it is settled so, that what became of each message was not
+//     read (`HandOff.unread`); with keys it cannot be verified, and is no answer (L0-F27, "Its size").
 //   - Breaches (PO11). Every breach goes to the runtime's onBreach: the host's, or, when the host gives none, the
 //     adapter's own, which writes it to standard error with its id. So every breach a commit records is reported, and
 //     marked reported, and none waits in the payload for a later run with a hook (pending breaches never pile up), and
@@ -1866,7 +1866,8 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
           h.words = undefined;
           rejections(r, h);
           // (L0-F27, "Its size": the status alone settles the unit. Of a message alone such an answer says that it was taken: a VIZ receiver says less of one that was not)
-          if (r.unread !== undefined && several && h.live()) notice(`${where}: the answer to its unit (${h.messages.length} messages, the last '${h.messages.at(-1)!.id}') is a ${r.status} of more than ${r.unread} bytes, which is the most that is read here: the unit is taken, by that status, and what became of each message of it, one that the receiver rejected say, was not read. (A larger 'maxBody' of this service reads more)`);
+          // The runtime tells the host, where it settles the unit by it: not where the answer is none (of a stale run of the receiver, R3), or the peer's message settled the unit before
+          if (r.unread !== undefined && several) { h.unread = true; h.words = `the answer is a ${r.status} of more than ${r.unread} bytes, which is the most that is read here (a larger 'maxBody' of this service reads more)`; }
         }
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }

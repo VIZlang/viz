@@ -364,7 +364,7 @@ rebuild it (lemma L2):
   restart and once every entry has expired; within a run, the runtime also keeps in memory the newest reading it has
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
   the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
-- `lost`, optional: the units settled `lost`, and the messages settled that their receiver turned away (3.5), that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
+- `lost`, optional: the units settled `lost`, the messages settled that their receiver turned away (3.5), and the units settled `taken` by an answer that was not read whole (durable-l0.md, L0-F27), that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
   recorded under its caller (3.13 there); and `needs`, optional: the names of what a reader must know. This version writes one name, `inst.broker`, in an
   instance with a port with `redeliver` (3.14 there).
 
