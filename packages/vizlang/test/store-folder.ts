@@ -35,11 +35,12 @@ const same = (a: unknown, b: unknown, what: string) => { must(JSON.stringify(a) 
 let made = 0;
 const fresh = (): string => path.join(tmp, `store-${++made}`);
 const modules = new Map<string, Generated>();
-async function program(o: Parameters<typeof component>[0] = {}): Promise<Generated> {
-  const src = component(o);
-  if (!modules.has(src)) modules.set(src, await loadGenerated(load(SERVICE, src), path.join(tmp, "gen"), `m${modules.size}`));
-  return modules.get(src)!;
+async function built(service: string, src: string): Promise<Generated> {
+  const key = service + src;
+  if (!modules.has(key)) modules.set(key, await loadGenerated(load(service, src), path.join(tmp, "gen"), `m${modules.size}`));
+  return modules.get(key)!;
 }
+const program = (o: Parameters<typeof component>[0] = {}): Promise<Generated> => built(SERVICE, component(o));
 const peer = http.createServer((q, r) => { q.resume(); q.on("end", () => { r.end("{}"); }); });
 const urlOf = (s: http.Server) => `http://127.0.0.1:${(s.address() as { port: number }).port}`;
 
@@ -121,7 +122,7 @@ const killedCopy = (dir: string): string => { const to = fresh(); fs.cpSync(dir,
 const GATES: Record<string, (w: World) => Promise<void>> = {
   /** docs/design/log-store.md 7: several components of one folder, each with its own instances, program and stop, and the logs that they share */
   components: async (w) => {
-    const { openComponents, programOf, probe, COMPACT } = w.code.folder, E = w.code.engine, L = await import(w.code.at("store/index.ts")) as typeof import("../src/runtime/store/index.js");
+    const { openComponents, programOf, probe, COMPACT, PAUSE } = w.code.folder, E = w.code.engine, L = await import(w.code.at("store/index.ts")) as typeof import("../src/runtime/store/index.js");
     const shop = await program(), mail = await program({ name: "Mail" }), mail2 = await program({ name: "Mail", more: " + 1 - 1" }), both = { shop, mail }, told: string[] = [];
     type Run = Awaited<ReturnType<typeof openComponents>>;
     const opened: Run[] = [], open = async (dir: string, programs: Record<string, Generated>, o: Parameters<typeof openComponents>[2] = {}): Promise<Run> => { const h = await openComponents(dir, programs, o, undefined, (t) => { told.push(t); }); opened.push(h); return h; };
@@ -232,17 +233,20 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       stop(h6, "shop"); end(h6);
 
       // a new folder; the disk fills, and has room again: each is told once, and what a killed run kept of the disk goes before anything is written
-      const floor = COMPACT.floor, sizes = { ...E.SIZES };
+      const floor = COMPACT.floor, pause = PAUSE.ms, sizes = { ...E.SIZES };
       try {
         Object.assign(E.SIZES, { room: 5000, portion: 3000 });
         const disk = fresh(), one = await open(disk, both, { create: true });
-        same([one.made, one.components, one.notices.some((t) => t.includes("a new store is made"))], [{ folder: true, components: ["shop", "mail"] }, ["shop", "mail"], true], "a new folder");
-        for (const name of ["shop", "mail"]) one.view(name).look!();
+        same([one.made, one.components, one.notices], [{ folder: true, components: ["shop", "mail"] }, ["shop", "mail"], []], "a new folder, which its host tells");
+        PAUSE.ms = 0; for (const name of ["shop", "mail"]) one.view(name).look!(); PAUSE.ms = pause;
+        same(told.filter((t) => t.includes("reading the store")), [], "a start without a record is not told");
         for (const name of ["shop", "mail"]) same(one.view(name).fence(one.generation), "ok", "a fence");
         same(change(one, [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: { age: 1000, room: { bytes: 1e6, policy: "oldest" }, largest: 4000 } }]), "ok", "a log");
         const reserve = path.join(disk, `ROOM-${one.generation}`);
         must(fs.existsSync(reserve), "a store that has a log has a reserve");
         same([change(one, [put("hello")]), ...["shop", "mail"].map((name) => [one.view(name).logs!(), one.view(name).body!("L", [0, 0, 0, 0])])], ["ok", [["L"], "hello"], [["L"], "hello"]], "a log is of each component");
+        const at = one.view("shop").look!(), times = one.view("mail").times!();
+        same([at.id(), at.times!(), at.logs!(), times.clock !== null], [one.view("mail").id(), times, ["L"], true], "a look after the host's fence, at the store and the times of its logs");
         told.length = 0;
         // (the disk has room for what the reserve gave, and for no more)
         await patched("writeSync", (real) => ((fd: number, data: Uint8Array, ...rest: unknown[]) => {
@@ -251,23 +255,40 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         }) as typeof fs.writeSync, async () => { same([change(one, [put("a")]), change(one, [put("b")]), told.filter((t) => t.includes("the disk of the store is full")).length, told.length, fs.existsSync(reserve)], ["full", "full", 1, 1, false], "a full disk"); });
         same([change(one, [put("c")]), change(one, [put("d")]), told.slice(1).map((t) => t.includes("there is room again")), fs.existsSync(reserve)], ["ok", "ok", [true], true], "a disk that has room again");
         // after a compaction the bodies are written again, in turns of their own
-        COMPACT.floor = 1;
+        COMPACT.floor = 1; PAUSE.ms = 0; told.length = 0;
         for (let k = 0; k < 12; k++) same(change(one, [put("x".repeat(900)), ...(k > 2 ? [{ do: "leave" as const, at: [0, 0, 0, k - 2] as [number, number, number, number], why: "room" as const }] : [])]), "ok", "a step");
         await wait(200);
-        COMPACT.floor = floor;
+        COMPACT.floor = floor; PAUSE.ms = pause;
+        // (each pause is long enough here)
+        same(told.map((t) => /^writing the files of the store anew took \d+\.\d s, .*: \d+ now in L\. .*An age or a room/.test(t)), [true], "a pause is told, with what makes it");
         // (the file that they were in goes with the next frame)
         same(change(one, [put("last")]), "ok", "one step more");
         const bodies = fs.readdirSync(disk).filter((x) => /^body-/.test(x)).reduce((k, x) => k + fs.statSync(path.join(disk, x)).size, 0);
         same([bodies < 16_000, one.view("mail").body!("L", [0, 0, 0, 14])], [true, "x".repeat(900)], `the files of the bodies (${bodies} bytes, for 5 bodies of 900)`);
+        // (it would be told again at twice the records, and not at each of the compactions that come before)
+        const anew = new Set<string>();
+        COMPACT.floor = 1; PAUSE.ms = 0;
+        for (const k of [0, 10, 11, 12]) {
+          same(change(one, [put("y".repeat(900)), { do: "leave", at: [0, 0, 0, k], why: "room" }]), "ok", "a step");
+          await wait(50);
+          for (const x of fs.readdirSync(disk)) if (x.startsWith("BASE-")) anew.add(x);
+        }
+        COMPACT.floor = floor; PAUSE.ms = pause;
+        same([anew.size > 1, told.length], [true, 1], "a pause is told once");
         const dead = killedCopy(disk), pid = spawnSync(process.execPath, ["-e", ""]).pid, top = one.generation;
         fs.writeFileSync(path.join(dead, `LOCK-${top}`), JSON.stringify({ pid, nonce: "n", start: 1 }));
         for (const name of ["shop", "mail"]) one.view(name).stop(one.generation, { reason: L.CLEAN_STOP });
         end(one);
         must(fs.existsSync(path.join(dead, `ROOM-${top}`)), "a killed run leaves its reserve");
+        told.length = 0;
         const two = await open(dead, both);
         same(fs.existsSync(path.join(dead, `ROOM-${top}`)), false, "the reserve of a run that was killed, before the next one writes");
+        two.view("shop").look!();
+        same(told, [], "a start that is short");
+        PAUSE.ms = 0; two.view("shop").look!(); two.view("mail").look!(); PAUSE.ms = pause;
+        same(told.map((t) => t.startsWith("reading the store took ")), [true], "a start that is long");
         two.abandon("not served");
-      } finally { COMPACT.floor = floor; Object.assign(E.SIZES, sizes); }
+      } finally { COMPACT.floor = floor; PAUSE.ms = pause; Object.assign(E.SIZES, sizes); }
 
       // a file system on which a file cannot be read by its second name once the first is gone, or that makes none: refused at the start, and not at the first append
       const bare = fresh(); fs.mkdirSync(bare);
@@ -443,6 +464,48 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     same(await add((await w.serve(dir)).url, "e", "1"), got(1), "the next run");
   },
   /** D-EVO-1: another program is refused by name, before anything is written */
+  /** what the record of a program says of its contract: the same texts for ever, every form of the language in them, and nothing of the data that they leave out */
+  form: async (w) => {
+    const F = await import(w.code.at("store/form.ts")) as typeof import("../src/runtime/store/form.js"), programs = fs.readFileSync(new URL("store-form.txt", import.meta.url), "utf8").replaceAll("\r\n", "\n").split(/^=== service\n/m).slice(1);
+    const lines = (f: object) => Object.entries(f).flatMap(([kind, things]) => ((things as unknown[]).length ? (things as unknown[]).map((t) => `${kind} ${JSON.stringify(t)}`) : [`${kind}, of which the program has nothing`])), wrong: string[] = [], met = new Set<string>(), left = new Set<string>();
+    for (const p of programs) {
+      const [service, src, golden] = p.split(/^=== (?:component|form)\n/m) as [string, string, string], g = await built(service, src), data = (): Generated => JSON.parse(JSON.stringify(g)) as Generated, was = F.formOf(g);
+      const wrote = golden.trimEnd().split("\n"), has = lines(was), k = has.findIndex((l, i) => l !== wrote[i]);
+      if (k >= 0 || has.length !== wrote.length) wrong.push(`the record says another text than test/store-form.txt has, so a folder that was made with that one is refused now: a change there takes another format of the record, and a reader of this one. ${k < 0 ? "A line is missing" : `It is\n${has[k]!}\nand was\n${wrote[k] ?? "(nothing)"}`}`);
+      for (const kind of Object.keys(was)) met.add(kind);
+      // every value of the module's data that is another one, and every list in another order, is another record, and the two differ in words; `left`: those that are not
+      const c = ["name", "variables", "per", "timers", "clocks", "lines"], other = (at: (string | number)[], f: (v: unknown) => unknown): void => {
+        const y = data() as unknown as Record<string, unknown>, last = at.at(-1)!;
+        let o = y;
+        for (const x of at.slice(0, -1)) o = o[x] as Record<string, unknown>;
+        const had = o[last];
+        o[last] = f(had);
+        let is: ReturnType<typeof F.formOf>;
+        try { is = F.formOf(y as unknown as Generated); } catch { return; /* data of no program, which it did read */ }
+        if (JSON.stringify(is) === JSON.stringify(was)) { if (typeof had !== "string" || !had.includes("#")) left.add(at.map((x) => (typeof x === "number" ? "*" : x)).join(".")); }
+        else must(F.differs(was, is) !== null && F.differs(is, was) !== null, `no words for another ${at.join(".")}`);
+      };
+      const walk = (v: unknown, at: (string | number)[]): void => {
+        if (v === null || typeof v !== "object") { other(at, (x) => (typeof x === "number" ? x + 1 : typeof x === "boolean" ? !x : `${String(x)}Other`)); return; }
+        if (typeof (v as { k?: unknown }).k === "string") met.add((v as { k: string }).k);
+        if (Array.isArray(v) && v.length > 1 && JSON.stringify(v) !== JSON.stringify([...v].reverse()) && at.at(-2) !== "$map") other(at, (x) => [...(x as unknown[])].reverse());
+        for (const x of Object.keys(v)) walk((v as Record<string, unknown>)[x], [...at, Array.isArray(v) ? Number(x) : x]);
+      };
+      walk(g.service, ["service"]);
+      for (const x of c) if ((g.component as unknown as Record<string, unknown>)[x] !== undefined) walk((g.component as unknown as Record<string, unknown>)[x], ["component", x]);
+    }
+    // what they leave out: what is there twice (the key of a message, the list of the directions, the two old budgets, that a log sends again), how a budget and a sender are written, the number of a type that has no name, what the handlers
+    // make of a port (`most`), and the release of the zones, of which each instance has the rules
+    const OUT = /^service\.(ports\.\*\.contract\.(messages\.\$map\.\*\.\*|msgDir\.\$map)|broker\.orders\.redeliver|faults\.(loss|dup|list\.\*\.named)|ports\.\*\.most|properties\.\*\.p\.[a-e]\.\*\.from\.name|tz\..*)$|\.zone\.(release|sha256)$/;
+    same([...left].filter((x) => !OUT.test(x)), [], "the data of a module that its record leaves out");
+    must(!wrong.length, wrong[0]!);
+    const code = fs.readFileSync(fileURLToPath(w.code.at("store/form.ts")), "utf8"), kinds = [...code.matchAll(/case "(\w+)"/g)].map((m) => m[1]!), all = [...code.slice(code.indexOf("const KINDS"), code.indexOf("} as const")).matchAll(/(\w+): "/g)].map((m) => m[1]!);
+    same([kinds.length, all.length], [25, 13], "the forms and the kinds that store/form.ts has");
+    same([...kinds, ...all].filter((x) => !met.has(x)), [], "the forms of the language that no program of test/store-form.txt has");
+    // a kind that a record lacks is one that the program had none of, and one that only the record has is of a later version
+    const { timers, ...none } = F.formOf(await built(...(programs[0]!.split(/^=== (?:component|form)\n/m).slice(0, 2) as [string, string])));
+    same([F.differs(none, none), F.differs(none, { ...none, timers }), F.differs({ ...none, leases: [["long", []]] } as typeof none, none)], [null, "the timer slow is new", "the leases long is not there any more"], "a record without a kind, and one with a kind that this version does not know");
+  },
   program: async (w) => {
     const dir = fresh(), old = await program(), code = await program({ more: "  n = n" }), shape = await program({ vars: "var m: int[0..3] = 0" });
     const a = await w.serve(dir, {}, old);
@@ -494,6 +557,76 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const id = w.code.folder.programOf(code).id;
     same((await w.refused(one, "runtime.store_other_program", {}, old)).stored, id, "the program on record then");
     same(await add((await w.serve(one, { replaces: id }, old)).url, "e", "1"), got(1, true), "and the way back");
+    // `replaces` stands for the handlers alone: every other program is refused with the first thing in which the two differ, after an upgrade (a store whose record says 0.1.99) as on one version
+    const before = await codeOf([...w.code.edits, { from: "vizlang: VERSION", to: 'vizlang: "0.1.99"' }]), L = await import(w.code.at("store/index.ts")) as typeof import("../src/runtime/store/index.js");
+    /** a start of `g` that takes a step: what it is refused with, or the id of its program. `name`: of its component in a folder that may have several */
+    const steps = async (by: Code, its: string, g: Generated, replaces?: string, name?: string): Promise<string> => {
+      const several = name === undefined ? null : await by.folder.openComponents(its, { [name]: g }, { create: true, replaces: { [name]: replaces! } });
+      const h = several ?? await by.folder.openFolder(its, g, { create: true, ...(replaces !== undefined && { replaces }) }), n = h.generation, store = several ? several.view(name!) : (h as Awaited<ReturnType<Code["folder"]["openFolder"]>>).store;
+      try {
+        store.look!();
+        same(store.fence(n), "ok", "a fence");
+        const D = store.read("x");
+        same(store.commit("x", D.state?.v ?? 0, n, L.prepare({ read: D, c: `n${n}.1`, g: n, payload: {}, step: "in", index: new Set(), acked: new Set(), firstOfRun: true })), "ok", "a step");
+        store.stop(n, { reason: L.CLEAN_STOP }); h.close();
+        return by.folder.programOf(g).id;
+      } catch (x) { const e = h.refusal(x) as { code?: string; message: string }; h.abandon("refused"); return e.code ? `${e.code}: ${e.message}` : e.message; }
+    };
+    const C = "contract C { message Add(k: int[1..3])  message Total(n: int[0..1000])  protocol { initial I  I ? Add -> W  W ! Total -> I } }", D = "contract D { message Ask  message Say  protocol { initial I  I ? Ask -> W  W ! Say -> I } }";
+    const S = (has: string, more = ""): string => `type K = opaque\ntype Key = opaque\ntype Day = date 1d in @2027-01-01 .. @2027-01-10 zone +00:00\ntype H = timeline\n${C}\n${D}\n${more}\nservice S { ${has} }`;
+    const X = (has = "", adds = "n = n + k", vars = "var n: int[0..1000] = 0"): string => `component X for S { ${vars}  ${has}  on cli?Add(k) { if n + k <= 3 { ${adds} } send cli!Total(n) } }`, TIMED = "provides cli: C  time { timer lag 10ms }";
+    const J = (o = ""): string => `contract J { key m: K  message Job  message Ack  message Nack  queue 1  ${o}  protocol { initial R  R ? Job -> W  W ! Ack -> R  W ! Nack -> R } }\ncontract O { key m: K  message Put  queue 3  protocol { initial I  I ? Put -> I } }`;
+    const jobs = (faults = "", max = " max 3", o = ""): string => S(`provides jobs: J${max}  requires out: O max 5  ${faults && `faults { ${faults} }`}`, J(o)), W = (sends = 1): string => `component X for S { on jobs[m]?Job { ${"send out[m]!Put  ".repeat(sends)}send jobs[m]!Ack } }`;
+    const PER = (type: string): [string, string] => [S("provides cli: E", `contract E { key m: ${type}  message Add(k: int[1..3])  message Total(n: int[0..1000])  protocol { initial I  I ? Add -> W  W ! Total -> I } }`), X().replace("for S", `for S per m: ${type}`)];
+    const both = "on cli?Add(k) { send cli!Total(n) }  on adm?Ask { send adm!Say }", pair = (has: string): [string, string] => [S(has), `component X for S { var n: int[0..1000] = 0  ${both} }`], timers = (has: string, k = "slow"): [string, string] => [S(TIMED), X(`${has}  ${has.split("  ").map((t) => `on ${t.slice(6)} { n = 0 }`).join("  ")}`, `n = n + k  start ${k} after 1s`)];
+    const P1 = "property two: at_most 2 cli!Total", P2 = "property one: at_most 9 cli?Add", plain: [string, string] = [S("provides cli: C"), X()], props = (has: string): [string, string] => [S(`provides cli: C  ${has}`), X()], bounds = (text: string): [string, string] => [plain[0], text];
+    const TABLE: [before: [string, string], after: [string, string], says: string | null][] = [
+      [plain, [S("provides cli: C dedup"), X()], "The port cli has 'dedup', and had not"],
+      [[S("provides cli: C dedup"), X()], plain, "The port cli had 'dedup', and has not any more"],
+      [[jobs(), W()], [jobs("redeliver on jobs"), W()], "The port jobs has 'redeliver', and had not"],
+      [[jobs("redeliver on jobs"), W()], [jobs(), W()], "The port jobs had 'redeliver', and has not any more"],
+      [[jobs("redeliver on jobs, dead_letter 5 on jobs"), W()], [jobs("redeliver on jobs, dead_letter 2 on jobs"), W()], "The port jobs had 'dead_letter 5', and has 'dead_letter 2'"],
+      [[jobs("redeliver on jobs"), W()], [jobs("redeliver on jobs, dead_letter 3 on jobs"), W()], "The port jobs has 'dead_letter 3', and had not"],
+      [[jobs(), W()], [jobs("log on jobs"), W()], "The port jobs has 'log', and had not"],
+      [[jobs(), W()], [jobs("log on out"), W()], "The port out has 'log', and had not"],
+      [[jobs("log on jobs, log on out"), W()], [jobs("log on jobs"), W()], "The port out had 'log', and has not any more"],
+      [[jobs("log on jobs"), W()], [jobs("redeliver on jobs"), W()], "The port jobs had 'log', and has not any more"],
+      [[jobs(), W()], [jobs("", " max 2"), W()], "The port jobs had 'max 3', and has 'max 2'"],
+      [[jobs(), W()], [jobs("", " max 3", "order none"), W()], "The port jobs has 'order none', and had not"],
+      [PER("K"), plain, "The key of 'per' m is not there any more"],
+      [plain, PER("K"), "The key of 'per' m is new"],
+      [PER("K"), PER("Key"), "The key of 'per' m was 'opaque K', and is 'opaque Key'"],
+      [pair("provides cli: C  provides adm: D"), pair("provides adm: D  provides cli: C"), "The ports cli and adm are in another order"],
+      [plain, pair("provides adm: D  provides cli: C"), "The port adm is new"],
+      [plain, [plain[0].replace("Add -> W  W ! Total", "Add -> V  V ! Total"), plain[1]], "The port cli had 'I ?Add -> W', and has 'I ?Add -> V'"],
+      [timers("timer fast  timer slow"), timers("timer slow  timer fast"), "The timers fast and slow are in another order"],
+      [timers("timer slow"), timers("timer fast  timer slow"), "The timer fast is new"],
+      [timers("timer slow"), [S(TIMED.replace("10ms", "20ms")), timers("timer slow")[1]], "The timer lag was '10ms', and is '20ms'"],
+      [props(`${P1}  ${P2}`), props(`${P2}  ${P1}`), "The properties two and one are in another order"],
+      [props(P2), props(`${P1}  ${P2}`), "The property two is new"],
+      [props(P1), props(P1.replace("2", "3")), "The property two was 'at_most 2 cli!Total', and is 'at_most 3 cli!Total'"],
+      [props("goal a: reach cli?Add, cli!Total"), props("goal a: reach cli!Total"), "The goal a was 'cli?Add then cli!Total', and is 'cli!Total'"],
+      [props("faults { loss 1 on cli }"), props("faults { loss 2 on cli }"), "The fault budget loss on cli was '1', and is '2'"],
+      [props("external ok(k: int[1..3]): bool"), props("external pure ok(k: int[1..3]): bool"), "The external predicate ok is 'pure', and was not"],
+      [plain, bounds(X("", "m = m + k", "var m: int[0..1000] = 0").replaceAll("n + k <=", "m + k <=").replace("Total(n)", "Total(m)")), "The variable n is not there any more, and m is new"],
+      [plain, bounds(X("", "n = n + k", "var n: int[0..3] = 0")), "The variable n was 'int[0..1000]', and is 'int[0..3]'"],
+      [plain, bounds(plain[1].replace("component X", "component Y")), "The component X is not there any more, and Y is new"],
+      // (the state has the clock of each date that a handler reads, in their order, and each timeline that a variable has: a handler that reads that one changes no state)
+      [[S(TIMED), X("", "n = n + k", "var n: int[0..1000] = 0  var d: Day")], [S(TIMED), X("", "n = n + k  d = now(Day)", "var n: int[0..1000] = 0  var d: Day")], "A handler uses 'now(Day)', or a timer at such a date, for the first time, so the state has a clock for it"],
+      [[S(TIMED), X("", "n = n + k  d = now(Day)", "var n: int[0..1000] = 0  var d: Day")], [S(TIMED), X("", "n = n + k", "var n: int[0..1000] = 0  var d: Day")], "No handler uses 'now(Day)', or a timer at such a date, any more, and the state has a clock for it"],
+      [[S(TIMED), X("", "n = n + k", "var n: int[0..1000] = 0  var h: H")], [S(TIMED), X("", "n = n + k  h = now(H)", "var n: int[0..1000] = 0  var h: H")], null],
+      // the handlers: what one does, one that was not there, the value that a variable begins with, and one more send to a log (which the data of the port counts)
+      [[pair("provides cli: C  provides adm: D")[0], X()], pair("provides cli: C  provides adm: D"), null],
+      [plain, bounds(X("", "n = n + 1")), null],
+      [plain, bounds(X("", "n = n + k", "var n: int[0..1000] = 2")), null],
+      [[jobs("log on out"), W()], [jobs("log on out"), W(2)], null],
+    ];
+    for (const [i, [from, to, says]] of TABLE.entries()) for (const [what, by] of [["after an upgrade", before], ["on one version", w.code]] as const) {
+      const its = fresh(), was = await built(...from), g = await built(...to), id = await steps(by, its, was), at = `row ${i}, ${what}`;
+      if (says === null) { same(await steps(w.code, its, g, id), w.code.folder.programOf(g).id, `${at}: a program with other handlers, with replaces`); continue; }
+      for (const [which, text] of [["one component", await steps(w.code, its, g, id)], ...(was.component.name === g.component.name ? [["several", await steps(w.code, its, g, id, was.component.name)] as const] : [])] as const) must(text.startsWith("runtime.store_other_program: ") && text.includes(`). ${says}: that state is none of this program's. `) && text.includes("(or, with serveFolder, another name in this one, where the logs stay), once the other has finished what it owes"), `${at}, a folder of ${which}: not '${says}' but ${text}`);
+      if (i % 9 === 0) await w.refused(its, "runtime.store_other_program", { replaces: id }, g);
+    }
     // two starts that do not see each other: the old program looks, the new one steps, and then the old one fences
     const at = fresh(), blind = async () => false, zero = await w.serve(at, {}, old), stored = (e: unknown) => [(e as { code?: unknown } | undefined)?.code, (e as { coded?: { values?: { stored?: unknown } } } | undefined)?.coded?.values?.stored];
     await add(zero.url, "e", "1"); await zero.idle(); await wait(50); await zero.close();
@@ -837,8 +970,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
   /** a run of this version that is held still while a later one takes the folder leaves names there: they are no harm to the later one (durable-proof.md 6.3) */
   heldover: async (w) => {
     // the later version: this one, whose files say 2
-    const code = path.join(tmp, `later-${++copies}`), E = w.code.engine;
-    fs.cpSync(path.dirname(fileURLToPath(w.code.at("store/engine/index.ts"))).replace(/engine$/, ""), code, { recursive: true });
+    const from = path.dirname(fileURLToPath(w.code.at("index.ts"))), root = path.join(tmp, `later-${++copies}`), code = path.join(root, "store"), E = w.code.engine;
+    // (the store, and the rules of a log, of which it asks one)
+    for (const d of ["store", "log"]) fs.cpSync(path.join(from, d), path.join(root, d), { recursive: true });
     const its = path.join(code, "engine", "frame.ts"), text = fs.readFileSync(its, "utf8");
     must(text.split('FORMAT = "1"').length === 2, "the number of the format");
     fs.writeFileSync(its, text.replace('FORMAT = "1"', 'FORMAT = "2"'));
@@ -864,7 +998,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       for (const n of files) must(fs.readFileSync(path.join(dir, n)).equals(fs.readFileSync(path.join(theirs, n))), `${n} is changed by a run held at ${at}`);
       // this version still tells the folder; the later one goes on from its own state, with what is left there
       let kind: unknown;
-      try { new E.Engine(new E.RealFS(dir), { nonce: "x" }).newest(); } catch (e) { kind = (e as { kind?: unknown }).kind; }
+      try { new E.Engine(new E.RealFS(dir), { nonce: "x" }).recorded(); } catch (e) { kind = (e as { kind?: unknown }).kind; }
       same(kind, "format", `a start of this version, ${left.join(" ")} left`);
       const next = new L.Engine(new L.RealFS(dir), { nonce: "l4" });
       same([next.lost(), next.last(), next.fence(4), next.version("a")], [null, 3, "ok", 4], `the later version's next run, ${left.join(" ")} left`);
@@ -1582,7 +1716,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const SHORT: Record<string, string> = { "runtime.store_taken": "taken", "runtime.store_taken_ended": "ended", "runtime.store_taken_unknown": "unknown", "runtime.store_moved": "moved" };
     const one = async (row: Row): Promise<void> => {
       const dir = fresh(), told: string[] = [], s = await w.serve(dir, { onNotice: (n: string) => { told.push(n); } }), after: (() => void)[] = [], quiet = (f: () => void) => { try { f(); } catch { /* told by `ended` */ } };
-      const rt = s.runtime as unknown as { stopRun(why: string): void; store: { ended: boolean; again(...a: unknown[]): void; engine: { fs: Record<string, unknown> } } }, disk = rt.store.engine.fs, eio = () => { throw Object.assign(new Error("EIO: i/o error"), { code: "EIO", syscall: "read" }); };
+      const rt = s.runtime as unknown as { stopRun(why: string): void; store: { ended: boolean; again(...a: unknown[]): void; owners: Map<number, boolean | undefined>; engine: { fs: Record<string, unknown> } } }, disk = rt.store.engine.fs, eio = () => { throw Object.assign(new Error("EIO: i/o error"), { code: "EIO", syscall: "read" }); };
       const send = (id: string) => { quiet(() => { s.runtime.receive("e", "cli", "Add", [1], { id }); }); };
       send("1"); await s.idle(); await wait(20);
       if (row.has === "a run" || row.has === "a run that ended") {
@@ -1607,6 +1741,8 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       else { if (row.by === "the disk") disk.fdatasync = eio; if (row.by === "an own error" || row.by === "an own error cut") disk.fdatasync = () => { throw new RangeError("Maximum call stack size exceeded"); }; send("2"); }
       if (row.by === "an own error cut") delete (rt.store as { again?: unknown }).again;
       if (row.then === "close at once") void s.close();
+      // (the life of the lock's owner is asked through a pipe, which answers when it does: "later" is after that, and "at once" is before it)
+      else if (row.then === "close later" && row.has === "a lock that lives" && row.lists === "read") void (async () => { for (let k = 0; !rt.store.ended && rt.store.owners.get(2) === undefined && k < 1500; k++) await wait(10); await s.close(); })();
       else if (row.then === "close later") setTimeout(() => { void s.close(); }, 350);
       else if (row.then === "a peer") quiet(() => { rt.stopRun(R3); });
       else if (row.then === "a stop") quiet(() => { s.runtime.stop(); });
@@ -1739,9 +1875,20 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the handlers are no part of a program", gate: "program", edits: [{ from: "id: sha256([shape, code])", to: "id: sha256([shape])" }] },
   { name: "'replaces' takes any program", gate: "program", edits: [{ from: "if (!other && replaces", to: "if (replaces" }] },
   { name: "'replaces' names no program", gate: "program", edits: [{ from: "replaces === was.id) return;", to: "replaces !== undefined) return;" }] },
+  { name: "after an upgrade 'replaces' takes a program with other contracts", gate: "program", edits: [{ from: "const other = differs(", to: "const other = was.vizlang !== is.vizlang ? null : differs(" }] },
+  { name: "'replaces' refuses a program with one handler more", gate: "program", edits: [{ from: "is.form ?? {}), values", to: "is.form ?? {}) ?? (was.shape !== is.shape ? \"the shape is another one\" : null), values" }] },
+  { name: "things in another order are the same", gate: "program", edits: [{ file: "store/form.ts", from: "had.findIndex((x, i) => x !== has[i])", to: "had.findIndex(() => false)" }] },
+  { name: "what a port has besides its contract is not compared", gate: "program", edits: [{ file: "store/form.ts", from: "if (before.length === now.length && before.every(", to: "if (kind === \"ports\" || before.length === now.length && before.every(" }] },
+  { name: "the record writes a type in another way", gate: "form", edits: [{ file: "store/form.ts", from: "return `int[${t.lo}..${t.hi}]`", to: "return `int[${t.lo}, ${t.hi}]`" }] },
+  { name: "the record says what a port does not have", gate: "form", edits: [{ file: "store/form.ts", from: "...(c.orderNone ? [\"order none\"] : [])", to: "...(c.orderNone ? [\"order none\"] : [\"order fifo\"])" }] },
+  { name: "the record has the kinds of which the program has nothing", gate: "form", edits: [{ file: "store/form.ts", from: ".filter(([, things]) => things.length)", to: ".filter(() => true)" }] },
+  { name: "the record leaves out the timeouts of a contract", gate: "form", edits: [{ file: "store/form.ts", from: "...(c.timeouts?.get(from) ?? []).map((t) => `${from} after ${t.d}ms ${t.dm} -> ${t.to}`)", to: "" }] },
+  { name: "the record has the release of a zone", gate: "form", edits: [{ file: "store/form.ts", from: "zone ${(t.zone as unknown as ZoneRef).name}`", to: "zone ${(t.zone as unknown as ZoneRef).name} ${(t.zone as unknown as ZoneRef).release}`" }] },
+  { name: "a kind that a record lacks is not compared", gate: "form", edits: [{ file: "store/form.ts", from: "const a = was[kind] ?? [], b", to: "const a = was[kind] ?? is[kind] ?? [], b" }] },
+  { name: "a kind that only the record has is not compared", gate: "form", edits: [{ file: "store/form.ts", from: "new Set([...Object.keys(KINDS), ...Object.keys(was)])", to: "new Set(Object.keys(KINDS))" }] },
   { name: "a program is not asked for again after the fence", gate: "program", edits: [{ from: "if (r === \"ok\") { this.known(); this.begun = true; this.hosted = !!all; }", to: "if (r === \"ok\") this.begun = true;" }] },
   { name: "a store is of the program that fenced it last", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "log.segs.find((s) => s.n === stepped.get(n))", to: "log.segs.filter((s) => s.n !== created).at(-1)" }] },
-  { name: "a snapshot does not say whose state it is", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "...(first ? { program: first } : {})", to: "" }] },
+  { name: "a snapshot does not say whose state it is", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "...(first ? { program: first } : {}), ", to: "" }] },
   { name: "a commit that may be lost is of no program", gate: "program", edits: [{ file: "store/engine/engine.ts", from: "stepped.set(n, Math.max(stepped.get(n) ?? 0, Number(TAIL_RE.exec(name)![1])));", to: "void n;" }] },
   { name: "a program that goes on says nothing", gate: "program", edits: [{ from: "try { this.tell(goesOn); }", to: "try { /* nothing */ }" }] },
   { name: "a notice that a full stack cuts is lost", gate: "program", edits: [{ from: "catch (e) { this.goesOn.set(of!, goesOn); throw e; }", to: "catch (e) { throw e; }" }] },
@@ -1765,7 +1912,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the values of an error have no name as it is", gate: "said", edits: [{ file: "durable/index.ts", from: "{ code: \"runtime.callers_unnamed\", values: { entity,", to: "{ code: \"runtime.callers_unnamed\", values: { entity: plain(entity)," }] },
   { name: "a later format is damage", gate: "format", edits: [{ file: "store/engine/engine.ts", from: "if (f !== null) throw new EngineError(\"format\"", to: "if (false) throw new EngineError(\"format\"" }] },
   { name: "a damaged number is another format", gate: "format", edits: [{ file: "store/engine/frame.ts", from: "return a.kind === \"short\" || a.kind === \"bad-header\" ? its[3]! : null;", to: "return its[3]!;" }] },
-  { name: "a snapshot of a later format is met once the lock is taken", gate: "format", edits: [{ file: "store/engine/engine.ts", from: "    if (M > 0 && n <= M) this.readBase(M);\n", to: "" }] },
+  { name: "a snapshot of a later format is met once the lock is taken", gate: "format", edits: [{ file: "store/engine/engine.ts", from: "its = n > M ? this.segHead(n) : M > 0 ? this.readBase(M) : null;", to: "its = n > M ? this.segHead(n) : null;" }] },
   { name: "a later format is told as damage", gate: "format", edits: [{ file: "store/folder.ts", from: "(e.kind === \"format\" ?", to: "(e.kind !== e.kind ?" }] },
   { name: "a mark is of a later append only when its header holds", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (i !== its && [\"frame\", \"cut\", \"bad-hash\"].includes(at(b, i).kind)) return i;" }] },
   { name: "the first append's own mark is another's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (TYPES.has(b[i + 4])) return i;" }] },
@@ -1791,17 +1938,17 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a log that cannot be read whole has no later run", gate: "ends", edits: [{ from: "return [\"fenced\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "return [\"failed\", coded(\"runtime.store_taken_unknown\", `${what}${more}; whether" }] },
   { name: "a failure is told without a look for a later run", gate: "ends", edits: [{ from: "      const its = this.engine.heir();\n", to: "      const its = cause === undefined ? this.engine.heir() : null;\n" }] },
   { name: "a full stack hides who has the folder", gate: "ends", edits: [{ from: "if (!last) return null;", to: "if (!last && !ownError(e)) return null;" }] },
-  { name: "a close hides an end that the store knows", gate: "endings", edits: [{ file: "http.ts", from: "finish(held.ending(), o)", to: "finish({ why: \"closed\" }, o)" }] },
-  { name: "a close asks who has the folder once it has stopped the run", gate: "endings", edits: [{ file: "http.ts", from: "finish(held.ending(), o)", to: "finish(undefined, o)" }] },
-  { name: "a close hides an end that comes as it closes", gate: "ends", edits: [{ file: "http.ts", from: "how ?? held.ending() ??", to: "how ??" }] },
-  { name: "an end by itself has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "" }] },
-  { name: "an end that comes as the host closes has no notice", gate: "ends", edits: [{ file: "http.ts", from: "    told(last, open);\n", to: "    if (how) told(last, open);\n" }] },
+  { name: "a close hides an end that the store knows", gate: "endings", edits: [{ file: "ends.ts", from: "finish(held.ending(), o)", to: "finish({ why: \"closed\" }, o)" }] },
+  { name: "a close asks who has the folder once it has stopped the run", gate: "endings", edits: [{ file: "ends.ts", from: "finish(held.ending(), o)", to: "finish(undefined, o)" }] },
+  { name: "a close hides an end that comes as it closes", gate: "ends", edits: [{ file: "ends.ts", from: "how ?? held.ending() ??", to: "how ??" }] },
+  { name: "an end by itself has no notice", gate: "ends", edits: [{ file: "ends.ts", from: "    told(last, open);\n", to: "" }] },
+  { name: "an end that comes as the host closes has no notice", gate: "ends", edits: [{ file: "ends.ts", from: "    told(last, open);\n", to: "    if (how) told(last, open);\n" }] },
   { name: "a service that has ended writes into its folder", gate: "after", edits: [{ from: "if (this.over) throw ended(this.real);", to: "" }, { from: "  private on<T>(f: () => T): T {\n    if (this.closed) throw ended(this.folder);\n", to: "  private on<T>(f: () => T): T {\n" }, { file: "store/engine/engine.ts", from: "open(): void { if (this.closed)", to: "open(): void { if (this.closed && this.g < 0)" }] },
   { name: "the files of a folder that was given back can be reached", gate: "after", edits: [{ from: "if (this.over) throw ended(this.real);", to: "" }] },
   { name: "a stop of a service that has ended is said to be of a closed engine", gate: "after", edits: [{ from: "    if (this.closed) throw ended(this.folder);\n    const reason", to: "    const reason" }] },
-  { name: "the end is told before the folder is free", gate: "again", edits: [{ file: "http.ts", from: "    for (const e of held.close())", to: "    told(last, open);\n    for (const e of held.close())" }, { file: "http.ts", from: "    told(last, open);\n    return last;", to: "    return last;" }] },
-  { name: "the folder and the notice wait for a connection that the host has upgraded", gate: "again", edits: [{ file: "http.ts", from: "    if (!last) late ??=", to: "    if (last) late ??=" }] },
-  { name: "a run that goes on as its adapter closes loses its folder", gate: "again", edits: [{ file: "http.ts", from: "if (how || o?.stop !== false) soon(how);", to: "soon(how);" }] },
+  { name: "the end is told before the folder is free", gate: "again", edits: [{ file: "ends.ts", from: "    for (const e of held.close())", to: "    told(last, open);\n    for (const e of held.close())" }, { file: "ends.ts", from: "    told(last, open);\n    return last;", to: "    return last;" }] },
+  { name: "the folder and the notice wait for a connection that the host has upgraded", gate: "again", edits: [{ file: "ends.ts", from: "    if (!last) late ??=", to: "    if (last) late ??=" }] },
+  { name: "a run that goes on as its adapter closes loses its folder", gate: "again", edits: [{ file: "ends.ts", from: "if (how || o?.stop !== false) soon(how);", to: "soon(how);" }] },
   { name: "a close hides an error whose asking a full stack cut", gate: "endings", edits: [{ from: "(beaten || !none ?", to: "(beaten ?" }] },
   { name: "a close hides an end that is asked for", gate: "endings", edits: [{ from: "const its = this.asking ?? (", to: "const its = (" }] },
   { name: "a peer's word that comes as it is asked is dropped", gate: "endings", edits: [{ from: "this.asking.peer ||= peer; ", to: "" }] },
@@ -1847,7 +1994,8 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a start that fails after its lock keeps it", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "try { release(fs, g, o.nonce); }", to: "try { /* kept */ }" }] },
   { name: "a mark with no lock is of the next lock", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "(n.endsWith(\".released\") ? leftover(n) : 0)", to: "0 * n.length" }] },
   { name: "the index of a commit that is on the disk is made outside the panic", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "      this.idx.apply(x, t); // step 6\n", to: "" }, { file: "store/engine/engine.ts", from: "    return ok ? \"ok\" : \"fenced\";", to: "    if (ok) this.idx.apply(x, t);\n    return ok ? \"ok\" : \"fenced\";" }] },
-  { name: "the segment of a compaction is this run's before its size", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "this.fd = fd; this.n++; this.size = this.acked = size;", to: "this.fd = fd; this.n++; this.size = this.acked = encodeFrame(FT.SEG, \"\", 0).length > 0 ? size : 0;" }] },
+  // (the texts of an object are several calls of `JSON.stringify` in a row, and the gate has an error at each third call of a compaction. A number makes none)
+  { name: "the segment of a compaction is this run's before its size", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "this.fd = fd; this.n++; this.size = this.acked = size;", to: "this.fd = fd; this.n++; this.size = this.acked = encodeFrame(FT.SEG, \"\", { g: this.g, nonce: this.o.nonce, store: this.storeId }).length > 0 ? size : 0;" }] },
   { name: "a compaction that stops leaves its segment open", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "if (this.made >= 0 && this.made !== this.fd) try", to: "if (this.made >= 0 && this.g === 0) try" }] },
   { name: "an error after a commit that stands is that of the commit", gate: "cut", edits: [{ from: "if (r === \"ok\" || r === \"full\") try { this.after(r, of); } catch { /* the next commit asks again */ }", to: "if (r === \"ok\" || r === \"full\") this.after(r, of);" }] },
   { name: "the folders of the system are known by their case", gate: "first", edits: [{ from: "SYSTEMS.has(x.toLowerCase())", to: "[\"lost+found\", \"System Volume Information\", \"$RECYCLE.BIN\"].includes(x)" }] },
@@ -1877,7 +2025,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a lock file that cannot be read is a damaged store", gate: "damaged", edits: [{ from: "if (e instanceof SyntaxError) throw unlocked(folder,", to: "if (e instanceof SyntaxError) throw damaged(folder," }] },
   { name: "a damaged stop record refuses a store", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "return was?.hash === this.end(store, g, n as number, size as number).hash ?", to: "return was?.hash ?" }] },
   { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
-  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (fresh) notices.push(", to: "if (false) notices.push(" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (fresh && !second) notices.push(", to: "if (false) notices.push(" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "return this.engine.quarantined(of); }", to: "return []; }" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
@@ -1916,7 +2064,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "each part is read from the start of the file", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, all.length - off), off);", to: "Math.min(PART, all.length - off), 0);" }] },
   { name: "a file is read by its first part alone", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "for (let n = 1; n > 0 && off < all.length; off += n)", to: "for (let n = 1; n > 0 && off === 0 && all.length > 0; off += n)" }] },
   { name: "a file is written by one call", gate: "parts", edits: [{ file: "store/engine/fs.ts", from: "Math.min(PART, data.length - off)", to: "data.length - off" }] },
-  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "http.ts", from: "const done = its.close(o);", to: 'const done = how?.why === "failed" ? undefined : its.close(o);' }] },
+  { name: "a run that ended by itself keeps its port", gate: "disk", edits: [{ file: "ends.ts", from: "const done = its.close(o);", to: 'const done = how?.why === "failed" ? undefined : its.close(o);' }] },
   ...(process.platform === "win32" ? [{ name: "a pid is its process for ever (Windows)", gate: "owner", edits: [{ from: "return o.pipe ? answers(o.nonce) : !known;", to: "return true;" }] }] : []),
   ...(process.platform === "linux" ? [{ name: "a pid is its process for ever (Linux)", gate: "owner", edits: [{ from: "now.id === o.proc && !now.gone", to: "!now.gone" }] },
     { name: "a folder that the look at a lock finds to be another is told as a lock not known to live (Linux)", gate: "endings", edits: [{ from: "this.end(lost ? {", to: "this.end(lost && !this.g ? {" }] }] : []),
@@ -1936,11 +2084,18 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a component begins after its stop", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "      this.early.delete(of);\n", to: "" }] },
   { name: "the host's fence asks for no program", gate: "components", edits: [{ from: "if (all && !this.looked) this.look(all[0]);", to: "" }] },
   { name: "a second fence of the host is the start of a component", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(", to: "if (this.begun) return this.on(" }] },
+  { name: "a look after the host's fence has no times", gate: "components", edits: [{ from: "logs: () => this.logs(), times: () => this.times() };", to: "logs: () => this.logs() };" }] },
+  { name: "a look after the host's fence says another store", gate: "components", edits: [{ from: "return { id: () => this.id(), list:", to: "return { id: () => \"\", list:" }] },
+  { name: "a new folder of several components is told by the store", gate: "components", edits: [{ from: "if (fresh && !second) notices.push(", to: "if (fresh) notices.push(" }] },
   { name: "a look after the host's fence reads the whole log", gate: "components", edits: [{ from: "(this.checks.size > 1 || this.hosted)) return", to: "this.checks.size > 1) return" }] },
   { name: "each component that begins fences the store", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(() => this.engine.fence(h, of));", to: "" }] },
   { name: "the damaged commit of one component stops all", gate: "components", edits: [{ from: "return this.engine.quarantined(of); }", to: "return [undefined, \"mail\"].flatMap((c) => this.engine.quarantined(c)); }" }] },
   { name: "a second name is not tried", gate: "components", edits: [{ from: "const why = probe(files, nonce, second);", to: "const why = probe(files, nonce);" }] },
   { name: "the room that a killed run kept stays until the fence", gate: "components", edits: [{ from: "/^(?:tmp-(?=\\d+-)|ROOM-(?=\\d+$))(\\d+)/", to: "/^(?:tmp-(?=\\d+-))(\\d+)/" }] },
+  { name: "a pause is told at each compaction", gate: "components", edits: [{ from: "|| all < 2 * this.slow) return;", to: ") return;" }] },
+  { name: "a short pause is told", gate: "components", edits: [{ from: "if (ms < PAUSE.ms || !all", to: "if (!all" }] },
+  { name: "a start without a record is told", gate: "components", edits: [{ from: "|| !all || all < 2", to: "|| all < 2" }] },
+  { name: "a long start is not told", gate: "components", edits: [{ from: "      this.paused(at, from, \"reading the store\");\n", to: "" }] },
   { name: "a full disk is not told", gate: "components", edits: [{ from: "if (now === this.full) return;", to: "if (now || now === this.full) return;" }] },
   { name: "a full disk is told at each step", gate: "components", edits: [{ from: "if (now === this.full) return;", to: "if (!now && now === this.full) return;" }] },
   { name: "the bodies are not written again", gate: "components", edits: [{ from: "    if (r === \"ok\") this.tend();\n", to: "" }] },
@@ -1992,7 +2147,7 @@ async function play(code: Code, gate: string, unowned = false): Promise<string |
 
 // ---------------------------------------------------------------------------------------------------------------------
 /** what `vizlang/runtime/http` gives, but for its types */
-const NAMES = ["KEY_TAKEN_ANSWER", "MAX_BODY", "PEER_UNAUTHENTICATED", "RECORDED_NOT_RUN", "RefusedStep", "UNIT_OVER_CAPACITY", "answerString", "breachToStderr", "contractHash", "keyTaken", "peerViolation", "requestString", "scheduledName", "serveDurable", "serveHttp"];
+const NAMES = ["KEY_TAKEN_ANSWER", "MAX_BODY", "PEER_UNAUTHENTICATED", "RECORDED_NOT_RUN", "RefusedStep", "UNIT_OVER_CAPACITY", "answerString", "breachToStderr", "contractHash", "keyTaken", "peerViolation", "requestString", "scheduledName", "serveDurable", "serveFolder", "serveHttp"];
 /** the package, as a user has it */
 async function installed(): Promise<string | null> {
   const newest = (d: string): number => fs.readdirSync(d, { withFileTypes: true }).reduce((m, e) => Math.max(m, e.isDirectory() ? newest(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).mtimeMs), 0);

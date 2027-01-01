@@ -5,6 +5,8 @@ name: Sweep
 # with its reason. (The log counts those in a place that no program reaches, and those of ELSEWHERE, which other tests
 # hold: neither is run here.) One process takes some twenty hours, so they are no part of the CI: push the commit to a branch `sweep/NAME` before a release, and after a
 # change of the step function or of the tests that hold it.
+# Beside them the gates of the store under the native log in their full form (packages/vizlang/test/log-store.ts and log-engine.ts; the CI has the quick one, with the mutations): after a
+# change of packages/vizlang/src/runtime/store too.
 on:
   push:
     branches: ["sweep/**"]
@@ -77,6 +79,73 @@ jobs:
         with:
           name: judged-broker-${{ matrix.machine }}
           path: judged
+
+  # The store under the log: every seed, every place at which a disk can be full, and a process that is killed. On a busy laptop, in minutes: log-store 6, log-engine 11, killed 2.
+  # And the components on it, killed more often than in the CI while orders come in: log-serve 8, order-log 4
+  logs:
+    name: The store under the log
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: The full forms, four at a time
+        run: |
+          mkdir logs
+          bad=0
+          run() { local pids=() k; for k in 1 2 3 4; do npx tsx packages/vizlang/test/$1.ts --no-mutants --shard $k/4 > logs/$1-$k.log 2>&1 & pids+=($!); done; for k in "${pids[@]}"; do wait "$k" || bad=1; done; }
+          run log-store
+          run log-engine
+          npx tsx packages/vizlang/test/log-engine.ts --no-mutants --gate killed > logs/killed.log 2>&1 || bad=1
+          npx tsx packages/vizlang/test/log-serve.ts --gate kills --rounds 60 > logs/log-serve.log 2>&1 || bad=1
+          npx tsx test/examples/order-log.ts --kills 40 --orders 200 > logs/order-log.log 2>&1 || bad=1
+          cat logs/*.log; exit $bad
+
+  # A process with components and logs that kills itself on a real folder, once at each point at which it can: all that is on record, and every answer, comes out as without the kill.
+  # No part of it knows of another, so two machines take every second point each. About 46 minutes together on a busy laptop
+  killed:
+    name: Killed at every point, from ${{ matrix.from }}
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [0, 1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npx tsx packages/vizlang/test/log-durable-folder.ts killed --every 2 --from ${{ matrix.from }}
+
+  # The reader of a log and the runtime, as they are, beside the model: every order of what can happen with 3 records over 2 keys on 2 places, for each of the 240 contracts. 17 minutes on a busy laptop
+  port:
+    name: Every order at a port that reads
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npx tsx packages/vizlang/test/log-reader.ts port --size 3,2,2
 
   # each defect that is reached has a verdict of one of the parts
   joined:

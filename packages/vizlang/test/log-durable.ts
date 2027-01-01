@@ -24,7 +24,7 @@ import { own } from "./log-durable-own.js";
 import { stories } from "./log-reader-turns.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Mutation, eachMutant } from "./mutant.js";
-import { ALL, COPY, type Kit, type Program, SINK, type Setting, type Source, TIMED, script } from "./log-reader-world.js";
+import { ALL, COPY, type Kit, LATE, type Program, SINK, type Setting, type Source, TIMED, script } from "./log-reader-world.js";
 
 const worlds = (k: DurableKit): DurableKit => { const kit: DurableKit = { ...k, world: (p, o) => new DurableWorld(kit, p, o) }; return kit; };
 const KIT = worlds({ reader, rules, native, runtime, store, durable, trace });
@@ -41,9 +41,9 @@ async function program(s: Source, name: string, reads: Record<string, string>, a
 const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
-const timed = await program(TIMED, "timed", { jobs: "in" }, {});
+const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
-const told = (kit: Kit, s: (typeof stories)[number]): string | null => bad(() => { s.run(kit, { copy, all, sink, timed } as never); });
+const told = (kit: Kit, s: (typeof stories)[number]): string | null => bad(() => { s.run(kit, { copy, all, sink, timed, late } as never); });
 // ---------------------------------------------------------------- mutations
 const D = "runtime/durable/index.ts", R = "runtime/log/reader.ts", T = "runtime/trace.ts", I = "runtime/index.ts";
 const mutations: Mutation[] = [
@@ -74,6 +74,8 @@ const mutations: Mutation[] = [
   { name: "OL-18: the length of a text is that of its letters", file: R, from: "Buffer.byteLength(JSON.stringify(v), \"utf8\")", to: "JSON.stringify(v).length" },
   { name: "OL-18: half of a surrogate pair is a text", file: R, from: "return \"a text with half", to: "if (!v) return \"a text with half" },
   { name: "OL-18: the name of an instance has any length", file: D, from: "    ask(this.inner.sem.opts.per, Runtime.instanceKey(x), \"the name of the instance\");\n", to: "" },
+  { name: "trace: an entry of a message of a log need not say from where it is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind !== \"log\" && e.log !== undefined) return" },
+  { name: "trace: any entry may say from where in a log a message is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind === \"log\" && e.log === undefined) return" },
   { name: "trace: what was appended is in no step", file: I, from: "          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });\n", to: "" },
   { name: "trace: a right trace is refused, as what was appended is counted among the queues", file: T, from: "          if (durable && sem.ports[portOf(y.port)]?.append) continue;\n", to: "" },
 ];

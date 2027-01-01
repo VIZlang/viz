@@ -280,6 +280,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
 | `answer_in_time` | where a handler of a message of the port can send its `Ack`, and with `dedup` where any handler can, since the record gives that `Ack` again in the step that takes the next delivery: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
+| `kept_until_answered` | this one is for whoever runs the broker: a message that it has delivered stays there until it takes the `Ack`, or has made the last delivery of `dead_letter`. It does not remove one before, for its age, for want of space, by a purge or, with no `dead_letter`, after a number of deliveries, unless no other message of its key follows. So the time that the queue keeps a message is longer than a message waits for its `Ack`, and a limit of deliveries is declared as `dead_letter`. Else a property that is proved can fail at the next message of the key: a worker that refused one job then has another, and no run of the model has that |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
@@ -312,7 +313,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   shows that the broker gave it up: the contract lets the broker send nothing after the `Ack` until the component sends more, and lets it send that one at the start. That is only on a queue in order with no `loss`, no `dup` and no timeout of the broker's side, where every send of the message came, its `Ack` was not sent in the step that took a delivery of it, and nothing else can have moved the broker ([f9-redelivery-proof.md](design/f9-redelivery-proof.md), 9.4).
   The event is in the answer to the next message (`inferred`). If the step of that message throws, or is refused for a violation, the notice `dead_letter_inferred` tells of the event too. So it does where the answer leaves `inferred` out, as it leaves out every event with `authenticate` or `cors`, or with a read on a port.
   If you purge a queue by hand, or messages expire, report each removed message with its reason before the next message of its key where you can. (The report tells the runtime what happened. It does not put the run into the model, in which
-  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
+  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key, `kept_until_answered` in the table above.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
 - *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
   has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
   each port of an instance.
@@ -362,7 +363,7 @@ service Copy {
   provides jobs: Entries
   requires out: Append
   faults { log on jobs, log on out }
-  property once: jobs?Entry(_) precedes each out!Entry(_)
+  property one_for_an_ack: per jobs!Ack: at_most 1 out!Entry
 }
 component Map for Copy per m: MsgKey {
   on jobs?Entry(b) { send out[m]!Entry(b)  send jobs!Ack }
@@ -389,6 +390,14 @@ its place, so all that "Brokers" says of `redeliver` holds. Beside it:
   part of a conversation has to end with an `Ack` and with nothing else: no `Nack` that leads to the start or to an end, no timeout of
   the contract, and no message of the client. After any of these the same message comes again, when its time can be over, and its key
   would stop for ever. Else it is the error `type.log_window`. To try again later, keep the message and start a timer.
+  - The `Ack` then comes in a later step than the message. VIZ's own log does not send a message again while the component has it. The reader of
+    a log of somebody else does so after a time, and each delivery is rejected once the window has ended. If that reader takes the
+    `Ack` for one to an earlier delivery, it settles it as `lost`, and the key stops for ever. Nothing tells it: the host sees no breach, and
+    the reader `rejected` alone. `viz check` warns of such a program (`warning.window_ack_later`), and no verdict changes. It reads the
+    statements and not their conditions, so it can warn of a program that never does this.
+  - What helps is a rule of the reader: a delivery that was rejected is none (below, "A log of somebody else"). To wait longer than the component
+    takes saves most of these deliveries, and does not replace the rule. In the component the `Ack` in the step that takes the message
+    helps, but the next message of the key can then come before the work on this one is done.
 
 **Where the component appends.**
 
@@ -397,11 +406,25 @@ its place, so all that "Brokers" says of `redeliver` holds. Beside it:
   the peer, a timeout, a request clause, a read, and the name `Truncated` are errors (`type.log_append_contract`).
 - `loss`, `dup` and `reorder` with `on` that port, and `order none` in its contract, are errors (`type.log_excludes`), and `redeliver` is
   `type.broker_port_not_provided`. The same faults without `on` do not reach it.
+- Send what a message leads to and its `Ack` in one step. A component that appends in one step and sends the `Ack` in a later one can append
+  twice for one message, and `viz check` proves it where no property says otherwise: the log gives the message again in between.
 - A conversation that is back at the start of the contract, or at an end, is over in the send itself, and takes no place. So `max` may
-  be left out where every message leads there, as in `Append`. Where a state lies between, as in `Open ? Head -> In`, `In ? Line -> In`,
+  be left out where every message leads there, as in `Append`. And the next message of the key begins the next conversation, also in the
+  same step; on a port without the word it is `send_outside_protocol` there. Where a state lies between, as in `Open ? Head -> In`, `In ? Line -> In`,
   `In ? End -> Open`, `max N` says how many of these can be open, and one more is `too_many_conversations`.
 - A log that has no room for what a step appends holds the step back. That is a delay, as a store without room is, and not a part of
-  the model.
+  the model. What is proved of a time does not hold meanwhile: where the step of a timer is held back, a `within` can be broken and the timer
+  be later than its lag. The runtime tells both.
+- **One writer for each key.** `viz check` looks at one instance. Two instances of a `per` component, or two services, that append to the same key
+  of a log come in any order between each other: `Head`, `Head`, `End`, `End`, which the contract does not allow, and the reader of that log
+  gets it so. Where a state lies between, append under the key of the instance (`out[m]` in a component `per m`), or let one component
+  without `per` do it. Where every message leads back to the start, as in `Append`, any order is allowed.
+- **In process, an append can be missing.** `output` is called after the step has committed. If it throws on an append, the step stands, and its
+  other messages still go out, the `Ack` too. The call throws the first such error at its end, and each further one is on standard error, with the id
+  of its message ("A function of the host that fails"). So let the host's `output` keep each append until the log has it, append it again, and hand
+  the `Ack` of the step on only then.
+- An instance that was exported by a program without the word can have messages on the queue of the port. Nothing would settle them, so
+  `importInstance` refuses it (`runtime.log_unsettled`): settle them in that program, and export it again.
 - For a log of somebody else that can refuse a message later, the contract with an answer is the right one (`Publish` of
   `std/broker.viz`), without this word.
 
@@ -410,16 +433,25 @@ bound to, and these after them:
 
 | `assumption` | What it says | What rests on it |
 |---|---|---|
-| `log_in_order` | The reader of the log hands over the messages of a key in their order, each one that fits the contract, and the next only after the `Ack` of the one before. A message that the component has had is kept until its `Ack`, also when the log removes it, and nothing else of its key comes before: after a `Nack`, a deferral, a restart, a change of reader, or a time without an `Ack`, it is that message that comes again. An answer counts only for the last delivery of its message: once the reader has sent a message again, an answer to an earlier delivery changes nothing, and settles as `lost` | **the verdict**, as on the rows of a broker. A reader that puts `Truncated` in the place of a message that the component had and refused can break a property that is proved |
+| `log_in_order` | The reader of the log hands over the messages of a key in their order, each one that fits the contract, and the next only after the `Ack` of the one before. A message that the component has had is kept until its `Ack`, also when the log removes it, and nothing else of its key comes before: after a `Nack`, a deferral, a restart, a change of reader, or a time without an `Ack`, it is that message that comes again. An answer counts only for the last delivery that the component has had: once it has had a message again, an answer to an earlier delivery changes nothing, and settles as `lost`. A delivery that was rejected or deferred is none | **the verdict**, as on the rows of a broker. A reader that puts `Truncated` in the place of a message that the component had and refused can break a property that is proved |
 | `log_gap_told` | The reader passes no message over, takes none as done without its `Ack`, and lets no key wait for another. Where messages of a key are missing, or one cannot be taken, it hands over `Truncated` in their place, once, and only for messages that the component has not had | nothing that is proved. Without it a message can be missing, come twice or wait for ever, and no property of the component can say so |
-| `append_taken` | The log takes each message that the component sends, once, and those of a key in their order. Until then there is room for what waits: the proof looks neither for a full queue (`queue_full`) nor for appends that wait to be taken and would hold a place of `max` until then (`too_many_conversations`) | nothing that is proved. Without it a message can be missing or come twice |
+| `append_taken` | The log takes each message that the component sends, once, and those of a key in their order. Until then there is room for what waits: the proof looks for no failure that only the wait makes. There are three: a full queue (`queue_full`), conversations that are over and hold a place of `max` until they are taken (`too_many_conversations`), and a message that begins a key's next conversation in the step in which the last one ended (`send_outside_protocol`) | only what is proved of a time: while there is no room the step that appends waits, so a `within` can be broken and a timer be later than its lag, which the runtime tells. Without it a message can also be missing or come twice |
 
-VIZ's own log keeps all three by itself when it is in the store of the component: the message that is read, what the step makes of the
-state, its `Ack` and its appends are in one commit. With a log of VIZ in another store an append is there later than the state, once and in
-order, by the number that the step gave it. With a log of somebody else the three are the duties of whoever connects it.
+**What runs a program with `log`.** `viz check`, `viz run` and `viz gen` take it, and so does `new Runtime`, in process. What a step appends
+comes to `output` with the other messages of the step, in the order of the sends. It is on no queue, so it needs no `settle`: to put it into the
+log, once and in order, is the host's part (`append_taken`). `serveHttp` serves a port that reads, as it serves one with `redeliver`, and refuses
+a program that appends: a message that it sends to a peer can be lost after the step. `serveFolder` serves both, with VIZ's own log in the
+folder that has the state ([Components and logs in one folder](#components-and-logs-in-one-folder)). `serveDurable` has no log, and refuses each
+program with `log` (`runtime.log_unsupported`). `viz openapi` describes a program as `serveHttp` or `serveDurable` serves it, and has no
+description of one that `serveFolder` alone serves (`gen.openapi_not_served`). `viz check --engine bdd` refuses each one with `log` too, as it does each port with a key (`type.outside_e4`).
+
+VIZ's own log (`serveFolder`) is made to keep all three by itself, since it is in the store of the component: the
+message that is read, what the step makes of the state, its `Ack` and its appends are in one commit. A log of VIZ in another store is not there
+yet (`runtime.log_form`, `other_store`). With a log of somebody else the three are the duties of whoever connects it.
 
 **A log of somebody else** (Kafka, for example). `log on p` is right for it with a reader that keeps the rows above. A common consumer
-does not: it hands over the next message of a key before the last one has its `Ack`, and a proof says nothing of that. What the reader
+does not: it hands over the next message of a key before the last one has its `Ack`, and a proof says nothing of that. That these rules are
+enough for `log_in_order` is argued and searched on small logs, and not proved (docs/design/log-proof.md, section 9). What the reader
 does, for each key:
 
 - It waits for the `Ack` before it hands over the next message, and it has one request of a key on its way at a time, also after a restart
@@ -427,16 +459,20 @@ does, for each key:
   request and its answer can take.
 - After a `Nack`, a deferral (503), a restart, and a time without an `Ack`, it goes back to the first message of the key without an `Ack` and
   hands that one over again. Without the time, a message that was taken and never answered would not come again, since nothing else asks for it.
-- It looks at the delivery that each answer names. Once it has sent a message again, it says `lost` to an answer for an earlier delivery, and does
-  not count it.
+- It looks at the delivery that each answer names. Once the component has had a message again, it says `lost` to an answer for an earlier delivery, and
+  does not count it. **A delivery that was rejected or deferred is none**: the runtime rejects each one while the component works on the message, and each
+  one after its window. A reader that counts them says `lost` to the only `Ack` there is. Then work that takes longer than the
+  reader waits may never be done, and with a window the key stops for ever. It keeps the number of the last delivery that the component has had over a restart
+  too, and settles no answer before it knows what became of the delivery that it sent last.
 - It commits an offset only when every message before it has its `Ack`, or was answered `ignored`. Of the messages with an `Ack` that come
   again after a restart the runtime knows the last 256 of the port by their id (200 `ignored`). An older one runs again, and nothing tells it.
 - One key does not stop another. A partition that stops whole is right only where it has one key.
 - The id of a message is made of the topic's own identity, the partition and the offset. A topic that is made again under the same name has
   another identity.
-- **It keeps a message that the component has had, with its body, until its `Ack`,** in a place of its own: the topic's retention or
-  compaction can remove it meanwhile. A held message whose body is gone is a run that is not in the model. The runtime tells it as a breach:
-  `message_replaced` when another message of the key comes in its place, `message_dropped` when its end is reported.
+- **It keeps a message that the component has had, with its body, until its `Ack`,** in a place of its own that outlives the reader: the
+  topic's retention or compaction can remove it meanwhile, and a reader that starts again has to know that the component has had it. A held
+  message whose body is gone is a run that is not in the model. The runtime tells it as a breach: `message_replaced` when another message
+  of the key comes in its place, `message_dropped` when its end is reported.
 - It tells a gap only for messages that the component has not had. It knows that offsets of a *partition* are missing, and not of which
   keys. So it says `Truncated` to each key before the key's first message after the gap, and it remembers for each gap which keys it has told, over a
   restart too. (If it tells one twice, nothing that is proved breaks.)
@@ -643,6 +679,21 @@ service Orders {
   charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
+- **A `for each` in a `per` component is not a rule on all the instances.** `for each c: at_most 1 pay[c]!Charge`, in a component
+  `per o: Order`, says that no order charges a card twice; two orders with one card may charge it once each. `viz check` warns of such a
+  property (`warning.for_each_in_one_instance`), and no verdict changes. It warns where two instances that each keep the property can
+  break it together, and can have the same value:
+  - There is no warning for `never E`, `A precedes B`, `first A precedes each B` and `A respond B` that compare no value,
+    `B only if C`, and `always` on the `first`, or on the `last`, of the same events: what each instance keeps, all keep together.
+  - There is none for a value that the component makes itself with `new`, if no message that it receives has a field or a sender
+    of that type and no peer opens a conversation with it: no two instances have the same one.
+  - For a rule on all of them, make the value the instance key, or keep the instances in a `map` of one component.
+- **What a proof assumes of a peer.** With `proved` for a `per` component that requires a port, `assumes` has the row
+  `instances_apart_at_peer`, with each such port: its peer keeps the conversations of two instances apart, also where both use the
+  same key, or the port has no key or a hidden one. The checker has one instance, and a peer for it alone. The HTTP adapters name the
+  instance in the path of each request, so a peer that looks at the key alone, or has one conversation for all, is not the one
+  that was checked. A component without `per` that runs under several names needs the same of its peers; `viz check` does not
+  see that it does, so no row says it.
 - Goals are reached in any conversation, and are written without a key.
 
 ### What the checker explores with keys
@@ -863,6 +914,18 @@ component C for S {
 - **Timers.** `timer T` declares one; it needs a handler `on T { … }`. `start T after D` arms it at now + D,
   `start T at E` at the instant E (an instant already past fires at once); arming it again re-arms it, and
   `cancel T` disarms it. A timer fires at some instant in [deadline, deadline + lag].
+  *A lag of 0 and a timer that is due again at once.* With `timer lag 0ms` and `on t { start t at now }`, no time
+  passes in the model while `t` goes on so: it fires again and again at one instant, and another timer that is due
+  5 ms later never fires. `never cli!Ok` is then `proved` though that timer sends `Ok`. The verdict is right for
+  the model and says nothing of what would come later in such a run; in the runtime the clock goes on. `viz check`
+  warns of such a program (`warning.time_stands_still`), with the timers, or the contract timeouts of `0ms`, that
+  can fire for ever at one instant; no verdict changes. It looks for them in the states that the search reached, so
+  a program in which a condition always ends such a run has no warning, and a result that ended the search early
+  (`inconclusive`, or a violation that is not an unreachable goal) has none either. It also warns where an answer
+  of an external or a message would end the run, since nothing says when that comes: what comes after such an end
+  is checked, and a goal there can be reached. Set `timer lag` to 1 ms or more, start one of the timers at a later
+  instant, or give the timeout a longer time. (docs/design/at14-proof.md, 5.1, has the proof that the warning comes
+  for these programs and for no other.)
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
@@ -1549,8 +1612,8 @@ for each read, with the exact form of each value (JSON Schema 2020-12), the head
   service declared `durable` and `serveHttp` for any other. It is of the checks of this section. A program without reads and senders whose host gives neither `authenticate` nor `cors` is
   served as "Generating code and running it" says: every request described here is taken there too, but `Viz-Contract` is not read, and the answers have more members, such as the cause of a
   rejection in `error`.
-- **A service that the adapter does not start** is an error, `gen.openapi_not_served` (exit code 2): one with a port with request clauses, or whose component is the
-  client of a contract with request clauses or reads.
+- **A service that the adapter does not start** is an error, `gen.openapi_not_served` (exit code 2): one with a port with request clauses, one whose component is the
+  client of a contract with request clauses or reads, and one with `log` that the adapter refuses (see "Logs").
 
 ## Semantics (what the checker explores)
 
@@ -1764,12 +1827,15 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   (`[{"port", "request", "replies", "else", "within_ms", "property"}]`, with `serve_within_ms` when the port says `serve
   within`), `reads` (`[{"port", "read", "params", "type"}]`, each parameter `{"name", "type"}`) and `senders` (`[{"port",
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
-  A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
+  `assumes` (`[{"assumption", "ports", "text"}]`) lists what the proof rests on and the program does not say: for a service with a port with
+  `redeliver` or `log`, the duties of the broker and of its adapter (see "Brokers") and of whoever connects the log (see "Logs"), and for a
+  `per` component that requires a port, what its peer does (see "Keys, conversations and instances")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
   to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
   service with a port whose broker can send a message again without end once its window has passed (see "Brokers"; nothing is
-  said of a window that reaches back)
+  said of a window that reaches back), and every result of a `per` component with a property `for each` value that its instances can break
+  together (see "Keys, conversations and instances")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or
@@ -2624,7 +2690,7 @@ power too, on a disk that keeps what it says it has (on Windows, the first commi
   name that the system has begun, would keep the process alive: so the example ends it, which is safe once `ended` has resolved. A second Ctrl+C ends the process at once, as a kill does.
 - **Another program.** The folder is of the program that took the last step in it, which its files name: its contracts, properties and variables, and the code of its handlers. The same module, generated again from the same sources, is the same program. Another
   one is refused, and its state is kept. When only the handlers changed, `replaces: "ID"`, with the id that the error gives as `stored`, goes on from that state: the host's word that every state of the old program is one that the new one may start
-  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) Until the new program has taken a step, the folder is the old one's, which starts on it as before, however the new one ended. A start may take a step before it serves (it sends what was owed). From then on, going back takes `replaces` with the id of the new one, which a notice gives and the refusal has as `stored`. With other contracts, properties or variables, the component needs a folder of its own.
+  from, which no proof covers. (A build tool that writes the functions of the module in another way gives another id too, and so may another version of vizlang.) Until the new program has taken a step, the folder is the old one's, which starts on it as before, however the new one ended. A start may take a step before it serves (it sends what was owed). From then on, going back takes `replaces` with the id of the new one, which a notice gives and the refusal has as `stored`. `replaces` stands for the handlers alone, after an upgrade of vizlang too. With another port, property, variable or timer, another word in a contract, or the same ones in another order, the start is refused, and the error names the first difference: a stored state is read by them. So it is with a handler that is the first to use `now(D)` or a timer at a date, since the state then has one clock more. Such a program needs a folder of its own (with `serveFolder`, another name in the same folder does it too, and the logs stay). Let the old one finish what it owes first (the messages that it has to send, and the answers that it waits for), since its state does not come along.
 - **For the operator**, on `service.runtime`: `snapshot(entity)` reads an instance; `settleUnit` settles a message whose receiver does not say what it did (above); `stopRuns([generation], { reason, log })` says that the process of an earlier run has ended, after a
   kill: it writes that run's stop record, which `settleUnit` may ask for. They are asked of the service that runs: one that has ended reads and writes nothing in any folder, and says so. An instance whose last commit is damaged takes no step (500, and `onStoreBreach` names a file `tail-…`): the operator moves that file away, once it is known what that commit answered, and starts again.
 - **A log that ends within a record** may be told at the start. A kill or a loss of power in the middle of a write leaves that, and so does a disk that was full or failed: no step in it was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can
@@ -2646,6 +2712,111 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
+
+### Components and logs in one folder
+
+```ts
+import { serveFolder } from "vizlang/runtime/http";
+import { generated as shop } from "./shop.js"; // takes orders, and appends each:       requires out: Append,   log on out
+import { generated as mail } from "./mail.js"; // reads them, and sends a mail for each: provides jobs: Entries, log on jobs
+
+const service = await serveFolder({
+  folder: "data",
+  create: process.argv.includes("--create"), // for a start that has something new
+  logs: { orders: { room: { bytes: 64_000_000, policy: "refuse" } } },
+  components: {
+    shop: { generated: shop, logs: { out: "orders" }, port: 8080 },
+    mail: { generated: mail, logs: { jobs: "orders" }, externals: { send } },
+  },
+});
+```
+
+`serveFolder` (0.2; docs/design/0.4-log.md) serves several components of one process from one folder, and the logs between them ("Logs"). Each component has a name there, and its state is on record under that name.
+
+**What is there, and what is made.** A folder, a log or a component that is not there is made by a start with `create: true`, and by no other. A start without it that misses one is refused
+(`runtime.store_missing`, `runtime.log_missing`, `runtime.component_missing`): the path may be wrong, or a name mistyped. On each start that made something the host is told each thing by its name.
+
+**A log** has in `logs`:
+
+- `age`: how long it keeps a message, in ms. `room`: `bytes` for all messages together, and a `policy` for when there is no room for one more: `"refuse"`, and the step that appends waits; or `"oldest"`, and the first ones leave, read or not. Both can be there, or none: `{}` has no limit. What every reader has done leaves for room first of all, and a log with neither keeps everything. A client that a full log refuses has no place in the queue: among clients nobody is promised a turn.
+- `largest`: the longest text of a message, in bytes as JSON has it (1 MiB, if it is not said).
+- `takes`: the names of the messages that a new log takes. Without it: those that a component appends; and where none appends, those that each of its readers takes.
+
+A log that is not in `logs` is as it is on record. What it takes does not change later.
+
+**The binding.** Each port with `log on` has the name of its log in `logs` of its component; one without is `runtime.log_unbound`. Before the folder is changed, and before anything is served, these are asked:
+
+- *What a reader is given is of its contract* (`runtime.log_type`). Each message that the log takes is one of the contract, with the same fields, and each value of a field there is one of the field here. The contract may have more. And each message that a component appends is one of the log, in the same way. The names of types do not count, but for a timeline; a window does not count, since it is counted from the delivery; two dates are compared by
+  their clock, their range and their unit.
+- *The conversation is over with its `Ack`* (`runtime.log_type`). A log hands over each message at the start of the conversation, also one that comes again, and goes on with the next one of the key after an `Ack`. So a contract that reads a log has the three properties with which `viz check` can answer `proved` for a port with `redeliver` ("Brokers"): the client sends in the initial state alone, the component never sends there, and each `Ack` leads back to it or to an end.
+  Under any other contract a key could stop for ever. The text names the transition, as `viz check` does, and says what to write in its place.
+- *Nobody misses a message without a word* (`runtime.log_needs_truncated`). A log with an `age`, or with `"oldest"`, is read by contracts with `Truncated` alone.
+- *What was read can be appended* (`runtime.log_too_small`). A text (an opaque or an ordered value) that a component gets from a log is never longer than the log to which it appends values of that type takes it, or than a key, which has at most 259 bytes. So a component that copies from one log to another needs the same `largest` in both, or a larger one in the second. A text that comes in by another way, a request say, is refused there if it is longer.
+  And `room` has a place for all that one step can append.
+- *No circle waits for itself* (`runtime.log_circle`). A component waits for room in a log that refuses, the log for each component that reads it, and a component for the answer of another one that it calls in the same host. If such a way leads back to where it began, all of them can come to stand still. The host sees the calls between its own components, and no others: a way over a service of somebody else is for you to look at.
+- *Each instance goes on where it was* (`runtime.log_group`). A port that reads is a *group* of its log, by the name `component.port`, and what it has done is on record there. The group stays with the log, with the port and with the component. A port that is to read another log, a component that read a log once and was removed from it, and two ports of one component on one log are refused: an
+  instance would get a message again, or miss one. Under another name the component begins with new instances.
+
+**A port that reads** has the name of its log, or `{ log: "orders", ... }` with any of these:
+
+- `retryDelay`: how long a message waits that was ended without an `Ack`, in ms, before it is handed over again (1000, if it is not said). Only its key waits.
+- `stalledAfter`: after how many times without an `Ack` the host is told that the message does not go on (3).
+- `from`: where a new group begins.
+
+**A reader that comes late.** In a log that has had messages, the host says where a new group begins, `logs: { jobs: { log: "orders", from: "left" } }`: at the `"end"`, with what comes from now on; with what is `"left"`; or at the `"beginning"`, which is refused once a message has left. It may stay in the file, and says nothing later.
+
+**Other limits.** A start with another `age`, `room` or `largest` changes them, and the host is told the old ones, the new ones, and how many messages leave by it. `largest` does not become less. If more than half of the messages that are not done would leave, the start is refused (`runtime.log_limits`), since a limit that was mistyped takes away what nobody can bring back: `7 * 86_400` is ten minutes, and not a week.
+If it is meant, `loses: N` in the options of the log allows that N messages leave that are not done, and no more. In a log that nobody reads each message counts as not done.
+
+**A folder that was copied back** lacks what was appended after the copy, and would give the same places to other messages. Say so with `restored: true`, for one start: each log gets a new identity, and a place from before is refused to readers outside. A start that is killed meanwhile is completed by the next one, with the option or without.
+
+**From outside the components** a program has each log in `service.logs`:
+
+```ts
+const { orders } = service.logs;
+await orders.append("Entry", "#cart-7", { b: "#two lamps" }); // { outcome: "appended", at }, or { outcome: "full", free, group, key }
+let { records, next, end } = await orders.read();             // from the first message that is there: { at, key, message, fields, time } of each
+({ records, next, end } = await orders.read(next));           // and on from there
+orders.report();                                              // what is in it, and for each group what it has not done, and what does not go on
+```
+
+- `append` puts one message at the end. With `outcome: "full"` nothing was appended: `group` and `key` say who is in the way. An append that got no answer, since the process was killed, may be there, and made again it is there twice. What has to be there once comes in by a port of a component, whose request has an id.
+- `read` gives whole messages, `most` bytes of them together (1 MiB, if it is not said), and one at least. With `end: true` there is nothing more for now. It is no group: nothing waits for it, and no place of it is kept but by the caller. If messages after the place have left, it gives none, `gone: true`, and in `next` the place to go on from: nothing is passed over without a word.
+- A *place* (`at`, `next`) is a text with the identity of the log in it. One from before a restore is `runtime.log_place`, and is never read as another one.
+- `await service.remove("mail")` ends the groups of a component that is not served any more: what they have not done waits for nobody then. It does not come back: under its old name the component is `runtime.log_group`.
+
+**What the host is told** by `onNotice`, with the name first. A message is named by its place. Its key is not told, since it may be personal data; a report has it. What a component tells comes there too, if it has no `onNotice` of its own, with its name before it; it names instances, as with
+`serveDurable`. A breach of one that has no `onBreach` is on standard error, with its name as well.
+
+| notice | when |
+|---|---|
+| `made`, `restored`, `log_limits` | a start made something; gave the logs another identity; changed limits |
+| `log_unserved` | at a start: a group is on record, and its component is not served. The log keeps what it has not done, or loses it |
+| `log_damaged` | at each start, for a log of which the disk may have lost the last message: where its bytes are, and what to find out before they are moved away. Until then no message of the log is handed over, and no step that appends to it is made; a start that would change the log is refused (`runtime.store_damaged`). What does not touch it goes on |
+| `log_lag` | the first message that a group has not done is older than `lag`, an option of the log in ms (an hour, or 80% of an `age` that is shorter); or what it has not done takes 80% of the `room`. Told again at twice as much |
+| `log_full` | an append was refused for want of room, or a step waits for it, with who is in the way. Told again after a minute, and then each time that it has lasted twice as long |
+| `log_removed` | messages left that a group had not done: how many, and by what. At most once a minute for a group, with the sum |
+| `log_stalled` | a message does not go on, once for each in a run: it was ended `stalledAfter` times without an `Ack`; or its step broke a property, or threw; or it waits for its window longer than `lag`. What is behind it of its key waits, and nothing else |
+| `log_turn` | an error of the runtime or of the store, which is told with it, cut what the run does with the logs. What is on record stays so, and the run goes on with it. The third one ends the service (`failed`), if each came within a minute of the one before |
+| `log_clock` | the clock of the machine is behind the last time on record; or it went ahead at once; or the process stood still |
+
+**The clock.** Time in a log never goes back. A time in which the service was closed, or in which the process stood still, counts for an age. But a message that had time left when it began has some after it too: 15 minutes, or what it had if that was less. So the component gets its turn before the message leaves. A clock that is set ahead by mistake cannot be told from a machine that slept: both are `log_clock`, before anything leaves. If it was a mistake, close the service within that time and start it without an `age`, and nothing is lost. To set the clock right is
+not enough, since the time of the log stays where it was.
+
+
+| code | when |
+|---|---|
+| `runtime.component_missing`, `runtime.log_missing` | the folder has no such component, or no such log, and `create` is not true (`folder`, and `component` or `log`) |
+| `runtime.log_unbound` | a port with `log on` without a log, or a log for a port without the word (`component`, `port`) |
+| `runtime.log_type` | a port does not fit what its log takes, or nothing says what a new log takes (`component`, `port`, `log`, `message`, `why`) |
+| `runtime.log_needs_truncated` | the log removes messages, and the contract has no `Truncated` (`component`, `port`, `log`) |
+| `runtime.log_too_small` | a limit of a log is below what comes to it (`log`; `limit`: `room`, `largest` or `key`; `has`, `needs`) |
+| `runtime.log_circle` | components and logs wait for each other (`path`: the names on the way, a log as `log NAME`) |
+| `runtime.log_group` | a group does not go on so, or does not begin so (`component`, `port`, `log`; `why`: `removed`, `port`, `log`, `terms`, `place`, `unread`, `from` or `gone`) |
+| `runtime.log_limits` | other limits that do not fit (`log`, `why`; `loses`: how many messages would leave that are not done) |
+| `runtime.log_record` | the log does not take a message that `append` was given (`log`, `message`, `why`) |
+| `runtime.log_place` | `read` was given no place of this log (`log`, `place`; `why`: `form`, `life`, or `end`, which is after the end of the log) |
+| `runtime.log_form` | a form of a log that this version has not yet (`form`: `by_piece`, `layouts`, `share`, `lag_drop`, `compaction`, `type_growth`, `made_again`, `other_store`) |
 
 ### The trace of a run
 

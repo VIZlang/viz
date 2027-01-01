@@ -15,6 +15,10 @@
   and the VIZ output channel.
 - "VIZ: Choose Service for This Component", for a component whose service is in another folder.
 - Settings `viz.maxStates` and `viz.timeoutSeconds`.
+- The warnings of `viz check` in the Problems panel, and what a proof rests on (`assumes`) in the tooltip of the status bar
+  and in the VIZ output channel.
+
+- The words of `faults` beside `loss` and `dup`: `reorder`, `redeliver`, `dead_letter` and `log`, and `on`.
 
 ### Fixed
 

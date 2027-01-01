@@ -20,6 +20,9 @@ import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import * as binding from "../src/runtime/log/bind.js";
+import { Host } from "../src/runtime/log/host.js";
+import { Folder, REFUSALS, shop } from "./log-services.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -592,6 +595,16 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
     expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const appends = await loadGenerated(load("type K = opaque\ncontract In { key k: K  message Do  queue 1  protocol { initial I  I ? Do -> I } }\ncontract Out { key k: K  message Put  queue 1  protocol { initial I  I ? Put -> I } }\nservice S {\n  provides in: In max 1\n  requires out: Out\n  faults { log on out }\n}\n", "component C for S {\n  on in[k]?Do { send out[k]!Put }\n}\n"), dir, `case${++k}`);
+    got = undefined;
+    try { await (await serveHttp(appends, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.log_unsupported", "serveHttp of a program that appends to a log", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const queued = await loadGenerated(load("type K = opaque\ncontract In { key k: K  message Do  queue 1  protocol { initial I  I ? Do -> I } }\ncontract Out { key k: K  message Put  queue 1  protocol { initial I  I ? Put -> I } }\nservice S {\n  provides in: In max 1\n  requires out: Out max 1\n}\n", "component C for S {\n  on in[k]?Do { send out[k]!Put }\n}\n"), dir, `case${++k}`);
+    got = undefined;
+    const before = new Runtime(queued, { output: () => {} });
+    before.receive("e", "in", "Do", [], { id: "1", key: "#a" });
+    try { new Runtime(appends, { output: () => {} }).importInstance("e", before.exportInstance("e")!); } catch (e) { got = e; }
+    expect("runtime.log_unsettled", "importInstance of an instance of a program without the word, with a message on its way", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
     const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
     try {
@@ -666,6 +679,22 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { fs.readdirSync = list; }
       if (!code.endsWith("_ended")) o.close();
     }
+  }
+  // the binding of components to the logs of a folder (test/log-bind.ts has each of these hosts beside one that is bound)
+  for (const { what, code, before, bad } of REFUSALS) {
+    const f = new Folder(binding);
+    before?.(f);
+    let got: unknown;
+    try { f.start(bad); } catch (e) { got = e; }
+    expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and what a program outside the components asks of a log (test/log-host.ts)
+  {
+    const f = new Folder(binding), host = new Host({ folder: "data", store: f.store, generation: f.gen, had: [], onNotice: () => {}, asks: { create: true, components: { shop: { service: shop, logs: { out: "orders" } } } } });
+    const of = async (code: string, what: string, ask: Promise<unknown>) => { const e: unknown = await ask.then(() => "no error", (x: unknown) => x); expect(code, what, e instanceof RuntimeError ? { code: e.code, values: e.coded?.values } : { code: String(e) }); };
+    await of("runtime.log_record", "a message that the log does not have", host.logs.orders!.append("Put", "#k", {}));
+    await of("runtime.log_place", "a place that is none", host.logs.orders!.read("0"));
+    host.close();
   }
   // and, under 'key fresh', an opening with a used key
   {
@@ -984,6 +1013,19 @@ service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for
 contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
   expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
+  const late = check(`type K = opaque
+contract Jobs { key k: K  message Job(by: time[0s..1h])  message Truncated  message Ack  queue 1  protocol { initial R  R ? Job -> W  R ? Truncated -> W  W ! Ack -> D } }
+service S { provides jobs: Jobs  time { timer lag 1s }  faults { log on jobs } }`, "component C for S per k: K { timer t  on jobs?Job(_) { start t after 1s }  on jobs?Truncated { send jobs!Ack }  on t { send jobs!Ack } }") as typeof r;
+  expect("warning.window_ack_later", "a message with an instant whose Ack a timer sends, at a log", (late.warning_codes ?? [])[0]);
+  const orders = check(`type Order = opaque
+type Card = opaque
+contract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }
+contract Pay { key c: Card  message Charge  protocol { initial I  I ? Charge -> I } }
+service S { provides cli: Cli  requires pay: Pay max 1  property once: for each c: at_most 1 pay[c]!Charge }`, "component X for S per o: Order { var done: bool  on cli?Pay(c) { if not done { done = true  send pay[c]!Charge } } }") as typeof r;
+  const still = check("contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> I  I ! Ok -> I } }\nservice S { provides cli: C  time { timer lag 0ms }  property p: never cli!Ok }",
+    "component X for S { timer t  timer u  on cli?Go { start t at now  start u after 5ms }  on t { start t at now }  on u { send cli!Ok } }") as typeof r;
+  expect("warning.time_stands_still", "a timer that starts itself at once, with a lag of 0", (still.warning_codes ?? [])[0]);
+  expect("warning.for_each_in_one_instance", "a rule on a card, in a component with an instance for each order", (orders.warning_codes ?? [])[0]);
   line(two.warnings?.length === 1 && two.warnings[0].includes("port 'cli': two VIZ services on contract 'Cli'"), `its text is the only one, of a service that is not durable: ${(two.warnings ?? []).join(" | ").slice(0, 90)}`);
 }
 

@@ -166,7 +166,7 @@ function waitsIn(g: Graph, e: 0 | 1): number[] | null {
 }
 
 /** the parts of a graph, by state: the states that lead to one another. A part has a lower number than those that lead to it (Tarjan, with a stack of its own) */
-function parts(to: number[][]): number[] {
+export function parts(to: number[][]): number[] {
   const num = to.map(() => -1), low = to.map(() => 0), part = to.map(() => -1), open: number[] = [];
   let next = 0, count = 0;
   for (let r = 0; r < to.length; r++) {

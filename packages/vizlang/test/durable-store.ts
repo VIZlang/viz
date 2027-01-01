@@ -144,8 +144,9 @@ let tmpRoot: string | null = null; // created at the first mutation, removed in 
 async function load(mu?: Mutation): Promise<M> {
   if (!mu) return await import("../src/runtime/store/index.js");
   tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-store-"));
-  const dir = path.join(tmpRoot, mu.name);
+  const dir = path.join(tmpRoot, mu.name, "store");
   fs.cpSync(storeDir, dir, { recursive: true });
+  fs.cpSync(path.join(storeDir, "..", "log"), path.join(dir, "..", "log"), { recursive: true });
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8");
   const n = src.split(mu.from).length - 1;
   if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);

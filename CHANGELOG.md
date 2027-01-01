@@ -90,7 +90,9 @@ refused". The model is in ["Brokers" of the spec](docs/spec.md#brokers-01), and 
 [f9-redelivery-proof.md](docs/design/f9-redelivery-proof.md).
 
 **New warnings, with no change of the result or of the exit code.** `warning.two_loops`: two services on this contract can come to wait
-for each other. `warning.window_redelivered`: a broker can send a message again after its instant has passed. The key `warnings` can so
+for each other. `warning.window_redelivered`: a broker can send a message again after its instant has passed.
+`warning.for_each_in_one_instance`: a property `for each` value, in a `per` component, that two instances can break together though each keeps it.
+`warning.time_stands_still`: with a lag of 0, a timer that is due again at once, for ever: what would come later in such a run is not checked. The key `warnings` can so
 come for a service that is not `durable`, which it did not in 0.1.
 
 #### The output of the commands
@@ -100,9 +102,10 @@ come for a service that is not `durable`, which it did not in 0.1.
   `inconclusive` result, a stop of `viz run` and a trace error have `code`. `warnings` has `warning_codes` beside it. All codes are in
   [docs/codes.md](docs/codes.md) and in `vizlang/codes.json`.
 - **`external_call_bound`** comes with each program that calls an external: for each handler, the most calls that one run can make.
-- **`assumes`** comes with `proved` on a port with `redeliver`. It lists what the adapter to your broker must do for the proof to hold.
-  Each row is in ["Brokers"](docs/spec.md#brokers-01).
-  <!-- OPEN: whether a row `kept_until_answered` comes into `assumes`. If it does, name it here. -->
+- **`assumes`** comes with `proved`, and lists what the proof rests on and the program does not say. On a port with `redeliver`: what the adapter to your broker must do,
+  and that the broker removes no message that it delivered before its `Ack` or its last delivery (`kept_until_answered`). Each row is in ["Brokers"](docs/spec.md#brokers-01).
+  For a `per` component that requires a port: that its peer keeps two instances apart (`instances_apart_at_peer`, in
+  ["Keys, conversations and instances"](docs/spec.md#keys-conversations-and-instances-01)).
 - **A usage error and a file error print an object on stdout too**: `"result": "usage_error"` or `"file_error"`. In 0.1 stdout was empty.
   The text stays on stderr, and the exit code is still 2.
 - **The exit code is 2 when the output cannot be written in full**, whatever the result. It was the code of the result, or 1. If a script with
@@ -201,6 +204,11 @@ come for a service that is not `durable`, which it did not in 0.1.
   a client may read (`read`). A service says who may send and read (`from`, `allow`). `viz check` proves the deadlines. Reads and senders
   are served by both adapters. Programs with `request` run in process only, and both adapters refuse them.
   [Spec](docs/spec.md#requests-reads-and-senders-02), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
+- **Logs**: `log on p` says that the peer of a port is a log. A port that the component provides reads it, with the model of `redeliver`, and
+  one that it requires appends to it in the step that sends. The contracts are in `std/log.viz`. `serveFolder` runs
+  several components in one process, with their state and the logs between them in one folder, so that what a step appends is there with the
+  step, also after a crash. `serveHttp` serves a program that only reads, and `serveDurable` refuses both. [Guide](docs/guide/logs.md),
+  [spec](docs/spec.md#logs-02), [design](docs/design/0.4-log.md), [examples/order-log](examples/order-log).
 
 **Dates and zones**
 

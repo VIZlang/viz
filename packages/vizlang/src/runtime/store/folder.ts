@@ -11,6 +11,7 @@ import type { RuntimeCode } from "../../codes/index.js";
 import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
 import { ownError, say } from "../hooks.js";
+import { differs, formOf, type Form } from "./form.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type FenceResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
@@ -19,6 +20,8 @@ import { Engine, EngineError, FORMAT, RealFS, View, acquire, codeOf, heldUp, own
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
  *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). A test sets it */
 export const COMPACT = { floor: 16 * 2 ** 20 };
+/** In ms: a reading of all the files, or a writing of them anew, that takes longer is told to the host of a store with logs, with how many records these have (log-store.md, section 9). A test sets it */
+export const PAUSE = { ms: 1000 };
 
 /** Why a run on a folder ended by itself: a later run took the folder (or a peer refused this one's generation), or it could not go on: the disk, an error of the runtime's own, files that something else deleted, a folder that was moved */
 export interface Ending { why: "fenced" | "failed"; error: Error }
@@ -293,15 +296,16 @@ function probed(files: EngineFS, name: string, second: boolean): string | null {
 }
 
 /** The program a folder is of. `shape`: its contracts and properties, and what the component keeps; `code`: its handlers, as
- *  they are written (a space may be of a text that they send). Together its `id` */
-export interface Program { format: number; vizlang: string; service: string; component: string; shape: string; code: string; id: string }
+ *  they are written (a space may be of a text that they send). Together its `id`. The shape is of the version of vizlang that wrote
+ *  the module; `form` says by what a state is read in a text that is the same for all of them (form.ts), and is what is compared */
+export interface Program { format: number; vizlang: string; service: string; component: string; shape: string; code: string; id: string; form?: Form }
 export function programOf(g: Generated): Program {
   const c = g.component, text = (f: unknown) => String(f).replaceAll("\r\n", "\n");
   const named = (o: Record<string, unknown> | undefined) => Object.keys(o ?? {}).sort();
   // (as JSON has it: what it leaves out, a member that is not given, is no difference)
   const data = JSON.parse(JSON.stringify({ service: g.service, component: { name: c.name, variables: c.variables, per: c.per, timers: c.timers, clocks: c.clocks, lines: c.lines, handlers: named(c.handlers), reads: named(c.reads) } })) as Json;
   const shape = sha256(data), code = sha256([text(c.init), ...[c.handlers, c.reads ?? {}].flatMap((o: Record<string, unknown>) => named(o).flatMap((k) => [k, text(o[k])]))]);
-  return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16) };
+  return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16), form: formOf(g) };
 }
 
 /** the folders that a system has at the root of a volume (Linux; Windows, which spells them in more than one way) */
@@ -324,14 +328,13 @@ function readable(folder: string, was: Json): Program {
   return is;
 }
 
-/** refuses a store of another program (D-EVO-1 of roadmap-1.0.md); `replaces` names the one that this program goes on from */
+/** refuses a store of another program (D-EVO-1 of roadmap-1.0.md); `replaces` names the one that this program goes on from. It stands for the handlers alone, after an upgrade of vizlang as on one version */
 function matches(folder: string, was: Program, is: Program, replaces: string | undefined, give: (id: string) => string): void {
   if (was.id === is.id) return;
-  // (another version of vizlang may write the same contracts in another form, so then the shape says nothing)
-  const other = was.shape !== is.shape && was.vizlang === is.vizlang, values = { stored: was.id, given: is.id, component: was.component };
+  const other = differs(was.form ?? {}, is.form ?? {}), values = { stored: was.id, given: is.id, component: was.component };
   if (!other && replaces === was.id) return;
   const text = `holds the state of the component ${was.component} (program ${was.id}), and this is ${is.component === was.component ? "another version of it" : `the component ${is.component}`} (program ${is.id})`;
-  throw refused("runtime.store_other_program", folder, `${text}. ${other ? "Its contracts, its properties or its variables are not the same, so that state is none of this program's: give this program a folder of its own"
+  throw refused("runtime.store_other_program", folder, `${text}. ${other ? `${other[0]!.toUpperCase()}${other.slice(1)}: that state is none of this program's. Give this program a folder of its own (or, with serveFolder, another name in this one, where the logs stay), once the other has finished what it owes, since its state does not come along`
     : `What is proved of this program holds of a state that it reaches itself. If every state of the other is one that this one may start from, give replaces: ${give(was.id)}`}`, values);
 }
 
@@ -475,7 +478,8 @@ class Watched implements Store {
     }
   }
   private compact(): void {
-    const again = this.engine.hindered !== undefined, r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
+    const again = this.engine.hindered !== undefined, from = performance.now(), r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
+    if (r === "ok") this.paused(this.engine, from, "writing the files of the store anew");
     if (r === "later") {
       this.wait = log + Math.max(COMPACT.floor, base) / 4;
       if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
@@ -484,6 +488,15 @@ class Watched implements Store {
     if (r === "fenced") this.beaten();
     this.leftovers();
     if (r === "ok") this.tend();
+  }
+  /** How many records the logs had when the host was told of a pause: it is told again once there are twice as many */
+  private slow = 0;
+  private paused(at: Pick<Look, "log" | "logs">, from: number, what: string): void {
+    const ms = performance.now() - from, count = new Map((at.logs?.() ?? []).map((name) => [name, at.log!(name)!.pieces.reduce((n, p) => n + p.records.count, 0)])), all = [...count.values()].reduce((a, b) => a + b, 0);
+    if (ms < PAUSE.ms || !all || all < 2 * this.slow) return;
+    this.slow = all;
+    const [name, most] = [...count].reduce((a, b) => (b[1] > a[1] ? b : a));
+    this.tell(`${what} took ${(ms / 1000).toFixed(1)} s, in which no step is taken. It grows with the records that are still in the logs: ${all} now${count.size > 1 ? `, ${most} of them in ${name}` : ` in ${name}`}. A start reads them all, and the files are written anew each time that they have grown enough. An age or a room that lets more of them leave makes both shorter`);
   }
   /** after a compaction: the bodies of records that stand alone in large files are written again, one frame in each turn. An error ends the run, and its host is told */
   private tend(): void {
@@ -513,13 +526,15 @@ class Watched implements Store {
   }
   look(of?: string): Look {
     // (what a component of a run that serves already begins with: nobody else has written since the fence)
-    if (this.begun && (this.checks.size > 1 || this.hosted)) return { list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs() };
+    if (this.begun && (this.checks.size > 1 || this.hosted)) return { id: () => this.id(), list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs(), times: () => this.times() };
     this.met = undefined;
     if (!this.looked || this.looked.by.has(of)) {
       this.looked = undefined;
       let at;
+      const from = performance.now();
       try { at = this.on(() => this.engine.look()); } catch (e) { if (e instanceof EngineError) this.met = e; throw e; }
       this.known();
+      this.paused(at, from, "reading the store");
       this.looked = { at, by: new Set() };
     }
     this.looked.by.add(of);
@@ -727,7 +742,8 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
     // (asked again under the lock: a store that was there, and whose files are gone, is not begun anew either)
     if (!hasLog(files) && (had || !create)) throw missing(folder, files);
     const fresh = !hasLog(files);
-    if (fresh) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
+    // (the host of several components tells this one itself, from `made`, with the logs that it makes)
+    if (fresh && !second) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
     /** D-EVO-1: the state is of the program that made the last commit. A start that commits nothing leaves it to that one */
     const checks: Checks = new Map(served.map(({ name, program: mine, replaces, give }) => [name, (of) => {
       if (of === undefined) return null;

@@ -158,7 +158,7 @@ async function served(generated: Generated, service: RService, slow: number): Pr
       handed.delete(by);
       arrived.delete(id);
       const had = flight();
-      a.res.writeHead(how === "taken" ? 200 : 404).end();
+      a.res.writeHead(how === "lost" ? 404 : 200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : undefined);
       // (`settled` waits for every copy of the message, and the peer holds the next one of them)
       if (had < 2) await rt.settled(id);
       else await until(() => flight() < had, `the message ${id} on '${port}' stays in flight`);

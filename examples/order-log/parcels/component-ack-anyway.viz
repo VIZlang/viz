@@ -1,0 +1,12 @@
+// Wrong: it says that an order is done when it is not in stock, so that the next one does not have to wait. The log never hands it over again, and nobody packs it.
+component Packer for Parcels per customer: Customer {
+  var n: int[0..1000] = 0
+
+  on orders?Ordered(goods) {
+    if in_stock(goods) {
+      if n == 1000 { n = 1 } else { n = n + 1 }
+      send out[customer]!Packed(goods, n)
+    }
+    send orders!Ack
+  }
+}

@@ -218,8 +218,9 @@ export class Engine implements Store {
   program(of?: string): Json | undefined { return this.by.get(this.number(of)); }
   /** the components on record, the first one first, as the last look, or this run's fence, read them: none, when the folder was only ever served for one */
   components(): string[] { return [...this.parts.keys()]; }
-  /** What the newest file says: its name; the program, as `newest` has it; and the components on record, each with its program when the run that wrote the file served it (or, of a snapshot, when it has made a commit).
-   *  A file says this from its first byte on, so it is not read again while it is the newest one (`newestFile`). It changes nothing */
+  /** What the newest file says: its name; the program that the newest segment names (null: none), whatever it did (none: there is no log); and the components on record, each with its program when the run that wrote the
+   *  file served it (or, of a snapshot, when it has made a commit). A file says this from its first byte on, so it is not read again while it is the newest one (`newestFile`). It changes nothing. Throws when another
+   *  version of the format wrote that file, the log's or a snapshot whose log is gone: that is asked before anything is written */
   recorded(): { file: string; program?: Json; parts: { name: string; program?: Json }[] } {
     this.open();
     const names = this.fs.list(), n = top(names, SEG_RE), M = top(names, BASE_RE), file = this.newestFile(names), its = n > M ? this.segHead(n) : M > 0 ? this.readBase(M) : null;
@@ -236,14 +237,6 @@ export class Engine implements Store {
     if (component === this.o.first && this.o.program !== undefined) return this;
     if (!this.its(component)) throw new Error(plain(`this run does not serve the component ${component}`));
     return new View(this, component);
-  }
-  /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing. Throws when another version of the format wrote the
-   *  newest file, the log's or a snapshot whose log is gone: that is asked before anything is written */
-  newest(): Json | null | undefined {
-    this.open();
-    const names = this.fs.list(), n = top(names, SEG_RE), M = top(names, BASE_RE), s = n > M ? this.segHead(n) : null;
-    if (M > 0 && n <= M) this.readBase(M);
-    return s ? s.program ?? null : undefined;
   }
   /** the error of the file system, or of recovery, that this engine stopped at (6.4: a panic); none while it works */
   get failure(): unknown { return this.broken; }

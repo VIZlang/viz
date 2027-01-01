@@ -27,6 +27,23 @@ test("outline reads the role of a file, also with a syntax error", () => {
   assert.equal(a.outline("type T = int[0..1]\n").role, "none");
 });
 
+test("the grammar marks the words of faults where the parser takes them, and not a port of the same name", () => {
+  const g = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "syntaxes", "viz.tmLanguage.json"), "utf8"));
+  const words = new RegExp(g.repository.faults.patterns[1].patterns.find((p) => p.name === "keyword.other.fault.viz").match, "g");
+  const marked = (text) => text.match(words) ?? [];
+  assert.deepEqual(marked("loss 1 on a, dup any, reorder 2 on b, redeliver on jobs, dead_letter 3 on jobs, log on entries, log on out"), ["loss", "dup", "reorder", "redeliver", "dead_letter", "log", "log"]);
+  assert.deepEqual(marked("loss 1 on log, log on redeliver, dead_letter, logs on reorder"), ["loss", "log"]);
+});
+
+test("an error of a log is the service's, on the port that it names", () => {
+  const svc = 'type K = opaque\ncontract J { key k: K  message Job  message Ack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D } }\nservice S {\n  provides jobs: J\n  faults { log on jobs, redeliver on jobs }\n}\n';
+  const r = a.componentProblems("component C for S {\n  on jobs[k]?Job { send jobs[k]!Ack }\n}\n", svc);
+  assert.deepEqual(r.own, []);
+  assert.equal(r.service.range.line, 4);
+  assert.match(r.service.message, /^'redeliver on jobs' beside 'log on jobs'/);
+  assert.equal(a.componentProblems("component C for S {\n  on jobs[k]?Job { send jobs[k]!Ack }\n}\n", svc.replace(", redeliver on jobs", "")).service, null);
+});
+
 test("declaresService matches the declared name only", () => {
   assert.equal(a.declaresService(read("payment", "service.viz"), "Payments"), true);
   assert.equal(a.declaresService(read("payment", "service.viz"), "Rooms"), false);
@@ -151,6 +168,27 @@ test("the runner process returns what check() returns", () => {
     encoding: "utf8",
   });
   assert.deepEqual(JSON.parse(out), JSON.parse(JSON.stringify(check(svc, comp, { maxStates: 1000000 }))));
+});
+
+test("what a proof rests on, and the warnings, with the property that one names", () => {
+  const svc = "type Order = opaque\ntype Card = opaque\ncontract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }\ncontract Pay { key c: Card  message Charge  protocol { initial I  I ? Charge -> I } }\nservice S {\n  provides cli: Cli  requires pay: Pay max 1\n  property once: for each c: at_most 1 pay[c]!Charge\n}\n";
+  const comp = "component X for S per o: Order {\n  var done: bool\n  on cli?Pay(c) { if not done { done = true  send pay[c]!Charge } }\n}\n";
+  const res = check(svc, comp, { maxStates: 1000000 });
+  assert.equal(res.result, "proved");
+  const rests = a.assumed(res), warned = a.warningsOf(res, svc);
+  assert.equal(rests.length, 1);
+  assert.match(rests[0], /^the peer of pay keeps the conversations of two instances/);
+  assert.deepEqual(warned.map((w) => w.code), ["warning.for_each_in_one_instance"]);
+  assert.match(warned[0].message, /^property 'once' is checked for each c: Card in one instance of 'X' at a time/);
+  assert.deepEqual(warned[0].related.map((r) => [r.file, r.message, textOf(svc, r.range)]), [["service", "property once", "property once"]]);
+  const text = a.formatResult(res).split("\n");
+  assert.ok(text.includes(`assuming: ${rests[0]}`) && text.includes(`warning [${warned[0].code}]: ${warned[0].message}`));
+  // none of them: no line, and nothing to place
+  const plain = check(read("room-booking", "service.viz"), read("room-booking", "component-fixed.viz"), { maxStates: 1000000 });
+  assert.deepEqual([a.assumed(plain), a.warningsOf(plain, svc)], [[], []]);
+  assert.ok(!/assuming|warning/.test(a.formatResult(plain)));
+  // a warning that names no property is of the component alone
+  assert.deepEqual(a.warningsOf({ warnings: ["w"], warning_codes: [{ code: "warning.x", values: { port: "p" } }] }, svc), [{ message: "w", code: "warning.x", related: [] }]);
 });
 
 test("the budget stops a search without a verdict", () => {

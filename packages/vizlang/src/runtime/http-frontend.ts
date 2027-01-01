@@ -8,7 +8,7 @@ import type http from "node:http";
 import { frontendPort, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
 import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { pairsReplies } from "./frontend.js";
+import { logPort, pairsReplies } from "./frontend.js";
 import { badMessage, breachOf, hear, isA, line, ofHost, ownRefusal, textsOf } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type UnitAnswer, type UnitMessage, type Violation } from "./index.js";
 import { RunStopped, type ReceiveOptions } from "./durable/index.js";
@@ -218,7 +218,7 @@ const ANSWER_HEADERS = "Viz-Store, Viz-Generation, Idempotent-Replayed, Retry-Af
 /** The refusal of a program whose requests are owed replies (decision Q5): their records would be lost with the process. And of one that appends to
  *  a log: an append is part of its step, and what `serveHttp` sends can fail after the step. */
 export function refusePairs(service: unknown): void {
-  const ports = (service as { ports: RPort[] }).ports, log = ports.find((x) => x.append), p = ports.find(pairsReplies);
+  const s = service as Pick<RService, "ports" | "broker">, log = logPort(s, false), p = s.ports.find(pairsReplies);
   if (log) throw new RuntimeError(`port '${log.name}' appends to a log ('log on ${log.name}'), in the step that sends the message: serveHttp has no log, and a message that it sends to a peer can be lost after the step. Runtime hands the message to the host, in process`, undefined, { code: "runtime.log_unsupported", values: { port: log.name } });
   if (p) throw new RuntimeError(`port '${p.name}' has request clauses: the record of each reply must outlive the process, and serveHttp keeps nothing on disk. Runtime runs them, in process`, undefined, { code: "runtime.rr_needs_durable", values: { port: p.name } });
 }

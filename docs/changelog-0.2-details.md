@@ -3,14 +3,30 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **`serveFolder`: several components of one process, and the logs between them, in one folder** (LG3 of docs/design/0.4-log.md; docs/spec.md, "Components and logs in one
+  folder"). It is exported by `vizlang/runtime/http`. Each component is served as by `serveDurable`, and each port with `log on` is bound to a log of the folder. A start asks everything before it
+  changes anything: whether the contracts fit what the logs take, whether a reader can miss a message without being told, whether components and logs can wait for each other in a circle, whether each
+  group goes on where it was, and what each component would refuse as it restarts. Then it fences once for all of them, makes what is new by the host's word (`create`), and each component restarts and
+  listens. A start that fails half way ends with its stop record, and the next one is a clean start. At the end the clock of the logs goes on record, and then each component stops; one that stops ends
+  them all. The host is told what was made, which group is behind, what has no room, what left unread, what does not go on, which log the disk may have damaged and what
+  cut a turn of the logs (`onNotice`), and has each log in `service.logs`. What a component
+  tells, and has no hook of its own for, a breach on standard error too, has its name before it.
+  `test/log-bind.ts` has each refusal of the binding beside the nearest one that is bound; `test/log-host.ts` runs the host's side on the reference store and on the engine; `test/log-serve.ts` runs real
+  folders, and kills the process while orders come in; `test/log-programs.ts` has five small programs on a log, each proved, with what is wrong about the nearest wrong ones. Each rule of the three
+  modules is taken out by a mutation that its gate finds. The guide is docs/guide/logs.md, and its example examples/order-log, which `test/examples/order-log.ts` runs with kills. That two components do together
+  what each is proved to do is argued and tested, and not proved.
 - **The store takes logs, and several components of one folder** (LG1 of docs/design/0.4-log.md; docs/design/log-store.md). One commit changes one instance, or none, and any number of logs, in one frame
   and with one `fsync`. A log has records, groups and rows, and one sum over all that it has, which the check of each pass compares, so that a commit of which a store lost a part is found. The bodies of
   the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
   the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
   folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
-  (`runtime.component_missing`). Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
+  (`runtime.component_missing`). A start reads every record that is still in the logs, and no step is taken while the files are written anew: where one of them takes more than a second, the host is told,
+  with the number of the records. **`replaces` stands for the handlers alone**, after an upgrade of vizlang as on one version: the folder has on record by what a state is read (the ports, the timers, the properties, the variables
+  with their types, each in its order), in a text that no version changes, and a program with another one is refused (`runtime.store_other_program`) with the first difference in words. Before, after an upgrade, such a program went on with
+  a state that it read as another one. A handler for a message that had none is taken now, on one version too. This is the store under the log. A program without a log writes the same frames as before; the record of its program is longer by 0.5 to 2 KB. Gates: `test/log-store.ts`, the reference model and its
   check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
-  `test/store-folder.ts`.
+  `test/store-folder.ts`, and `form` and `program` there for the record of a program. No test cuts the power: at every operation of the gates `crash` and `full` the emulated disk keeps any part of what was not synced, for many of the
+  parts and not for all, and section 5 of the document has the argument, one operation after the other.
 - **The rules of the native log, as functions of its state** (`src/runtime/log/rules.ts`; docs/design/0.4-log.md, and section 1 of
   docs/design/log-proof.md). They say what a group is given next of each key, what of a log a step commits (cursors, floors, appends), what has
   to leave for an append or by age and how a group that has not done it is told (`Truncated`), how a group is registered and removed, which
@@ -26,6 +42,41 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   commits its entry before it is answered. With no `trace` none of this is written, and no record waits for an export.
   *The form of the store:* each commit record now says the form of its entry (`form` 1), and the hash by which a commit names the state before it leaves out that state's own commit, so that it is the hash that the commit before it recorded. No
   version that was published has written such a record. What checks a trace against the component (`viz trace check`) comes with its own entry.
+- **`log on p`: a port at a log** (LG2 of docs/design/0.4-log.md; docs/spec.md, "Logs"). One word, in `faults`, for both sides. On a port that the
+  component provides it is the model of `redeliver`, with no change: the verdict, the counts and the counterexample are the same, in each form
+  of the search. Only the sentence of a counterexample says "the log" where that of `redeliver` says "the broker". On a port that it requires, an
+  append is taken in the step that sends it, and has no answer. `redeliver`, `dead_letter`, `dedup` and `order none` are refused beside it
+  (`type.log_excludes`). `Truncated` in the contract is the gap, a message like any other (`type.log_truncated`). A message with a value that is right
+  for a time only needs it, and a part of the component that ends with an `Ack` (`type.log_window`). An append port has the appended
+  messages alone (`type.log_append_contract`). The contracts are in `std/log.viz`. `assumes` has three rows more: `log_in_order`, on which the
+  verdict rests, `log_gap_told` and `append_taken`. The generated module has `most` on each append port, the most messages that one step can append
+  there. In process the runtime hands an append to `output` with the step, and it needs no `settle`. `serveHttp` serves a port that reads and refuses
+  one that appends, `serveDurable` refuses each program with the word (`runtime.log_unsupported`), and `viz openapi` says so
+  (`gen.openapi_not_served`). No verdict of a program without `log` changes. What is claimed of a log of somebody else (section 9 of
+  docs/design/log-proof.md) is argued and searched, and not proved: `test/broker-log-reader.ts` has one reader, runs it on small logs against the
+  rules of the model and by chance against the runtime, and finds a run that is not in the model when one of its rules is taken out.
+  - `viz check` warns where the `Ack` of a message with a window can come in a later step than the message (`warning.window_ack_later`): with a log
+    of somebody else, whose reader sends the message again after a time, the key could stop for ever, with nobody told. What helps is a rule
+    of the reader, which the spec now has: a delivery that was rejected is none. VIZ's own log does not send such a message again.
+  - `importInstance` refuses an instance with messages on the queue of a port that appends (`runtime.log_unsettled`): a program without the
+    word exported it, and nothing would settle them.
+  - What "Logs" says now too: a `within` rests on the room of the log; two writers of one key of a log mix their messages; and an append is missing
+    where `output` throws on it, while the `Ack` of the step goes out.
+- **`viz check` warns where time can stand still** (`warning.time_stands_still`; docs/spec.md, "Time"). With `timer lag 0ms`, `on t { start t at now }` fires for ever at one instant, no time passes there, and `never cli!Ok` was `proved` of a program
+  with another timer that sends `Ok` 5 ms later, with nothing said. The warning names the timers, or contract timeouts of `0ms`, that can fire for ever at one instant, and says that what would come later in such a run is not checked; other runs can go past that instant, and are. It also says what to change: the lag, the start of a timer, or the time of a timeout.
+  No verdict, count or trace changes. It is exact for the states that a whole search reached, with `--accelerate` too (docs/design/at14-proof.md, 5.1, has the proof): `test/standing.ts` compares it with a search over concrete instants on 400 random programs.
+  *What it costs.* A program with a lag, or with no timer that can start itself again at once, by itself or through another, costs nothing more; each of the 28 programs with time of the examples and of the conformance and exactness cases is one. For the others, the CPU time of the whole check, as medians of 3 to 11 runs in turn with the checker without the warning:
+  2 to 6 % more for five programs with no such run and 1.8 to 8.6 s (4,807 to 50,154 states: timers that start each other up to a count, periodic ones beside them, one that tries again three times and then waits); 5 and 7 % for two that have the warning (4.1 and 2.6 s). On a program of 0.9 s it is 0.1 s, which is 12 %. The states of the search that lead round are looked at again after it, and only
+  where the handlers' text and the graph of the search leave such a run possible. With a coarser form of these two steps, which asked only whether the text has such a round and whether a state without its instants comes back, the programs with no such run took 20 to 55 % more.
+- **`viz check` tells three more things that a verdict rests on, or does not say.** No verdict, count or trace changes.
+  - *`assumes` has the row `kept_until_answered`* for a port with `redeliver` (A12 of docs/design/f9-redelivery-proof.md, section 6): the broker keeps a message that it delivered until its `Ack` or its last delivery,
+    unless no other message of its key follows. The proof always needed it, and the spec said it in prose alone. A queue that removes a message for its age, for space or by a purge makes a run that the model does not have.
+  - *`assumes` has the row `instances_apart_at_peer`* for a `per` component that requires a port: the peer of each such port keeps the conversations of two instances apart, also where both use one key or the port has none.
+    So a result without a broker can have `assumes` now.
+  - *`warning.for_each_in_one_instance`*: a property `for each c` in a `per` component is checked in one instance at a time, and `at_most 1 pay[c]!Charge` in a component `per o: Order` lets two orders charge one card. The warning comes where two instances that
+    each keep the property can break it together, and can have the same value; it says what to write for a rule on all of them. It does not come for a form that all keep together once each does (`never E`, `A precedes B`, `A respond B` with no value compared, `B only if C`, and a few more), nor for a value that the component makes with `new`.
+    None of the 72 programs of the examples and of the conformance and exactness cases has it. `test/assumes.ts` tries each of 31 forms on all pairs of short runs, in every order.
+  - The VS Code extension shows the warnings in the Problems panel, and the rows of `assumes` in the tooltip of the status bar and in its output.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The

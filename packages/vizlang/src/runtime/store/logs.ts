@@ -1,6 +1,7 @@
 // The logs of a store (docs/design/log-store.md): what each store has of them, in memory, and what a list of changes means for it. Both
 // stores run on this, the reference model and the engine, and so does the one who commits, for the sum that it has to name (`partOf`).
-// Nothing here knows a rule of a log: why a record leaves, what is marked and who is given what is decided in ../log/rules.ts.
+// Nothing here knows a rule of a log: why a record leaves, what is marked and who is given what is decided in ../log/rules.ts. (It asks one of them, which closings are
+// kept, since these are of the store and not of a log.)
 //
 // A log is a set of *things*, each with a name: the log itself, its pieces, its records, its groups, their rows, the bodies that are kept
 // aside, the last two frames that changed it, and for each instance that ever did, its last one. A change says which of them are another
@@ -8,6 +9,7 @@
 // the same whatever way led to them: a thing that the disk lost, or a commit of which a store applied a part, shows in it (`checkLog`).
 import { canonical, sha256, type Json } from "./canonical.js";
 import { plain } from "./plain.js";
+import { opened } from "../log/rules.js";
 import type { Change, Closing, Clock, CommitId, Entry, FrameName, Group, GroupRecord, Id, Key, Layout, Limits, LogPart, LogState, Logged, Piece, Position, Records, Row, Snapshot, StoredEntry } from "./types.js";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -429,15 +431,8 @@ export function checkLog(name: string, log: LogState | undefined, expect?: Frame
 // ---------------------------------------------------------------------------------------------------------------------
 // The clock on record, and the closings (S13)
 
-const GRACE = 15 * 60_000;
-/** (`opened` of ../log/rules.ts, which comes with the rules) */
-function opened(closings: readonly Closing[], clock: Clock, open: number): Closing[] {
-  const all = [...closings, { shut: Math.min(clock.next, open), open }], out: Closing[] = [];
-  let counted = 0;
-  for (let i = all.length - 1; i >= 0 && counted < GRACE; i--) { out.unshift(all[i]!); if (i > 0) counted += all[i]!.shut - all[i - 1]!.open; }
-  return out;
-}
-/** The clock that the last frame put on record, and the closings that can still move a deadline, oldest first */
+/** The clock that the last frame put on record, and the closings that can still move a deadline, oldest first. Which these are is a rule (`opened`), the one that the store asks for:
+ *  what it keeps of them is on the disk, and is the same for each who reads it */
 export class Times {
   clock: Clock | null = null;
   closings: Closing[] = [];

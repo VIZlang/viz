@@ -35,7 +35,7 @@ The types are in `types.ts`, each with its comment. Beside what a store had:
 | `log(name)`, `logs()`, `body(log, at)` | the log as it is now, to be read and not kept; the names; one body, read from the disk |
 | `times()` | the clock on record, the closings (section 8), and `least`, below which no clock is taken |
 | `identity()` | the store, the incarnation (a new one for each run), the generation, and the identity of each log: for a host that keeps them outside the folder |
-| `doubted()` | the logs of which an answered frame may be lost. *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()` |
+| `doubted()` | the logs of which an answered frame may be lost. *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()`. The host tells them at each start (`log_damaged`) |
 | `view(component)` | the same store for another component of the folder |
 
 *Answers.* `conflict`: the instance has another version, or a log another count, than the commit names. `fenced`: a
@@ -148,7 +148,9 @@ number of the component, when it is not the first. A stop record of several comp
 4. *The sum is the same in every format* (condition 3 above), so a snapshot in a new form is checked with the old sum.
 5. The gate `form` of `test/log-engine.ts` has the hash of all the files of one fixed chain of commits, with each type
    of frame in it. A change of a byte fails it. Whoever changes it on purpose takes another number, and keeps this
-   chain as a test of reading.
+   chain as a test of reading. (Before 0.2.0 is released no such file is anyone's, so until then the hash is set again:
+   once so far, when `hprev` of a commit became the `hstate` of the one before it, I2-F5 (a) of item2-proof.md. Every
+   frame kept its place and its length, and only hashes in them changed.)
 
 What is planned for later and needs another number: several commits under one `fsync` (S9, the place of a frame in its
 group), and a compact form of the state (S12 (b)).
@@ -189,6 +191,64 @@ found at the first append, which is promised by then. When the folder is moved t
 start says so.
 
 *A copy of a folder,* by a program that does not know hard links, has each such segment twice, and works.
+
+### What a loss of power can do that a kill cannot
+
+After a kill, everything that the process did is there, in its order. After a loss of power
+
+- (P1) of the names that were made or deleted since the last `fsync` of the folder, *any part* may be there, in no order;
+- (P2) of the bytes that were appended since the last `fsync` of a file, any of the sectors may be there, others are
+  zeros, and the file may be shorter;
+- (P3) what was synced is there.
+
+No test here cuts the power. The emulated file system does P1 to P3 at every operation of the gates `crash` and `full`,
+for many of the parts and not for all. So here is the argument, one operation after the other, for those that are new.
+(For the old ones it is in durable-proof.md 6.4 to 6.6 and durable-op6.md 4.) Write n for a segment, and *needed* for one
+in which a log has a body by the frames that a start takes.
+
+**Claim.** After any crash, a start finds a name of every needed segment, and every body of an answered frame in it.
+
+1. *The bytes of a body* are in the frame of its commit, before its last hash. A frame that was answered was synced (P3),
+   and no byte of a segment is written twice. So they are there as long as the file has a name.
+2. *The first name,* `log-n`, is on record before the first frame in n is answered (the folder is synced after the
+   segment is made, as before). It is deleted in two places alone: by a compaction, and by a start that finds the
+   snapshot of one. Both come after an `fsync` of the folder that puts the snapshot on record (a start makes one too,
+   since a run that was killed may have made the name and no more).
+3. *The second name,* `body-n`, is made before the first frame with a body in n, with an `fsync` of the folder between.
+   So for each needed segment it is on record. That alone is the claim, until something deletes the name.
+   It holds without this `fsync` too: a name that is lost while `log-n` is there is made again by the start, and synced,
+   before that start deletes any `log-n`; and the `fsync` of point 2 puts both on record. The engine does not rest on
+   the second reason where it has the first. Where a folder cannot be synced (Windows), it has the second alone: see
+   below.
+4. *The second name is deleted* only when no log has a body in n by the state after some frame F, and a later frame, a
+   snapshot, or a seal that covers F is synced. F is then not the last thing in the log. So it is whole at every later
+   start, or the start is refused as damaged, and n is not needed by any state that a start takes. This is the reason
+   for the later frame: while F is the last thing there, it may be found damaged. That takes it back, and n is needed
+   again. If P1 keeps the name although it was deleted, a start deletes it again.
+5. *A start* makes every segment that it reads durable, and then its seals, before it deletes a second name. Without
+   that a start after a *kill* could read F from the memory of the system, delete the name, and a loss of power could
+   then take F away.
+6. *Bodies written again:* the frame with the copies is synced in a segment with its own second name (point 3), and the
+   old name goes with a later frame (point 4). Until then both are there, and the log says which is read. If that frame
+   is lost or damaged, nothing else named the copies, and the old place is read.
+7. *A frame that was cut by a full disk* is shorter than the frame: a write that ends with "no room" did not write all.
+   So whatever P2 leaves of it ends before the frame does, and it is never whole, with or without the seal. That the next
+   segment is on record before `full` is the answer is for the other side: the frames that are answered afterwards are in
+   it. If P1 loses the next segment before that, nothing in it was answered.
+8. *The reserve* is never read. If P1 brings a deleted one back, or loses one that was made, a start deletes it, and
+   makes its own. On a file system that gives the room of a deleted file back later (or never, when a snapshot of the
+   file system has it) the next segment may not find room: the run ends, and that is the case of a reserve that is used
+   up.
+9. *The clock, the closings and the numbers of the components* are in frames, and in the first frames of files that are
+   made whole. They have no other place.
+
+*Windows.* Node cannot sync a folder there, so durable-proof.md 6.8 has an assumption: that the entry of a new segment
+reaches the disk before the first answer from it. The second names need no more than that, and less: only that names are
+kept *in the order* in which they were made and deleted. The journal of NTFS has one order. Then a `log-n` that is gone
+was deleted after `body-n` was made, so `body-n` is there, and while `log-n` is there the start makes the other again. A
+full disk makes one more segment, whose entry is under the old assumption.
+
+*What is outside:* a disk that answers an `fsync` and did not do it, and one that loses what it had.
 
 ## 6. When the disk is full
 
@@ -243,13 +303,61 @@ also after a kill.
 |---|---|---|
 | does not have a component that is given | refused, `runtime.component_missing`, and the text names those that it has | with `create: true` the component is begun, and `made` says so |
 | was made by `serveDurable`, and its component is not among those given | refused, `runtime.store_other_program` | |
-| has a component whose program is another | refused, `runtime.store_other_program`, and the text has the line for `replaces` | with `replaces: { name: id }` it goes on |
+| has a component whose program has other handlers | refused, `runtime.store_other_program`, and the text has the line for `replaces` | with `replaces: { name: id }` it goes on |
+| has a component whose program has another contract | refused, `runtime.store_other_program`, and the text names the first difference, `replaces` or not (below) | under another name the program begins, and the logs stay |
 | was opened by `openComponents` once, and is given to `serveDurable` | refused, `runtime.store_shared`; it names `serveFolder` | |
 | has a component that is *not* given | nothing: it stays as it is, and the logs stay. What a group of it has not done stays waiting | |
 
 A component's program is the one that made *its* last commit. A run that served it and made no commit does not count
 (D-EVO-1). A log has no program on record, so that it can outlive every one of them; whether a contract fits it is
 asked when a port is bound.
+
+### What the record of a program says
+
+**`replaces` stands for the handlers alone, after an upgrade of vizlang as on one version.** A stored state has the ports,
+the timers, the properties, the goals, the fault budgets, the date clocks and the timelines of its program *by their
+places*, and its variables, the states of its protocols and its messages by their names. So another contract reads another
+state from the same bytes. Before this rule a start after an upgrade took the host's word for it, since the data of a
+module may be written in another way by another version. What that did, as seen with programs served over HTTP:
+
+| Another contract | What happened after the upgrade, with `replaces` |
+|---|---|
+| the same two ports in another order | a client's first message was answered 409, as one outside the protocol, and an answer that was not delivered yet stayed so for good |
+| two timers in another order | the one that ran was taken for the other, and never fired |
+| two properties in another order | each went on with the count of the other: with five `Add` behind it, the first `Last` broke `at_most 2 cli!Last`, and its step was answered 500 |
+| `dead_letter 5`, now `dead_letter 2` | a breach, told of a broker that had kept the rule |
+| `n: int[0..1000]`, now `n: int[0..3]` | a value of 6 stayed in `n`, and no proof holds of such a state |
+| `dedup`, `per`, a port or a property that is new, or a variable with another name | each instance that was there answered 500 to its messages |
+
+So the record has the *form* of the program beside its id (`store/form.ts`): everything of the contract by which a state
+is read, or on which what is proved of it rests. By name and in order: the service and the component; the key of `per`;
+the variables with their types and bounds; the timers; the date clocks and the timelines; the ports, each with its
+direction, `log on`, `redeliver`, `dead_letter`, `dedup`, `max`, its senders and its whole contract; the properties, each
+with its whole body, so that one of the same name that counts something else is another one; the goals; the fault
+budgets; the external predicates; and the lag of the timers. A start compares it, and the error names the first
+difference, in words of the program. Some of these changes do no harm that was seen (`dedup` taken away, say). They are
+refused too: a rule with exceptions is one that nobody remembers.
+
+*What is not in it, since it is of the handlers:* what they do, which messages have one, the value that a variable begins
+with, the definition of a read, and the most messages that one step sends to a log. (The room of a log is asked at each
+start with that number as the new handlers have it.) One change of a handler is a change of the form all the same: the
+first `now(D)`, or the first timer at a date of D, gives the state a clock. *Nor is the release of a zone's rules:* each
+instance has their hash, and is refused by itself where it is another one (item4-proof.md, 5.8).
+
+*The texts stay as they are for ever,* since what a version wrote is compared with what a later one writes. So the file
+writes them itself, in numbers, and calls nothing that prints a type or a property for a person. A text says what the
+program has, and nothing of what it does not have: what a later version adds to the language is then in no record of a
+program that does not use it, and a kind of thing that a record lacks is one that the program had none of. A kind that
+only the record has is of a later version, and refused. The gate `form` of `test/store-folder.ts` has the texts of three
+programs letter by letter (`test/store-form.txt`), which have every form of the language. It changes every value of the
+data of their modules and turns every list round, and each time the form is another one. A change of a text takes the next
+`format` of the record, and a reader of this one.
+
+*Request clauses, reads and senders* (`key fresh` among them) are in the form already. The durable runtime takes no program
+with them yet. When it does, each has its row in the table of the gate `program`.
+
+*What it costs:* 0.5 to 1.9 KB for a component (the ten examples), in the first frame of each segment and in each
+snapshot. The reserve for a full disk (section 6) holds 1 MiB, so that frame has room in it.
 
 **What is shared, and what is not:**
 
@@ -315,6 +423,12 @@ What follows from it:
   proportion to what is written, but it is one pause. **A log of 0.2.0 is for up to about 100,000 records that are still
   there,** however many there ever were. This is a recommendation and not a limit of the store. The room of
   the log holds it there, and the host is to be told how many there are (OL-2).
+  *The host is told when it is felt:* when reading the store at a start, or writing its files anew, took more than a
+  second on this machine, a notice says how long, how many records the logs have, and that an age or a room that lets
+  more of them leave makes it shorter. It comes again at twice as many records. Where the logs have no record nothing is told.
+  *Nothing is said of a `room` by its number:* it is in bytes, and a record counts with 256 bytes and more. So 100 MB of
+  room is nearly 400,000 records with a body of a few bytes, and 10,000 of 10 KB. A notice from the number would be
+  wrong for most, and one that is measured is right on every machine.
 - *A commit* has beside its state and its `fsync` a SHA-256 and a short text for each thing that it changes, twice: once
   by the one who commits and once by the store. An append costs 0.17 ms in all here, with its frame.
 - *A program without a log* pays nothing: its commits take the way that they took, and no body is hashed twice.
@@ -326,7 +440,8 @@ What follows from it:
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
 | `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 52 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 18 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 31 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
+| `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
 the frame that needs it; the time between the last reader of a body and the deletion of its name; a compaction; the
@@ -334,13 +449,10 @@ bodies written again; and each operation of a full disk. At each, the run is cut
 disk may have kept of the unsynced writes is tried in many ways. The recovery has every answered frame whole, no
 frame twice, every body that is needed, and no file that nobody reads; and it goes on from there.
 
-*Not run:* a real loss of power. The emulation is that of durable-proof.md 6, and a disk that lies about an `fsync` is
-outside of it.
+*Not run:* a real loss of power. Section 5 has the argument.
 
 ## 11. Open
 
-- **OS-4. The runtime does not use this yet.** Until it does, the clock, `doubted()` and `full` are tested with the stores
-  alone.
 - **OS-1. An opening makes every hash again, and twice.** Ways to less: (a) the look before the fence makes no sum, since
   a refusal is all that rests on it; (b) hash in one call (`crypto.hash`, where Node has it), and build the text of a
   record without the general function; (c) the sum of each page in the snapshot, checked when the page is first used.
@@ -351,4 +463,12 @@ outside of it.
   changes the form. *Recommended:* (b), with (a) inside it, before a log of 0.4 takes more than 0.2.0's 100,000 records.
 - **OS-3. Records are in memory, without their bodies:** about 400 bytes each. An index on the disk comes with the larger
   sizes of 0.4.
-- **OS-5. `opened` is there twice,** here and in `log/rules.ts`, until the rules are merged.
+- **OS-5. A program that gains or loses `log on` begins anew.** A folder refuses it (`runtime.store_other_program`), also where its instances owe nothing. The state has another form there: an
+  instance keeps the conversation of a port that appends only without the word, and with it a message in hand is on record in the log too. So to let the new program go on needs a conversion of
+  the stored state, for each of the four changes (the word gained or lost, by a port that reads or one that appends), which is refused where a message waits on the queue, is in hand, or has
+  a client that waits for its answer; and a proof that each converted state is one that the new program reaches itself. Until then it takes another name in the folder, and the logs stay
+  (docs/guide/logs.md, "When the program changes"). *Recommended:* the conversion for a port that appends and gains the word first, since a service that exists comes to a log that way.
+- **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an
+  error of a timer without `onError`, one of a request without `onRequestError`, a breach of the store that a restart finds, a hook that threw, and a stop record that could not be written. An operator sees
+  the instance, and has to know of which component it is. Ways: (a) `serveFolder` gives the name beside the internals of the log, and each line of a service, of the adapter (`http.ts`, `http-frontend.ts`) and of the
+  runtimes under it (`durable/index.ts`, `index.ts`), is written by one function that has it; (b) `serveFolder` gives each component hooks that write, which would change the way that an error takes, since the runtime asks whether there is one. *Recommended:* (a), with a case for each of these lines.
