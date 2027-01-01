@@ -313,6 +313,7 @@ function unknownIn(e: TraceEntry): string | null {
   if (e.kind === "start") return "the trace of this instance starts in the middle, which this version does not check";
   if (!KINDS.has(e.kind)) return `an entry of the kind ${JSON.stringify(e.kind)}, which this version does not know`;
   if (e.short) return "an entry written while no trace was kept: what its steps were is not in it";
+  if ((e.kind === "log") !== (e.log !== undefined)) return `an entry of the kind ${e.kind}, which ${e.log === undefined ? "does not say from where in a log its message is" : "says from where in a log a message is"}`;
   for (const s of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]) {
     if (!ACTS.has(s.act?.type)) return `a step of the act ${JSON.stringify(s.act?.type)}, which this version does not know`;
     if (!OUTCOMES.has(s.outcome)) return `a step of the outcome ${JSON.stringify(s.outcome)}, which this version does not know`;

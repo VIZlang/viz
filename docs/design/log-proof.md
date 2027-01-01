@@ -750,10 +750,10 @@ commit a client may append, and a record leave. With 3 records, and 2 keys on on
 Controls: the answers wait in the queue; a timeout is no end; any end is an `Ack`.
 
 That program has a reader of its own. `test/log-reader.ts`, in its part `port`, asks the same of the reader and the
-runtime as they are: the 240 contracts with 2 records of one key and one place, 8,621 steps, run to the end, nothing
-found. Larger sizes are not run to their end: how long one takes is not known. What a run with more keys, other ports,
-time and crashes does is asked in runs, and not for every one: each step of the two executors is beside the model in
-`viz run`, and the other way round.
+runtime as they are, with the same 240 contracts. Each of these was run to its end, and nothing found: 3 records of
+one key (22,041 steps), 3 records over 2 keys on one place (224,876), and on two places (312,732; `--size 3,2,2`, 17
+minutes). The tests run a smaller size. What a run with more keys, other ports, time and crashes does is asked in
+runs, and not for every one: each step of the two executors is beside the model in `viz run`, and the other way round.
 
 ## 6. Theorem 2: it goes on
 
@@ -903,8 +903,16 @@ it has to do is in `assumes`, in two rows, since two different things rest on it
   between. So the reader knows over a *restart*, its own or that of the reader before it, which message the component has
   had, and it has the body of it: by then the log may have removed it. Each message fits the contract.
 - **R2.** One request of a key at a time, also when another reader takes over (`one_request_per_key`).
-- **R3.** An answer counts only for the last delivery of its message. Once the message was sent again, an answer that
-  names an earlier delivery changes nothing, and is settled as `lost`.
+- **R3.** An answer counts only for the last delivery of its message that the component has had; one that was rejected or
+  deferred is none. Once the component has had the message again, an answer that names an earlier delivery changes
+  nothing, and is settled as `lost`. (The runtime rejects each delivery that comes while the component works on the
+  message, or after the window of a value in it. A reader that counts those takes each `Ack` of a later step for an
+  earlier delivery's, sends the message again, and can do so for ever.)
+
+  VIZ's own reader needs no number for it. While the component has the message, h has no `again`, and `next` (1.4) gives
+  nothing of the key, however long it takes and whatever window has ended: no delivery can be behind an answer that is
+  still to come. And a hand-over of which nothing is kept, since the step was refused, changes no row: h names what the
+  component had, as before. The story "R3" of `test/log-reader-turns.ts` has both.
 
 With them go the other rows that `redeliver` has (section 6 of f9-redelivery-proof.md), `answer_in_time` among them.
 
@@ -1001,7 +1009,7 @@ A log that was put back has another identity, and takes nothing that names the o
 | Lemma 3a, an age is not cut short | closed, for the time that the store was open; a clock that was put on by mistake: **open**, OL-20 | proof; `time.mts`, 384,935 waits with the rules of the code: nothing found, and each of two controls finds a case; `test/log-rules.ts`, every history of 3 closings out of a list |
 | OI, one instance for a key | closed: the runtime gives the instance, and no host; a row that is not the step's own is `stale` | section 2; `stale.mts`: without point 1 of `step`, one message has two steps, and an `Ack` ends what another instance holds |
 | Lemma S, a part that is lost | closed, under SH | proof; `sum.mjs`, `sum2.mjs` |
-| Theorem 1, both halves | closed, given OI, PO1 for the other ports, and RD1 to RD4 | proof; `port.mts`, with the rules of the code and the step function; `test/log-reader.ts`, with the reader and the runtime: to its end only for 2 records of one key |
+| Theorem 1, both halves | closed, given OI, PO1 for the other ports, and RD1 to RD4 | proof; `port.mts`, with the rules of the code and the step function; `test/log-reader.ts`, with the reader and the runtime as they are: to its end for 3 records over two keys |
 | Theorem 2, it goes on | closed, given RD5 and RD6 | proof |
 | Theorem 3, one commit | closed, given section 2 | proof; a run that is killed at each of its points, on the reference store (`test/log-reader.ts`, `test/log-durable.ts`) and as a process on a folder (`test/log-durable-folder.ts`), comes to the same logs, states and answers; its three controls find a case each |
 | Lemma W, an append in its step | closed | proof; `test/log-port.ts` |

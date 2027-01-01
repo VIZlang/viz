@@ -11,15 +11,14 @@
 import { DurableRuntime, RunStopped, internalOf, type InternalOptions } from "../durable/index.js";
 import { ends } from "../ends.js";
 import { calledSafely, optionsOver, sayNotice } from "../hooks.js";
-import { serveDurable, type DurableHttpOptions as OnStore, type DurableHttp as Served } from "../http-store.js";
+import { breachToStderr, serveDurable, type DurableHttpOptions as OnStore, type DurableHttp as Served } from "../http-store.js";
 import type { DurableHttp, DurableHttpOptions, Ended } from "../http.js";
-import { Runtime, checkModuleVersion, type Generated } from "../index.js";
+import { Runtime, checkModuleVersion, type Delivery, type Generated } from "../index.js";
 import { openComponents } from "../store/folder.js";
 import { plain } from "../store/plain.js";
 import { CLEAN_STOP, type Look, type Store } from "../store/types.js";
 import type { Asks, Bindable, LogOptions, PortBinding } from "./bind.js";
 import { Host, planOf, storeOver, type HostOptions, type LogHandle } from "./host.js";
-import type { LogStore } from "./reader.js";
 
 /** A component of a folder: what `serveDurable` takes for one, but for what is of the folder; and the log of each of its ports that has `log on` */
 export interface ComponentOptions extends Omit<DurableHttpOptions, "folder" | "create" | "peers"> {
@@ -115,7 +114,7 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
   let host: Host | undefined, closing = false, early: Ended | undefined, end = (e: Ended): void => { early ??= e; };
   try {
     const looks = looksOf(names, (n) => held.view(n)), of1 = { folder, had, asks };
-    const { bound } = planOf(of1, looks.get(names[0]!)! as LogStore, Date.now());
+    const { bound } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());
     for (const n of names) restarts(of(n), storeOver(held.view(n), { look: () => looks.get(n)! }), held.generation, { logs: { run: undefined as never, served: { service: services.get(n)!, ...bound.get(n)!, given: never, body: never } } });
     // (another run took the folder since the look: `refusal` says so)
     if (held.fence() !== "ok") throw new RunStopped("fenced as it started");
@@ -134,6 +133,7 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
         generation: held.generation, folder: undefined, create: undefined, replaces: undefined,
         get peers() { return c.peers ?? {}; },
         ...(c.onNotice === undefined && { onNotice: (text: string) => { tell(() => `${n}: ${text}`); } }),
+        ...(c.onBreach === undefined && { onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { breachToStderr(x, breach, d, id, n); } }),
       });
       // (a folder without a log has no clock on record, and a commit there brings none)
       if (host.store.logs().length) internalOf.set(its, { logs: { run: host.run, served: host.served(n) } });

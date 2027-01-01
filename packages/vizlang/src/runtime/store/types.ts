@@ -115,8 +115,8 @@ export const REFUSED = "(R3)";
 export type CommitResult = "ok" | "conflict" | "fenced" | "full";
 export type FenceResult = "ok" | "fenced";
 
-/** What a look reads: the instances and their records, as they were at one moment */
-export type Look = Pick<Store, "list" | "read" | "log" | "logs">;
+/** What a look reads: the instances and their records, and the logs with their times, as they were at one moment */
+export type Look = Pick<Store, "id" | "list" | "read" | "log" | "logs" | "times">;
 
 /** The operations of 2.3 (with durable-op6.md 3.1). Synchronous (decision Q13). */
 export interface Store {

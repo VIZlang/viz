@@ -103,7 +103,7 @@ export class DurableWorld extends World {
   }
   /** (what is on its way to a client or a peer of another port, and where that one stands, is no part of the component, and a message that comes again adds to it: the trace's rules ask
    *  for it. Of a port that reads everything is compared) */
-  protected override sides(p: Program, s: State): unknown { return (conversations(s) as { ev?: string; co?: unknown }[][]).map((l, i) => (Object.hasOwn(p.reads, p.service.ports[i]!.name) ? l : l.map(({ ev: _e, co: _c, ...c }) => c))); }
+  protected override sides(p: Program, s: State): unknown { return (conversations(s, p.service) as { ev?: string; co?: unknown }[][]).map((l, i) => (Object.hasOwn(p.reads, p.service.ports[i]!.name) ? l : l.map(({ ev: _e, co: _c, ...c }) => c))); }
   protected override holder(p: Served, key: string): string { const x = super.holder(p, key); return this.named.get(x) ?? x; }
   protected override read(s: Served, x: string): ReturnType<World["read"]> {
     const D = s.store.read(x), p = this.all_.durable.payloadOf(D.state);
@@ -148,11 +148,19 @@ export class DurableWorld extends World {
   override end(): void { super.end(); this.traced(); }
   protected traced(): void {
     for (const s of this.served) {
-      const it = this.its.get(s.name)!, { service, component } = s.prog, impl = new DslComponent(component, service);
+      const it = this.its.get(s.name)!;
       this.again(() => this.go(() => it.dr.exportTrace()));
-      const sem = new Semantics(service, impl, { ...(component.per ? { per: component.per.type } : {}), timers: component.timers ?? [], entryTimers: entryTimersOf(impl.variables()) });
-      const r = this.all_.trace.wellFormed(it.lines, { sem, heads: new Map<string, StateRecord | null>(s.store.list().map((x) => [x, s.store.read(x).state])) });
-      if (!r.ok) throw new Wrong(`the trace of ${s.name}: ${r.rule} ${r.x ?? ""} ${r.v ?? ""}: ${r.why}`);
+      const is = this.formed(s.name, it.lines);
+      if (is !== "ok") throw new Wrong(`the trace of ${s.name}: ${is}`);
     }
+  }
+  /** the lines of the trace of a component, so far */
+  lines(name: string): string[] { return [...this.its.get(name)!.lines]; }
+  /** what the form of a trace says of these lines of a component */
+  formed(name: string, lines: string[]): string {
+    const s = this.served.find((q) => q.name === name)!, { service, component } = s.prog, impl = new DslComponent(component, service);
+    const sem = new Semantics(service, impl, { ...(component.per ? { per: component.per.type } : {}), timers: component.timers ?? [], entryTimers: entryTimersOf(impl.variables()) });
+    const r = this.all_.trace.wellFormed(lines, { sem, heads: new Map<string, StateRecord | null>(s.store.list().map((x) => [x, s.store.read(x).state])) });
+    return r.ok ? "ok" : `${r.rule} ${r.x ?? ""} ${r.v ?? ""}: ${r.why}`;
   }
 }

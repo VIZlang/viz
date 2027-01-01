@@ -20,6 +20,7 @@ import * as trace from "../src/runtime/trace.js";
 import * as store from "../src/runtime/store/index.js";
 import type { Json } from "../src/runtime/store/canonical.js";
 import type { Store } from "../src/runtime/store/types.js";
+import { SIZES } from "../src/runtime/store/engine/index.js";
 import { type OpenComponents, openComponents } from "../src/runtime/store/folder.js";
 import { DslComponent } from "../src/check/impl.js";
 import { Semantics, type State, entryTimersOf } from "../src/run/step.js";
@@ -197,7 +198,7 @@ try {
       let answers = 0, full = false;
       // (what is smaller than the reserve fits into what the reserve gave, and the store writes nothing else before it has one again)
       (fs as { writeSync: unknown }).writeSync = (fd: number, data: Uint8Array, ...rest: never[]) => {
-        if (full && fd > 2 && (data.length > 2000 || fs.readdirSync(folder).some((f) => f.startsWith("ROOM-")))) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
+        if (full && fd > 2 && (data.length >= SIZES.room || fs.readdirSync(folder).some((f) => f.startsWith("ROOM-")))) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
         return (real as (...a: unknown[]) => number)(fd, data, ...rest);
       };
       try {

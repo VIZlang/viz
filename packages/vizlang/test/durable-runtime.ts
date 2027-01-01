@@ -2630,7 +2630,7 @@ const MUTATIONS: Mutation[] = [
   { name: "said-form-unsaid", what: "a line written escaped does not say so", file: "runtime/store/plain.ts",
     edits: [[" (written as in a JSON string: \\\\u and four hexadecimal digits are one character, \\\\\\\\ is a backslash, and \\\\\" a double quote)`", "`"]] },
   { name: "said-breach-raw", what: "the adapter's own report of a breach written as it is", file: HTTP,
-    edits: [["  line(() => `viz runtime: a breach on", "  ((f: () => string) => { console.error(f()); })(() => `viz runtime: a breach on"]] },
+    edits: [["  line(() => `viz runtime: ${component !== undefined", "  ((f: () => string) => { console.error(f()); })(() => `viz runtime: ${component !== undefined"]] },
   { name: "said-notice-raw", what: "a notice written as it is", file: HTTP,
     edits: [["${plain(`viz runtime: ${text}`)}", "viz runtime: ${text}"]] },
   { name: "said-key-escaped", what: "the store's public key written as one line", file: HTTP,

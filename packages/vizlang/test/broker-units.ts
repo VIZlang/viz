@@ -780,7 +780,7 @@ const UN = "runtime/undo.ts" as Mutation["file"];
 const ALONE: (Mutation & { on: string })[] = ([
   ["a step that is cut is not undone", "    undo(hold.undo);\n", "", "per key: a first"],
   ["a step is undone once the host has something of it", "    this.handsOver(hold);\n    // the step is done", "    // the step is done", "per key: a second"],
-  ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
+  ["a report is undone once the host has something of it", "    this.handsOver(hold);\n    if (of) hold.ended = ", "    if (of) hold.ended = ", "asks for a timer again"],
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
   ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
   ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
@@ -842,7 +842,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["errors that begin alike are counted as one", "text.length > 64 ? createHash(\"sha256\").update(text).digest(\"base64\") : text", "text.slice(0, 64)", "stray", HT],
   ["what a step had written when it threw is committed", "const whole = (unit && !still) || half || untold;", "const whole = (unit && !still) || untold;", "owed", "runtime/durable/index.ts"],
   ["a step whose messages are not in the outbox is committed", "if (lost !== undefined) throw", "if (lost !== undefined && !ids.length) throw", "owed", "runtime/durable/index.ts"],
-  ["a commit is known once more than one thing is written of it", "      m.expect = c; // (first: were it cut before this, the check after it would take the commit for a stranger's)\n      if (inst) m.none = false;\n      this.unsure.delete(x);\n", "      this.unsure.delete(x);\n      m.expect = c;\n      if (inst) m.none = false;\n", "owed", "runtime/durable/index.ts"],
+  ["a commit is known once more than one thing is written of it", "    if (res === \"ok\") m.expect = c; // (first: were it cut before this, the check after it would take the commit for a stranger's)\n    if (part) this.ofStore(x, () => this.reader!.after(x, res, part, did));\n    if (res === \"full\") throw noRoom();\n    if (res === \"ok\") {\n      if (inst) m.none = false;\n      this.unsure.delete(x);\n", "    if (part) this.ofStore(x, () => this.reader!.after(x, res, part, did));\n    if (res === \"full\") throw noRoom();\n    if (res === \"ok\") {\n      this.unsure.delete(x);\n      m.expect = c;\n      if (inst) m.none = false;\n", "owed", "runtime/durable/index.ts"],
   ["an answer that was cut before its entry had begun leaves its unit in flight", " if (ownError(e) && !this.owing(x)) this.owe(x); }", " }", "owed", "runtime/durable/index.ts"],
   ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    });", "    });", "owed", HT],
   ["an error as a request to a peer connects is heard by nobody", "try { on = !closed && h.live(); } catch { req.destroy(); end(\"unsent\"); return; }", "on = !closed && h.live();", "owed", HT],

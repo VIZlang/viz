@@ -10,7 +10,7 @@
 //   a notice      begins with its name, and names a message by its place. The key may be personal data, and is in no notice
 import { RuntimeErr as RuntimeError } from "../../check/impl.js";
 import type { RuntimeCode } from "../../codes/index.js";
-import { sayNotice } from "../hooks.js";
+import { say, sayNotice } from "../hooks.js";
 import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import { commitId, newNonce, type Change, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
@@ -67,6 +67,8 @@ const MOST = 1 << 20;
 const SHARE = 0.8;
 /** ms: what left is told no more often, and a clock that is behind by less is no news */
 const MINUTE = 60_000;
+/** so many turns that an error cut, each less than a minute after the one before, end the run */
+const CUTS = 3;
 /** ms: the longest that a timer of the platform waits */
 const MAX_TIMER = 2 ** 31 - 1;
 
@@ -136,7 +138,7 @@ export interface HostOptions {
   onNotice?: (notice: string) => void;
   /** ms since 1970 */
   now?: () => number;
-  /** the run is over, and nothing more of it is done: another one has the store; or a turn threw `error`, which is one of VIZ or of the store */
+  /** the run is over, and nothing more of it is done: another one has the store; or one turn after the other was cut, the last one by `error`, which is one of VIZ or of the store */
   over?: (e: { why: "fenced" } | { why: "failed"; error: unknown }) => void;
 }
 
@@ -159,6 +161,8 @@ export class Host {
   private ended: string | undefined;
   private turn: { at: number; drop: () => void } | undefined;
   private watch: ReturnType<typeof setInterval> | undefined;
+  /** the turns that an error cut, one soon after the other, and when the last one was */
+  private cuts = { n: 0, at: -Infinity };
   /** what the host was told of: how much it was then */
   private readonly told = new Map<string, number>();
   /** by log and group: what left, and when that was told last */
@@ -175,9 +179,12 @@ export class Host {
     this.store = heard(store as LogStore, (d) => { this.hear(d); });
     const names = (): string[] => this.store.logs(), { least } = this.store.times(), own = Math.floor(host()), now = Math.max(own, least), plan = planOf(o, this.store, own);
     this.bound = plan.bound;
+    const doubted = this.store.doubted?.() ?? [];
+    for (const { log, why } of doubted) if (plan.frames.some((f) => f.log === log)) throw refused("runtime.store_damaged", `the folder ${JSON.stringify(o.folder)} cannot be served so: this start would change the log ${log}, and ${why}. Until then it can be served as it was before, and then what does not touch that log goes on`, { folder: o.folder, why: `the log ${log}: ${why}` });
     for (const f of plan.frames) this.frame(now, f.log, f.changes);
     if (!plan.frames.length && names().length) this.frame(now);
     for (const text of plan.notices) this.tell(text);
+    for (const { log, why } of doubted) this.tell(`log_damaged: the log ${log}: ${why}. No message of it is handed over, and a step that appends to it is not made. What does not touch it goes on`);
     if (least - own > MINUTE) this.tell(`log_clock: the clock of this machine is ${span(least - own)} behind the last time that is on record in the folder. The time of the logs goes on from there, and never back, so each message has a time that is so much ahead. If that clock was ahead before, this is all; if it is behind now, set it right`);
     // (a host with a clock of its own has one clock: it does not stand still for its timers alone)
     this.run = new Logs({
@@ -190,7 +197,6 @@ export class Host {
     this.watch = setInterval(() => { this.look(); }, Math.max(1000, Math.min(MINUTE, ...lags.map((ms) => Math.floor(ms / 4)))));
     this.watch.unref();
     this.look();
-    this.go(0);
   }
 
   /** One frame of the start: what it changes of a log, or the clock alone */
@@ -210,10 +216,19 @@ export class Host {
     const one = (): void => {
       this.turn = undefined;
       let r: ReturnType<Logs["turn"]>;
-      try { r = this.run.turn(); } catch (error) { this.end("an error ended it"); this.o.over?.({ why: "failed", error }); return; }
+      try { r = this.run.turn(); } catch (error) { this.cut(error); return; }
       if (r.did) this.go(0); else if (r.at !== undefined) this.go(r.at);
     };
     if (at === 0) { const t = setImmediate(one); this.turn = { at, drop: () => { clearImmediate(t); } }; } else { const t = setTimeout(one, Math.min(MAX_TIMER, Math.max(1, at - this.run.time()))); this.turn = { at, drop: () => { clearTimeout(t); } }; }
+  }
+  /** An error cut a turn, or what the run does after a frame. What is on record is so, and the next turn looks in the logs for what is to be done. So it goes on. But one that is cut each time helps nobody, and then the host is to know */
+  private cut(error: unknown): void {
+    const now = this.run.time(), { cuts } = this;
+    cuts.n = now - cuts.at < MINUTE ? cuts.n + 1 : 1;
+    cuts.at = now;
+    if (this.run.ended || cuts.n >= CUTS) { this.end("an error ended it"); this.o.over?.({ why: "failed", error }); return; }
+    this.tell(`log_turn: an error cut what the run does with the logs: ${say(error)}. What is on record stays so, and the run goes on with it. The third such error ends the service, if each came within a minute of the one before`);
+    this.go(0);
   }
   private end(why: string): void {
     if (this.ended !== undefined) return;
@@ -252,6 +267,7 @@ export class Host {
     const its = all.filter((g) => g.set === set), others = [...new Set(all.filter((g) => !this.bound.has(g.component)).map((g) => g.component))];
     if (this.bound.has(component)) throw new Error(plain(`remove: ${component} is served. Start without it in 'components', and then remove it`));
     if (!its.length) throw new Error(plain(`remove: no log has a group of ${String(component)}${others.length ? `. Not served, and with a group: ${others.join(", ")}` : ""}`));
+    this.run.open(its.map(({ log }) => log));
     for (const { log, id } of its) { this.run.change(log, (l) => remove(l, id)); this.live(); }
     return its.map(({ log, group }) => ({ log, group }));
   }
@@ -322,8 +338,9 @@ export class Host {
   }
   private lagOf({ name, limits }: Log): number { return lagOf(this.o.asks.logs?.[name], limits); }
 
-  /** the groups that are behind, by time and by room; and what left and was not told yet */
+  /** the groups that are behind, by time and by room; and what left and was not told yet. And a turn: where an error cut what follows on a frame, nobody has said that there is something to do */
   private look(): void {
+    this.go(0);
     const now = this.run.time();
     for (const log of this.store.logs().map((name) => this.store.log(name)!)) for (const g of log.groups) {
       const e = firstOf(log, g), old = e ? now - e.time : 0, { room, age } = log.limits, { records } = log.pieces[0]!, most = room ? room.bytes * SHARE : Infinity;

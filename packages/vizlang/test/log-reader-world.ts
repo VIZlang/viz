@@ -18,7 +18,11 @@ import { DslComponent } from "../src/check/impl.js";
 import { type Action, Semantics, type State, entryTimersOf } from "../src/run/step.js";
 
 /** the conversations of a state. The number of a message is left out: it only tells a copy from the message, and both sides count on their own */
-export const conversations = (s: State): unknown => s.cv!.map((l) => l.map((c) => ({ ...c, last: c.last && { ...c.last, id: 0 } })));
+export const conversations = (s: State, { ports }: RService): unknown => s.cv!.map((l, i) => {
+  // (the runtime keeps no time of a message: what is given again has its values from the log)
+  const kept = <M extends { m: string; a: readonly Value[] }>(m: M): M => { const { fields } = ports[i]!.contract.messages.get(m.m)!; return { ...m, a: m.a.map((v, k) => (["time", "timeline"].includes(fields[k]!.type.k) ? null : v)) }; };
+  return l.map((c) => ({ ...c, ...(c.rd && { rd: kept(c.rd) }), ci: c.ci.map(kept), last: c.last && { ...kept(c.last), id: 0 } }));
+});
 /** the modules under test: those of the package, or the copies of a mutant */
 export interface Kit { reader: typeof ReaderModule; rules: typeof RulesModule; native: typeof NativeModule; runtime: typeof RuntimeModule; store: typeof StoreModule; /** the world that the stories and the random runs are in, where it is not the one of this file */ world?: (programs: Program[], o?: Setting) => World }
 const J = JSON.stringify;
@@ -107,6 +111,16 @@ service Timed1 { provides jobs: Timed  time { timer lag 1h }  faults { log on jo
   component: `component Until for Timed1 per m: MsgKey {
   on jobs?Entry(b, by) { send jobs!Ack }
   on jobs?Truncated { send jobs!Ack }
+}`,
+};
+/** the same, and each entry has its `Ack` two hours after it was taken: by then it is past its time */
+export const LATE: Source = {
+  service: TIMED.service.replace("lag 1h", "lag 1min"),
+  component: `component After for Timed1 per m: MsgKey {
+  timer done
+  on jobs?Entry(b, by) { start done after 2h }
+  on jobs?Truncated { send jobs!Ack }
+  on done { send jobs!Ack }
 }`,
 };
 /** A contract that is not closed: after the `Ack` the component still has something to say */
@@ -501,7 +515,7 @@ export class World {
   }
   protected holder(p: Served, key: Key): string { return p.prog.component.per ? (JSON.parse(key) as string).slice(1) : this.one; }
   /** the conversations that are compared */
-  protected sides(_p: Program, s: State): unknown { return conversations(s); }
+  protected sides(p: Program, s: State): unknown { return conversations(s, p.service); }
   /** N5: the same step in the model: each action is one that it allows there, and the events and the state are the same */
   private model({ p, x, acts, answers, events, after }: Plan): void {
     const id = `${p.name}|${x}`, { service, component } = p.prog;
@@ -561,9 +575,10 @@ export function script(w: World, n = 0): void {
   const copyOf = w.served.find((s) => s.name === "copy"), allOf = w.served.find((s) => s.name === "all");
   const put = (key: string, body: string, at: number): void => { if (w.ever.get("in")!.length > at) return; if (w.logs.append("in", [{ log: "in", key: JSON.stringify(key), body: ["Entry", body] }] as never) === "full") put(key, body, at); };
   ["a:1", "a:n1", "b:1", "a:w1", "b:n2", "c:w2", "a:3", "b:w3"].forEach((t, i) => { const [k, b] = t.split(":"); put(`#${k}`, `#${b}.${n}`, i); });
-  const go = (): void => { if (allOf) for (let i = 0; i < 4; i++) { w.client(allOf, w.one, "adm", "Go", []); w.quiet(); } };
+  // (a client that is told that there is no room asks again, until there is)
+  const go = (): void => { if (allOf) for (let i = 0; i < 4; i++) { while (w.client(allOf, w.one, "adm", "Go", []) === "room"); w.quiet(); } };
   w.quiet();
-  if (copyOf) { const r = w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); if (r === "room") w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); }
+  if (copyOf) while (w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }) === "room");
   w.quiet(); go(); w.end();
 }
 export type { Change, Log };

@@ -323,7 +323,7 @@ export function bind(asks: Asks, has: Has, draw: () => Id = newNonce): Plan {
     if (changes.length) frames.push({ log: n, changes });
   }
   const made = [...(has.components.length ? [] : [`the folder ${JSON.stringify(has.folder)}`]), ...[...plans.keys()].filter((n) => !of.has(n)).map((n) => `the log ${n}`), ...notThere.map((n) => `the component ${n}`)];
-  if (made.length) notices.unshift(`made: ${list(made)}. If one of them was to be there already, stop, and find where it is: this one has nothing in it`);
+  if (made.length) notices.unshift(`made: ${list(made)}. If one of them was to be there already, stop, and find where it is: this one has nothing in it. Leave create out from the next start on`);
   for (const log of has.logs) for (const g of log.groups) if (!names.includes(g.component) && !past.has(g.set)) notices.push(`log_unserved: the group ${g.name} of the log ${log.name} is on record, and nothing here serves ${g.component}. What it has not done stays for it${log.limits.room?.policy === "refuse" ? ", and takes the room of the log" : ""}. If it is not to come back, remove it: service.remove(${JSON.stringify(g.component)})`);
   const bound = new Map(names.map((component): [string, Bound] => [component, {
     component, set: sets.get(component)!, texts: texts.get(component)!,

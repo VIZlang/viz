@@ -4,6 +4,7 @@
 //   end       the order of the end: the clock, the stop record, the folder; a close as at a crash; an error of the logs, and a component that stops: each is the end of all;
 //   calls     a component that asks another one of the same host is seen, and a circle over that is refused;
 //   after     two programs after each other on one log: the second one has the messages that the first one had, and the group of the first one is removed;
+//   hurt      the last message of a log is damaged on the disk, and may have been answered: the host is told at each start, nothing is done on that log, and the rest goes on, until the bytes of it are moved away;
 //   told      what a component tells has its name before it, unless it has an `onNotice` of its own; and a folder without a log;
 //   kills     a process with both components that is killed at random moments while orders come in: each one is packed once, in the order of its key.
 // Each rule of the module is taken out by a mutation, which the gate that its row names has to find.
@@ -60,6 +61,9 @@ const SOURCES = {
   /** orders again what it reads: it waits for the answer of a shop, and then it is done with the message */
   again: [`${TYPES}${SHOP}${ENTRIES}service S { provides orders: Entries  requires shop: Shop max 2  faults { log on orders } }`,
     `component Again for S per order: OrderId { on orders?Ordered(goods) { send shop[order]!Place(goods) }  on shop?Placed { send orders!Ack } }`],
+  /** the shop that appends each order twice: another handler, and the same contracts */
+  shop2: [`${TYPES}${SHOP}${append("Ordered(goods: Goods)")}service S { provides cli: Shop  requires out: Append  faults { log on out } }`,
+    `component Counter for S per order: OrderId { on cli?Place(goods) { send out[order]!Ordered(goods)  send out[order]!Ordered(goods)  send cli!Placed } }`],
   /** the shop and the one that orders again, without the word `log on` */
   shop0: [`${TYPES}${SHOP}${append("Ordered(goods: Goods)")}service S { provides cli: Shop  requires out: Append max 5 }`,
     `component Counter for S per order: OrderId { on cli?Place(goods) { send out[order]!Ordered(goods)  send cli!Placed } }`],
@@ -88,9 +92,9 @@ const last = (dir: string): number => Math.max(0, ...fs.readdirSync(dir).flatMap
 /** the clock on record, read as a start reads it, and then the run is given up */
 async function clockOf(dir: string, components: Record<string, Generated>): Promise<Clock | null> {
   const h = await openComponents(dir, components);
-  try { return (h.view(Object.keys(components)[0]!).look!() as unknown as { times(): { clock: Clock | null } }).times().clock; } finally { h.close(); }
+  try { return h.view(Object.keys(components)[0]!).look!().times!().clock; } finally { h.close(); }
 }
-type Coded = { code?: string; message: string };
+type Coded = { code?: string; message: string; coded?: { values?: Record<string, unknown> } };
 const caught = async (f: () => Promise<unknown>): Promise<Coded | null> => { try { await f(); return null; } catch (e) { return e as Coded; } };
 interface World {
   /** a start on the folder, with what the host is told */
@@ -127,10 +131,10 @@ const peerOf = (status: number): Promise<{ url: string; got: string[]; free(): v
   s.listen(0, "127.0.0.1", () => { ok({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, got, free: () => { s.close(); } }); });
 });
 const isFree = (port: number): Promise<boolean> => new Promise((ok) => { const s = net.createServer().once("error", () => { ok(false); }).listen(port, "127.0.0.1", () => { s.close(() => { ok(true); }); }); });
-/** the next turn of the run on the logs throws this */
-async function withTurn(error: Error, f: () => Promise<void>): Promise<void> {
+/** each turn of the run on the logs throws this, or the next `n` of them */
+async function withTurn(error: Error, f: () => Promise<void>, n = Infinity): Promise<void> {
   const was = Logs.prototype.turn;
-  Logs.prototype.turn = () => { Logs.prototype.turn = was; throw error; };
+  Logs.prototype.turn = function (this: Logs) { if (n-- > 0) throw error; return was.call(this); };
   try { await f(); } finally { Logs.prototype.turn = was; }
 }
 
@@ -196,6 +200,30 @@ async function words({ serve, refused }: World, upgrade: boolean): Promise<void>
   must(!bad.length, bad.join("\n       "));
 }
 
+/** With `replaces`, another handler goes on from the state of the old one, and may append more in one step: the room that a log has on record is asked again */
+async function grows({ serve, refused }: World, upgrade: boolean): Promise<void> {
+  const [shop, shop2] = await Promise.all((["shop", "shop2"] as const).map(of)), log = { orders: "orders" }, before = await earlier(), logs = { out: "orders" }, largest = 1000;
+  const room = (bytes: number) => ({ logs: { [log.orders]: { largest, room: { bytes, policy: "refuse" as const } } } }), least = async (generated: Generated): Promise<number> => {
+    const e = await caught(() => serve(fresh(), { a: { generated, logs } }, { create, ...room(1) }));
+    same(e?.code, "runtime.log_too_small", "a room of one byte");
+    return e!.coded!.values!.needs as number;
+  };
+  const [one, two] = [await least(shop!), await least(shop2!)];
+  must(two === 2 * one, `a step of two messages needs ${two}, and one of one ${one}`);
+  const dir = fresh(), old = { a: { generated: shop!, logs } }, first = upgrade ? await before.serveFolder({ folder: dir, components: old, create, onNotice: () => { /* not of this gate */ }, ...room(one) }) : await serve(dir, old, { create, ...room(one) });
+  await place(first.components.a!.url, "k", "#lamp", "1").finally(() => first.close());
+  const id = /replaces: \{ "a": "([^"]+)" \}/.exec(await refused(dir, { a: { generated: shop2!, logs } }, "runtime.store_other_program"))?.[1];
+  must(id, "the text does not say how the host gives its word");
+  const now = { a: { generated: shop2!, logs, replaces: id! } };
+  await refused(dir, now, "runtime.log_too_small");
+  let s = await serve(dir, old);
+  same(await place(s.components.a!.url, "k", "#chair", "2"), 200, "an order at the old program, after the new one was refused");
+  await s.close();
+  s = await serve(dir, now, room(two));
+  same(await place(s.components.a!.url, "k", "#desk", "3"), 200, "an order at the new one, with room for its step");
+  same((await s.logs.orders!.read()).records.slice(-2).map((m) => m.fields.goods), ["#desk", "#desk"], "what its step appended");
+}
+
 // ---------------------------------------------------------------- the gates
 
 const GATES: Record<string, (w: World) => Promise<void>> = {
@@ -204,7 +232,8 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await refused(dir, both, "runtime.store_missing");
     must(!fs.existsSync(dir), "a start without create has made the folder");
     let s = await serve(dir, both, { create });
-    same(named(s.told, "made").length, 1, "the notices of what is made");
+    same([s.told.length, named(s.told, "made").length], [1, 1], "what the host is told of a new folder: once, each thing by its name");
+    must(/Leave create out from the next start on$/.test(s.told[0]!), `what is made is told without a word on the next start: ${s.told[0]}`);
     for (const what of [`the folder ${J(dir)}`, "the log orders", "the log parcels", "the component shop", "the component packer"]) must(named(s.told, "made")[0]!.includes(what), `what is made has no ${what}: ${J(s.told)}`);
     same([await place(s.components.shop!.url, "a", "#lamp", "1"), await place(s.components.shop!.url, "b", "#chair", "2")], [200, 200], "two orders");
     await until("two parcels", async () => (await packed(s)).length === 2);
@@ -313,8 +342,13 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       same([stopped(dir), await isFree(at[0]!), await isFree(at[1]!)], [last(dir), true, true], `what is left once ${name} has stopped`);
     }
 
-    // an error in a turn of the logs
+    // an error in a turn of the logs: one is told, and the service goes on; and one in each turn is the end
     s = await serve(dir, { shop, packer });
+    await withTurn(new Error("a turn that fails once"), async () => {
+      await s.logs.orders!.append("Ordered", "#p", { goods: "#p" });
+      await until("the parcel after a turn that failed", async () => (await packed(s)).some(([k]) => k === "#p"));
+    }, 1);
+    same(named(s.told, "log_turn").map((n) => n.includes("a turn that fails once")), [true], "what the host is told of a turn that failed once");
     await withTurn(new Error("a turn that fails"), async () => {
       await s.logs.orders!.append("Ordered", "#q", { goods: "#q" });
       const e = await Promise.race([s.ended, wait(5000)]) as { why: string; error?: Error } | undefined;
@@ -323,6 +357,39 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(s.told.some((n) => /the service has ended by itself \(failed\): a turn that fails/.test(n)), `what the host is told of it: ${J(s.told)}`);
     s = await serve(dir, { shop, packer });
     await until("the parcel of what was appended", async () => (await packed(s)).some(([k]) => k === "#q"));
+  },
+
+  hurt: async ({ serve }) => {
+    const dir = fresh(), shop = await shopOf(), packer = await packerOf();
+    let s = await serve(dir, { shop, packer }, { create });
+    await place(s.components.shop!.url, "a", "#lamp", "1");
+    await until("a parcel", async () => (await packed(s)).length === 1);
+    await s.close();
+    s = await serve(dir, { shop });
+    await s.logs.orders!.append("Ordered", "#b", { goods: "#the-last-one" });
+    // (as a kill leaves the folder: what the run writes as it ends is not there)
+    const file = path.join(dir, fs.readdirSync(dir).filter((f) => /^log-\d+\.viz$/.test(f)).sort().at(-1)!), bytes = fs.readFileSync(file), at = bytes.lastIndexOf("#the-last-one");
+    await s.close({ stop: false });
+    must(at > 0, "the message is not in the newest file");
+    bytes[at + 1]! ^= 1;
+    fs.writeFileSync(file, bytes);
+    for (let i = 0; i < 2; i++) {
+      s = await serve(dir, { shop, packer });
+      const its = named(s.told, "log_damaged"), side = fs.readdirSync(dir).filter((f) => f.startsWith("tail-"));
+      must(its.length === 1 && side.length === 1 && its[0]!.startsWith("log_damaged: the log orders: ") && its[0]!.includes(side[0]!), `what the host is told of a damaged log: ${J(s.told)}; ${J(side)}`);
+      // (its step is not made, and the client has no answer that says it was)
+      let status = 0;
+      try { status = await place(s.components.shop!.url, "a", "#chair", "2"); } catch { /* the connection was cut */ }
+      must(status === 0 || status >= 500, `an order whose log is damaged is answered ${status}`);
+      same((await s.logs.parcels!.append("Packed", "#x", { goods: "#x", n: 1 })).outcome, "appended", "the other log");
+      same((await packed(s)).filter(([k]) => k === "#b"), [], "what is done with a message that is damaged");
+      await s.close();
+    }
+    for (const f of fs.readdirSync(dir)) if (f.startsWith("tail-")) fs.renameSync(path.join(dir, f), `${dir}-${f}`);
+    s = await serve(dir, { shop, packer });
+    same([named(s.told, "log_damaged"), await place(s.components.shop!.url, "a", "#chair", "2")], [[], 200], "once the bytes are moved away");
+    await until("the parcel of that order", async () => (await packed(s)).some(([, goods]) => goods === "#chair"));
+    await s.close();
   },
 
   calls: async ({ serve, refused }) => {
@@ -372,9 +439,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
   },
 
   // A program that gains or loses `log on` is another one, whatever the host says (`replaces`) and whichever version of vizlang wrote the state: what its instances owe on that port, or have in hand, is of the other kind
-  word: (w) => words(w, false),
+  word: async (w) => { await words(w, false); await grows(w, false); },
   /** the same after an upgrade: the folder names another version of vizlang, and then the form of a program says nothing */
-  upgrade: (w) => words(w, true),
+  upgrade: async (w) => { await words(w, true); await grows(w, true); },
 
   told: async ({ serve }) => {
     // (nobody takes the answer at the port `cli`: its hand-off is lost, which the runtime of the component tells)
@@ -400,6 +467,17 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await until("the answer at the peer", () => got.some((u) => /^\/v0\/c\/cli\/Placed/.test(u)));
     await s.close();
     peer.close();
+
+    // a breach goes to standard error with the name of its component, and not there where the component has a hook of its own (a message that is handed again, and no copies are declared)
+    const deaf = await peerOf(503), lines: string[] = [], heard: string[] = [], err = process.stderr.write, shops = { generated: await of("shop0"), peers: { out: deaf.url }, retryDelay: 1 };
+    process.stderr.write = ((what: unknown) => { lines.push(String(what)); return true; }) as typeof err;
+    try {
+      const s3 = await serve(fresh(), { one: shops, two: { ...shops, onBreach: (x: string) => { heard.push(x); } } }, { create });
+      for (const [c, k] of [["one", "k1"], ["two", "k2"]] as const) await place(s3.components[c]!.url, k, "#lamp", "1");
+      await until("both breaches", () => heard.length > 0 && lines.some((l) => l.includes("'k1'")));
+      await s3.close();
+    } finally { process.stderr.write = err; deaf.free(); }
+    same([lines.filter((l) => l.includes("a breach on")).map((l) => l.slice(0, l.indexOf(" (id"))), heard], [["viz runtime: one: a breach on 'k1'"], ["k2"]], "where the breaches are told");
 
     // a folder without a log
     const s2 = await serve(fresh(), { alone: { generated: await of("alone") } }, { create });
@@ -475,12 +553,16 @@ async function kills(rounds: number): Promise<string | null> {
 
 /** `file`: that of the folder, and not this module */
 const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string; file?: "folder" }[] = [
+  { name: "upgrade-replaced", gate: "upgrade", file: "folder", what: "after an upgrade the word of the host is enough for another contract", from: "const other = differs(was.form ?? {}, is.form ?? {}),", to: "const other = was.vizlang === is.vizlang && differs(was.form ?? {}, is.form ?? {})," },
   { name: "word-replaced", gate: "word", file: "folder", what: "the word of the host is enough for another contract", from: "if (!other && replaces === was.id) return;", to: "if (replaces === was.id) return;" },
+  { name: "made-twice", gate: "start", file: "folder", what: "a new folder is told by the store and by the host", from: "if (fresh && !second) notices.push(", to: "if (fresh) notices.push(" },
+  { name: "breach-unnamed", gate: "told", what: "a breach on standard error does not say of which component it is", from: "breachToStderr(x, breach, d, id, n);", to: "breachToStderr(x, breach, d, id);" },
+  { name: "breach-not-its-own", gate: "told", what: "a component's own onBreach is not called", from: "...(c.onBreach === undefined && {", to: "...({" },
   { name: "options-any", gate: "start", what: "an option that is none is taken", from: "if (!OPTIONS.includes(k)) no(", to: "if (false) no(" },
   { name: "options-folder", gate: "start", what: "an option of the folder is taken from a component", from: "for (const k of OF_FOLDER) if (", to: "for (const k of OF_FOLDER) if (false && " },
   { name: "options-words", gate: "start", what: "create and restored are whatever they are", from: `if (o[k] !== undefined && typeof o[k] !== "boolean") no(`, to: "if (false) no(" },
   { name: "options-none", gate: "start", what: "a folder is served without a component", from: " || !Object.keys(o.components).length) no(", to: ") no(" },
-  { name: "bind-late", gate: "start", what: "the binding is asked after the fence alone", from: "const { bound } = planOf(of1, looks.get(names[0]!)! as LogStore, Date.now());", to: `const { bound } = planOf({ ...of1, asks: { ...asks, create: true, logs: {}, components: Object.fromEntries(Object.entries(asks.components).map(([n, c]) => [n, { ...c, service: { ...c.service, ports: [] } as never, logs: {} }])) } }, { ...looks.get(names[0]!)!, id: () => "x", logs: () => [], log: () => undefined, times: () => ({ clock: null, closings: [], least: 0 }) } as never, Date.now());` },
+  { name: "bind-late", gate: "start", what: "the binding is asked after the fence alone", from: "const { bound } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());", to: `const { bound } = planOf({ ...of1, asks: { ...asks, create: true, logs: {}, components: Object.fromEntries(Object.entries(asks.components).map(([n, c]) => [n, { ...c, service: { ...c.service, ports: [] } as never, logs: {} }])) } }, { ...looks.get(names[0]!)!, id: () => "x", logs: () => [], log: () => undefined, times: () => ({ clock: null, closings: [], least: 0 }) } as never, Date.now());` },
   { name: "restarts-late", gate: "start", what: "a component refuses only once the others have begun", from: "    for (const n of names) restarts(", to: "    for (const n of names.slice(0, 0)) restarts(" },
   { name: "create-not", gate: "start", what: "create is not given to the binding", from: "    create, restored, ...(o.logs", to: "    create: true, restored, ...(o.logs" },
   { name: "restored-not", gate: "start", what: "restored is not heard", from: "    create, restored, ...(o.logs", to: "    create, restored: false, ...(o.logs" },

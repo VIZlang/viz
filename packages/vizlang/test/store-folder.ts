@@ -237,7 +237,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       try {
         Object.assign(E.SIZES, { room: 5000, portion: 3000 });
         const disk = fresh(), one = await open(disk, both, { create: true });
-        same([one.made, one.components, one.notices.some((t) => t.includes("a new store is made"))], [{ folder: true, components: ["shop", "mail"] }, ["shop", "mail"], true], "a new folder");
+        same([one.made, one.components, one.notices], [{ folder: true, components: ["shop", "mail"] }, ["shop", "mail"], []], "a new folder, which its host tells");
         PAUSE.ms = 0; for (const name of ["shop", "mail"]) one.view(name).look!(); PAUSE.ms = pause;
         same(told.filter((t) => t.includes("reading the store")), [], "a start without a record is not told");
         for (const name of ["shop", "mail"]) same(one.view(name).fence(one.generation), "ok", "a fence");
@@ -245,6 +245,8 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         const reserve = path.join(disk, `ROOM-${one.generation}`);
         must(fs.existsSync(reserve), "a store that has a log has a reserve");
         same([change(one, [put("hello")]), ...["shop", "mail"].map((name) => [one.view(name).logs!(), one.view(name).body!("L", [0, 0, 0, 0])])], ["ok", [["L"], "hello"], [["L"], "hello"]], "a log is of each component");
+        const at = one.view("shop").look!(), times = one.view("mail").times!();
+        same([at.id(), at.times!(), at.logs!(), times.clock !== null], [one.view("mail").id(), times, ["L"], true], "a look after the host's fence, at the store and the times of its logs");
         told.length = 0;
         // (the disk has room for what the reserve gave, and for no more)
         await patched("writeSync", (real) => ((fd: number, data: Uint8Array, ...rest: unknown[]) => {
@@ -2023,7 +2025,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a lock file that cannot be read is a damaged store", gate: "damaged", edits: [{ from: "if (e instanceof SyntaxError) throw unlocked(folder,", to: "if (e instanceof SyntaxError) throw damaged(folder," }] },
   { name: "a damaged stop record refuses a store", gate: "damaged", edits: [{ file: "store/engine/engine.ts", from: "return was?.hash === this.end(store, g, n as number, size as number).hash ?", to: "return was?.hash ?" }] },
   { name: "a store whose log is gone begins again", gate: "damaged", edits: [{ from: "if (lost) throw", to: "if (lost === \"\") throw" }] },
-  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (fresh) notices.push(", to: "if (false) notices.push(" }] },
+  { name: "a store begun again in silence", gate: "damaged", edits: [{ from: "if (fresh && !second) notices.push(", to: "if (false) notices.push(" }] },
   { name: "a commit that may be lost is no matter", gate: "torn", edits: [{ from: "return this.engine.quarantined(of); }", to: "return []; }" }] },
   { name: "the runtime does not ask for them", gate: "torn", edits: [{ file: "durable/index.ts", from: "this.store.quarantined?.() ?? []", to: "[] as { x: string; why: string }[]" }] },
   { name: "a store among other files", gate: "unusable", edits: [{ from: "if (other !== undefined) throw", to: "if (other === \"\") throw" }] },
@@ -2082,6 +2084,9 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a component begins after its stop", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "      this.early.delete(of);\n", to: "" }] },
   { name: "the host's fence asks for no program", gate: "components", edits: [{ from: "if (all && !this.looked) this.look(all[0]);", to: "" }] },
   { name: "a second fence of the host is the start of a component", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(", to: "if (this.begun) return this.on(" }] },
+  { name: "a look after the host's fence has no times", gate: "components", edits: [{ from: "logs: () => this.logs(), times: () => this.times() };", to: "logs: () => this.logs() };" }] },
+  { name: "a look after the host's fence says another store", gate: "components", edits: [{ from: "return { id: () => this.id(), list:", to: "return { id: () => \"\", list:" }] },
+  { name: "a new folder of several components is told by the store", gate: "components", edits: [{ from: "if (fresh && !second) notices.push(", to: "if (fresh) notices.push(" }] },
   { name: "a look after the host's fence reads the whole log", gate: "components", edits: [{ from: "(this.checks.size > 1 || this.hosted)) return", to: "this.checks.size > 1) return" }] },
   { name: "each component that begins fences the store", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(() => this.engine.fence(h, of));", to: "" }] },
   { name: "the damaged commit of one component stops all", gate: "components", edits: [{ from: "return this.engine.quarantined(of); }", to: "return [undefined, \"mail\"].flatMap((c) => this.engine.quarantined(c)); }" }] },
@@ -2142,7 +2147,7 @@ async function play(code: Code, gate: string, unowned = false): Promise<string |
 
 // ---------------------------------------------------------------------------------------------------------------------
 /** what `vizlang/runtime/http` gives, but for its types */
-const NAMES = ["KEY_TAKEN_ANSWER", "MAX_BODY", "PEER_UNAUTHENTICATED", "RECORDED_NOT_RUN", "RefusedStep", "UNIT_OVER_CAPACITY", "answerString", "breachToStderr", "contractHash", "keyTaken", "peerViolation", "requestString", "scheduledName", "serveDurable", "serveHttp"];
+const NAMES = ["KEY_TAKEN_ANSWER", "MAX_BODY", "PEER_UNAUTHENTICATED", "RECORDED_NOT_RUN", "RefusedStep", "UNIT_OVER_CAPACITY", "answerString", "breachToStderr", "contractHash", "keyTaken", "peerViolation", "requestString", "scheduledName", "serveDurable", "serveFolder", "serveHttp"];
 /** the package, as a user has it */
 async function installed(): Promise<string | null> {
   const newest = (d: string): number => fs.readdirSync(d, { withFileTypes: true }).reduce((m, e) => Math.max(m, e.isDirectory() ? newest(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).mtimeMs), 0);

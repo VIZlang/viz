@@ -2686,7 +2686,7 @@ const service = await serveFolder({
 
 **A log** has in `logs`:
 
-- `age`: how long it keeps a message, in ms. `room`: `bytes` for all messages together, and a `policy` for when there is no room for one more: `"refuse"`, and the step that appends waits; or `"oldest"`, and the first ones leave, read or not. Both can be there, or none: `{}` has no limit. What every reader has done leaves for room first of all, and a log with neither keeps everything.
+- `age`: how long it keeps a message, in ms. `room`: `bytes` for all messages together, and a `policy` for when there is no room for one more: `"refuse"`, and the step that appends waits; or `"oldest"`, and the first ones leave, read or not. Both can be there, or none: `{}` has no limit. What every reader has done leaves for room first of all, and a log with neither keeps everything. A client that a full log refuses has no place in the queue: among clients nobody is promised a turn.
 - `largest`: the longest text of a message, in bytes as JSON has it (1 MiB, if it is not said).
 - `takes`: the names of the messages that a new log takes. Without it: those that a component appends; and where none appends, those that each of its readers takes.
 
@@ -2733,16 +2733,19 @@ orders.report();                                              // what is in it, 
 - A *place* (`at`, `next`) is a text with the identity of the log in it. One from before a restore is `runtime.log_place`, and is never read as another one.
 - `await service.remove("mail")` ends the groups of a component that is not served any more: what they have not done waits for nobody then. It does not come back: under its old name the component is `runtime.log_group`.
 
-**What the host is told** by `onNotice`, with the name first. A message is named by its place. Its key is not told, since it may be personal data; a report has it.
+**What the host is told** by `onNotice`, with the name first. A message is named by its place. Its key is not told, since it may be personal data; a report has it. What a component tells comes there too, if it has no `onNotice` of its own, with its name before it; it names instances, as with
+`serveDurable`. A breach of one that has no `onBreach` is on standard error, with its name as well.
 
 | notice | when |
 |---|---|
 | `made`, `restored`, `log_limits` | a start made something; gave the logs another identity; changed limits |
 | `log_unserved` | at a start: a group is on record, and its component is not served. The log keeps what it has not done, or loses it |
+| `log_damaged` | at each start, for a log of which the disk may have lost the last message: where its bytes are, and what to find out before they are moved away. Until then no message of the log is handed over, and no step that appends to it is made; a start that would change the log is refused (`runtime.store_damaged`). What does not touch it goes on |
 | `log_lag` | the first message that a group has not done is older than `lag`, an option of the log in ms (an hour, or 80% of an `age` that is shorter); or what it has not done takes 80% of the `room`. Told again at twice as much |
 | `log_full` | an append was refused for want of room, or a step waits for it, with who is in the way. Told again after a minute, and then each time that it has lasted twice as long |
 | `log_removed` | messages left that a group had not done: how many, and by what. At most once a minute for a group, with the sum |
 | `log_stalled` | a message does not go on, once for each in a run: it was ended `stalledAfter` times without an `Ack`; or its step broke a property, or threw; or it waits for its window longer than `lag`. What is behind it of its key waits, and nothing else |
+| `log_turn` | an error of the runtime or of the store, which is told with it, cut what the run does with the logs. What is on record stays so, and the run goes on with it. The third one ends the service (`failed`), if each came within a minute of the one before |
 | `log_clock` | the clock of the machine is behind the last time on record; or it went ahead at once; or the process stood still |
 
 **The clock.** Time in a log never goes back. A time in which the service was closed, or in which the process stood still, counts for an age. But a message that had time left when it began has some after it too: 15 minutes, or what it had if that was less. So the component gets its turn before the message leaves. A clock that is set ahead by mistake cannot be told from a machine that slept: both are `log_clock`, before anything leaves. If it was a mistake, close the service within that time and start it without an `age`, and nothing is lost. To set the clock right is

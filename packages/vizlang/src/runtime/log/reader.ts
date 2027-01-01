@@ -363,6 +363,8 @@ export class Logs {
     this.shut = new Map((store.doubted?.() ?? []).map(({ log, why }) => [log, why]));
     for (const name of this.store.logs()) { const { seen, c } = this.store.log(name)!; this.frames.set(name, { seen, c }); }
   }
+  /** nothing is done any more: another run has the store, or a frame was refused, or the host stopped it */
+  get ended(): boolean { return this.over; }
   known(name: string): FrameName | null { return this.frames.get(name) ?? null; }
   /** what is wrong with a log: nothing, if all is well */
   sound(): string[] { return [...this.frames.keys()].filter((name) => !this.shut.has(name)).flatMap((name) => checkLog(name, this.store.log(name), this.known(name))); }

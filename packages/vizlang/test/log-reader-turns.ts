@@ -2,8 +2,8 @@
 import type { Generated, RuntimeOptions } from "../src/runtime/index.js";
 import { type Kit, type Program, type Setting, type World, Wrong, worldOf } from "./log-reader-world.js";
 
-/** the programs of the stories: `copy`, `all` and `sink` of the world; `timed`, whose entries have a window */
-export interface Programs { copy: Program; all: Program; sink: Program; timed: Program; /** its contract goes on after the `Ack`: it is not closed */ goesOn: Program; /** one port whose entries have one field: an instant, a date, a value of a timeline */ windows: { instant: Generated; date: Generated; timeline: Generated } }
+/** the programs of the stories: `copy`, `all` and `sink` of the world; `timed`, whose entries have a window; `late`, the same, with its `Ack` once the window is over */
+export interface Programs { copy: Program; all: Program; sink: Program; timed: Program; late: Program; /** its contract goes on after the `Ack`: it is not closed */ goesOn: Program; /** one port whose entries have one field: an instant, a date, a value of a timeline */ windows: { instant: Generated; date: Generated; timeline: Generated } }
 export interface Story { name: string; /** it is of the reader and the small executor alone */ alone?: true; run(kit: Kit, p: Programs): void }
 const same = (got: unknown, want: unknown, what: string): void => { const [a, b] = [JSON.stringify(got), JSON.stringify(want)]; if (a !== b) throw new Wrong(`${what}: ${a}, and not ${b}`); };
 const HOUR = 3_600_000, MINUTE = 60_000;
@@ -64,6 +64,27 @@ export const stories: Story[] = [
     until(w, from + 2 * HOUR);
     same(w.order.slice(3), ["timed jobs a 1", "timed jobs a 2"], "and then the two whose window it is");
     w.end();
+  } },
+  { name: "R3: while the component has a message nobody gives it again, also past the end of its window, so its `Ack` is the last word; and a hand-over that was refused leaves on record what was there", run(kit, { late, copy }) {
+    const w = open(kit, [late]), from = w.now, s = w.served[0]!;
+    put(w, "in", "a", "1", from + 30 * MINUTE); put(w, "in", "a", "2", from + 3 * HOUR);
+    until(w, from + 2 * HOUR - 1);
+    same([w.order, w.told], [["late jobs a 0"], []], "a message that the component works on for longer than its window");
+    w.now = from + 2 * HOUR; same(w.timers(s, "a"), true, "the timer that sends the `Ack`"); turns(w);
+    same(w.order, ["late jobs a 0", "late jobs a 1"], "and the next one, after the `Ack` of the first");
+    w.now += 2 * HOUR; w.timers(s, "a"); turns(w); w.end();
+    // (the first answer is a `Nack`; at the second hand-over a function of the host throws)
+    const v = open(kit, [copy]), row = (): string => JSON.stringify(v.store.log("in")!.groups[0]!.rows.get(JSON.stringify("#a"))), host = v as unknown as { answer(name: "pay" | "slow", b: string): boolean }, answer = host.answer.bind(v);
+    let asked = 0;
+    put(v, "in", "a", "n"); turns(v);
+    const was = row();
+    host.answer = () => { asked++; throw new Error("the bank is closed"); };
+    v.now += 2_000;
+    try { turns(v); } catch (e) { same((e as Error).message, "the bank is closed", "what cuts the turn"); }
+    same([asked, row(), v.order], [1, was, ["copy jobs a 0"]], "a hand-over of which nothing is kept");
+    host.answer = answer;
+    v.now += 2_000; turns(v);
+    same(v.order, ["copy jobs a 0", "copy jobs a 0 again"], "it comes again after it"); v.end();
   } },
   { name: "RD6: a step without room is made when there is some, the one that has waited longest first, at every log that it needs", run(kit, { copy }) {
     const w = open(kit, [copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } }, tries: { largest: 300, room: { bytes: 600, policy: "refuse" } } } });

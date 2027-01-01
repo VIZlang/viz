@@ -77,9 +77,19 @@ export const own: Own[] = [
     put(w, "a", "0"); w.store.fence(99); turns(w, 10_000);
     same([w.order, w.told], [[], ["lost"]], "what was done, and told");
   } },
+  { name: "an entry of the trace says from where in the log its message is where it is of the kind `log`, and nowhere else", run(kit, { copy }) {
+    const w = open(kit, [copy]);
+    put(w, "a", "0"); turns(w); w.client(w.served[0]!, "a", "adm", "Put", ["#1"], { id: "1" }); turns(w); w.end();
+    const lines = w.lines("copy"), at = (of: boolean): number => lines.findIndex((l) => (JSON.parse(l) as { kind?: string }).kind === "log" === of && l.includes('"kind"')), its = (JSON.parse(lines[at(true)]!) as { log: unknown }).log;
+    same([at(true) > 0, at(false) > 0, w.formed("copy", lines)], [true, true, "ok"], "the trace as it is");
+    for (const [of, log, says] of [[true, undefined, /kind log.*not say from where/], [false, its, /kind .*says from where/]] as const) {
+      const other = lines.map((l, i) => (i === at(of) ? J({ ...JSON.parse(l) as object, log }) : l));
+      same(says.test(w.formed("copy", other)), true, `${of ? "without" : "with"} the place: ${w.formed("copy", other)}`);
+    }
+  } },
   { name: "a program with a log has to be given one; and no name of the host's own for its instances", run(kit, { copy }) {
     const store = (): never => { const s = new kit.store.MemoryStore(); s.fence(1); return s.view("copy") as never; };
-    same(why(() => new kit.durable.DurableRuntime(copy.generated, { store: store(), generation: 1 })).includes("has 'log on jobs', and the durable"), true, "without the logs");
+    same(why(() => new kit.durable.DurableRuntime(copy.generated, { store: store(), generation: 1 })).includes("has 'log on jobs', and serveDurable has no log: serveFolder serves the program"), true, "without the logs");
     same(why(() => new kit.durable.DurableRuntime(copy.generated, { store: store(), generation: 1, instanceKey: (x) => `#${x}` }, { logs: { run: null as never, served: { reads: new Map([["jobs", null as never]]) } as never } })),
       "TypeError: instanceKey: the port 'jobs' reads a log, and there the key of a message is the name of its instance. Leave 'instanceKey' out, or take 'log' from that port", "with instanceKey");
   } },

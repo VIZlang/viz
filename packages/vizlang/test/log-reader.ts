@@ -21,7 +21,7 @@ import { type Port, ports, search, zero } from "./log-reader-port.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { back, forth } from "./log-reader-both.js";
 import { stories } from "./log-reader-turns.js";
-import { ALL, COPY, GOES_ON, type Kit, type Program, SINK, type Setting, type Source, TIMED, World, script, windowOf } from "./log-reader-world.js";
+import { ALL, COPY, GOES_ON, type Kit, LATE, type Program, SINK, type Setting, type Source, TIMED, World, script, windowOf } from "./log-reader-world.js";
 
 const KIT: Kit = { reader, rules, native, runtime, store };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-reader-"));
@@ -38,7 +38,7 @@ async function program(s: Source, name: string | undefined, reads: Record<string
 const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
-const timed = await program(TIMED, "timed", { jobs: "in" }, {});
+const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const goesOn = await program(GOES_ON, "open", { jobs: "in" }, {});
 const windowed = async (field: string, more = ""): Promise<Program["generated"]> => (await program(windowOf(field, more), undefined, {}, {}, field.replace(/\W/g, "_"))).generated;
 const windows = { instant: await windowed("time[0s..1h]", "  time { timer lag 1h }"), date: await windowed("Day[0..1]", "  time { timer lag 1h }"), timeline: await windowed("H[0..3]") };
@@ -70,6 +70,7 @@ const mutations: Mutation[] = [
   { name: "RD2: the model sends at the time of the last step", file: I, from: "    if (this.sem.clocks) this.sem.syncDates(s);\n    const to", to: "    const to" },
   { name: "RD3: the answers to the log are left on their way", file: I, from: "      r.state = this.logTakes(r.state);\n", to: "" },
   { name: "RD4: an end without an `Ack` is one", file: R, from: "is.get(key) ? \"open\" : \"again\"", to: "is.get(key) ? \"open\" : \"ack\"" },
+  { name: "R3: what the component has in hand is given again", file: "runtime/log/rules.ts", from: "return h.again !== undefined && h.again <= now ?", to: "return (h.again ?? 0) <= now ?" },
   { name: "RD4: what the component is at work on comes again", file: R, from: "is.get(key) ? \"open\" : \"again\"", to: "is.get(key) ? \"again\" : \"again\"" },
   { name: "RD4: what a step ends beside what it was given is not seen", file: R, from: "if (key !== given && was.get(key) === is.get(key)) continue;", to: "if (key !== given) continue;" },
   { name: "RD4: a marker in the hand is ended as a record", file: R, from: "{ at: h.at, ...(h.mark && { mark: h.mark }) }", to: "{ at: h.at }" },
@@ -100,7 +101,7 @@ const mutations: Mutation[] = [
 ];
 /** each part of the gate, short: what it finds, or null */
 function short(kit: Kit, some: Port[]): string | null {
-  for (const s of stories) { const why = bad(() => { s.run(kit, { copy, all, sink, timed, goesOn, windows }); }); if (why) return `turns, ${s.name}: ${why}`; }
+  for (const s of stories) { const why = bad(() => { s.run(kit, { copy, all, sink, timed, late, goesOn, windows }); }); if (why) return `turns, ${s.name}: ${why}`; }
   for (const programs of [[copy, sink], [all, sink]]) {
     const why = bad(() => {
       const base = run(programs, {}, kit);
@@ -118,7 +119,7 @@ function short(kit: Kit, some: Port[]): string | null {
 try {
   if (only("turns")) {
     const t0 = performance.now();
-    for (const s of stories) { const why = bad(() => { s.run(KIT, { copy, all, sink, timed, goesOn, windows }); }); ok(why === null, `${s.name}: ${why}`); }
+    for (const s of stories) { const why = bad(() => { s.run(KIT, { copy, all, sink, timed, late, goesOn, windows }); }); ok(why === null, `${s.name}: ${why}`); }
     console.log(`turns: ${stories.length} stories, ${took(t0)}`);
   }
   if (only("both")) {

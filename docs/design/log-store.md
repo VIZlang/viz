@@ -35,7 +35,7 @@ The types are in `types.ts`, each with its comment. Beside what a store had:
 | `log(name)`, `logs()`, `body(log, at)` | the log as it is now, to be read and not kept; the names; one body, read from the disk |
 | `times()` | the clock on record, the closings (section 8), and `least`, below which no clock is taken |
 | `identity()` | the store, the incarnation (a new one for each run), the generation, and the identity of each log: for a host that keeps them outside the folder |
-| `doubted()` | the logs of which an answered frame may be lost. *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()` |
+| `doubted()` | the logs of which an answered frame may be lost. *The store does not refuse a commit on one; whoever commits has to,* as with the instances of `quarantined()`. The host tells them at each start (`log_damaged`) |
 | `view(component)` | the same store for another component of the folder |
 
 *Answers.* `conflict`: the instance has another version, or a log another count, than the commit names. `fenced`: a
@@ -440,7 +440,7 @@ What follows from it:
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
 | `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 52 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 22 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 31 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -468,3 +468,7 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   the stored state, for each of the four changes (the word gained or lost, by a port that reads or one that appends), which is refused where a message waits on the queue, is in hand, or has
   a client that waits for its answer; and a proof that each converted state is one that the new program reaches itself. Until then it takes another name in the folder, and the logs stay
   (docs/guide/logs.md, "When the program changes"). *Recommended:* the conversion for a port that appends and gains the word first, since a service that exists comes to a log that way.
+- **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an
+  error of a timer without `onError`, one of a request without `onRequestError`, a breach of the store that a restart finds, a hook that threw, and a stop record that could not be written. An operator sees
+  the instance, and has to know of which component it is. Ways: (a) `serveFolder` gives the name beside the internals of the log, and each line of a service, of the adapter (`http.ts`, `http-frontend.ts`) and of the
+  runtimes under it (`durable/index.ts`, `index.ts`), is written by one function that has it; (b) `serveFolder` gives each component hooks that write, which would change the way that an error takes, since the runtime asks whether there is one. *Recommended:* (a), with a case for each of these lines.

@@ -1483,9 +1483,9 @@ function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation
 }
 
 /** The durable adapter's onBreach when the host gives none: each breach written to standard error, with its id (the id
- *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`) */
-export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string): void {
-  line(() => `viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
+ *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`). `component`: its name, where one process serves several */
+export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string, component?: string): void {
+  line(() => `viz runtime: ${component !== undefined ? `${component}: ` : ""}a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
 }
 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:

@@ -526,7 +526,7 @@ class Watched implements Store {
   }
   look(of?: string): Look {
     // (what a component of a run that serves already begins with: nobody else has written since the fence)
-    if (this.begun && (this.checks.size > 1 || this.hosted)) return { list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs() };
+    if (this.begun && (this.checks.size > 1 || this.hosted)) return { id: () => this.id(), list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs(), times: () => this.times() };
     this.met = undefined;
     if (!this.looked || this.looked.by.has(of)) {
       this.looked = undefined;
@@ -742,7 +742,8 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
     // (asked again under the lock: a store that was there, and whose files are gone, is not begun anew either)
     if (!hasLog(files) && (had || !create)) throw missing(folder, files);
     const fresh = !hasLog(files);
-    if (fresh) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
+    // (the host of several components tells this one itself, from `made`, with the logs that it makes)
+    if (fresh && !second) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
     /** D-EVO-1: the state is of the program that made the last commit. A start that commits nothing leaves it to that one */
     const checks: Checks = new Map(served.map(({ name, program: mine, replaces, give }) => [name, (of) => {
       if (of === undefined) return null;

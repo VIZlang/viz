@@ -45,7 +45,7 @@ function replay(w: World, p: Program, id: string, x: string, met: { steps: numbe
   const r = runComponent(p.source.service, p.source.component, { trace: JSON.parse(as(acts.map(({ act: { key, ...act }, answers }) => ({ act: p.component.per || key === undefined ? act : { ...act, key }, externals: answers.map((result) => ({ result })) })))) as unknown[], atEnd: (s) => { last = s; } });
   // (at the end of the trace, and with each of its actions made: a run that stops before says nothing of the rest)
   if (r.result !== "stopped" || r.code !== "stop.end_of_trace" || r.steps.length !== acts.length + 1) throw new Wrong(`N5: viz run makes ${JSON.stringify({ ...r, steps: undefined })} of the actions of ${id}: ${as(acts.slice(0, 4))}`);
-  const s = w.models.get(id)!.s, [one, two] = [as(JSON.parse(sorted([s.v, conversations(s), s.mon]))), JSON.stringify(JSON.parse(sorted([last!.v, conversations(last!), last!.mon])))];
+  const s = w.models.get(id)!.s, [one, two] = [as(JSON.parse(sorted([s.v, conversations(s, p.service), s.mon]))), JSON.stringify(JSON.parse(sorted([last!.v, conversations(last!, p.service), last!.mon])))];
   if (one !== two) throw new Wrong(`N5: viz run comes to\n${two}\nand the runtime to\n${one}`);
   met.steps += acts.length;
   met.gaps += acts.filter(({ act }) => act.type === "env_send" && act.msg === "Truncated").length;

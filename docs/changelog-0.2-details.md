@@ -8,7 +8,9 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   changes anything: whether the contracts fit what the logs take, whether a reader can miss a message without being told, whether components and logs can wait for each other in a circle, whether each
   group goes on where it was, and what each component would refuse as it restarts. Then it fences once for all of them, makes what is new by the host's word (`create`), and each component restarts and
   listens. A start that fails half way ends with its stop record, and the next one is a clean start. At the end the clock of the logs goes on record, and then each component stops; one that stops ends
-  them all. The host is told what was made, which group is behind, what has no room, what left unread and what does not go on (`onNotice`), and has each log in `service.logs`.
+  them all. The host is told what was made, which group is behind, what has no room, what left unread, what does not go on, which log the disk may have damaged and what
+  cut a turn of the logs (`onNotice`), and has each log in `service.logs`. What a component
+  tells, and has no hook of its own for, a breach on standard error too, has its name before it.
   `test/log-bind.ts` has each refusal of the binding beside the nearest one that is bound; `test/log-host.ts` runs the host's side on the reference store and on the engine; `test/log-serve.ts` runs real
   folders, and kills the process while orders come in; `test/log-programs.ts` has five small programs on a log, each proved, with what is wrong about the nearest wrong ones. Each rule of the three
   modules is taken out by a mutation that its gate finds. The guide is docs/guide/logs.md, and its example examples/order-log, which `test/examples/order-log.ts` runs with kills. That two components do together

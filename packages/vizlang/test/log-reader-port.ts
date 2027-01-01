@@ -100,7 +100,9 @@ export function search(kit: Kit, { ts, service, component }: Port, { records, ke
     if (w.inst && (w.inst.seen[0]?.length || w.inst.inflight.some(([q, l]) => q.startsWith("0|") && l.length) || w.inst.peer.some(([q]) => q.startsWith("0|")) || w.inst.broker)) bad(`the runtime keeps something of the log's port: ${J([w.inst.seen, w.inst.inflight, w.inst.peer, w.inst.broker])}`);
   };
   const first: Node = { s: (sem.initial() as { state: State }).state, inst: null, log: { keys: [], gone: [], rows: [], floor: 0 }, n: 0, path: "", now: 0 }, seen = new Set<string>(), todo: Node[] = [];
-  const go = (w: Node): void => { count.steps++; try { check(w); } catch (e) { bad(`${(e as Error).message} after${w.path}`); } const t = J([shape(w.s), w.log, w.n]); if (!seen.has(t)) { seen.add(t); todo.push(w); } };
+  // (from when on a message is given again counts by what is left of it: else the same place at each later time is another one, and the search has no end)
+  const due = (r: Logged["rows"][number][1], now: number): unknown => (r.h?.again === undefined ? r : { ...r, h: { ...r.h, again: Math.max(0, r.h.again - now) } });
+  const go = (w: Node): void => { count.steps++; try { check(w); } catch (e) { bad(`${(e as Error).message} after${w.path}`); } const t = J([shape(w.s), { ...w.log, rows: w.log.rows.map(([k, r]) => [k, due(r, w.now)]) }, w.n]); if (!seen.has(t)) { seen.add(t); todo.push(w); } };
 
   /** One step of the run: what is given is read; then, before the commit, nothing happens or a record comes, and another one may leave for it; and then it is committed */
   const step = (w: Node, model: State, what: string, given: string | undefined, f: () => ReturnType<typeof rt.receive>): void => {

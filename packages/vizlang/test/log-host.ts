@@ -1,13 +1,14 @@
 // The host side of the logs of a folder (src/runtime/log/host.ts; docs/design/0.4-log.md 2.2, 4.4, 6.1 and 9.1), with the run of the package (src/runtime/log/reader.ts). Each gate
 // runs twice: on the reference store, and on the engine, where each start has the files of the one before it and nothing else of it. The components are small ones of this file, which make their steps as the durable runtime does.
 //   start     what a start makes and says; a start that is refused leaves the folder as it was, its clock too; one that is killed before each of its frames is brought to its end by the
-//             next one; and the time in which the store was closed counts before any age is looked at;
+//             next one; the time in which the store was closed counts before any age is looked at; and a log of which the store may have lost a frame is told, and not changed;
 //   outside   appends and reads by chance: page by page a reader gets each message once, in its order, and is told where some have left; what is no message and what is no place;
 //   room      a log without room: the answer names who is in the way, and the host is told once, and again when it lasts;
 //   left      runs by chance in which messages leave: the numbers that the host is told are those of a book of what each group was given;
 //   lag       a group that is behind, by time and by room: told at the limit, at twice as much, and anew after it was done;
 //   remove    a group ends in every log, also when that is cut in the middle;
-//   turns     the host makes the turns by itself: messages that are refused come again, an error and a later run end it, and it is killed at a commit by chance: nothing is lost or doubled;
+//   turns     the host makes the turns by itself: messages that are refused come again; an error that cuts one is told, and the run goes on; errors again and again end it, and a later run does;
+//             and it is killed at a commit by chance: nothing is lost or doubled;
 //   clock     a clock that is behind, that goes ahead, and a process that stood still; and what helps against a wrong one.
 // Each check of the host is taken out by a mutation, which the gate that its row names has to find (on the reference store; with `--engine`, on the engine).
 //   npx tsx test/log-host.ts [--gate NAME] [--find] [--engine]
@@ -47,10 +48,14 @@ function killedAt(store: MemoryStore, n: number, count = { k: 0 }): MemoryStore 
   for (const name of ["commit", "change"] as const) own[name] = ((...a: unknown[]) => { if (++count.k > n) throw new Killed(`before commit ${n + 1}`); return (store[name] as (...b: unknown[]) => unknown)(...a); }) as never;
   return new Proxy(store, { get: (_, p) => (Object.hasOwn(own, p) ? own[p as "commit"] : typeof store[p as "id"] === "function" ? (store[p as "id"] as () => unknown).bind(store) : store[p as "id"]) });
 }
+/** the same store, but for what is its own here, and for each component too */
+function butFor(store: MemoryStore, own: Partial<Store>): MemoryStore {
+  return new Proxy(store, { get: (_, p) => (Object.hasOwn(own, p) ? own[p as "commit"] : p === "view" ? (name: string) => butFor(store.view(name) as MemoryStore, own) : typeof store[p as "id"] === "function" ? (store[p as "id"] as () => unknown).bind(store) : store[p as "id"]) });
+}
 interface Run { h: Host; notices: string[]; over: { why: string; error?: unknown }[]; store: MemoryStore }
-/** a start on the folder. `kill`: before which commit; `own`: the clocks of the machine, and not that of the folder */
-function start(H: Hosting, f: Folder, asks: Asks, { kill = Infinity, own = false }: { kill?: number; own?: boolean } = {}): Run {
-  const notices: string[] = [], over: Run["over"] = [], its = f.begin(Object.keys(asks.components)), store = kill === Infinity ? its : killedAt(its, kill);
+/** a start on the folder. `kill`: before which commit; `own`: the clocks of the machine, and not that of the folder; `as`: the store as this run has it */
+function start(H: Hosting, f: Folder, asks: Asks, { kill = Infinity, own = false, as = (s) => s }: { kill?: number; own?: boolean; as?: (s: MemoryStore) => MemoryStore } = {}): Run {
+  const notices: string[] = [], over: Run["over"] = [], its = as(f.begin(Object.keys(asks.components))), store = kill === Infinity ? its : killedAt(its, kill);
   const h = new H.Host({ folder: "data", store, generation: f.gen, had: [...f.components], asks, onNotice: (n) => notices.push(n), over: (e) => over.push(e), ...(!own && { now: () => f.now }) });
   for (const c of Object.keys(asks.components)) if (!f.components.includes(c)) f.components.push(c);
   return { h, notices, over, store };
@@ -157,6 +162,23 @@ async function starts(H: Hosting): Promise<string | null> {
     f.now += 10 * HOUR;
     const e = await caught(() => { const { h } = start(H, f, of(HOUR)); drain(h); if (entries(f.log("orders")).length !== 4) throw new Error("all left at the opening"); passes(f, h, 14 * MIN); if (entries(f.log("orders")).length !== 4) throw new Error("all left before 15 minutes"); passes(f, h, 2 * MIN); if (entries(f.log("orders")).length) throw new Error("nothing left after 15 minutes"); h.close(); });
     if (e) return `${how}, and a store that was closed for 10 hours with 30 minutes left: ${codeOf(e)}`;
+  }
+  {
+    // a log of which the store may have lost a frame: the host is told at each start, and by whom it is known; the other logs go on; and a start that would change it is refused, and changes nothing
+    const f = new Folder(binding), why = "its last frame is damaged: move the file away", as = (s: MemoryStore) => butFor(s, { doubted: () => [{ log: "orders", why }] });
+    start(H, f, asks).h.close();
+    for (let i = 0; i < 2; i++) {
+      const { h, notices } = start(H, f, { ...asks, create: false }, { as }), e = await caught(() => h.logs.orders!.append("Entry", "#k", { b: "#" }));
+      if (notices.length !== 1 || !notices[0]!.startsWith(`log_damaged: the log orders: ${why}. `)) return `a log that the store doubts: the host is told ${J(notices)}`;
+      if (!/^nothing is done on the log orders/.test(e?.message ?? "")) return `an append to a log that the store doubts: ${codeOf(e)}`;
+      if ((await h.logs.sent!.append("Entry", "#k", { b: "#" })).outcome !== "appended") return "another log of the folder takes nothing";
+      h.close();
+    }
+    const was = f.text(), clock = J(f.store.times()), wider = (log: string): Asks => ({ ...asks, create: false, logs: { ...asks.logs, [log]: { age: 5 * HOUR } } }), no = await caught(() => start(H, f, wider("orders"), { as }));
+    if (codeOf(no) !== "runtime.store_damaged" || !no!.message.includes(why) || f.text() !== was || J(f.store.times()) !== clock) return `other limits for a log that the store doubts: ${codeOf(no)}: ${no?.message}`;
+    const other = start(H, f, wider("sent"), { as });
+    if (f.log("sent").limits.age !== 5 * HOUR) return "the limits of another log are not changed";
+    other.h.close();
   }
   // (the disk is full, and no log at all)
   const g = new Folder(binding), full = new Proxy(g.store, { get: (s, p) => (p === "change" ? () => "full" : typeof s[p as "id"] === "function" ? s[p as "id"].bind(s) : s[p as "id"]) }), no = await caught(() => new H.Host({ folder: "data", store: full, generation: g.gen, had: [], asks, now: () => g.now }));
@@ -374,6 +396,14 @@ async function removes(H: Hosting): Promise<string | null> {
     const back = await caught(() => start(H, f, first));
     if (codeOf(back) !== (kill === 0 ? "no error" : "runtime.log_group")) return `the component that was removed comes back: ${codeOf(back)}`;
   }
+  {
+    // (one of its logs is not to be changed: none is)
+    const f = new Folder(binding);
+    start(H, f, first).h.close();
+    const { h } = start(H, f, without, { as: (s) => butFor(s, { doubted: () => [{ log: "parcels", why: "it is damaged" }] }) }), was = groups(f), e = await caught(() => h.remove("mail"));
+    if (!/^nothing is done on the log parcels/.test(e?.message ?? "") || groups(f) !== was) return `a removal from a log that the store doubts: ${codeOf(e)}; ${groups(f)}`;
+    h.close();
+  }
   return null;
 }
 
@@ -413,13 +443,45 @@ async function turns(H: Hosting): Promise<string | null> {
     h.close();
   }
   {
-    // an error of a turn ends the run, and the next one goes on
-    const f = new Folder(binding), { h, over } = start(H, f, asks(), { own: true });
+    // what a run does after its frame is cut, once: the frame is there, so the append has its answer; the host is told; and the message is given, though nobody has said that there is something to do
+    const f = new Folder(binding), a = asks();
+    let armed = false, cut = false;
+    const { h, notices, over } = start(H, f, { ...a, logs: { orders: { ...a.logs!.orders, lag: 4000 } } }, { own: true, as: (s) => butFor(s, {
+      change: (g, T) => { const r = s.change(g, T); if (armed && r === "ok") { armed = false; cut = true; } return r; },
+      log: (name) => { if (cut) { cut = false; throw new Error("no room for this call"); } return s.log(name); },
+    }) });
+    new Worker(h, "pass", f.gen, (m) => ({ sends: [["out", m.values[0] as string]] }));
+    await new Promise((ok) => setTimeout(ok, 30));
+    armed = true;
+    const e = await caught(() => h.logs.orders!.append("Entry", "#k0", { b: "#0" }));
+    if (e || armed || cut) return `an append whose frame is on record: ${codeOf(e)}, ${J([armed, cut])}`;
+    await until("a message whose frame was cut short", () => sent(f).length === 1);
+    if (over.length || named(notices, "log_turn").length !== 1 || !named(notices, "log_turn")[0]!.includes("no room for this call")) return `after a frame that was cut short the host is told ${J(notices)}, ${J(over)}`;
+    h.close();
+  }
+  {
+    // a step that throws twice within a minute, and later twice again: each time it is told, and the turns go on
+    const f = new Folder(binding), { h, notices, over } = start(H, f, asks());
+    let errors = 0;
+    new Worker(h, "pass", f.gen, (m) => (errors-- > 0 ? "error" : { sends: [["out", m.values[0] as string]] }));
+    for (const n of [1, 2, 3]) {
+      errors = 2;
+      await h.logs.orders!.append("Entry", "#k0", { b: `#${n}` });
+      // (a step that threw is made again after its wait)
+      await until(`the message ${n} after two errors`, () => { f.now += 5; return over.length > 0 || sent(f).length === n; });
+      if (over.length || named(notices, "log_turn").length !== 2 * n) return `two errors, a minute after the last ones: ${J(over)}, ${J(notices)}`;
+      f.now += MIN;
+    }
+    h.close();
+  }
+  {
+    // an error of each turn ends the run, and the next one goes on
+    const f = new Folder(binding), { h, notices, over } = start(H, f, asks(), { own: true });
     new Worker(h, "pass", f.gen, () => "error");
     await h.logs.orders!.append("Entry", "#k0", { b: "#0" });
     await until("the end of a run with an error", () => over.length > 0);
     const e = await caught(() => h.logs.orders!.read());
-    if (over[0]!.why !== "failed" || !/the store is broken/.test(String(over[0]!.error)) || !/not served any more: an error ended it/.test(e?.message ?? "")) return `an error of a turn: ${J(over)}, and then ${codeOf(e)}`;
+    if (over[0]!.why !== "failed" || !/the store is broken/.test(String(over[0]!.error)) || !/not served any more: an error ended it/.test(e?.message ?? "")|| named(notices, "log_turn").length !== 2) return `an error of each turn: ${J(over)}, ${J(notices)}, and then ${codeOf(e)}`;
     const next = start(H, f, asks(), { own: true });
     new Worker(next.h, "pass", f.gen, (m) => ({ sends: [["out", m.values[0] as string]] }));
     await until("the message after the error", () => sent(f).length === 1);
@@ -553,8 +615,16 @@ const MUTATIONS: Mutation[] = [
   { name: "turn-wake", gate: "turns", what: "nobody says that there is something to do", from: "wake: () => { this.go(0); }", to: "wake: () => { /* nothing */ }" },
   { name: "turn-time", gate: "turns", what: "what has a time is not waited for", from: "else if (r.at !== undefined) this.go(r.at);", to: "" },
   { name: "turn-sooner", gate: "turns", what: "a turn that is due keeps to the time of a later one", from: "(this.turn && this.turn.at <= at)", to: "this.turn" },
-  { name: "turn-error", gate: "turns", what: "after an error the turns go on", from: "catch (error) { this.end(\"an error ended it\"); this.o.over?.({ why: \"failed\", error }); return; }", to: "catch (error) { this.go(this.run.time() + 1); return; }" },
-  { name: "turn-untold", gate: "turns", what: "an error of a turn is not told to the host", from: " this.o.over?.({ why: \"failed\", error }); return; }", to: " void error; return; }" },
+  { name: "turn-error", gate: "turns", what: "after each error the turns go on", from: "this.run.ended || cuts.n >= CUTS", to: "this.run.ended" },
+  { name: "turn-one-error", gate: "turns", what: "one error of a turn ends the run", from: "this.run.ended || cuts.n >= CUTS", to: "this.run.ended || cuts.n >= 1" },
+  { name: "turn-all-errors", gate: "turns", what: "errors that are far apart count together", from: "now - cuts.at < MINUTE ? cuts.n + 1 : 1", to: "cuts.n + 1" },
+  { name: "turn-untold", gate: "turns", what: "the end by an error is not told to the host", from: " this.o.over?.({ why: \"failed\", error }); return; }", to: " void error; return; }" },
+  { name: "turn-cut-untold", gate: "turns", what: "a turn that is cut is not told to the host", from: "    this.tell(`log_turn: ", to: "    if (!error) this.tell(`log_turn: " },
+  { name: "turn-cut-asleep", gate: "turns", what: "after a frame that was cut short nobody looks for what is to be done", from: "  private look(): void {\n    this.go(0);\n", to: "  private look(): void {\n    if (!this.run.time()) this.go(0);\n" },
+  { name: "start-damaged", gate: "start", what: "the host is not told of a log that the store doubts", from: "for (const { log, why } of doubted) this.tell(", to: "for (const { log, why } of doubted.slice(0, 0)) this.tell(" },
+  { name: "start-damaged-changed", gate: "start", what: "a start changes a log that the store doubts", from: "if (plan.frames.some((f) => f.log === log)) throw", to: "if (!plan.frames) throw" },
+  { name: "start-damaged-any", gate: "start", what: "a start that changes another log is refused", from: "if (plan.frames.some((f) => f.log === log)) throw", to: "if (plan.frames.length) throw" },
+  { name: "remove-half", gate: "remove", what: "a removal that one log refuses is half made", from: "    this.run.open(its.map(({ log }) => log));\n", to: "" },
   { name: "turn-lost", gate: "turns", what: "a later run is not told to the host", from: " o.over?.({ why: \"fenced\" }); }", to: " }" },
   { name: "append-lost", gate: "turns", what: "an append that a later run cut off is a log without room", from: "if (is !== undefined) throw new Error(", to: "if (false) throw new Error(" },
   { name: "stalled-untold", gate: "turns", what: "a message that does not go on is not told of", from: "stalled: (s) => { this.stalls(s); }", to: "stalled: () => { /* nothing */ }" },

@@ -182,17 +182,20 @@ everything that happened.
 
 ## When the program changes
 
-A component with other contracts or other properties is another program, and so is one that gains or loses `log on`.
-`serveFolder` does not give it the state of the old one, since nothing that is proved of it holds there: the start is
-refused, and the old one can go on. To change over:
+A component keeps something for each of its ports, properties, variables and timers. So a program in which one of these is
+new, gone or another is another program, and so is one that has them in another order, or that gains or loses `log on`.
+`serveFolder` does not give it the state of the old one, since nothing that is proved of it holds there. The start is
+refused, the error names the first difference, `The port out has 'log', and had not` for one, and the old one can go on.
+To change over:
 
 1. Let the old one run until it owes nothing: each message that it has in hand has its `Ack`, and none waits to be sent.
 2. Start the new one in the same folder under another name, with `create: true`. It begins with new instances. The logs
    stay, and `from` says where in a log it begins to read.
 3. If the old one read a log, call `service.remove("old name")`, so that the log does not wait for it.
 
-If only the handlers changed, or a newer vizlang writes the same program in another form, `replaces` lets the new one go
-on from the old state. The error says how, and what you vouch for when you write it.
+If only the handlers changed, `replaces` lets the new one go on from the old state. The error says how, and what you vouch
+for when you write it. It may ask for `replaces` after an upgrade of vizlang too, where you changed nothing. A handler that
+sends more messages to a log in one step than before may need more `room` there: `runtime.log_too_small` says how much.
 
 ## What is proved, and what is not
 
