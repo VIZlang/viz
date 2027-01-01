@@ -53,7 +53,7 @@ import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js"
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn, withAck } from "../run/step.js";
-import { anothers, type Answered, endOf, type First, gapsPast, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notCome, notOver, overOf, toReport } from "./broker.js";
+import { anothers, type Answered, endOf, type First, type Gaps, gapsPast, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, lostOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notCome, notOver, overOf, toReport } from "./broker.js";
 import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
@@ -856,7 +856,7 @@ interface Ended { inferred: NonNullable<Delivery["inferred"]>; of: { id?: string
 /** F9' (f9-redelivery-proof.md, 9.4): what a delivery of a broker is. "new": a message; "again": another send of the one that the broker
  *  holds; "copy": the same send once more, which the port's `dup` allows; "stale": a copy of one that is over. `d`: its count; `holes`:
  *  the sends before it that reached no step; `end`: how the message of the key that was there before ended */
-interface Arrival { /** the sends before it may still come (`sendsPass`) */ open?: true; /** what this delivery shows that the broker has passed, of its queue (9.4, "The room") */ past?: string[]; is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** (of one that is new) it was `replaced`, and its record answers it; 2: the component is still at it */ same?: 1 | 2; /** (of one that is new) by the broker's count it is no first send: those before it were lost, or it is a late one of a message that the ledger has forgotten */ late?: true; /** what the message is */ c?: string }
+interface Arrival { /** the sends before it that may still come (`missing`) */ gaps?: Gaps; /** what this delivery shows that the broker has passed, of its queue (9.4, "The room") */ past?: string[]; is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** (of one that is new) it was `replaced`, and its record answers it; 2: the component is still at it */ same?: 1 | 2; /** (of one that is new) by the broker's count it is no first send: those before it were lost, or it is a late one of a message that the ledger has forgotten */ late?: true; /** what the message is */ c?: string }
 
 /** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
  *  attempt) */
@@ -2650,15 +2650,22 @@ export class Runtime {
     sayNotice(this.opts, `'${entity}': ${text}`);
   }
   /** Whether a send of the broker can come after a later one of the same message: with a `dup` it sends past what is on its way (rule 2), and with no order the later one can come first. So one that has
-   *  not come is no lost one: the report counts them, since it is made once each of them has its answer or is given up for good (A7) */
+   *  not come is no lost one yet: a later send counts it where the port's `dup` can explain it no more, and the report counts the others, since it is made once each of them has its answer or is given up for good (A7) */
   private sendsPass(i: number): boolean { return this.hasFault(i, "dup") && !this.inOrder(i); }
-  /** The send `d` of the message `x`, which the ledger has, came, whether it made a step or not */
-  private cameToo(i: number, x: Kept | Over, d: number): void {
-    const last = Math.max(x.d ?? 0, x.came ?? 0), passes = this.sendsPass(i) && this.brokerOf(i)!.deadLetter !== undefined;
-    // (an earlier version of the program can have left gaps, where its sends could pass each other: one that comes late fills its own)
+  /** How many times the broker of port `i` may send past what is on its way. (A port has one `dup` budget at most, and `any` is a `loss` alone) */
+  private dups(i: number): number { return (this.sem.faults.find((f) => f.kind === "dup" && f.ports.includes(i))?.n ?? 0) as number; }
+  /** 9.4, "A hole": once the send `d` of the message `x` came (none: a new one), those before it that are lost for certain, and those that may still come */
+  private missing(i: number, x: Pick<Kept, "d" | "came" | "gaps"> | undefined, d: number): { lost: number; gaps: Gaps } {
+    const last = Math.max(x?.d ?? 0, x?.came ?? 0);
+    return lostOf(gapsPast(x?.gaps, last, d), Math.max(last, d), this.dups(i));
+  }
+  /** The send `d` of the message `x`, which the ledger has, came, whether it made a step or not. `gaps`: those that may still come, where the caller told of the ones that are lost (`missing`) */
+  private cameToo(i: number, x: Kept | Over, d: number, gaps?: Gaps): void {
+    const last = Math.max(x.d ?? 0, x.came ?? 0), passes = this.sendsPass(i);
+    // (an earlier version of the program can have left gaps, where its sends could pass each other: one that comes late fills its own. And where it left the sends to the report (`inferred` 2), that counts those before this one)
     if (!passes && d <= last && !x.gaps) return;
     saved(x);
-    if (passes || d <= last) { x.gaps = gapsPast(x.gaps, last, d); if (!x.gaps.length) delete x.gaps; }
+    if (passes || d <= last || (x as Over).inferred === 2) { x.gaps = gaps ?? gapsPast(x.gaps, last, d); if (!x.gaps.length) delete x.gaps; }
     if (d > last) x.came = d;
   }
   /** `n` sends of a message reached no step: each spends the first `loss` budget of the port that is not spent. The number of those that
@@ -2862,14 +2869,20 @@ export class Runtime {
       // (9.5: of one that is `presumed` the report is still to come, and counts the sends: one that makes a step as a copy is none that was lost, and those between are)
       arrival = done || copy ? { is: "stale", name, holes: copy && dead!.how === "presumed" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(dead?.how === "replaced" && this.answered(inst, i, key, id!, dead) ? { same: L.work.get(qk)?.id === id ? 2 as const : 1 as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
     }
-    if (arrival.holes && this.sendsPass(i)) { arrival.holes = 0; if (N !== undefined) arrival.open = true; }
+    // (the record of the message that the send is of, where it counts them)
+    const record = arrival.is === "copy" || arrival.is === "again" ? kept : over && toReport(over) ? over : undefined;
+    if (this.sendsPass(i)) {
+      const x = d !== undefined && (arrival.is === "new" ? arrival.holes > 0 : record?.d !== undefined) ? this.missing(i, record, d) : undefined;
+      arrival.holes = x?.lost ?? 0;
+      if (x) arrival.gaps = x.gaps;
+    }
     // A1: a place is taken until the component's part of a conversation is over
     if ((!c || c.o === 0) && ct.trans.get(ct.initial)!.has(`?${m.m}`) && this.placesOf(inst, i).places === 0) {
       // (a copy of one that was given up may be a new enqueue: it comes again when a place is free)
       // (it makes no step, and the send came all the same: 9.5)
-      if (over && toReport(over) && d !== undefined) { this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }
+      if (arrival.is !== "again" && record && d !== undefined) { this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, record, d, arrival.gaps); }
       if (arrival.is === "stale") return answer(over && over.how !== "presumed" ? { outcome: "refused" } : { outcome: "ignored", reason: "acknowledged" });
-      if (arrival.is === "copy") { if (d !== undefined) this.cameToo(i, kept!, d); return first(kept?.first); }
+      if (arrival.is === "copy") return first(kept?.first);
       this.tell(inst, fresh, "broker_places", i, key, of, "a message came for which the port has no free place: the adapter asked the broker for more than Runtime.places said, or the component opened a conversation in between");
       return answer({ outcome: "refused" });
     }
@@ -2880,7 +2893,7 @@ export class Runtime {
       if (ack && N !== undefined && (Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, "loss") || this.sendsPass(i))) return answer({ outcome: "deferred", reason: "acknowledgement" });
       // (the sends that did not come: were they lost, the broker gave the message up)
       // (where sends pass each other it may have given the message up past some that are still to come, each for a `dup`. Which of them are lost the report says)
-      const passes = this.sendsPass(i), late = passes ? this.sem.faults.reduce((n, f) => (f.kind === "dup" && f.ports.includes(i) ? n + (f.n === "any" ? Infinity : f.n) : n), 0) : 0;
+      const passes = this.sendsPass(i), late = passes ? this.dups(i) : 0;
       const lost = N === undefined ? 0 : Math.max(0, notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);
       if (ack) arrival.end = "presumed";
       else if (N !== undefined && !this.holes(L, i, lost, false)) {
@@ -3035,19 +3048,19 @@ export class Runtime {
     if (a.is === "new") {
       if (name.id !== undefined) notOver(L, i, name.id, name.enq, a.c);
       name.e = ++L.seq;
-      L.kept.set(qk, { ...name, ...(a.c !== undefined ? { c: a.c } : {}), ...(a.late ? { late: 1 as const } : {}), ...(a.was ? { was: 1 as const } : {}), ...(a.open ? { gaps: gapsPast(undefined, 0, name.d) } : {}) });
+      L.kept.set(qk, { ...name, ...(a.c !== undefined ? { c: a.c } : {}), ...(a.late ? { late: 1 as const } : {}), ...(a.was ? { was: 1 as const } : {}), ...(a.gaps?.length ? { gaps: a.gaps } : {}) });
       const now = m !== undefined && name.id !== undefined && !a.late && !a.was ? this.placed(inst, i, qk, m, left) : undefined;
       if (now) L.kept.get(qk)!.now = now;
       passed(L, qk);
     } else if (a.is === "again") {
-      const x: Kept = { ...was, ...name, s: undefined, ...(a.open ? { gaps: gapsPast(was!.gaps, was!.d!, name.d) } : {}) }, S = Semantics.peerSendDir(this.sem.ports[i]);
+      const x: Kept = { ...was, ...name, s: undefined, ...(a.gaps ? { gaps: a.gaps.length ? a.gaps : undefined } : {}) }, S = Semantics.peerSendDir(this.sem.ports[i]);
       // (it sends the message again once it took what is on its way: then the `Ack` came too late, and moved nothing)
       if (x.after || m === undefined) { delete x.now; delete x.after; } else if (x.now) x.now = [...new Set(x.now.map((e) => this.peerMove(i, e, S, m) ?? e))];
       L.kept.set(qk, x);
-    } else if (a.is === "copy") this.cameToo(i, was!, name.d);
+    } else if (a.is === "copy") this.cameToo(i, was!, name.d, a.gaps);
     else if (name.id !== undefined) {
       const x = overOf(L.dead, i, name.id, name.enq, a.c);
-      if (x && toReport(x)) this.cameToo(i, x, name.d);
+      if (x && toReport(x)) this.cameToo(i, x, name.d, a.gaps);
     }
     if (a.past) this.nowPast(L, qk, a.past);
     if (a.holes) this.holes(L, i, a.holes, true);
@@ -4416,7 +4429,8 @@ export class Runtime {
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
    *  from the initial instance). Not while an entry on `entity` is going on. One made under other rules of a named zone
    *  is refused (`otherRules`), so no step is taken on it; `settling`: it is taken all the same, with the rules it has,
-   *  for what reads no rule (a settlement, a view of the state) */
+   *  for what reads no rule (a settlement, a view of the state). Where `d` is of a program with another `dead_letter`, `dup`, `loss` or order of a port with a broker, that broker's queue has to be empty first:
+   *  else the host can be told a breach that the broker did not make (docs/spec.md, "Brokers") */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holding(entity)) throw new Error(plain(`internal error: an instance replaced while an entry on '${entity}' is going on`));
     const had = this.instances.get(entity)?.state.ik;

@@ -305,7 +305,7 @@ const LETTER = "jobs~DeadLetter";
 const scene = (name: string, p: Program, all: string, waits = all): Script => ({ name, p, async run(h, is) {
   const moves = h.http ? waits : all;
   const kind = (x: string) => `${/(?:^|: )(\w+): /.exec(x)![1]}${x.includes("This breach was told before") ? "*" : ""}`;
-  let b = 0, n = 0;
+  let b = h.breaches.length, n = h.notices.length;
   for (const [k, x] of moves.split(" ").entries()) {
     const [move, want = ""] = x.split(">"), [mv, enq] = move.split("@"), of = enq ? { enq } : {}, m = /^(\w+)#(\d+):(\w+)$/.exec(mv);
     if (m) { next = m[3] as typeof next; await h.send(m[1], { n: +m[2], ...of }); }
@@ -1097,10 +1097,38 @@ const scripts: Script[] = [
     scene(`holes: \`dup\` and \`${what}\`: a send that never came is told at the report, of a message that is held`, p, "j#1:nack taken j#3:nack taken !j>broker_sends_lost"),
     scene(`holes: \`dup\` and \`${what}\`: a next message comes before the last send, which is not lost`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, "j#1:nack taken j2#1:later j#2:ack>message_run_as_copy !j"),
     scene(`holes: \`dup\` and \`${what}\`: a next message comes, and the last send never does: it is told at the report`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, "j#1:nack taken j2#1:later !j>broker_sends_lost"),
-    scene(`holes: \`dup\` and \`${what}\`: the sends before the first that came are told at the report`, p, "j#2:nack taken j#3:nack taken !j>broker_sends_lost"),
+    scene(`holes: \`dup\` and \`${what}\`: the send before the first that came is told at the report`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, "j#2:nack taken !j>broker_sends_lost"),
+    // (while a send is on its way, each one after it needs a `dup`: with more of them than the port has, it was lost)
+    scene(`holes: \`dup\` and \`${what}\`: one send more was made after the first than the \`dup\` explains: that send tells it, and the report says nothing more`, p, "j#2:nack taken j#3:nack>broker_sends_lost taken !j"),
+    scene(`holes: \`dup\` and \`${what}\`: a greater \`dup\` explains more sends`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4").replace("dup 1", "dup 2") }, "j#2:nack taken j#3:nack taken j#4:nack>broker_sends_lost taken !j"),
+    scene(`holes: \`dup\` and \`${what}\`: two sends are missing, and each is told where the \`dup\` explains it no more`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 5") }, "j#3:nack>broker_sends_lost taken j#4:nack>broker_sends_lost taken j#5:nack taken !j"),
+    scene(`holes: \`dup\` and \`${what}\`: a later send spends the \`loss\` too, and once`, { ...p, faults: `${p.faults.replace("dead_letter 3", "dead_letter 6")}, loss 1 on jobs` }, "j#2:nack taken j#3:nack taken j#5:nack taken j#6:nack>broker_sends_lost taken !j"),
+    scene(`holes: \`dup\` and \`${what}\`: a later send tells it of a message that is \`presumed\` too, and once`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4") }, "j#1:nack taken j#3:later go unknown j#4:ack>broker_sends_lost,message_not_run !j"),
+    // (the message ended by that `Ack`, so the broker need not have made the last send: what counts is the greatest count that came)
+    scene(`holes: \`dup\` and \`${what}\`: the \`Ack\` has no word, the next message comes, and a send that is still on its way is not lost`, p, "j#2:later go unknown j2#1:later j#1:ack>message_not_run"),
     scene(`holes: \`dup\` and \`${what}\`: a send that never came is told at the report, past a next message`, p, "j#1:nack taken j#3:nack taken j2#1:later !j>broker_sends_lost"),
     scene(`holes: \`dup\` and \`${what}\`: the \`loss\` is spent at the report, and not at the next message too`, { ...p, faults: `${p.faults}, loss 1 on jobs` }, "j#1:nack taken j2#1:later j#2:ack>message_run_as_copy !j"),
-    scene(`holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a send can come late for ever`, { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "") }, "j#2:nack taken j#4:nack taken j#1:nack"),
+    scene(`holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a later send tells what was lost, and once`, { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "") }, "j#2:nack taken j#3:nack>broker_sends_lost taken j#4:nack"),
+    scene(`holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a send that comes late is none that was lost`, { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "") }, "j#2:nack taken j#1:nack taken j#3:nack taken j#4:nack"),
+    { name: `holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a send that comes late makes its step, also where a record has the answer of a later one`, p: { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "").replace("dup 1", "dup 2") }, async run(h, is) {
+      next = "later"; await h.send("j", { n: 1 }); next = "ack"; await h.go(); await h.settle("unknown");
+      for (const n of [3, 2, 5]) is([say(await h.send("j", { n })), kinds(h)], ["received", ""], `the send ${n}`);
+    } },
+    { name: `holes: \`dup\` and \`${what}\`: with no \`dead_letter\` the ledger keeps the last counts alone, and none of a message whose \`Ack\` was taken`, p: { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "").replace("dup 1", "dup 4") }, async run(h, is) {
+      if (!h.data) return;
+      next = "nack";
+      for (let n = 2; n <= 40; n += 2) { await h.send("j", { n }); await h.settle(); }
+      is(h.data().broker!.kept[0][1].gaps, [[37, 37], [39, 39]], "of twenty sends that are missing");
+      next = "ack"; await h.send("j", { n: 42 }); await h.settle();
+      is(JSON.stringify(h.data().broker!.done).includes("gaps"), false, "the message is over");
+    } },
+    { name: `holes: \`dup\` and \`${what}\`: a later send that finds no place tells it, once, and another that comes late is not lost`, p: { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4"), max: 1 }, async run(h, is) {
+      next = "later"; await h.send("j", { n: 1 }); next = "ack"; await h.go(); await h.settle("unknown");
+      next = "later"; await h.send("x", { n: 1, key: "#2" });
+      is([say(await h.send("j", { n: 4 })), kinds(h)], ["ignored acknowledged", "broker_sends_lost"], "the fourth send: the second was lost");
+      is([say(await h.send("j", { n: 3 })), kinds(h)], ["ignored acknowledged", "broker_sends_lost"], "the third");
+      is([say(await h.report("j")), kinds(h)], ["dead_letter", "broker_sends_lost"], "the report");
+    } },
     { name: `holes: \`dup\` and \`${what}\`: the next message waits for the \`Ack\`, since the last send may be on its way`, p: { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, async run(h, is) {
       next = "later"; await h.send("j", { n: 1 }); next = "ack"; await h.go();
       is(say(await h.send("j2", { n: 1 })), "deferred acknowledgement", "the broker may have given the message up");
@@ -1128,12 +1156,19 @@ const scripts: Script[] = [
     } })),
     ...([["held", "j#1:nack@e taken j#3:nack@e taken"], ["whose dead letter a next message showed", "j#1:nack@e taken j#3:nack@e taken j2#1:later"], ["that is `presumed`", "j#1:nack@e taken j#3:later@e go unknown"]] as const).map(([of, all]) =>
       swap(`holes: \`dup\` and \`${what}\`, and no \`dup\` from the next version on: a send that comes late, of a message ${of}, is not lost`, p, all, { faults: N3 }, "j#2:nack@e !j@e")),
+    // (the next message left the sends of the one before it to the report, and the next version, whose own sends do not pass each other, leaves them there)
+    ...([["and in order, with no `dup`,", { faults: N3.replace("dead_letter 3", "dead_letter 4") }], ["and no `dup`", { faults: N3.replace("dead_letter 3", "dead_letter 4"), loose: true }], ["and in order", { faults: `${N3.replace("dead_letter 3", "dead_letter 4")}, dup 3 on jobs` }]] as [string, Program][]).map(([v, q]) =>
+      swap(`holes: \`dup\` and \`${what}\`, ${v} from the next version on: the last send comes after the next message, and the report tells the two between that never came`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4").replace("dup 1", "dup 3") }, "j#1:nack@e taken j2#1:later", q, "j#4:nack@e !j@e>broker_sends_lost")),
+    swap(`holes: \`dup\` and \`${what}\`, and no \`dup\` from the next version on: the last send comes after the next message, and the two between after it`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4").replace("dup 1", "dup 3") }, "j#1:nack@e taken j2#1:later", { ...p, faults: N3.replace("dead_letter 3", "dead_letter 4") }, "j#4:nack@e j#3:nack@e j#2:nack@e !j@e"),
+    swap(`holes: \`dup\` and \`${what}\`, and no \`dup\` from the next version on: the sends that never came spend the \`loss\``, { ...p, faults: `${p.faults.replace("dead_letter 3", "dead_letter 4").replace("dup 1", "dup 3")}, loss 2 on jobs` }, "j#1:nack@e taken j2#1:nack@f taken", { ...p, faults: `${N3.replace("dead_letter 3", "dead_letter 4")}, loss 2 on jobs` }, "j#4:nack@e !j@e j2#4:nack@f>broker_sends_lost taken !j2@f"),
+    swap(`holes: \`dup\` and \`${what}\`, and a greater \`dup\` from the next version on: what was told is not told again`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4") }, "j#2:nack@e taken j#3:nack@e>broker_sends_lost taken", { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4").replace("dup 1", "dup 3") }, "j#4:nack@e taken !j@e"),
     { name: `holes: \`dup\` and \`${what}\`: the greatest limit there is, and each send that is missing is counted`, p: { ...p, faults: p.faults.replace("dead_letter 3", `dead_letter ${Number.MAX_SAFE_INTEGER}`) }, async run(h, is) {
       next = "nack";
       // (a `Delivery-Count` has fifteen digits at most)
-      for (const n of [4, h.http ? 999_999_999_999_999 : Number.MAX_SAFE_INTEGER]) { await h.send("j", { n }); await h.settle(); }
+      const last = h.http ? 999_999_999_999_999 : Number.MAX_SAFE_INTEGER;
+      for (const n of [4, last]) { await h.send("j", { n }); await h.settle(); }
       await h.report("j");
-      is(h.breaches.map((b) => /: (\d+) sends of the message reached no step, (\d+) more/.exec(b)?.slice(1)), [["9007199254740989", "9007199254740989"]], "all but two");
+      is(h.breaches.map((b) => /: (\d+) sends? of the message reached no step, (\d+) more/.exec(b)?.slice(1).map(Number)), [[2, 2], [last - 5, last - 5], [Number.MAX_SAFE_INTEGER - last + 1, Number.MAX_SAFE_INTEGER - last + 1]], "at each that came, those before the one below it; and the others at the report");
     } },
     scene(`holes: \`dup\` and \`${what}\`: the third send comes before the second, of a message that is \`presumed\`, each enqueue named`, p, "j#1:nack@e taken j#3:later@e go unknown j#2:ack@e !j@e"),
     { name: `holes: \`dup\` and \`${what}\`: a send that comes late finds no place, of a message that is held`, p: { ...p, max: 1 }, async run(h, is) {
@@ -2399,11 +2434,18 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a refused Nack of a delivery before the last is told, the Ack first", "    if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};\n", "", I, "L5: the Nack of a delivery before the last"),
   m("9.4: answer_in_time: a Nack before the last excuses the Ack of its step", "(last && [...L.ans.values()]", "([...L.ans.values()]", I, "9.4: answer_in_time: the Ack followed a Nack"),
   m("9.5: a send that came and did not run counts as lost", "if (d !== undefined) this.cameToo(i, dead!, d);", "", I, "9.5: the sends that came after the end"),
-  m("9.5: with `dup` a send that ran as a copy counts as lost", "if (x && toReport(x)) this.cameToo(i, x, name.d);", "void x;", I, "9.5: with `dup` a send that runs as a copy"),
-  m("with `dup` and no order a send that has not come is a lost one at the next", "if (arrival.holes && this.sendsPass(i)) {", "if (arrival.holes && i < 0) {", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is `presumed`"),
-  m("with `dup` and no order the sends that never came are told to no one", "gaps: gapsPast(was!.gaps, was!.d!, name.d)", "gaps: was!.gaps", I, "holes: `dup` and `reorder`: a send that never came is told at the report, of a message that is held"),
-  m("with `dup` and no order the sends before the first that came are told to no one", "gaps: gapsPast(undefined, 0, name.d)", "gaps: []", I, "holes: `dup` and `reorder`: the sends before the first that came are told at the report"),
-  m("with `dup` and no order a send that comes late is lost all the same", "    } else if (a.is === \"copy\") this.cameToo(i, was!, name.d);\n", "    } else if (a.is === \"copy\") void was;\n", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
+  m("9.5: with `dup` a send that ran as a copy counts as lost", "if (x && toReport(x)) this.cameToo(i, x, name.d, a.gaps);", "void x;", I, "9.5: with `dup` a send that runs as a copy"),
+  m("with `dup` and no order a send that has not come is a lost one at the next", "    if (this.sendsPass(i)) {\n", "    if (i < 0) {\n", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is `presumed`"),
+  m("with `dup` and no order the sends that never came are told to no one", "gaps: a.gaps.length ? a.gaps : undefined", "gaps: was!.gaps", I, "holes: `dup` and `reorder`: a send that never came is told at the report, of a message that is held"),
+  m("with `dup` and no order the sends before the first that came are told to no one", "...(a.gaps?.length ? { gaps: a.gaps } : {})", "", I, "holes: `dup` and `reorder`: the send before the first that came is told at the report"),
+  m("with `dup` and no order one more send than the `dup` explains tells nothing", "const from = last - dup;", "const from = last - dup - 1;", BR, "holes: `dup` and `reorder`: one send more was made"),
+  m("with `dup` and no order the last send that the `dup` explains tells a lost one", "const from = last - dup;", "const from = last - dup + 1;", BR, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
+  m("with `dup` and no order a later send tells it, and the report again", "[Math.max(a, from), b]", "[a, b]", BR, "holes: `dup` and `reorder`: one send more was made"),
+  m("with `dup` and no order a later send of a message that is `presumed` tells it, and the report again", "x.gaps = gaps ?? gapsPast(x.gaps, last, d);", "x.gaps = gapsPast(x.gaps, last, d);", I, "holes: `dup` and `reorder`: a later send tells it of a message that is `presumed` too"),
+  m("with `dup` and no order, and no `dead_letter`, nothing is counted", "const x = d !== undefined && (arrival.is", "const x = d !== undefined && N !== undefined && (arrival.is", I, "holes: `dup` and `reorder`: with no `dead_letter` a later send tells what was lost"),
+  m("with `dup` and no order the limit stands for the greatest count that came", "lostOf(gapsPast(x?.gaps, last, d), Math.max(last, d), this.dups(i))", "lostOf(gapsPast(x?.gaps, last, d), this.brokerOf(i)!.deadLetter ?? Math.max(last, d), this.dups(i))", I, "holes: `dup` and `reorder`: the `Ack` has no word"),
+  m("the counts that are missing stay with a message whose `Ack` was taken", "k.gaps && (how === \"presumed\" || how === \"dead\")", "k.gaps", BR, "holes: `dup` and `reorder`: with no `dead_letter` the ledger keeps the last counts alone"),
+  m("with `dup` and no order a send that comes late is lost all the same", "    } else if (a.is === \"copy\") this.cameToo(i, was!, name.d, a.gaps);\n", "    } else if (a.is === \"copy\") void was;\n", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
   m("with `dup` and no order the record of a later send answers one that comes late", "!!kept.gaps?.some(([a, b]) => n >= a && n <= b) || ", "", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
   m("L3: with `dup` and no order the sends that have not come are lost at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N));", I, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
   m("L3: with `dup` and no order any number of sends may still come at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);", "passes ? 0 : notCome({ ...kept, d: kept?.d ?? c.nk! }, N));", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
@@ -2412,7 +2454,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.5: with `dup` and no order the report says nothing of the sends that never came, once the next message told the dead letter", "const n = was.inferred === 2 && reason === \"limit\" ? notCome(was, N!) : 0;", "const n = 0;", I, "holes: `dup` and `reorder`: a next message comes, and the last send never does"),
   m("9.5: with `dup` and no order a send that comes after the next message is lost all the same", " || x.inferred === 2", "", BR, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
   m("the sends in the gaps are summed with a rounding near 2^53", "n + (b - a + 1)", "n + b - a + 1", BR, "holes: `dup` and `reorder`: the greatest limit"),
-  m("9.5: with `dup` and no order a send that finds no place is lost, once the next message told the dead letter", "if (over && toReport(over) && d !== undefined)", "if (over?.how === \"presumed\" && d !== undefined)", I, "holes: `dup` and `reorder`: a send that comes late finds no place, after the next message"),
+  m("9.5: with `dup` and no order a send that finds no place is lost, once the next message told the dead letter", ": over && toReport(over) ? over : undefined;", ": over?.how === \"presumed\" ? over : undefined;", I, "holes: `dup` and `reorder`: a send that comes late finds no place, after the next message"),
   m("9.5: a send that comes late, of the message that is held, is lost, where the next version of the program has no `dup`", "if (!dup) { this.cameToo(i, kept, d); return first(kept.first); }", "if (!dup) return first(kept.first);", I, "holes: `dup` and `reorder`, and no `dup` from the next version on: a send that comes late, of a message held"),
   m("9.5: a send that comes late, after the next message told the dead letter, is lost, where the next version of the program has no `dup`", "if (d !== undefined && toReport(dead)) this.cameToo(i, dead, d); ", "", I, "holes: `dup` and `reorder`, and no `dup` from the next version on: a send that comes late, of a message whose"),
   m("9.5: a send that comes late, of a message that is `presumed`, is lost, where the next version of the program has no `dup`", "if (d !== undefined) this.cameToo(i, dead!, d);", "if (d !== undefined && d > dead!.d) this.cameToo(i, dead!, d);", I, "holes: `dup` and `reorder`, and no `dup` from the next version on: a send that comes late, of a message that is"),
@@ -2423,10 +2465,11 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.5: the sends that the next message counted are counted again at the report, where the next version of the program has a `dup` and no order", "was.inferred === 2 && reason === \"limit\" ?", "was.inferred && this.sendsPass(i) && reason === \"limit\" ?", I, "holes: `dup`, and `reorder` from the next version on"),
   m("9.5: the sends that are left to the report are told to no one, where the next version of the program keeps the order", "was.inferred === 2 && reason === \"limit\" ?", "was.inferred === 2 && this.sendsPass(i) && reason === \"limit\" ?", I, "holes: `dup` and `reorder`, and in order from the next version on: a send that never came"),
   m("9.5: a send that comes late is lost all the same, where the next version of the program keeps the order", "if (!passes && d <= last && !x.gaps) return;", "if (!passes && d <= last) return;", I, "holes: `dup` and `reorder`, and in order from the next version on: a send that comes late"),
-  m("with `dup` and no order the sends that have not come are forgotten at the end of the message", ", ...(k.gaps ? { gaps: k.gaps } : {})", "", "runtime/broker.ts", "holes: `dup` and `reorder`: a send that never came is told at the report, past a next message"),
-  m("9.5: with `dup` a copy that finds no place counts as lost", "this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }", "this.holes(L, i, arrival.holes, true); }", I, "9.5: with `dup` a copy of a message that is `presumed` finds no place"),
-  m("9.5: with `dup` the sends before a copy that finds no place are lost with no word", "{ this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }", "this.cameToo(i, over, d);", I, "9.5: with `dup` a send that is missing before a copy that finds no place"),
-  m("with `dup` and no order a late send of a message that is held, and that finds no place, counts as lost", "{ if (d !== undefined) this.cameToo(i, kept!, d); return first(kept?.first); }", "return first(kept?.first);", I, "holes: `dup` and `reorder`: a send that comes late finds no place"),
+  m("the sends that the next message left to the report are told to no one, where the next version of the program has no `dup`", " || (x as Over).inferred === 2) { x.gaps", ") { x.gaps", I, "holes: `dup` and `reorder`, and in order, with no `dup`, from the next version on: the last send"),
+  m("with `dup` and no order the sends that have not come are forgotten at the end of the message", ", ...(k.gaps && (how === \"presumed\" || how === \"dead\") ? { gaps: k.gaps } : {})", "", "runtime/broker.ts", "holes: `dup` and `reorder`: a send that never came is told at the report, past a next message"),
+  m("9.5: with `dup` a copy that finds no place counts as lost", "this.holes(L, i, arrival.holes, true); this.cameToo(i, record, d, arrival.gaps); }", "this.holes(L, i, arrival.holes, true); }", I, "9.5: with `dup` a copy of a message that is `presumed` finds no place"),
+  m("9.5: with `dup` the sends before a copy that finds no place are lost with no word", "{ this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, record, d, arrival.gaps); }", "this.cameToo(i, record, d, arrival.gaps);", I, "9.5: with `dup` a send that is missing before a copy that finds no place"),
+  m("with `dup` and no order a late send of a message that is held, and that finds no place, counts as lost", "if (arrival.is !== \"again\" && record && d", "if (arrival.is === \"stale\" && record && d", I, "holes: `dup` and `reorder`: a send that comes late finds no place"),
   m("L5: a copy that runs once the last Nack was not known is an answer to it", " || (a.is === \"copy\" && over)", "", I, "L5: a copy that runs once the last Nack was not known is stale"),
   m("9.5: with `dup` the sends before a copy are lost with no word", "copy && dead!.how === \"presumed\" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0", "0", I, "9.5: with `dup` a send between two that ran"),
   m("L5: a send that did not run is not counted for the wait of the next message", "Math.max(c.nk!, kept?.came ?? 0) >= N ||", "c.nk! >= N ||", I, "L5: a Nack before the last is not known to the broker"),
