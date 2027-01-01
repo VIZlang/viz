@@ -303,13 +303,61 @@ also after a kill.
 |---|---|---|
 | does not have a component that is given | refused, `runtime.component_missing`, and the text names those that it has | with `create: true` the component is begun, and `made` says so |
 | was made by `serveDurable`, and its component is not among those given | refused, `runtime.store_other_program` | |
-| has a component whose program is another | refused, `runtime.store_other_program`, and the text has the line for `replaces` | with `replaces: { name: id }` it goes on |
+| has a component whose program has other handlers | refused, `runtime.store_other_program`, and the text has the line for `replaces` | with `replaces: { name: id }` it goes on |
+| has a component whose program has another contract | refused, `runtime.store_other_program`, and the text names the first difference, `replaces` or not (below) | under another name the program begins, and the logs stay |
 | was opened by `openComponents` once, and is given to `serveDurable` | refused, `runtime.store_shared`; it names `serveFolder` | |
 | has a component that is *not* given | nothing: it stays as it is, and the logs stay. What a group of it has not done stays waiting | |
 
 A component's program is the one that made *its* last commit. A run that served it and made no commit does not count
 (D-EVO-1). A log has no program on record, so that it can outlive every one of them; whether a contract fits it is
 asked when a port is bound.
+
+### What the record of a program says
+
+**`replaces` stands for the handlers alone, after an upgrade of vizlang as on one version.** A stored state has the ports,
+the timers, the properties, the goals, the fault budgets, the date clocks and the timelines of its program *by their
+places*, and its variables, the states of its protocols and its messages by their names. So another contract reads another
+state from the same bytes. Before this rule a start after an upgrade took the host's word for it, since the data of a
+module may be written in another way by another version. What that did, as seen with programs served over HTTP:
+
+| Another contract | What happened after the upgrade, with `replaces` |
+|---|---|
+| the same two ports in another order | a client's first message was answered 409, as one outside the protocol, and an answer that was not delivered yet stayed so for good |
+| two timers in another order | the one that ran was taken for the other, and never fired |
+| two properties in another order | each went on with the count of the other: with five `Add` behind it, the first `Last` broke `at_most 2 cli!Last`, and its step was answered 500 |
+| `dead_letter 5`, now `dead_letter 2` | a breach, told of a broker that had kept the rule |
+| `n: int[0..1000]`, now `n: int[0..3]` | a value of 6 stayed in `n`, and no proof holds of such a state |
+| `dedup`, `per`, a port or a property that is new, or a variable with another name | each instance that was there answered 500 to its messages |
+
+So the record has the *form* of the program beside its id (`store/form.ts`): everything of the contract by which a state
+is read, or on which what is proved of it rests. By name and in order: the service and the component; the key of `per`;
+the variables with their types and bounds; the timers; the date clocks and the timelines; the ports, each with its
+direction, `log on`, `redeliver`, `dead_letter`, `dedup`, `max`, its senders and its whole contract; the properties, each
+with its whole body, so that one of the same name that counts something else is another one; the goals; the fault
+budgets; the external predicates; and the lag of the timers. A start compares it, and the error names the first
+difference, in words of the program. Some of these changes do no harm that was seen (`dedup` taken away, say). They are
+refused too: a rule with exceptions is one that nobody remembers.
+
+*What is not in it, since it is of the handlers:* what they do, which messages have one, the value that a variable begins
+with, the definition of a read, and the most messages that one step sends to a log. (The room of a log is asked at each
+start with that number as the new handlers have it.) One change of a handler is a change of the form all the same: the
+first `now(D)`, or the first timer at a date of D, gives the state a clock. *Nor is the release of a zone's rules:* each
+instance has their hash, and is refused by itself where it is another one (item4-proof.md, 5.8).
+
+*The texts stay as they are for ever,* since what a version wrote is compared with what a later one writes. So the file
+writes them itself, in numbers, and calls nothing that prints a type or a property for a person. A text says what the
+program has, and nothing of what it does not have: what a later version adds to the language is then in no record of a
+program that does not use it, and a kind of thing that a record lacks is one that the program had none of. A kind that
+only the record has is of a later version, and refused. The gate `form` of `test/store-folder.ts` has the texts of three
+programs letter by letter (`test/store-form.txt`), which have every form of the language. It changes every value of the
+data of their modules and turns every list round, and each time the form is another one. A change of a text takes the next
+`format` of the record, and a reader of this one.
+
+*Request clauses, reads and senders* (`key fresh` among them) are in the form already. The durable runtime takes no program
+with them yet. When it does, each has its row in the table of the gate `program`.
+
+*What it costs:* 0.5 to 1.9 KB for a component (the ten examples), in the first frame of each segment and in each
+snapshot. The reserve for a full disk (section 6) holds 1 MiB, so that frame has room in it.
 
 **What is shared, and what is not:**
 
@@ -388,6 +436,7 @@ What follows from it:
 | `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 52 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
 | `components` in `test/store-folder.ts`; 22 mutations | the table of section 7, a full disk, a killed run, and a file system without second names, in real folders with the durable runtime |
+| `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
 the frame that needs it; the time between the last reader of a body and the deletion of its name; a compaction; the
@@ -399,8 +448,6 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
 
 ## 11. Open
 
-- **OS-4. The runtime does not use this yet.** Until it does, the clock, `doubted()` and `full` are tested with the stores
-  alone.
 - **OS-1. An opening makes every hash again, and twice.** Ways to less: (a) the look before the fence makes no sum, since
   a refusal is all that rests on it; (b) hash in one call (`crypto.hash`, where Node has it), and build the text of a
   record without the general function; (c) the sum of each page in the snapshot, checked when the page is first used.

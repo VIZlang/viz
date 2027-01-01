@@ -11,6 +11,7 @@ import type { RuntimeCode } from "../../codes/index.js";
 import { VERSION } from "../../version.js";
 import type { Generated } from "../index.js";
 import { ownError, say } from "../hooks.js";
+import { differs, formOf, type Form } from "./form.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
@@ -291,15 +292,16 @@ function probed(files: EngineFS, name: string, second: boolean): string | null {
 }
 
 /** The program a folder is of. `shape`: its contracts and properties, and what the component keeps; `code`: its handlers, as
- *  they are written (a space may be of a text that they send). Together its `id` */
-export interface Program { format: number; vizlang: string; service: string; component: string; shape: string; code: string; id: string }
+ *  they are written (a space may be of a text that they send). Together its `id`. The shape is of the version of vizlang that wrote
+ *  the module; `form` says by what a state is read in a text that is the same for all of them (form.ts), and is what is compared */
+export interface Program { format: number; vizlang: string; service: string; component: string; shape: string; code: string; id: string; form?: Form }
 export function programOf(g: Generated): Program {
   const c = g.component, text = (f: unknown) => String(f).replaceAll("\r\n", "\n");
   const named = (o: Record<string, unknown> | undefined) => Object.keys(o ?? {}).sort();
   // (as JSON has it: what it leaves out, a member that is not given, is no difference)
   const data = JSON.parse(JSON.stringify({ service: g.service, component: { name: c.name, variables: c.variables, per: c.per, timers: c.timers, clocks: c.clocks, lines: c.lines, handlers: named(c.handlers), reads: named(c.reads) } })) as Json;
   const shape = sha256(data), code = sha256([text(c.init), ...[c.handlers, c.reads ?? {}].flatMap((o: Record<string, unknown>) => named(o).flatMap((k) => [k, text(o[k])]))]);
-  return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16) };
+  return { format: 1, vizlang: VERSION, service: String((g.service as { name?: unknown } | null)?.name), component: c.name, shape, code, id: sha256([shape, code]).slice(0, 16), form: formOf(g) };
 }
 
 /** the folders that a system has at the root of a volume (Linux; Windows, which spells them in more than one way) */
@@ -322,14 +324,13 @@ function readable(folder: string, was: Json): Program {
   return is;
 }
 
-/** refuses a store of another program (D-EVO-1 of roadmap-1.0.md); `replaces` names the one that this program goes on from */
+/** refuses a store of another program (D-EVO-1 of roadmap-1.0.md); `replaces` names the one that this program goes on from. It stands for the handlers alone, after an upgrade of vizlang as on one version */
 function matches(folder: string, was: Program, is: Program, replaces: string | undefined, give: (id: string) => string): void {
   if (was.id === is.id) return;
-  // (another version of vizlang may write the same contracts in another form, so then the shape says nothing)
-  const other = was.shape !== is.shape && was.vizlang === is.vizlang, values = { stored: was.id, given: is.id, component: was.component };
+  const other = differs(was.form ?? {}, is.form ?? {}), values = { stored: was.id, given: is.id, component: was.component };
   if (!other && replaces === was.id) return;
   const text = `holds the state of the component ${was.component} (program ${was.id}), and this is ${is.component === was.component ? "another version of it" : `the component ${is.component}`} (program ${is.id})`;
-  throw refused("runtime.store_other_program", folder, `${text}. ${other ? "Its contracts, its properties or its variables are not the same, so that state is none of this program's: give this program a folder of its own"
+  throw refused("runtime.store_other_program", folder, `${text}. ${other ? `${other[0]!.toUpperCase()}${other.slice(1)}: that state is none of this program's. Give this program a folder of its own (or, with serveFolder, another name in this one, where the logs stay), once the other has finished what it owes, since its state does not come along`
     : `What is proved of this program holds of a state that it reaches itself. If every state of the other is one that this one may start from, give replaces: ${give(was.id)}`}`, values);
 }
 
