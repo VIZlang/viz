@@ -401,7 +401,7 @@ export interface RuntimeOptions {
    *  nor an instance's key. So let it be random, or of a form that no peer can send before it is given: a count alone
    *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. Of what the proofs rest on (NV,
    *  docs/design/item5-proof.md, 4.3) all that the runtime can see is checked: a value that it holds of the instance already
-   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again. The rest is the host's to keep.
+   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again (a timer: docs/spec.md). The rest is the host's to keep.
    *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
@@ -1059,13 +1059,13 @@ export class Runtime {
     const held = (v: string, made: Value[], { state, ledger }: { state: State; ledger: Ledger | undefined }): boolean => {
       if (made.length < 4) {
         if (made.includes(v) || holdsOpaque(state, v)) return true;
-        if (ledger) for (const x of this.beside(ledger)) if (holdsOpaque(x, v)) return true;
+        if (ledger) for (const x of this.beside(state, ledger)) if (holdsOpaque(x, v)) return true;
         return false;
       }
       if (of !== made) {
         of = made;
         all = opaqueIn(made, opaqueIn(state));
-        if (ledger) for (const x of this.beside(ledger)) opaqueIn(x, all);
+        if (ledger) for (const x of this.beside(state, ledger)) opaqueIn(x, all);
       } else all.add(made[made.length - 1] as string);
       return all.has(v);
     };
@@ -2945,8 +2945,16 @@ export class Runtime {
     saved(x).now = [...new Set(x.now.map((e) => this.peerTakes(i, e, m)))];
     if (ack || x.after) x.after = [...new Set([...(x.after ?? []), ...x.now])];
   }
-  /** Where its broker can be is not known any more. (The `body` of a message that is `presumed` stays: `beside`) */
-  private unplaced(x: Placed): void { saved(x); delete x.now; delete x.after; }
+  /** Where its broker can be is not known any more, so the fields of a message that is `presumed` are of no use to `shown` */
+  private unplaced(x: Placed & Pick<Over, "q" | "body">): void {
+    saved(x);
+    delete x.now;
+    delete x.after;
+    if (x.body && !this.keepsFields(Number(x.q!.slice(0, x.q!.indexOf("|"))))) delete x.body;
+  }
+  /** Whether a message of port `i` that is `presumed` keeps its fields for `new` to differ from (`beside`): where the values are the host's own, and its broker may still say that it gave it up.
+   *  (Each commit writes them, and the default is not looked for) */
+  private keepsFields(i: number): boolean { return typeof this.opts.fresh === "function" && this.brokerOf(i)?.deadLetter !== undefined; }
   /** The delivery `a` on the state that its step starts from: the message `head` waits in the conversation `c` */
   private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {
     const N = this.brokerOf(i)!.deadLetter;
@@ -3251,7 +3259,8 @@ export class Runtime {
       c.nk = N! + 1;
       return "last";
     }
-    if (kept!.id !== undefined) isOver(L, i, kept!.id, kept!.enq, { ...endOf(kept!, is, kept!.d ?? 0), ...(is === "ack" ? this.nacksLeft(inst, i, qk, kept!, key, id, a, fresh) : { q: qk, ...(N !== undefined ? { body: { m: c.rd.m, a: c.rd.a } } : {}), ...(kept!.after && a.ack && how === "unknown" ? { now: kept!.now, after: kept!.after } : {}) }) });
+    const placed = !!kept!.after && a.ack && how === "unknown";
+    if (kept!.id !== undefined) isOver(L, i, kept!.id, kept!.enq, { ...endOf(kept!, is, kept!.d ?? 0), ...(is === "ack" ? this.nacksLeft(inst, i, qk, kept!, key, id, a, fresh) : { q: qk, ...(placed || this.keepsFields(i) ? { body: { m: c.rd.m, a: c.rd.a } } : {}), ...(placed ? { now: kept!.now, after: kept!.after } : {}) }) });
     goneOf(c);
     L.kept.delete(qk);
     return "over";
@@ -3307,15 +3316,15 @@ export class Runtime {
     for (const [k, x] of inst.broker!.done) if (x.w?.ids.includes(id)) {
       const { q, d } = x.w;
       delete saved(x).w;
-      if (how === "lost") this.nackRefused(inst, i, this.keyIn(inst, i, q), (JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0], d, fresh);
+      if (how === "lost") this.nackRefused(inst, i, this.keyIn(inst.state, i, q), (JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0], d, fresh);
       return;
     }
   }
-  /** The key of the queue `qk` of port `i` */
-  private keyIn(inst: Instance, i: number, qk: string): Value | null | undefined { return this.sem.kind[i] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[i] === "inst" ? inst.state.ik : null; }
+  /** The key of the conversation whose queue on port `i` is `qk` (`qkey`). Where it is the instance's own, the queue's name does not have it */
+  private keyIn(s: State, i: number, qk: string): Value | null | undefined { return this.sem.kind[i] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[i] === "inst" ? s.ik : null; }
   /** An answer that was taken off its queue before it settled (a contract timeout, a later message of the peer, or a later answer that settled): its name stayed */
   private settledOff(entity: string, inst: Instance, i: number, qk: string, id: string, a: Answered, how: "taken" | "lost" | "unknown", fresh: string[]): void {
-    const L = inst.broker!, k = this.keyIn(inst, i, qk);
+    const L = inst.broker!, k = this.keyIn(inst.state, i, qk);
     this.wake(inst, i, qk);
     const s: State = JSON.parse(JSON.stringify(inst.state)), c = this.convOn(s, i, k);
     const got = c && this.settles(entity, inst, i, qk, c, id, a, how, k as Value | undefined, fresh);
@@ -3407,12 +3416,13 @@ export class Runtime {
     inst.state = { ...inst.state, cv: inst.state.cv!.map((cs, j) => (j === i ? [...cs, c] : cs)) };
   }
   /** What the model's state has of an instance beside `inst.state`, for `new` to differ from (item5-proof.md, 4.3): the conversations at rest, and each
-   *  message that is `presumed`, with its key, while its broker may still say that it gave it up (`reportIn`): in that run the broker holds it until then */
-  private *beside(L: Ledger): Generator<unknown> {
+   *  message that is `presumed`, with its key, while its broker may still say that it gave it up (`reportIn`): in that run the broker holds it until then. (Of one whose record was made where
+   *  the fields were not kept, the key alone: `keepsFields`) */
+  private *beside(s: State, L: Ledger): Generator<unknown> {
     yield* L.rest.values();
     for (const x of L.dead.values()) if (x.how === "presumed" && x.q !== undefined) {
-      const at = x.q.indexOf("|");
-      if (this.brokerOf(Number(x.q.slice(0, at)))?.deadLetter !== undefined) yield [JSON.parse(x.q.slice(at + 1)), x.body?.a];
+      const i = Number(x.q.slice(0, x.q.indexOf("|")));
+      if (this.brokerOf(i)?.deadLetter !== undefined) yield [this.keyIn(s, i, x.q), x.body?.a];
     }
   }
   /** The state with the conversations at rest */

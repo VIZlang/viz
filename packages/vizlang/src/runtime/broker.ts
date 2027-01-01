@@ -26,8 +26,8 @@ export interface Kept extends Placed { upto?: string[]; id?: string; enq?: strin
  *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
 export type How = "dead" | "presumed" | "replaced" | "dropped";
 /** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
- *  its key has come since: until then, a dead letter of it is in its place; `body`: such a message itself, on
- *  a port with `dead_letter`: no `new` may get a value of it until then (none: a version before kept it only with `Placed`); `inferred`: the next message of its key made its dead letter, and its report
+ *  its key has come since: until then, a dead letter of it is in its place; `body`: such a message itself, with
+ *  `Placed`, and where `new` has to differ from its fields (`Runtime.keepsFields`); `inferred`: the next message of its key made its dead letter, and its report
  *  has not come yet; `came`: the greatest count of a send that came after its end and was not run; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
 export interface Over extends Placed { how: How | "ack"; d: number; first?: First; c?: string; q?: string; body?: { m: string; a: (Value | null)[] }; inferred?: 1; e?: number; own?: 1 | 2; came?: number; w?: { q: string; d: number; ids: string[] } }
 /** The end `how` of the message that was held */

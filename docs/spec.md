@@ -2049,9 +2049,14 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `new` equal to what the handler holds: a program whose proof rests on the two being different then does what the proof
   excludes. So the runtime looks for each value of `fresh` in what it holds of the instance, and refuses a step that gets one that is there
   already (`runtime_error`, `runtime.new_not_fresh`): nothing of it stays, the sender gets what it gets for any violation, and the
-  message can come again, with the next value of `fresh`. It holds the state, the jobs that a broker is to send again, and those
-  that it may still report as given up. The proofs need no more, but in one case, which the host answers for: with `redeliver`
-  and `dup` on a port, a copy of a job that is over can bring a value that the runtime no longer holds. What the runtime does not see either is a
+  message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after such a
+  refusal, or where `fresh` or an external throws, `serveHttp` does not fire it again, and `serveDurable` does so only
+  at its next start, or after an error of the store or of the clock. A host that calls `fire` or `timeout` itself can call it again, with the
+  same generation. The runtime holds the state, the jobs that a broker is to send again, and those
+  that it may still report as given up. The proofs need no more, but in two cases, which the host answers for: with `redeliver`
+  and `dup` on a port, a copy of a job that is over can bring a value that the runtime no longer holds; and after a change from the
+  default to a `fresh` of the host's own, or from an older version, or to a program that adds `dead_letter` to the port, the fields of the jobs that the broker may still
+  report as given up are not known, until the next message of their key. What the runtime does not see either is a
   value that the instance had once and lost, or that another instance has: a peer that remembers it takes two things for one.
   So let the values be random (122 bits, as in a UUID,
   make a clash as unlikely as it is by default), or of a form that no peer can send before they are given. The default keeps
