@@ -93,7 +93,7 @@ export class DurableWorld extends World {
     const does = s?.outcome === "received";
     if (s?.act.type === "deliver" && does) acts.push(e.log?.held ? { type: "redeliver", port: s.act.port, ...key(s.act.key) } : { type: "env_send", port: s.act.port, ...key(s.act.key), msg: s.message!.msg, values: s.message!.values } as Action);
     if (s && (does || s.act.type !== "deliver")) acts.push(s.act as Action);
-    for (const _ of e.settles?.ids ?? []) { const q = e.settles!.queue as unknown as { port: string; key?: Value | null }; acts.push({ type: "env_receive", port: q.port, ...key(q.key ?? undefined) } as Action); }
+    for (const _ of e.settles?.ids ?? []) { const q = e.settles!.queue as unknown as { port: string; conv?: Value }; acts.push({ type: "env_receive", port: q.port, ...key(q.conv) } as Action); }
     this.no = s?.externals.find((c) => c.name === "pay" && !c.result)?.args[0] as string | undefined;
     this.plan = {
       p, x, acts, answers: s?.externals.map((c) => c.result) ?? [], events: s?.events.map((v) => J([v.port, v.dir, v.msg, v.values])) ?? [], after,

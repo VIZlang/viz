@@ -21,7 +21,7 @@ import { type Port, ports, search, zero } from "./log-reader-port.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { back, forth } from "./log-reader-both.js";
 import { stories } from "./log-reader-turns.js";
-import { ALL, COPY, GOES_ON, type Kit, LATE, type Program, SINK, type Setting, type Source, TIMED, World, script, windowOf } from "./log-reader-world.js";
+import { ALL, COPY, GOES_ON, type Kit, LATE, type Program, SINK, type Setting, SOME, type Source, TIMED, World, script, windowOf } from "./log-reader-world.js";
 
 const KIT: Kit = { reader, rules, native, runtime, store };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-reader-"));
@@ -38,6 +38,7 @@ async function program(s: Source, name: string | undefined, reads: Record<string
 const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
+const some = await program(SOME, "some", { jobs: "in" }, { out: "out", tries: "tries" });
 const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const goesOn = await program(GOES_ON, "open", { jobs: "in" }, {});
 const windowed = async (field: string, more = ""): Promise<Program["generated"]> => (await program(windowOf(field, more), undefined, {}, {}, field.replace(/\W/g, "_"))).generated;
@@ -56,7 +57,7 @@ const R = "runtime/log/reader.ts", I = "runtime/index.ts";
 const mutations: Mutation[] = [
   { name: "R1: a start does not look for the keys of which the log has no record any more", file: R, from: "    for (const key of on.group.rows.keys()) l.place(this.store, key, now);\n", to: "" },
   { name: "R1: the body that is kept is not looked at", file: R, from: "?.size ?? on.group.rows.get(k)?.kept?.size;", to: "?.size;" },
-  { name: "trips: a turn that was cut leaves its key in no place", file: R, from: "catch (e) { this.torn = true; throw e; } finally { this.busy = false; }", to: "finally { this.busy = false; }" },
+  { name: "trips: a turn that was cut leaves its key in no place", file: R, from: "catch (e) { this.torn = true; if (this.cut?.e", to: "catch (e) { if (this.cut?.e" },
   { name: "trips: what a commit brought is cut, and nobody looks for the keys", file: R, from: "    const { torn } = this;\n    this.torn = true;\n", to: "    const { torn } = this;\n" },
   { name: "trips: the frame is known only once the keys have their turns", file: R, from: "    for (const { part, frame } of logs ?? []) this.frames.set(part.log, frame);\n    if (who !== undefined) this.gone(who);\n    this.kept(clock);\n    for (const { part } of logs ?? []) this.learn(part.log, part.changes, clock.now);\n", to: "    if (who !== undefined) this.gone(who);\n    this.kept(clock);\n    for (const { part } of logs ?? []) this.learn(part.log, part.changes, clock.now);\n    for (const { part, frame } of logs ?? []) this.frames.set(part.log, frame);\n" },
   { name: "trips: a step that waited for room and was cut is forgotten", file: R, from: "catch (e) { Object.assign(w, { still: true, from: now + PAUSE }); throw e; } finally { if (", to: "finally { if (" },
@@ -80,15 +81,36 @@ const mutations: Mutation[] = [
   { name: "RD5: a key does not come back after its step", file: R, from: "      l.place(this.store, key, part.clock.now);\n", to: "" },
   { name: "RD5: the key that came last has the first turn", file: R, from: "const key = first(this.ready);", to: "const key = [...this.ready].at(-1);" },
   { name: "RD5: a key passes those that wait for a place", file: R, from: "        if (l.behind(x, k)) continue;\n", to: "" },
-  { name: "RD5: a place that is free is told to nobody", file: R, from: "if (did && did.places.get(l.port)! > 0) l.free(x);", to: "if (did && did.places.get(l.port)! < 0) l.free(x);" },
+  { name: "RD5: a place that is free is told to nobody", file: R, from: "if (n > 0) l.free(x); }", to: "if (n < 0) l.free(x); }" },
+  { name: "RD5: a marker waits for the window of the message that it stands for", file: R, from: "every((n, i) => n === q.at[i]) && !p.mark === !q.mark;", to: "every((n, i) => n === q.at[i]);" },
+  { name: "RD5: a marker waits for the room that the step on its message needed", file: R, from: " && this.waiting.size) this.other(l, c.key, now);", to: " && this.waiting.size < 0) this.other(l, c.key, now);" },
+  { name: "RD5: what a key waits for is not asked for when something else is there", file: R, from: "if (n && had && same(had, n)) return;", to: "if (n && had && !had.mark === !n.mark) return;" },
+  { name: "RD5: a message that has left is among those that stand still", file: R, from: "    if (n && stuck && !same(stuck, n)) this.stuck.delete(key);\n", to: "" },
+  { name: "O5: a key whose step waits for room keeps the others of its instance from their places", file: R, from: "if (r === \"room\") { line.unpark(x, k);", to: "if (r === \"room\") { line.park(x, k);" },
+  { name: "O5: the place that a step will need which waits for room is taken by those that come after it", file: R, from: "    if (stays && need > stays.left) return refuse([], stays.left + 1);\n", to: "" },
+  { name: "O5: a step that waits for a place is not told that there is one", file: R, from: "this.logs.places(this.places(x, l.port), n); ", to: "" },
+  { name: "O5: a step that waits for a place keeps others from a log that it does not wait for", file: R, from: "logs: free === undefined ? into : [], rows", to: "logs: into, rows" },
   { name: "RD5: of those that wait for a place only the first one is tried", file: R, from: "if (its.size) this.ready.add(first(its)!); else this.parked.delete(x);", to: "if (!its.size) this.parked.delete(x);" },
   { name: "RD5: the host is told of a message each time", file: R, from: "    s.told = true;\n", to: "" },
-  { name: "RD6: what asks for room passes the steps that wait", file: R, from: "if (w.logs.some((l) => into.includes(l))) return refuse([]); }", to: "if (w.logs.length > 99) return refuse([]); }" },
-  { name: "RD6: a small step passes a large one", file: R, from: "const goes = !w.logs.some((l) => older.has(l)) && ", to: "const goes = " },
+  { name: "RD6: what asks for room passes the steps that wait", file: R, from: "if (w.logs.some((l) => into.includes(l))) return refuse([]);", to: "if (w.logs.length > 99) return refuse([]);" },
+  { name: "RD6: a small step passes a large one", file: R, from: ": !w.logs.some((l) => older.has(l)) && (w.from", to: ": (w.from" },
   { name: "RD6: a step that waits is not made", file: R, from: "try { return !(\"full\" in step(logs, w)); } catch", to: "try { return \"full\" in step(logs, w) && false; } catch" },
   { name: "RD6: a step that was made waits on", file: R, from: "    if (who !== undefined) this.gone(who);\n", to: "", also: [["if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who);", ""]] },
-  { name: "RD7: retention comes before the clock", file: R, from: "if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;", to: "if (ages.length && this.gap !== undefined && this.change()) return true;" },
-  { name: "1.4: a run that stood still does not say so", file: R, from: "next: now + beat(ages), ...(shut < now && { shut }) }", to: "next: now + beat(ages), ...(shut < 0 && { shut }) }" },
+  { name: "RD7: the time is on record only where something leaves", file: R, from: "if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;", to: "if (ages.length && this.gap !== undefined && this.change()) return true;" },
+  { name: "RD7: what leaves in the frame that has a closing is asked for without it", file: R, from: "retain(log, clock.now, this.closed(clock), PORTION)", to: "retain(log, clock.now, this.store.times().closings, PORTION)" },
+  { name: "1.4: a closing that the disk had no room for is forgotten", file: R, from: "until: Math.max(next, now + 2 * PAUSE), ...(shut !== undefined && { shut, found", to: "until: Math.max(next, now + 2 * PAUSE), ...(shut !== undefined && { found" },
+  { name: "1.4: the time in which the disk was full after a closing is told as a part of it", file: R, from: "found = this.unsaid?.found ?? { t: now, m };", to: "found = { t: now, m };" },
+  { name: "1.4: a run that asks a full disk in vain stands still", file: R, from: "Math.max(clock.next, unsaid?.until ?? 0)", to: "clock.next" },
+  { name: "1.4: a run that had asked a full disk in vain cannot stand still", file: R, from: "until: Math.max(next, now + 2 * PAUSE)", to: "until: Infinity" },
+  { name: "1.4: a run stands still between two tries of a full disk", file: R, from: "until: Math.max(next, now + 2 * PAUSE)", to: "until: next" },
+  { name: "1.4: a start that takes long is no closing", file: R, from: "shut = clock && ages.length ?", to: "shut = this.last && clock && ages.length ?" },
+  { name: "1.4: a clock that was put on as the run started is followed without a word", file: R, from: "(last ? shut : gap)", to: "(last ? shut : undefined)" },
+  { name: "1.4: the time that the store was not open before a stop is on no record", file: R, from: "{ ...clock, next: clock.now }", to: "{ now: clock.now, next: clock.now }" },
+  { name: "a frame that was refused ends the run, and the host does not hear of it", file: R, from: "      this.cut = { e };\n", to: "" },
+  { name: "a frame that was refused is told twice", file: R, from: "if (this.cut?.e === e) this.cut = undefined; ", to: "" },
+  { name: "1.4: a run that stood still does not say so", file: R, from: "...(shut < now && { shut }) }", to: "...(shut < 0 && { shut }) }" },
+  { name: "1.4: the clock of an append does not know of what it brings", file: R, from: "clock = this.clock(now, [log]);", to: "clock = this.clock(now);" },
+  { name: "1.4: the clock of a step does not know of what it appends", file: R, from: "this.logs.clock(now, did?.appends.map((a) => a.log));", to: "this.logs.clock(now);" },
   { name: "1.4: a clock that was put on is followed without a word", file: R, from: "    this.gap ??= t;\n", to: "" },
   { name: "1.4: a clock that was set back is followed", file: R, from: "if (host - t <= AHEAD) return t;", to: "if (Math.abs(host - t) <= AHEAD) return t;" },
   { name: "a floor that is behind is left there", file: R, from: "done(on.group, e)) this.behind.add(l); else this.behind.delete(l);", to: "done(on.group, e)) this.behind.delete(l); else this.behind.delete(l);" },
@@ -100,18 +122,18 @@ const mutations: Mutation[] = [
   { name: "a client sends to a port that reads a log", file: I, from: "if (!log && this.fromLog(i)) throw", to: "if (!log && i < 0) throw" },
 ];
 /** each part of the gate, short: what it finds, or null */
-function short(kit: Kit, some: Port[]): string | null {
-  for (const s of stories) { const why = bad(() => { s.run(kit, { copy, all, sink, timed, late, goesOn, windows }); }); if (why) return `turns, ${s.name}: ${why}`; }
+function short(kit: Kit, few: Port[]): string | null {
+  for (const s of stories) { const why = bad(() => { s.run(kit, { copy, all, sink, some, timed, late, goesOn, windows }); }); if (why) return `turns, ${s.name}: ${why}`; }
   for (const programs of [[copy, sink], [all, sink]]) {
     const why = bad(() => {
       const base = run(programs, {}, kit);
       for (let k = 3; k < base.points; k += 17) if (run(programs, { killAt: k }, kit).result() !== base.result()) throw new Error(`killed at ${k} it comes to something else`);
-      for (const k of [...Array.from({ length: Math.floor(base.calls / 31) }, (_, i) => 8 + 31 * i), ...base.apart.filter((_, i) => i > 110 && i % 6 === 3)]) { const why = trip(programs, k, base.result(), k % 2 ? { fullAt: Math.floor(k * base.commits / base.calls * 0.9) } : {}, kit); if (why) throw new Error(why); }
+      for (const k of [...Array.from({ length: Math.floor(base.calls / 31) }, (_, i) => 8 + 31 * i), ...base.apart.filter((_, i) => i > 110 && i % 6 === 3), ...base.next.filter((_, i) => i % 2 === 0)]) { const why = trip(programs, k, base.result(), k % 2 ? { fullAt: Math.floor(k * base.commits / base.calls * 0.9) } : {}, kit); if (why) throw new Error(why); }
       for (let k = 1; k < base.commits; k += 9) if (run(programs, { fullAt: k }, kit).result() !== base.result()) throw new Error(`with no room at ${k} it comes to something else`);
     });
     if (why) return `crash: ${why}`;
   }
-  for (const p of some) { const why = search(kit, p, { records: 2, keys: 1, max: 1 }, zero()); if (why) return `port: ${why}`; }
+  for (const p of few) { const why = search(kit, p, { records: 2, keys: 1, max: 1 }, zero()); if (why) return `port: ${why}`; }
   for (let seed = 0; seed < 6; seed++) { const why = bad(() => { forth(kit, seed % 2 ? [copy, sink] : [all, sink], seed, { steps: 0, gaps: 0, kills: 0 }); back(kit, seed % 2 ? copy : all, seed, { steps: 0 }); }); if (why) return `both ways, seed ${seed}: ${why}`; }
   return null;
 }
@@ -119,22 +141,22 @@ function short(kit: Kit, some: Port[]): string | null {
 try {
   if (only("turns")) {
     const t0 = performance.now();
-    for (const s of stories) { const why = bad(() => { s.run(KIT, { copy, all, sink, timed, late, goesOn, windows }); }); ok(why === null, `${s.name}: ${why}`); }
+    for (const s of stories) { const why = bad(() => { s.run(KIT, { copy, all, sink, some, timed, late, goesOn, windows }); }); ok(why === null, `${s.name}: ${why}`); }
     console.log(`turns: ${stories.length} stories, ${took(t0)}`);
   }
   if (only("both")) {
-    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, drawn = { steps: 0 }, sets = [[copy, sink], [all, sink], [copy, all, sink], [copy]];
+    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, drawn = { steps: 0 }, sets = [[copy, sink], [all, sink], [some, sink], [copy, all, sink], [copy]];
     for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { forth(KIT, sets[seed % sets.length]!, seed, met); }); ok(why === null, `seed ${seed}: ${why}`); }
     for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { back(KIT, seed % 2 ? copy : all, seed, drawn); }); ok(why === null, `the model first, seed ${seed}: ${why}`); }
     console.log(`both ways: ${count} runs of the runtime in viz run, ${met.steps} actions, ${met.gaps} markers, ${met.kills} killed; ${count} runs of the model in the runtime, ${drawn.steps} steps, ${took(t0)}`);
   }
   if (process.argv.includes("--mutations")) {
-    const t0 = performance.now(), all = ports(1), some = ["Nack -> R", "Late -> E", "Truncated -> A"].flatMap((x) => { const p = all.find((q) => text(q.ts).includes(x)); return p ? [p] : []; }), names = process.argv.slice(2).filter((a) => a.includes(" "));
-    const none = short(KIT, some);
-    ok(some.length === 3 && none === null, `the short gate without a mutation: ${none}`);
+    const t0 = performance.now(), all = ports(1), few = ["Nack -> R", "Late -> E", "Truncated -> A"].flatMap((x) => { const p = all.find((q) => text(q.ts).includes(x)); return p ? [p] : []; }), names = process.argv.slice(2).filter((a) => a.includes(" "));
+    const none = short(KIT, few);
+    ok(few.length === 3 && none === null, `the short gate without a mutation: ${none}`);
     await eachMutant(mutations.filter((m) => !names.length || names.some((n) => m.name.startsWith(n))), async (m, _c, load) => {
       const mutant: Kit = { reader: await load(R) as Kit["reader"], rules: await load("runtime/log/rules.ts") as Kit["rules"], native: await load("runtime/log/native.ts") as Kit["native"], runtime: await load(I) as Kit["runtime"], store: await load("runtime/store/index.ts") as Kit["store"] };
-      const found = short(mutant, some);
+      const found = short(mutant, few);
       ok(found !== null, `mutation '${m.name}' is not found`);
       if (found) console.log(`mutation '${m.name}': ${found.replace(/\s+/g, " ").slice(0, 200)}`);
     }, false, false);

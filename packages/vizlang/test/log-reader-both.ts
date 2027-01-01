@@ -26,11 +26,11 @@ export function forth(kit: Kit, programs: Program[], seed: number, met: { steps:
     for (; at < ops.length; at++) {
       const op = ops[at]!;
       if ("in" in op) { while (v.ever.get("in")!.length <= op.n) if (v.logs.append("in", [{ log: "in", key: JSON.stringify(`#${op.in}`), body: ["Entry", op.body] }] as never) === "full") v.now += 1_000; }
-      else if ("client" in op) for (const s of v.served) { if (s.name === "copy") v.client(s, op.client, "adm", "Put", ["#cl"], { id: op.id }); else if (s.name === "all") v.client(s, v.one, "adm", "Go", []); }
+      else if ("client" in op) for (const s of v.served) { if (s.name === "copy") v.client(s, op.client, "adm", "Put", ["#cl"], { id: op.id }); else if (!s.prog.component.per) v.client(s, v.one, "adm", "Go", []); }
       else if ("time" in op) v.now += op.time;
       else for (let i = op.turns; i > 0; i--) v.logs.turn();
     }
-    for (let i = 0; i < 6; i++) { v.quiet(); for (const s of v.served) if (s.name === "all") v.client(s, v.one, "adm", "Go", []); }
+    for (let i = 0; i < 6; i++) { v.quiet(); for (const s of v.served) if (!s.prog.component.per) v.client(s, v.one, "adm", "Go", []); }
     v.quiet();
   });
   w.end();

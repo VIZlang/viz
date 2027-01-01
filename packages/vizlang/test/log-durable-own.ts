@@ -2,7 +2,7 @@
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Program, type Setting, Wrong } from "./log-reader-world.js";
 
-export interface Own { name: string; run(kit: DurableKit, p: { copy: Program; all: Program; sink: Program }): void }
+export interface Own { name: string; run(kit: DurableKit, p: { copy: Program; all: Program; sink: Program; asks: Program }): void }
 const J = JSON.stringify;
 const same = (got: unknown, want: unknown, what: string): void => { if (J(got) !== J(want)) throw new Wrong(`${what}: ${J(got)}, and not ${J(want)}`); };
 const why = (f: () => unknown): string => { try { return J(f()); } catch (e) { return `${(e as Error).constructor.name}: ${(e as Error).message}`; } };
@@ -31,6 +31,17 @@ export const own: Own[] = [
     no = "the bank is on strike"; turns(w, 5_000);
     same(w.notices.map((n) => n.split("': ")[1]), ["the bank is closed", "the bank is on strike"], "what the host was told");
     no = undefined; turns(w, 5_000); same(given(w), ["a 0"], "and then it is given"); w.end();
+  } },
+  { name: "RD6: the step of a timer, and that of a timeout of a contract, that found no room are made once there is some", run(kit, { copy, asks }) {
+    for (const [p, body, last] of [[copy, "w", [["Entry", "#w"], ["Gap"]]], [asks, "0", [["Gap"]]]] as const) {
+      const w = open(kit, [p], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), s = w.served[0]!;
+      w.holds("out", "h1"); for (const b of ["0", "1"]) w.logs.append("out", [{ log: "out", key: '"#z"', body: ["Entry", `#${b}`] }] as never);
+      put(w, "a", body); turns(w); w.now += 5_000;
+      same([w.timers(s, "a"), w.timers(s, "a")], [true, false], `${p.name}: one timer is due`); turns(w, 5_000);
+      same(w.ever.get("out")!.length, 2, `${p.name}: without room`);
+      w.frees("out", "h1", 2); turns(w);
+      same(w.ever.get("out")!.slice(2).map((e) => e.body), last, `${p.name}: and with it`); w.end();
+    }
   } },
   { name: "C4: a commit whose frame is not in the log is a breach: nothing more is done on the instance, nor on the log, and what touches neither goes on", run(kit, { copy, sink }) {
     const w = open(kit, [copy, sink], { limits: {} }), s = w.served[0]!, commit = s.store.commit;

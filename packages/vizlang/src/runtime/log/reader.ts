@@ -5,8 +5,8 @@
 //   RD1, RD2   `hand` names what is next, and `Runtime.take` makes the step: where the port has no place, or a value is not in its window, none is made
 //   RD3, RD4   the runtime takes each answer before the commit, so what a message has become is read from the state (`did`), and not from what was sent
 //   RD5        each key that has something waits in one line (`Line`), and what has a time comes back into it then
-//   RD6        a step that found no room keeps its place among those that wait (`Logs.waiting`), at every log that it asked
-//   RD7        nothing leaves by age before the time is on record, and with it each time that the store was not open (`Logs.tidy`)
+//   RD6        a step that found no room keeps its place among those that wait (`Logs.waiting`), at every log that it asked, and at its port. Whoever needs neither of them goes on
+//   RD7        nothing leaves by age before the time is on record, or in the same frame, and with it each time that the store was not open (`Logs.tidy`)
 //
 // Nothing that is here is on record. After a crash all of it is made again from the logs: what is not done, what is held, and from when on.
 import type { RService, Value } from "../../lang/typecheck.js";
@@ -15,9 +15,9 @@ import { canonical, type Json } from "../store/canonical.js";
 import { checkLog, partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import type { StepSpec } from "../store/rule.js";
-import type { Change, Clock, CommitId, CommitResult, FrameName, Group, Id, Key, Log, LogState, Position, Snapshot, Store } from "../store/types.js";
+import type { Change, Clock, Closing, CommitId, CommitResult, FrameName, Group, Id, Key, Log, LogState, Position, Snapshot, Store } from "../store/types.js";
 import type { Later } from "./native.js";
-import { type Append, type Full, type Took, beat, done, due, floor, next, pass, retain, step } from "./rules.js";
+import { type Append, type Full, type Took, beat, done, due, floor, next, opened, pass, retain, step } from "./rules.js";
 
 export const TRUNCATED = "Truncated";
 /** A step, or an append from outside, would change a log on which nothing is done in this run (`Logs.shut`): it is not made */
@@ -69,8 +69,8 @@ export interface Served {
 export interface Hand { port: string; log: string; key: Value; msg: string; values: unknown[]; held?: true; read: Took["read"] }
 
 /** A message that its key stands still for, told once to the host. "refused": its step broke a property or threw, so nothing of it is kept; "again": the component ended it without an `Ack`; "window": a
- *  value is not in its window yet. `times`: how often it was given, or asked for; `since`: when that was first so, in this run */
-export interface Stalled { component?: string; port: string; log: string; key: Key; at: Position; why: "refused" | "again" | "window"; times: number; since: number }
+ *  value is not in its window yet. `times`: how often it was given, or asked for; `since`: when that was first so, in this run. `mark`: it is the `Truncated` that stands for what was there */
+export interface Stalled { component?: string; port: string; log: string; key: Key; at: Position; mark?: true; why: "refused" | "again" | "window"; times: number; since: number }
 
 /** How the message of a key ended: as `Took`, before the time is known */
 interface End { port: string; key: Key; as: Took["end"]["as"]; read?: Took["read"] }
@@ -80,11 +80,13 @@ export interface Did { ends: End[]; appends: Omit<Append, "time">[]; rest: Outbo
 export type Part = Pick<StepSpec, "logs"> & { clock: Clock; who?: string };
 /** A step that ends what it has not any more: another instance was given the same key (log-proof.md, section 3). It is not committed, and not made again: what is wrong, for the host */
 export interface Broken { stale: string[] }
-/** A time in which the store was not open, though a run had it. `lasted`, in ms: how much of it the clock for durations has seen: all of it, where the process stood still; nothing, where the clock of the host was put on */
+/** A time in which the store was not open, though a run had it, and `open` is when the run found that. `lasted`, in ms: how much of it the clock for durations has seen: all of it, where the process stood still; nothing, where the clock of the host was put on */
 export interface Shut { shut: number; open: number; lasted: number }
 
 const first = <T>(l: Iterable<T>): T | undefined => { for (const x of l) return x; return undefined; };
-const same = (p: Position, q: Position): boolean => p.every((n, i) => n === q[i]);
+/** what a key is given: a record, or the marker that stands for it and for what was before it, which has the same position */
+interface Given { at: Position; mark?: true }
+const same = (p: Given, q: Given): boolean => p.at.every((n, i) => n === q.at[i]) && !p.mark === !q.mark;
 
 // ---------------------------------------------------------------- the turns
 
@@ -93,9 +95,10 @@ class Line {
   /** the keys that may have something to give, in the order of their turns (RD5) */
   readonly ready = new Set<Key>();
   /** the keys whose next message waits for a time: what it is, and from when on. `heap` has the same in the order of the times, and some that hold no more */
-  private readonly holds = new Map<Key, { at: Position; from: number }>();
+  private readonly holds = new Map<Key, Given & { from: number }>();
   private readonly heap: { from: number; key: Key }[] = [];
-  /** by instance, the keys that found no place on the port, in the order in which they came. The first one is tried again when there may be one, and the others after it */
+  /** by instance, the keys that found no place on the port, in the order in which they came. The first one is tried again when there may be one, and the others after it. (One that waits for room is not
+   *  among them: `Logs.ask` keeps its place) */
   private readonly parked = new Map<string, Set<Key>>();
   /** the instances on which this run takes no step */
   readonly off = new Set<string>();
@@ -112,17 +115,19 @@ class Line {
   /** something of the key has changed: it goes where it belongs now */
   place(store: LogStore, key: Key, now: number): void {
     const on = this.on(store), h = on?.group.rows.get(key)?.h;
-    if (h?.again !== undefined) { this.hold(key, h.at, h.again); return; }
-    const n = on && next(on.log, on.group, key, now), had = this.holds.get(key);
-    if (n && had && same(had.at, n.at)) return;
+    if (h?.again !== undefined) { this.hold(key, h, h.again); return; }
+    const n = on && next(on.log, on.group, key, now), had = this.holds.get(key), stuck = this.stuck.get(key);
+    // (what it waited for is not what is there now: a marker came in its place, or went on. Nothing that it waited for holds back another)
+    if (n && stuck && !same(stuck, n)) this.stuck.delete(key);
+    if (n && had && same(had, n)) return;
     this.holds.delete(key);
     if (n) this.ready.add(key); else this.ready.delete(key);
   }
-  hold(key: Key, at: Position, from: number): void {
+  hold(key: Key, { at, mark }: Given, from: number): void {
     const had = this.holds.get(key), { heap } = this;
     this.ready.delete(key);
-    if (had?.from === from && same(had.at, at)) return;
-    this.holds.set(key, { at, from });
+    if (had?.from === from && same(had, { at, mark })) return;
+    this.holds.set(key, { at, mark, from });
     let i = heap.push({ from, key }) - 1;
     for (let up = (i - 1) >> 1; i > 0 && heap[up]!.from > heap[i]!.from; i = up, up = (i - 1) >> 1) [heap[i], heap[up]] = [heap[up]!, heap[i]!];
   }
@@ -168,8 +173,8 @@ class Line {
   free(x: string): void { const its = this.parked.get(x); if (its) this.ready.add(first(its)!); }
   drop(x: string): void { this.off.add(x); this.parked.delete(x); }
   /** The message did not go on at its turn. Whether the host is to hear of it: a step that was refused at once, and the others past the limits of the binding. `till`: until when it waits at least */
-  counts(key: Key, at: Position, why: Stalled["why"], now: number, till = now): Stalled | undefined {
-    const had = this.stuck.get(key), s = had && same(had.at, at) ? had : { ...(this.reader.c.component !== undefined && { component: this.reader.c.component }), port: this.port, log: this.of.log, key, at, why, times: 0, since: now };
+  counts(key: Key, { at, mark }: Given, why: Stalled["why"], now: number, till = now): Stalled | undefined {
+    const had = this.stuck.get(key), s = had && same(had, { at, mark }) ? had : { ...(this.reader.c.component !== undefined && { component: this.reader.c.component }), port: this.port, log: this.of.log, key, at, ...(mark && { mark }), why, times: 0, since: now };
     s.why = why;
     s.times++;
     this.stuck.set(key, s);
@@ -197,6 +202,8 @@ export class Reader {
   shut(log: string): string | undefined { return this.logs.shut.get(log); }
   /** the name of a step on a message of the log, among those that wait for room */
   who(x: string, port: string, key: Value): string { return canonical([this.c.component ?? null, x, port, key]); }
+  /** the name of the places that `x` has on the port */
+  private places(x: string, port: string): string { return canonical([this.c.component ?? null, x, port]); }
 
   /** What the log names next for the key, with its body. Asked in the turn in which the instance is read: no other step of it comes between, so what it reads and its rows are of one moment */
   hand(port: string, key: Value): Hand | undefined {
@@ -229,9 +236,9 @@ export class Reader {
   }
 
   /** The log's part of the commit `c`, which makes the version `v` of `x`: asked in the turn of the commit, on the logs as they are then (1.1). Every commit has the clock, also of a step that did
-   *  nothing to a log. "full": there is no room, or an older step waits for it. `Broken`: the step is not the one that may end this. `who`: the name of the step, if it is one that is made again when there is */
+   *  nothing to a log. "full": there is no room, or an older step waits for it, or for the place that this one would keep. `Broken`: the step is not the one that may end this. `who`: the name of the step, if it is one that is made again when there is */
   part(x: string, v: number, c: CommitId, did?: Did, who?: string): Part | "full" | Broken {
-    const now = this.logs.time(), clock = this.logs.clock(now);
+    const now = this.logs.time(), clock = this.logs.clock(now, did?.appends.map((a) => a.log));
     if (!did?.ends.length && !did?.appends.length) return { clock, ...(who !== undefined && { who }) };
     this.logs.open(did.ends.map(({ port }) => this.line(port).of.log));
     const rows = did.ends.flatMap(({ port, key, as, read }): Took[] => {
@@ -243,7 +250,9 @@ export class Reader {
       if (!its) throw new Error(plain(`a step of ${x} ends a message of the key ${key} on ${port}, and the log ${line.of.log} has none in its hand`));
       return [{ log: line.of.log, group: line.of.group, set: this.c.set, by: x, key, read: its, end: as === "again" ? { as, from: now + line.of.again } : { as } }];
     });
-    return this.logs.ask(rows, did.appends.map((a) => ({ ...a, time: now })), clock, { gen: this.logs.g, c, by: { ...(this.c.of !== undefined && { of: this.c.of }), x, v } }, who);
+    // (the component is at work on what it was given: that conversation has a place beyond this step)
+    const stays = did.ends.find((e) => e.read && e.as === "open");
+    return this.logs.ask(rows, did.appends.map((a) => ({ ...a, time: now })), clock, { gen: this.logs.g, c, by: { ...(this.c.of !== undefined && { of: this.c.of }), x, v } }, who, stays && { at: this.places(x, stays.port), left: did.places.get(stays.port)! });
   }
   /** whether a log has had a frame since the rules were asked: then they are asked again, and the step is not made again */
   moved(part: Part): boolean { return !!part.logs?.some(({ part: p }) => this.store.log(p.log)?.seen !== p.seen); }
@@ -255,11 +264,11 @@ export class Reader {
     this.logs.made(part, () => {
       for (const { port, key, as } of did?.ends ?? []) {
         const l = this.line(port), h = l.on(this.store)?.group.rows.get(key)?.h;
-        if (as === "ack") l.stuck.delete(key); else if (as === "again" && h) this.logs.tell(l.counts(key, h.at, as, part.clock.now));
+        if (as === "ack") l.stuck.delete(key); else if (as === "again" && h) this.logs.tell(l.counts(key, h, as, part.clock.now));
         // (the frame need not name the key: where the record was the next of its piece, its `Ack` is the floor alone)
         l.place(this.store, key, part.clock.now);
       }
-      for (const l of this.lines) if (did && did.places.get(l.port)! > 0) l.free(x);
+      for (const l of this.lines) if (did) { const n = did.places.get(l.port)!; this.logs.places(this.places(x, l.port), n); if (n > 0) l.free(x); }
     });
     return D ? this.check(x, D) : [];
   }
@@ -277,29 +286,29 @@ export class Reader {
 
   /** one hand-over, and where its key goes after it */
   give(line: Line, x: string, k: Key): void {
-    const key = JSON.parse(k) as Value, on = line.on(this.store), at = on && next(on.log, on.group, k, this.logs.time())?.at;
+    const key = JSON.parse(k) as Value, on = line.on(this.store), n = on && next(on.log, on.group, k, this.logs.time());
     let went = false;
-    try { went = this.went(line, x, k, at, this.c.step(x, line.port, key)); } finally {
+    try { went = this.went(line, x, k, n, this.c.step(x, line.port, key)); } finally {
       // (nothing of a step that was refused is kept, so the same message is next: it is not tried in a loop)
       if (!went) {
         const now = this.logs.time();
         line.unpark(x, k);
-        if (at) { line.hold(k, at, now + line.of.again); this.logs.tell(line.counts(k, at, "refused", now)); }
+        if (n) { line.hold(k, n, now + line.of.again); this.logs.tell(line.counts(k, n, "refused", now)); }
       }
     }
   }
-  private went(line: Line, x: string, k: Key, at: Position | undefined, r: ReturnType<Served["step"]>): boolean {
+  private went(line: Line, x: string, k: Key, n: Given | undefined, r: ReturnType<Served["step"]>): boolean {
     const now = this.logs.time(), { again } = line.of;
     if (r === "off") { line.drop(x); return true; }
-    // (one that waits for room keeps its turn at the port too: else another key could take the place each time that there is room)
-    if (r === "room") { line.park(x, k); this.waits(this.who(x, line.port, JSON.parse(k) as Value), () => { this.give(line, x, k); }); return true; }
+    // (it has its place on the port, and no later one takes that while it waits (`Logs.ask`): else there could be no place each time that there is room. The other keys go on)
+    if (r === "room") { line.unpark(x, k); this.logs.waits(this.who(x, line.port, JSON.parse(k) as Value), () => { this.give(line, x, k); }, this.places(x, line.port)); return true; }
     if (r === "refused") return false;
     if (r !== "none") {
       if (r.outcome === "violation") return false;
       if (r.outcome === "deferred" && r.reason === "place") { line.park(x, k); return true; }
-      if (r.outcome === "deferred" && at) {
+      if (r.outcome === "deferred" && n) {
         // (a value whose window is over for good: a marker takes its place. Else it waits until it is in it; where nobody can say when, it is asked again after a while)
-        if (!r.over) { line.hold(k, at, now + (r.in ?? again)); this.logs.tell(line.counts(k, at, "window", now, now + (r.in ?? 0))); } else if (!this.logs.change(line.of.log, (log) => pass(log, line.on(this.store)!.group, k))) line.hold(k, at, now + PAUSE);
+        if (!r.over) { line.hold(k, n, now + (r.in ?? again)); this.logs.tell(line.counts(k, n, "window", now, now + (r.in ?? 0))); } else if (!this.logs.change(line.of.log, (log) => pass(log, line.on(this.store)!.group, k))) line.hold(k, n, now + PAUSE);
       }
     } else line.place(this.store, k, now);
     line.unpark(x, k);
@@ -314,8 +323,9 @@ function handed(inst: InstanceData | null, i: number): Map<Key, boolean> {
 
 // ---------------------------------------------------------------- the store
 
-/** A step, or an append from outside, that found no room. `seen`: the count of each log when it was last asked. `from`: not before this time */
-interface Waiting { logs: readonly string[]; rows: readonly Took[]; appends: readonly Append[]; seen: Map<string, number>; from?: number; again: () => void; still?: true }
+/** A step, or an append from outside, that found no room. `logs`: those that it waits for. `seen`: the count of each when it was last asked. `from`: not before this time. `at`: the places of the instance on the
+ *  port of its message, of which it will need one. `free`: it waits for no log, but until more of these are free than there are older ones in this line that need one, since it would keep its own; so many are */
+interface Waiting { logs: readonly string[]; rows: readonly Took[]; appends: readonly Append[]; seen: Map<string, number>; from?: number; at?: string; free?: number; again: () => void; still?: true }
 
 /** The logs of a store while a run has it, for all the components that it serves */
 export class Logs {
@@ -333,12 +343,15 @@ export class Logs {
   private readonly turnOf = { kind: 0, line: 0, log: 0 };
   /** nothing that only tidies up is tried before this time: the disk had no room for it */
   private rest = 0;
-  /** the time of the store: `t` when the clock for durations was at `m`, and from then on what that one says */
+  /** the time of the store: `t` when the clock for durations was at `m`, and from then on what that one says; and as it was when the run began */
   private at: { t: number; m: number };
+  private readonly began: { t: number; m: number };
   /** where the time stood when it went to the clock of the host, until that is on record */
   private gap: number | undefined;
   /** the last clock that this run has put on record. None: the store does not know yet that it was opened */
   private last: { t: number; m: number } | undefined;
+  /** Of the clocks that the disk had no room for since then: until when the last one would have said that the store is open, as the run was there to say it; and from when on it was not, if one of them was to put that on record, and when that was found */
+  private unsaid: { until: number; shut?: number; found?: { t: number; m: number } } | undefined;
   /** The logs on which nothing is done any more in this run, each with why: the store may have lost a frame of it that it had answered for, or its check has found something. No message of one is given
    *  to anybody, and no step that ends one or appends to it is committed; whatever does not touch it goes on */
   readonly shut: Map<string, string>;
@@ -359,7 +372,7 @@ export class Logs {
     if (!store.log || !store.logs || !store.body || !store.change || !store.times) throw new Error("the store has no logs");
     this.store = store as LogStore;
     this.g = o.g;
-    this.at = { t: Math.max(Math.floor(o.now()), this.store.times().least), m: this.heard = o.lasts() };
+    this.at = this.began = { t: Math.max(Math.floor(o.now()), this.store.times().least), m: this.heard = o.lasts() };
     this.shut = new Map((store.doubted?.() ?? []).map(({ log, why }) => [log, why]));
     for (const name of this.store.logs()) { const { seen, c } = this.store.log(name)!; this.frames.set(name, { seen, c }); }
   }
@@ -403,18 +416,27 @@ export class Logs {
     this.at = { t: host, m };
     return host;
   }
-  /** What a commit puts on record of the time: now, when the next one will be there, and since when the store was not open, if it was not. (While nothing waits there is nothing that a closing puts off) */
-  clock(now = this.time()): Clock {
-    const ages = this.ages().map(({ age }) => age), { clock } = this.store.times(), shut = this.last && clock && ages.length ? Math.min(this.gap ?? now, clock.next) : now;
-    return { now, next: now + beat(ages), ...(shut < now && { shut }) };
+  /** What a commit puts on record of the time: now, when the next one will be there, and since when the store was not open, if it was not. (While nothing waits there is nothing that a closing puts off.) `into`: the logs to which the commit appends: what it brings waits
+   *  too from now on */
+  clock(now = this.time(), into: readonly string[] = []): Clock {
+    const ages = this.ages().map(({ age }) => age), { clock } = this.store.times(), { unsaid } = this, shut = clock && ages.length ? unsaid?.shut ?? Math.min(this.gap ?? now, Math.max(clock.next, unsaid?.until ?? 0)) : now;
+    return { now, next: now + beat([...ages, ...into.flatMap((log) => this.store.log(log)?.limits.age ?? [])]), ...(shut < now && { shut }) };
+  }
+  /** The disk had no room for a clock. The run was there all the same: as long as it asks again in time, the store is open. (It asks once a `PAUSE`, and one that comes a little late is no closing) */
+  private refuse({ now, next, shut }: Clock): void { this.unsaid = { until: Math.max(next, now + 2 * PAUSE), ...(shut !== undefined && { shut, found: this.unsaid?.found ?? { t: now, m: this.heard } }) }; }
+  /** the closings as they are once this clock is on record */
+  private closed({ now, shut }: Clock): readonly Closing[] {
+    const { clock, closings } = this.store.times();
+    return clock && shut !== undefined ? opened(closings, { now: clock.now, next: shut }, now) : closings;
   }
   /** a clock is on record */
   private kept({ now, shut }: Clock): void {
     // (the clock for durations is not asked again: what it said when `now` was read belongs to it)
-    const { last, heard: m } = this;
+    const { last, gap, began, heard: m } = this, of = last ?? began, from = shut && (last ? shut : gap), found = this.unsaid?.found ?? { t: now, m };
     this.last = { t: now, m };
-    this.gap = undefined;
-    if (shut !== undefined) this.o.shut?.({ shut, open: now, lasted: Math.max(0, Math.floor(m - last!.m) - (shut - last!.t)) });
+    this.gap = this.unsaid = undefined;
+    // (the first one of the run can have in it the time before the run, and the start: the host knows of both, and hears of a clock that was put on since)
+    if (from !== undefined) this.o.shut?.({ shut: from, open: found.t, lasted: Math.max(0, Math.floor(found.m - of.m) - (from - of.t)) });
   }
   /** the logs that have a record that will leave by its age */
   private ages(): { name: string; log: Log; age: number }[] { return this.store.logs().flatMap((name) => { const log = this.store.log(name)!, { age } = log.limits; return age !== undefined && log.pieces[0]!.records.count && !this.shut.has(name) ? [{ name, log, age }] : []; }); }
@@ -423,10 +445,13 @@ export class Logs {
 
   /** throws where nothing is done on one of the logs */
   open(logs: readonly string[]): void { for (const log of logs) { const why = this.shut.get(log); if (why !== undefined) throw new LogShut(log, why); } }
-  /** the rules for a step, or for an append from outside: nothing of it goes to a log for which an older step waits */
-  ask(rows: readonly Took[], appends: readonly Append[], clock: Clock, who: { gen: number; c: CommitId; by?: { of?: string; x: string; v: number } }, name?: string): Part | "full" | Broken {
-    const into = [...new Set(appends.map((a) => a.log))]; this.open(into); const refuse = (seen: readonly string[]): "full" => { this.refused = { logs: into, rows, appends, seen: new Map(seen.map((l) => [l, this.store.log(l)!.seen])) }; return "full"; };
-    for (const [n, w] of this.waiting) { if (n === name) break; if (w.logs.some((l) => into.includes(l))) return refuse([]); }
+  /** The rules for a step, or for an append from outside: nothing of it goes to a log for which an older step waits. `stays`: its message keeps one of the places `at`, and so many are `left` then: as many as
+   *  older steps wait for room that need one. So each of these has one when its turn comes, and all others go on */
+  ask(rows: readonly Took[], appends: readonly Append[], clock: Clock, who: { gen: number; c: CommitId; by?: { of?: string; x: string; v: number } }, name?: string, stays?: { at: string; left: number }): Part | "full" | Broken {
+    const into = [...new Set(appends.map((a) => a.log))]; this.open(into); const refuse = (seen: readonly string[], free?: number): "full" => { this.refused = { logs: free === undefined ? into : [], rows, appends, seen: new Map(seen.map((l) => [l, this.store.log(l)!.seen])), ...(free !== undefined && { free }) }; return "full"; };
+    let need = 0;
+    for (const [n, w] of this.waiting) { if (n === name) break; if (w.logs.some((l) => into.includes(l))) return refuse([]); if (stays && w.at === stays.at) need++; }
+    if (stays && need > stays.left) return refuse([], stays.left + 1);
     const logs = new Map([...rows, ...appends].map(({ log }) => { const l = this.store.log(log); if (!l) throw new Error(plain(`there is no log ${log}`)); return [log, l] as const; })), r = step(logs, { rows, appends });
     if ("stale" in r) return { stale: r.stale.map((s) => `${who.by?.x ?? ""} ends ${s.mark ? "the marker" : "the record"} ${s.at.join(".")} of the key ${s.key} for the group ${logs.get(s.log)?.groups.find((g) => g.id === s.group)?.name ?? s.group} of the log ${s.log}, and another instance has done it by now, or has it in hand`) };
     if ("large" in r) { const l = r.large[0]!; throw new Error(plain(`a step appends ${l.asked} bytes to the log ${l.log}, which takes ${l.most} at most`)); }
@@ -437,13 +462,15 @@ export class Logs {
   noDisk(part: Part, did?: Did): void {
     this.refused = { logs: [...new Set(did?.appends.map((a) => a.log))], rows: [], appends: [], seen: new Map(), from: part.clock.now + PAUSE };
   }
-  waits(who: string, again: () => void): void {
+  waits(who: string, again: () => void, at?: string): void {
     const w = this.refused, had = this.waiting.get(who);
     if (!w) throw new Error(plain(`${who} waits for room, and was not refused`));
     this.refused = undefined;
-    if (had) Object.assign(had, { from: undefined, ...w, again, still: true }); else this.waiting.set(who, { ...w, again });
+    if (had) Object.assign(had, { from: undefined, free: undefined, ...w, again, still: true }); else this.waiting.set(who, { ...w, ...(at !== undefined && { at }), again });
     this.o.wake?.();
   }
+  /** how many of the places `at` are free now */
+  places(at: string, free: number): void { for (const w of this.waiting.values()) if (w.at === at && w.free !== undefined) w.free = free; }
   /** another run has the store: this one does nothing more */
   lost(): void { if (!this.over) { this.over = true; this.o.lost?.(); } }
   /** the step was made: it waits no more */
@@ -464,32 +491,47 @@ export class Logs {
   private learn(name: string, changes: readonly Change[], now: number): void {
     for (const l of this.lines) {
       if (l.of.log !== name) continue;
-      for (const c of changes) if (c.do === "append" || (c.do === "row" && c.group === l.of.group)) l.place(this.store, c.key, now);
+      for (const c of changes) {
+        if (c.do === "append" || (c.do === "row" && c.group === l.of.group)) l.place(this.store, c.key, now);
+        if (c.do === "row" && c.group === l.of.group && this.waiting.size) this.other(l, c.key, now);
+      }
       this.floorOf(l);
     }
     this.o.wake?.();
+  }
+  /** a step that waits was made on something else than what is next by now (a marker has come in its place): what that one needed is nothing to it, and it is made again at once */
+  private other(l: Line, key: Key, now: number): void {
+    const on = l.on(this.store), n = on && next(on.log, on.group, key, now), of = JSON.parse(key) as Value, w = this.waiting.get(l.reader.who(n?.by ?? l.reader.c.instance(l.port, of), l.port, of));
+    if (n && w?.rows.some((r) => r.log === l.of.log && r.key === key && !same(r.read, n))) Object.assign(w, { logs: [], rows: [], appends: [], free: undefined, from: now });
   }
   private floorOf(l: Line): void {
     const on = l.on(this.store), e = on && first(on.log.pieces[0]!.records.from(on.group.floors[0]!));
     if (e && done(on.group, e)) this.behind.add(l); else this.behind.delete(l);
   }
 
-  /** A commit without an instance: what `f` says of the log as it is, or the clock alone. Whether something was changed */
-  change(name?: string, f?: (log: Log) => Change[]): boolean {
+  /** A commit without an instance: what `f` says of the log as it is, and of the clock that is in the same frame, or the clock alone. Whether something was changed */
+  change(name?: string, f?: (log: Log, clock: Clock) => Change[]): boolean {
     if (name !== undefined) this.open([name]);
-    const now = this.time(), log = name === undefined ? undefined : this.store.log(name), changes = log && f!(log), c = this.o.id();
+    const clock = this.clock(), log = name === undefined ? undefined : this.store.log(name), changes = log && f!(log, clock), c = this.o.id();
     if (changes && !changes.length) return false;
-    return this.frame(c, this.clock(now), changes && partOf(name!, log, changes, { gen: this.g, c })) === "ok";
+    return this.frame(c, clock, changes && partOf(name!, log, changes, { gen: this.g, c })) === "ok";
   }
   private frame(c: CommitId, clock: Clock, p?: ReturnType<typeof partOf>, who?: string): CommitResult {
     const res = this.store.change(this.g, { c, clock, ...(p && { log: p.part }) });
-    if (res === "ok") try { this.made({ clock, ...(who !== undefined && { who }), ...(p && { logs: [p] }) }); } catch (e) { this.cut ??= { e }; } else if (res === "full") this.rest = clock.now + PAUSE;
-    else if (res === "fenced") this.lost(); else { this.over = true; throw new Error(plain(`a frame of the log ${p?.part.log ?? ""} was refused, and nobody else writes there`)); }
+    if (res === "ok") try { this.made({ clock, ...(who !== undefined && { who }), ...(p && { logs: [p] }) }); } catch (e) { this.cut ??= { e }; } else if (res === "full") { this.rest = clock.now + PAUSE; this.refuse(clock); }
+    else if (res === "fenced") this.lost(); else {
+      // (the next turn throws it too: who asked for this frame need not be the one that hears of the end of the run)
+      const e = new Error(plain(`a frame of the log ${p?.part.log ?? ""} was refused, and nobody else writes there`));
+      this.over = true;
+      this.cut = { e };
+      this.o.wake?.();
+      throw e;
+    }
     return res;
   }
   /** Records from outside, in one frame, behind the steps that wait for the log. Their positions; "full": there is no room. With `then` they wait for it, and it is called with the positions once they are there */
   append(log: string, records: readonly { key: Key; body: Json }[], then?: (at: Position[]) => void, name = `outside ${++this.outside}`): Position[] | "full" {
-    const now = this.time(), c = this.o.id(), clock = this.clock(now);
+    const now = this.time(), c = this.o.id(), clock = this.clock(now, [log]);
     const part = this.ask([], records.map(({ key, body }) => ({ log, key, body, size: sizeOf(key, body), time: now })), clock, { gen: this.g, c }, name);
     if (part !== "full") {
       if ("stale" in part) throw new Error("an append from outside ends nothing");
@@ -508,19 +550,19 @@ export class Logs {
   /** One turn: a hand-over, a step that waited for room, a floor, what is over by age, or the clock. Each kind has its turn after the others, so none keeps another from going on (RD5). `did`: there may
    *  be more to do; else `at`: when to come again, if nothing new comes before */
   turn(): { did: boolean; at?: number } {
-    if (this.over || this.busy) return { did: false };
+    if (this.busy) return { did: false };
     this.busy = true;
     try {
-      const now = this.time();
-      if (this.torn) { for (const l of this.lines) this.fill(l, now); this.torn = false; }
-      const { cut } = this;
+      const now = this.time(), { cut } = this;
+      if (this.torn && !this.over) { for (const l of this.lines) this.fill(l, now); this.torn = false; }
       this.cut = undefined;
       if (cut) throw cut.e;
+      if (this.over) return { did: false };
       const kinds = [() => this.give(now), () => this.room(now), () => this.give(now), () => this.tidy(now)];
       for (let n = 0; n < kinds.length; n++) { const k = this.turnOf.kind++ % kinds.length; if (kinds[k]!()) return { did: true }; }
       const at = this.soonest(now);
       return { did: false, ...(at < Infinity && { at }) };
-    } catch (e) { this.torn = true; throw e; } finally { this.busy = false; }
+    } catch (e) { this.torn = true; if (this.cut?.e === e) this.cut = undefined; throw e; } finally { this.busy = false; }
   }
   private get lines(): Line[] { return this.readers.flatMap((r) => r.lines); }
   /** the first time at which there is something to do that nobody will tell of */
@@ -550,12 +592,13 @@ export class Logs {
     }
     return false;
   }
-  /** the step that has waited longest of those that have room now: none for which an older one waits, at whatever log of it */
+  /** the step that has waited longest of those that have room now: none for which an older one waits, at whatever log of it; and the one that waits for a place, when it has one beside those of the older ones */
   private room(now: number): boolean {
-    const older = new Set<string>();
+    const older = new Set<string>(), need = new Map<string, number>();
     for (const [who, w] of this.waiting) {
-      const goes = !w.logs.some((l) => older.has(l)) && (w.from === undefined ? this.fits(w) : w.from <= now);
+      const before = need.get(w.at!) ?? 0, goes = w.free !== undefined ? w.free > before : !w.logs.some((l) => older.has(l)) && (w.from === undefined ? this.fits(w) : w.from <= now);
       for (const l of w.logs) older.add(l);
+      if (w.at !== undefined) need.set(w.at, before + 1);
       if (!goes) continue;
       w.still = undefined;
       // (made, or not to be made any more; or refused again, and then it has its old place)
@@ -575,10 +618,11 @@ export class Logs {
   /** what is over by age, a floor that is behind, or the clock */
   private tidy(now: number): boolean {
     if (now < this.rest) return false;
-    const { closings } = this.store.times(), ages = this.ages();
-    // (before anything leaves by age the time is on record, and with it each closing, that of the opening too)
+    const ages = this.ages();
+    // (Before anything leaves by age the time is on record, and with it each closing, that of the opening too. Where the disk has no room for it alone, it goes into the frame in which something leaves, and
+    // that is asked with the closings as they are then)
     if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;
-    for (let n = 0; n < ages.length; n++) { const { name } = ages[this.turnOf.log++ % ages.length]!; if (this.change(name, (log) => retain(log, now, closings, PORTION))) return true; }
+    for (let n = 0; n < ages.length; n++) { const { name } = ages[this.turnOf.log++ % ages.length]!; if (this.change(name, (log, clock) => retain(log, clock.now, this.closed(clock), PORTION))) return true; }
     for (const l of this.behind) {
       this.behind.delete(l);
       if (this.change(l.of.log, (log) => floor(log, l.on(this.store)!.group, 0))) return true;
@@ -588,7 +632,7 @@ export class Logs {
   }
   /** An orderly stop: the clock is on record, with no next one. Nothing more is done */
   stop(): void {
-    if (!this.over && this.store.logs().length) { const now = this.time(); this.frame(this.o.id(), { now, next: now }); }
+    if (!this.over && this.store.logs().length) { const clock = this.clock(); this.frame(this.o.id(), { ...clock, next: clock.now }); }
     this.over = true;
   }
 }

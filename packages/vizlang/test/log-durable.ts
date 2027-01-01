@@ -24,7 +24,7 @@ import { own } from "./log-durable-own.js";
 import { stories } from "./log-reader-turns.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Mutation, eachMutant } from "./mutant.js";
-import { ALL, COPY, type Kit, LATE, type Program, SINK, type Setting, type Source, TIMED, script } from "./log-reader-world.js";
+import { ALL, ASKS, COPY, type Kit, LATE, type Program, SINK, type Setting, SOME, type Source, TIMED, script } from "./log-reader-world.js";
 
 const worlds = (k: DurableKit): DurableKit => { const kit: DurableKit = { ...k, world: (p, o) => new DurableWorld(kit, p, o) }; return kit; };
 const KIT = worlds({ reader, rules, native, runtime, store, durable, trace });
@@ -41,9 +41,11 @@ async function program(s: Source, name: string, reads: Record<string, string>, a
 const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
+const asks = await program(ASKS, "asks", { jobs: "in" }, { out: "out" });
+const some = await program(SOME, "some", { jobs: "in" }, { out: "out", tries: "tries" });
 const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
-const told = (kit: Kit, s: (typeof stories)[number]): string | null => bad(() => { s.run(kit, { copy, all, sink, timed, late } as never); });
+const told = (kit: Kit, s: (typeof stories)[number]): string | null => bad(() => { s.run(kit, { copy, all, sink, some, timed, late } as never); });
 // ---------------------------------------------------------------- mutations
 const D = "runtime/durable/index.ts", R = "runtime/log/reader.ts", T = "runtime/trace.ts", I = "runtime/index.ts";
 const mutations: Mutation[] = [
@@ -61,6 +63,8 @@ const mutations: Mutation[] = [
   { name: "C2: the logs do not hear that a later run has the store", file: D, from: "answered fenced`);\n      this.logs?.run.lost();", to: "answered fenced`);", also: [["is ${result.F}`);\n      this.logs?.run.lost();", "is ${result.F}`);"]] },
   { name: "C3: a client without room is told of an error", file: D, from: "if (inp && isA(e, NoRoom)) room = true;", to: "if (!inp && isA(e, NoRoom)) room = true;" },
   { name: "C3: a timer without room is forgotten", file: D, from: "      this.reader!.waits(who, () => { this.alone(", to: "      if (!who) this.reader!.waits(who, () => { this.alone(" },
+  { name: "C3: a timeout of a contract that waited for room waits behind itself", file: D, from: "{ of: \"timeout\", who } satisfies Partial<Capture>", to: "{ of: \"timeout\" } satisfies Partial<Capture>" },
+  { name: "C3: a timer that waited for room waits behind itself", file: D, from: "() => { this.cap.get(x)!.who = who; return [", to: "() => { return [" },
   { name: "C3: a settlement without room is owed by nobody", file: D, from: "      this.storeError(e);\n      this.owe(x);\n      return e;", to: "      return e;" },
   { name: "C3: a step on a message of a log without room is taken for one that was refused", file: D, from: "if (isA(e, NoRoom)) return \"room\";", to: "if (isA(e, NoRoom)) return \"refused\";" },
   { name: "C4: the check of an instance does not look at the logs", file: D, from: "const wrong = its.verdict === \"pass\" && this.reader ? this.ofStore(x, () => this.reader!.check(x, D)) : []", to: "const wrong: string[] = []" },
@@ -81,7 +85,7 @@ const mutations: Mutation[] = [
 ];
 /** each part of the gate, short: what it finds, or null */
 function short(kit: DurableKit): string | null {
-  for (const s of own) { const why = bad(() => { s.run(kit, { copy, all, sink }); }); if (why) return `own, ${s.name}: ${why}`; }
+  for (const s of own) { const why = bad(() => { s.run(kit, { copy, all, sink, asks }); }); if (why) return `own, ${s.name}: ${why}`; }
   for (const programs of [[copy, sink], [all, sink]]) {
     const why = bad(() => {
       const base = run(programs, {}, kit), seen = new Map<string, number>();
@@ -110,11 +114,11 @@ try {
   }
   if (only("own")) {
     const t0 = performance.now();
-    for (const s of own) { const why = bad(() => { s.run(KIT, { copy, all, sink }); }); ok(why === null, `${s.name}: ${why}`); }
+    for (const s of own) { const why = bad(() => { s.run(KIT, { copy, all, sink, asks }); }); ok(why === null, `${s.name}: ${why}`); }
     console.log(`own: ${own.length} stories, ${took(t0)}`);
   }
   if (only("both")) {
-    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, sets = [[copy, sink], [all, sink], [copy, all, sink], [copy]];
+    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, sets = [[copy, sink], [all, sink], [some, sink], [copy, all, sink], [copy]];
     for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { forth(KIT, sets[seed % sets.length]!, seed, met); }); ok(why === null, `seed ${seed}: ${why}`); }
     console.log(`both ways: ${count} runs of the runtime in viz run, ${met.steps} actions, ${met.gaps} markers, ${met.kills} killed, ${took(t0)}`);
   }

@@ -302,11 +302,13 @@ nothing. That has to be asked: without the test, a record that is appended after
 its age.
 
 **`opened` and `beat`.** The store puts its clock on record at each opening, with each commit, and else while
-something waits, every `beat`: a quarter of the shortest wait that is open, and at most a minute. With each it says
-until when the next one will be there (`next`; at an orderly stop, the time of the stop). After a crash the store
-takes itself to have been open until `next`, and no longer than until the opening: that is `shut`. A closing goes when
-the store was open for 15 minutes after it, by its own count: the sum, over the later closings, of `shut` less the
-`open` before it.
+something waits, every `beat`: a quarter of the shortest wait that is open, what this very commit appends among them,
+and at most a minute. With each it says until when the next one will be there (`next`; at an orderly stop, the time of
+the stop). After a crash the store takes itself to have been open until `next`, and no longer than until the opening:
+that is `shut`. (Control: nothing waits, a record with an age of 20 seconds is appended, and the run is killed. Where
+the clock in the frame of the record does not count it, `next` is a minute ahead, the time without a run counts as
+open, and the record is gone at the opening, 30 seconds later.) A closing goes when the store was open for 15 minutes
+after it, by its own count: the sum, over the later closings, of `shut` less the `open` before it.
 
 **The time of a run.** A run reads the wall clock when it opens the store. Its time begins there, or at the last one
 on record if that is later. From then on it goes by the clock that a process has for durations, which nobody sets.
@@ -319,13 +321,30 @@ after u, then `shut` is u, and the store keeps the closing from u to t' as it ke
 So it is when somebody has put the wall clock on, when the machine slept, and when the process stood still. The run
 puts its clock on record at half of each `beat`, so one that comes a little late is no closing. While nothing waits
 there is nothing to put off, and no closing. The host is told of each one (`log_clock`): from when until when, and how
-much of it the clock for durations has seen. What this is good for is Lemma 3a, and it needs one duty more of the
-reader:
+much of it the clock for durations has seen. (One that falls into the start, or that the stop finds, is on record as the
+others are. The start tells only of a clock that was put on.)
 
-- **RD7.** A run asks for what leaves by age only when its time is on record, with each closing that it knows of: also
-  the one before its opening, which the store puts down with the first frame of the run. So the first frame of a run is
-  never one of `retain`. (Control: an age of one hour with 30 minutes left, closed for ten hours. Without this duty the
-  record is gone in the first turn.)
+*A clock that the disk had no room for.* A frame that is refused puts nothing on record, and the run was there all the
+same: it asked. So it remembers until when that frame would have said that the store is open, its `next`, and two
+seconds at the least, since it asks a full disk once in a second. Until then the store was open, and u is that time if it
+is the later one. A run that is not back by then stood still, and has its closing from there on. And where the frame
+that was refused had a closing in it, the closing keeps its `shut`, until a frame stands. On record it ends there, so a
+wait has more left for it, never less; the host is told when it was found, which is before that. Only the run knows
+this. After a crash the store goes by its record alone: then the time in which nothing could be written counts as
+closed, and again a wait has more left, never less.
+
+What this is good for is Lemma 3a, and it needs one duty more of the reader:
+
+- **RD7.** A run asks for what leaves by age with the time and with each closing that it knows of, and no record leaves
+  by age before these are on record: also the closing before its opening, which the store puts down with the first frame
+  of the run. So the clock goes first, in a frame of its own. Where the disk has no room for that one, it goes into the
+  frame in which the records leave, and `retain` is asked with the closings as they are once that frame stands. Then
+  what had time left at `shut` is not among them. (Two controls. An age of one hour with 30 minutes left, closed for ten
+  hours: where the first frame of a run asks `retain` with the closings of before, the record is gone in the first turn.
+  The same on a full disk, for a clock that was put on by ten hours.)
+
+*So room is made in this order:* the clock, with its closing; what is over by age; the rows and the floors; and then the
+store writes its files anew. The first does not keep the second from being done, since it can be in the same frame.
 
 **`pass`.** `next` is a record, and not h and not m: m of the row becomes its position, and a row without a c gets one
 just before it, as in point 5. The record stays in the log, and it is done when the marker is. Only for a group with
@@ -605,11 +624,12 @@ step that holds it (points 5 and 6 of 1.4). A kept body goes only with the `Ack`
 
 So room with `refuse` takes nothing that somebody still has to read; and with no group on the log it takes nothing.
 
-**Lemma 3a (an age is not cut short).** Let the reader keep RD7. Call the store *open* at a moment if the `next` of the last time on record is
-not past. Then (a) the time of a store never goes back. (b) A closing never makes `due` less, and makes it more by its
-own length at most; and of two waits of one length the earlier one is over first. (c) When a wait is over, the store
-was open all the time since it began, for its whole length; or, after the last closing that began before the wait was
-over, the store was open for as long as the wait had left at that closing, or for 15 minutes.
+**Lemma 3a (an age is not cut short).** Let the reader keep RD7. Call the store *open* at a moment if the `next` of the
+last time on record is not past, or if a later clock, for which the disk had no room, would still say so (1.4). Then (a)
+the time of a store never goes back. (b) A closing never makes `due` less, and makes it more by its own length at most;
+and of two waits of one length the earlier one is over first. (c) When a wait is over, the store was open all the time
+since it began, for its whole length; or, after the last closing that began before the wait was over, the store was open
+for as long as the wait had left at that closing, or for 15 minutes.
 
 *Proof.* (a) Within a run it is the larger of two clocks, of which one never goes back; a run begins at or after the
 last time on record; and the store takes none that is before that. (b) A closing takes d to f(d): d itself up to
@@ -737,8 +757,9 @@ first ones. Each became done by its own `Ack`, or by that of a marker at or afte
 stands for what had left, or for the one of `pass`. That it comes first is Lemma 3 (b). ∎
 
 Two things that this does not say. A handler can run more than once for one message: after a `Nack`, and after a crash
-before the commit. And `Truncated` can come twice with nothing in between: the marker moved on while the component had
-the first one.
+before the commit. And two `Truncated` can come with nothing in between, each with its `Ack`: the marker moved on while
+the component had the first one. They stand for different messages: the second one for those after the place of the
+first. So no message is told in two of them.
 
 ### 5.5 What was run
 
@@ -761,8 +782,12 @@ Theorem 1 holds of a reader that does nothing. What is asked of this one:
 
 - **RD5.** Each key for which `next` names something, and p has a place, gets its turn after a finite number of
   others. A time after which something is to be done (`again`, the begin or the end of a window) is asked for again
-  when it has come.
-- **RD6.** A step ends; and one that found no room is made again when its logs have it (8.2).
+  when it has come. And where `next` names something else by then, that has its turn at once: the marker that stands for
+  a message waits neither for the window of that message, nor for the room that the step on it needed.
+- **RD6.** A step ends; and one that found no room is made again when its logs have it (8.2). Meanwhile it holds back
+  two kinds of steps and no other. One that appends to a log for which it waits goes behind it. And one that would
+  *keep* a place of p, since the component goes on working on what it was given, waits while fewer places would be left
+  than there are steps of p that wait for room since before it. Each of those needs a place when its turn comes.
 
 **Theorem 2.** (a) If the component ends with an `Ack` whatever it is given of k, then each message of seq_G(k) is
 done at last. (b) Nothing of another key can prevent that: it costs a turn, a place of `max`, or room in a log. (c)
@@ -772,7 +797,12 @@ judged as such a state: with its open obligations, and as a deadlock if it is on
 *Proof.* (a) Suppose not, and let s be the first message that stays open. By Lemma 2 `next` names h, or a marker, or
 s. h is s, or a marker at or after s. A marker m is at or after s: if s is not in the log, by (c); and if it is, then
 only the one of `pass` is there, which is at the first open message. In each case what is named is given (RD5, RD6),
-and its `Ack` makes s done. (b) `next` reads the row of k, the floor, and the records of k: nothing else. (c) Nothing
+and its `Ack` makes s done. (b) `next` reads the row of k, the floor, and the records of k: nothing else. Let the step
+of another key wait for room. If the step of k appends to none of its logs and ends what it was given, it is made. If it
+appends there, it is behind a finite number of steps (8.2). If it would keep a place, it waits for one, as where the
+other key had it. Each place that such a step is held back for is one that an older one will need, so these are a finite
+number too. And a step whose turn has come at its logs finds its place: those that came after it left it there. Only
+older ones can have taken it, and then k waits for a place as the first of all that come from then on. (c) Nothing
 is left to do on p, so there is no h with `again`, and no key has something for which there is a place. In the model
 nothing is on its way. What can still happen there is a client's new message, a fault, or that the broker sends a kept
 message again, which it may do and need not. That is what the model calls a state at rest. ∎
@@ -863,28 +893,37 @@ that reads it; and from each component to the peer of each of its `requires` por
   `Truncated` too, and each request with an answer;
 - (d) of the steps and appends that wait for a log, the one that has waited longest goes first at *every* log that it
   waits for, and nothing else is appended there before it;
-- (e) each step fits into its logs when they are empty.
+- (e) each step fits into its logs when they are empty;
+- (f) a request that a component sends to another one is taken at one of its tries.
 
 Then every wait for room, and for an answer, ends.
 
 *Proof.* Without a circle the components have an order in which each edge, and each path, goes down. Go through it
 from below. Let C wait, and let every wait of those below it end. *For an answer* of C': it is below C, so by (c) it
-answers. *For room* in some logs: everybody who reads one is below C. Take the step that has waited longest. By (d)
-nothing more comes into its logs. What they have is given to their groups (Theorem 2 (a), with (b) and (c)), and done
-at last; what is done stays so, and may leave. So from some time on all of it may leave, and by (e) the step fits,
-however often its handler asked for more than the time before. Then the next one has waited longest. Those that were
-before the step of C are a finite number. An append from outside that waits in the same row is a step too. ∎
+answers, once it has taken the request (f). *For room* in some logs: everybody who reads one is below C. Take the step
+that has waited longest. By (d) nothing more comes into its logs. What they have is given to their groups (Theorem 2
+(a), with (b) and (c)), and done at last; what is done stays so, and may leave. So from some time on all of it may
+leave, and by (e) the step fits, however often its handler asked for more than the time before. Then the next one has
+waited longest. Those that were before the step of C are a finite number. An append from outside that waits in the same
+row is a step too. ∎
 
 *Who sees to it.* (a) and (e): the binding refuses. A peer that it does not know is not in the graph. (d): the reader,
-for each step and append that waits in it. *(b) and (c) are duties of the one who runs the store, and nobody enforces
-them.* When they are not kept a notice says so, and no more than that: `log_unserved` names a group that nobody
-serves, at the start, since a log with `refuse` keeps for it what it has not done; `log_stalled` and `log_lag` name a
-message that is not ended, and a group that falls behind.
+for each step and append that waits in it. These are the steps on a message of a log, those of a timer or of a timeout,
+and an append from outside that says that it waits. *(f) is so by itself where the step on the request appends to no
+such log.* Where it does, (f) is an assumption, and nobody sees to it: see below. *(b) and (c) are duties of the one who
+runs the store, and nobody enforces them.* When they are not kept a notice says so, and no more than that:
+`log_unserved` names a group that nobody serves, at the start, since a log with `refuse` keeps for it what it has not
+done; `log_stalled` and `log_lag` name a message that is not ended, and a group that falls behind.
 
-*A client that is refused does not wait here.* Where the append of a client, or a request whose step appends, finds no
-room, the client is told at once, and may ask again. It has no place in the row meanwhile, so (d) does not speak of
-it: another client can take the room each time. Among clients nobody is promised a turn. What is promised is that they
-do not go before a step that waits, and that there is room again.
+*Who sends a request does not wait here, whoever it is.* Where the append of a client, or a request whose step appends,
+finds no room, whoever sent it is told at once, and may ask again. It has no place in the row meanwhile, so (d) does not
+speak of it: another one can take the room each time. That is so for a client, and just as well for a component of the
+same host that calls another one. Its request is sent again until it is taken, but each try is as the first one, and a
+third component that appends often enough can take the room before each of them. Then the one that asked waits for its
+answer, and what it was given waits with it: that is what (f) leaves out. (Seen in a run of 20 seconds: 912 messages of a
+third component went into the log, and the request was still not taken.) Among those that send requests nobody is
+promised a turn. What is promised is that they do not go before a step that waits, and that there is room again. OL-21 of
+0.4-log.md has how a component gets its place.
 
 *(c) is more than `respond`.* `after p?M respond p!Ack` is asked in a state at rest. So it says: a component that
 comes to rest has sent its `Ack`. One that never does passes: it asks its peer again at each answer, or starts its
@@ -950,7 +989,7 @@ No verdict rests on these. Without them the component is right, and the whole is
 | **O3** | it commits an offset only when every message before it has its `Ack` | after a restart a message is skipped |
 | **O5** | a key that waits holds back no other key | one message stops its whole partition |
 | **K** | what had its `Ack` is known, as long as the log can give it again | it comes as a new one, and runs again |
-| **the gap** | where messages of a key are missing, `Truncated` is given in their place, once the component has what was before them; and only for messages that it has not had | the component goes on as if nothing were missing |
+| **the gap** | where messages of a key are missing, `Truncated` is given in their place, once the component has what was before them: one for all that are missing by then, no message in two of them (5.4), and only for messages that it has not had | the component goes on as if nothing were missing |
 
 (An earlier text had an O4: to report a message that left the log while the component had it. A report does not make
 that run one of the model. R1 says to keep the message.)
@@ -1013,7 +1052,7 @@ A log that was put back has another identity, and takes nothing that names the o
 | Theorem 2, it goes on | closed, given RD5 and RD6 | proof |
 | Theorem 3, one commit | closed, given section 2 | proof; a run that is killed at each of its points, on the reference store (`test/log-reader.ts`, `test/log-durable.ts`) and as a process on a folder (`test/log-durable-folder.ts`), comes to the same logs, states and answers; its three controls find a case each |
 | Lemma W, an append in its step | closed | proof; `test/log-port.ts` |
-| Lemma 5, room | closed for its premises; (b) and (c) are duties that a notice tells of and nobody enforces: **open**, OL-19 | proof; 1,396 small systems (3.4 of 0.4-log.md) |
+| Lemma 5, room | closed for its premises; (b) and (c) are duties that a notice tells of and nobody enforces: **open**, OL-19; (f), a request whose step appends to a log that refuses: **open**, OL-21 | proof; 1,396 small systems (3.4 of 0.4-log.md) |
 | the claim of 9.1, a log of somebody else | **open:** argued and searched | `test/broker-log-reader.ts`, one key |
 | Lemmas 4, 6, 7 | closed on paper, not built | proof; the searches of 10.2 |
 | that the code is the rules | tested, not proved | the rules against a full record of what happened, in each state, with mutations |

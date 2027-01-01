@@ -96,6 +96,30 @@ service Together {
   on adm?Go { for k in held { send out[k]!Entry(held[k].b)  send jobs[k]!Ack  remove held[k] } }
 }`,
 };
+/** One instance for all keys, with at most two at a time: a body with w is held until the client comes, and with n too it is noted in a second log; one with n alone needs nothing but its turn; and each other one appends */
+export const SOME: Source = {
+  service: ALL.service.replace("service Together", "service Some").replace("requires out: Append", "requires out: Append\n  requires tries: Append").replace("log on out", "log on out, log on tries"),
+  component: `component Needs for Some {
+  var held: set MsgKey max 2
+  on jobs[k]?Entry(b) { if slow(b) { add k to held  if pay(b) { } else { send tries[k]!Entry(b) } } else { if pay(b) { send out[k]!Entry(b) }  send jobs[k]!Ack } }
+  on jobs[k]?Truncated { send jobs[k]!Ack }
+  on adm?Go { for k in held { send jobs[k]!Ack  remove k from held } }
+}`,
+};
+/** Each entry asks a peer, which has five seconds to answer: then the contract says so, and that is appended */
+export const ASKS: Source = {
+  service: `${TYPES}
+${ENTRIES}
+${APPEND}
+contract Bank { key m: MsgKey  message Debit  message Debited  message Unknown  queue 1  protocol { initial Idle  Idle ? Debit -> Wait  Wait ! Debited -> Idle  Wait after 5s ! Unknown -> Done } }
+service Asks { provides jobs: Entries  requires bank: Bank max 2  requires out: Append  time { timer lag 1h }  faults { log on jobs, log on out } }`,
+  component: `component Ask for Asks per m: MsgKey {
+  on jobs?Entry(b) { send bank[m]!Debit  send jobs!Ack }
+  on jobs?Truncated { send jobs!Ack }
+  on bank?Debited { }
+  on bank?Unknown { send out[m]!Gap }
+}`,
+};
 /** Each entry has a time until which it can be taken, and it comes one hour before that at the earliest */
 export const TIMED: Source = {
   service: `${TYPES}
@@ -188,6 +212,8 @@ export class World {
   calls = 0; tripped = false; steps = 0;
   /** the calls that were made in no turn: a step of a client, of a timer or of the mail, or a record from outside */
   readonly apart: number[] = []; private turning = false;
+  /** the first call after each commit that was made */
+  readonly next: number[] = [];
   logs!: ReaderModule.Logs;
   served: Served[] = [];
   readonly told: string[] = [];
@@ -253,7 +279,7 @@ export class World {
       const r = this.asks(f);
       // (the step is made again later, and is another one then)
       if (r === "full") this.plan = this.no = undefined;
-      if (r === "ok") this.took(logs);
+      if (r === "ok") { this.took(logs); this.next.push(this.calls); }
       this.point();
       return r;
     };

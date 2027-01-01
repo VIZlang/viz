@@ -2,8 +2,8 @@
 import type { Generated, RuntimeOptions } from "../src/runtime/index.js";
 import { type Kit, type Program, type Setting, type World, Wrong, worldOf } from "./log-reader-world.js";
 
-/** the programs of the stories: `copy`, `all` and `sink` of the world; `timed`, whose entries have a window; `late`, the same, with its `Ack` once the window is over */
-export interface Programs { copy: Program; all: Program; sink: Program; timed: Program; late: Program; /** its contract goes on after the `Ack`: it is not closed */ goesOn: Program; /** one port whose entries have one field: an instant, a date, a value of a timeline */ windows: { instant: Generated; date: Generated; timeline: Generated } }
+/** the programs of the stories: `copy`, `all`, `some` and `sink` of the world; `timed`, whose entries have a window; `late`, the same, with its `Ack` once the window is over */
+export interface Programs { copy: Program; all: Program; sink: Program; some: Program; timed: Program; late: Program; /** its contract goes on after the `Ack`: it is not closed */ goesOn: Program; /** one port whose entries have one field: an instant, a date, a value of a timeline */ windows: { instant: Generated; date: Generated; timeline: Generated } }
 export interface Story { name: string; /** it is of the reader and the small executor alone */ alone?: true; run(kit: Kit, p: Programs): void }
 const same = (got: unknown, want: unknown, what: string): void => { const [a, b] = [JSON.stringify(got), JSON.stringify(want)]; if (a !== b) throw new Wrong(`${what}: ${a}, and not ${b}`); };
 const HOUR = 3_600_000, MINUTE = 60_000;
@@ -16,6 +16,14 @@ const until = (w: World, to: number): void => { for (let n = 0; ; n++) { const t
 /** how far the time of the store is ahead of the clock of the world: where the clock of the host was put on */
 const ahead = (w: World): number => w.logs.time() - w.now;
 const open = (kit: Kit, programs: Program[], o: Setting = {}): World => worldOf(kit, programs, o).open();
+const count = (w: World): number => w.store.log("in")!.pieces[0]!.records.count;
+/** What the disk has room for: everything; what the store keeps some for, and that is each frame that brings no body; of those the ones that change a log, and no clock alone; nothing */
+type Disk = "room" | "small" | "removal" | "nothing";
+/** the store on a disk that is as `is` says, for what is no step */
+function disk(w: World, is: () => Disk): void {
+  const change = w.store.change.bind(w.store);
+  w.store.change = (g, T) => { const d = is(), body = T.log?.changes.some((c) => c.do === "append" || c.do === "keep"); return d === "room" || (d !== "nothing" && !body && (d === "small" || T.log)) ? change(g, T) : "full"; };
+}
 
 export const stories: Story[] = [
   { name: "RD5: each key has its turn after the others, whatever is in the log before it", run(kit, { copy }) {
@@ -64,6 +72,23 @@ export const stories: Story[] = [
     until(w, from + 2 * HOUR);
     same(w.order.slice(3), ["timed jobs a 1", "timed jobs a 2"], "and then the two whose window it is");
     w.end();
+  } },
+  { name: "RD5: the marker that stands for a message does not wait for the window of it, and what is behind it goes on", run(kit, { timed }) {
+    const w = open(kit, [timed], { limits: { in: { age: HOUR } }, stall: { times: 3, ms: MINUTE } }), from = w.now;
+    put(w, "in", "a", "1", from + 10 * HOUR); until(w, from + HOUR - 1); put(w, "in", "a", "2", from + 90 * MINUTE); turns(w);
+    same([w.order, w.told, w.logs.stalled().length], [[], ["stalled jobs \"#a\" 0 window 1"], 1], "while the first one waits");
+    w.now = from + HOUR;
+    for (let n = 0; w.store.log("in")!.pieces[0]!.records.get(0); n++) { w.logs.turn(); if (n > 100) throw new Wrong("it does not leave"); }
+    same(w.logs.stalled(), [], "what stands still when it has left by age");
+    turns(w); same(w.order, ["timed jobs a 0 gap", "timed jobs a 1"], "what is given then, at once"); w.end();
+  } },
+  { name: "RD5: a marker that was refused, and has gone on since, is another one: it is given at once", run(kit, { timed }) {
+    const w = open(kit, [timed], { limits: { in: { age: HOUR } }, again: 10 * HOUR }), from = w.now, c = w.served[0]!.r.c as { step: (...a: never[]) => unknown }, { step } = c;
+    put(w, "in", "a", "1", from + 20 * HOUR); until(w, from + 30 * MINUTE); put(w, "in", "a", "2", from + 20 * HOUR);
+    let n = 0;
+    until(w, from + HOUR - 1); c.step = (...a) => (n++ ? step(...a) : "refused"); until(w, from + 90 * MINUTE - 1);
+    same([n, w.order, count(w)], [1, [], 1], "the first marker");
+    until(w, from + 90 * MINUTE); same(w.order, ["timed jobs a 1 gap"], "the second one"); w.end();
   } },
   { name: "R3: while the component has a message nobody gives it again, also past the end of its window, so its `Ack` is the last word; and a hand-over that was refused leaves on record what was there", run(kit, { late, copy }) {
     const w = open(kit, [late]), from = w.now, s = w.served[0]!;
@@ -114,6 +139,29 @@ export const stories: Story[] = [
     same([w.order.length, w.ever.get("out")!.length], [1, 4], "room for the large one, and no more");
     w.frees("out", "h1", 1); turns(w);
     same(w.order.slice(1), ["copy jobs b 1"], "and then the small one");
+  } },
+  { name: "RD6, O5: a key whose step waits for room keeps nobody from going on who needs none, and one that would keep the place that it will need goes behind it", run(kit, { some }) {
+    const w = open(kit, [some], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), s = w.served[0]!, given = (): string => w.order.splice(0).map((t) => t.split(" ")[2]).join(" ");
+    w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");
+    put(w, "in", "a", "1"); put(w, "in", "b", "n1"); put(w, "in", "b", "n2"); put(w, "in", "c", "w1"); put(w, "in", "d", "w2"); put(w, "in", "e", "n3"); put(w, "in", "f", "2"); put(w, "in", "g", "n4"); turns(w);
+    same(given(), "b c e g b", "`a` and `f` wait for room, and `d` for a place beside the one that `c` has and the one that `a` will need");
+    same((w.client(s, w.one, "adm", "Go", []) as { outcome: string }).outcome, "received", "the client ends `c`"); turns(w);
+    same(given(), "d", "there is a place beside that of `a`");
+    put(w, "in", "h", "wn3"); put(w, "in", "i", "n5"); turns(w);
+    same([given(), put(w, "tries", "z", "0")], ["i", true], "`h` waits as `d` did, and for no log: the one that it appends to has room, also for others");
+    w.frees("out", "h1", 1); turns(w);
+    same(given(), "a", "room for one: the oldest. `f` needs the place that is left");
+    w.frees("out", "h1", 1); turns(w);
+    same(given(), "f h", "room for the next one, and then there is a place to keep");
+    w.client(s, w.one, "adm", "Go", []); turns(w); w.end();
+  } },
+  { name: "RD5: a marker waits neither for the room that the step on its message needed, nor for a place to keep", run(kit, { some }) {
+    const w = open(kit, [some], { limits: { in: { age: HOUR }, out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), from = w.now;
+    w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");
+    put(w, "in", "a", "1"); put(w, "in", "b", "w1"); put(w, "in", "c", "w2"); put(w, "in", "c", "n1"); until(w, from + HOUR - 1);
+    same(w.order, ["some jobs b 1"], "`a` waits for room, and `c` for a place"); until(w, from + HOUR);
+    same(w.order.slice(1).sort(), ["some jobs a 0 gap", "some jobs c 3 gap"], "what is given when they have left by age");
+    w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); w.end();
   } },
   { name: "RD6: a client gets no place before a step that waits, is told so, and has none itself", run(kit, { copy }) {
     const w = open(kit, [copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), s = w.served[0]!;
@@ -187,6 +235,73 @@ export const stories: Story[] = [
     w.off = true; put(w, "in", "a", "1"); until(w, from + 30 * MINUTE); back = -5 * HOUR; turns(w);
     until(w, from + HOUR - 1); same(w.store.log("in")!.pieces[0]!.records.count, 1, "set back: a moment before the age");
     until(w, from + HOUR); same([w.store.log("in")!.pieces[0]!.records.count, w.told], [0, []], "set back: at the age, and nobody is told");
+  } },
+  { name: "RD7: on a full disk nothing leaves that had time left when the store was closed, and what it had is not lost once there is room", run(kit, { copy }) {
+    for (const [what, sleeps, skews] of [["slept", 10 * HOUR, 0], ["put on", 0, 10 * HOUR]] as const) for (const full of ["small", "removal", "nothing"] as const) {
+      let skew = 0, is: Disk = "room";
+      const w = open(kit, [copy], { limits: { in: { age: HOUR } }, skew: () => skew }), its = `${what}, room for ${full}`;
+      disk(w, () => is);
+      w.off = true; put(w, "in", "a", "1"); until(w, w.now + 30 * MINUTE);
+      is = full; w.now += sleeps; skew = skews;
+      let at = w.now;
+      until(w, at + 15 * MINUTE - 1); same(count(w), 1, `${its}: the record after 15 minutes, less a moment`);
+      if (full !== "small") { until(w, at + HOUR); same([count(w), w.told], [1, []], `${its}: and after an hour`); is = "room"; at = w.now; until(w, at + 15 * MINUTE - 1); same(count(w), 1, `${its}: 15 minutes after there was room, less a moment`); }
+      until(w, at + 15 * MINUTE + 2_000); same(count(w), 0, `${its}: and then`);
+      const [, length, lasted] = (w.told[0] ?? "").split(" ").map(Number);
+      same([w.told.length, length! - lasted! > 9 * HOUR === !sleeps, length! > 9 * HOUR && length! <= 10 * HOUR], [1, true, true], `${its}: what the host is told, and the time in which the run was there and the disk full is no part of it: ${w.told.join("; ")}`);
+    }
+  } },
+  { name: "1.4: while the disk is full the run is there: no time of it is a closing, and what is over by age makes room. But a run that stood still meanwhile says so", run(kit, { copy }) {
+    for (const full of ["small", "removal", "nothing"] as const) for (const sleeps of [false, true]) {
+      let is: Disk = "room";
+      const w = open(kit, [copy], { limits: { in: { age: HOUR } } }), from = w.now, its = `room for ${full}`;
+      disk(w, () => is);
+      w.off = true; put(w, "in", "a", "1"); until(w, from + 10 * MINUTE); is = full; until(w, from + (sleeps ? 30 * MINUTE : HOUR - 1));
+      same([count(w), w.told], [1, []], `${its}: before the age`);
+      if (sleeps) { w.now = from + 10 * HOUR; is = "room"; turns(w); same([count(w), w.told.length, Number((w.told[0] ?? "").split(" ")[1]) > 8.7 * HOUR], [1, 1, true], `${its}: nine hours later: ${w.told.join("; ")}`); continue; }
+      until(w, from + HOUR + 2_000); if (full === "nothing") { same(count(w), 1, `${its}: at the age`); is = "room"; until(w, w.now + 2_000); }
+      same(count(w), 0, `${its}: at the age, once a frame stands`);
+      is = "room"; put(w, "in", "a", "2"); until(w, w.now + 5 * MINUTE); same(w.told, [], `${its}: what the host is told`);
+    }
+    // (an age of two seconds has a beat of half a second, and a full disk is asked once in a second)
+    let is: Disk = "room";
+    const w = open(kit, [copy], { limits: { in: { age: 2_000 } } });
+    disk(w, () => is);
+    w.off = true; put(w, "in", "a", "0"); put(w, "in", "a", "1"); is = "nothing"; until(w, w.now + 10_000); is = "room"; until(w, w.now + 2_000);
+    same([count(w), w.told], [0, []], "a short age, when there is room again");
+  } },
+  { name: "1.4: the clock that is in the frame of a record is to come again before a quarter of its age is over, also where nothing had waited before", run(kit, { copy }) {
+    for (const log of ["in", "out"] as const) {
+      const w = open(kit, [copy], { limits: { [log]: { age: 20_000 } } }), has = (): number => w.store.log(log)!.pieces[0]!.records.count;
+      w.off = true; if (log === "in") put(w, "in", "a", "1"); else w.client(w.served[0]!, "a", "adm", "Put", ["#1"]);
+      w.now += 30_000; w.open(); // (killed, and nobody was there for 25 seconds of these)
+      const at = w.now; until(w, at + 15_000 - 1); same(has(), 1, `${log}: what it had left`); until(w, at + 15_000); same(has(), 0, `${log}: and then`);
+    }
+  } },
+  { name: "1.4: a time in which the store was not open is on record also where it falls into the start, or is followed by the stop", run(kit, { copy }) {
+    for (const [what, sleeps, skews] of [["slept", 10 * HOUR, 0], ["put on", 0, 10 * HOUR]] as const) for (const stops of [false, true]) {
+      let skew = 0;
+      const w = open(kit, [copy], { limits: { in: { age: HOUR } }, skew: () => skew }), its = `${what}, ${stops ? "then stopped" : "as it started"}`;
+      w.off = true; put(w, "in", "a", "1"); until(w, w.now + 30 * MINUTE);
+      // (the host has put the time on record before it makes the run on the logs)
+      if (!stops) { w.stop(); w.open(); w.store.change(w.g, { c: w.id(), clock: { now: w.now, next: w.now + MINUTE } }); }
+      w.now += sleeps; skew = skews;
+      if (stops) { w.stop(); w.open(); }
+      const at = w.now; until(w, at + 15 * MINUTE - 1); same(count(w), 1, `${its}: 15 minutes later, less a moment`);
+      until(w, at + 15 * MINUTE + 1); same(count(w), 0, `${its}: and then`);
+      const [, length, lasted] = (w.told[0] ?? "").split(" ").map(Number);
+      same([w.told.length, length === undefined || length > 9 * HOUR, !lasted === !(stops && sleeps)], [stops || skews ? 1 : 0, true, true], `${its}: what the host is told: ${w.told.join("; ")}`);
+    }
+  } },
+  { name: "a frame that the store refuses, though nobody else writes there, ends the run: whoever asked for it hears it, and so does the host", run(kit, { copy }) {
+    for (const turn of [false, true]) {
+      const w = open(kit, [copy], { limits: { in: { age: HOUR } } }), text = "a frame of the log in was refused, and nobody else writes there", hears = (f: () => unknown): unknown => { try { return f(); } catch (e) { return (e as Error).message; } };
+      w.off = true; put(w, "in", "a", "1"); until(w, w.now + HOUR - 1);
+      const change = w.store.change.bind(w.store);
+      w.store.change = (g, T) => (T.log ? "conflict" : change(g, T));
+      if (turn) { w.now += MINUTE; let said: unknown; for (let n = 0; n < 9 && typeof said !== "string"; n++) said = hears(() => w.logs.turn()); same(said, text, "the turn"); } else { same(hears(() => put(w, "in", "a", "2")), text, "the append"); same(hears(() => w.logs.turn()), text, "the next turn"); }
+      same([w.logs.ended, hears(() => w.logs.turn())], [true, { did: false }], "and then nothing is done");
+    }
   } },
   { name: "the floor goes as far as a frame may take it, and on in turns of its own", run(kit, { sink }) {
     const w = open(kit, [sink]), on = (): number => w.store.log("out")!.groups[0]!.floors[0]!;
