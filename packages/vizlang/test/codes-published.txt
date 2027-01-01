@@ -359,8 +359,10 @@ runtime.log_limits
 runtime.log_form
 runtime.log_record
 runtime.log_place
+warning.time_stands_still
 warning.two_loops
 warning.window_redelivered
+warning.for_each_in_one_instance
 limit.beyond_exact
 type.log_excludes
 type.log_truncated

@@ -194,12 +194,13 @@ to time: each step is then in a file with what it read and what came of it. It i
 - **Faults**: messages that are lost, late, out of order or repeated.
 - **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`). A proof needs a
   contract that ends with the `Ack`, as `Deliver` of `std/broker.viz` does. The adapter to your broker is yours to write, and
-  `assumes` in the result lists what it must do.
+  `assumes` in the result lists what it and the broker must do.
 - **Logs**: a log that keeps the messages of a key in order, read and appended to (`log on p`, with the contracts of `std/log.viz`).
   `serveFolder` runs several components in one process, with their state and the logs between them in one folder.
 - **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving.
 - **Frontends**: what a client may read, and who may send.
-- **Many instances**: one for each order, room or account, with maps and sets of a declared size.
+- **Many instances**: one for each order, room or account, with maps and sets of a declared size. `assumes` lists the peers that have
+  to keep them apart.
 - **Checks outside the service**: a fraud check or a permission, with either answer.
 
 Each of the [examples](https://github.com/VIZlang/viz/tree/main/examples) has a right and a wrong component.

@@ -363,8 +363,8 @@ const MUTATIONS: Seen[] = [
   { name: "the used keys are not sorted", by: ["forgotten", 1, 0], file: K, from: "w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort()));", to: "w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).reverse()));" },
   { name: "an entry with no name yet is sorted by its own name", by: ["collections", 40, 0], file: K, from: "return `\"${vmap.get(x) ?? \"#?\"}\"`;", to: "return `\"${vmap.get(x) ?? x}\"`;" },
   // the states of a record
-  { name: "the zones are compared the other way round", by: ["timed", 1, 0], file: K, from: "known = k.zone.within(zones[same[i]]);", to: "known = zones[same[i]].within(k.zone);" },
-  { name: "only the first zone of a record is compared", by: ["periodic", 1, 0], file: K, from: "i < same.length && !known; i++", to: "i < 1 && i < same.length && !known; i++" },
+  { name: "the zones are compared the other way round", by: ["timed", 1, 0], file: K, from: "if (k.zone.within(zones[same[i]])) at = same[i];", to: "if (zones[same[i]].within(k.zone)) at = same[i];" },
+  { name: "only the first zone of a record is compared", by: ["periodic", 1, 0], file: K, from: "i < same.length && at < 0; i++", to: "i < 1 && i < same.length && at < 0; i++" },
   { name: "a state is found by its zone alone", by: ["timed", 1, 0], file: K, from: "const same = (byRecord[k.d] ??= [])", to: "const same = (byRecord[0] ??= [])" },
   { name: "the state expanded is the record of its own number", by: ["periodic", 1, 0], file: K, from: "const recordOf = (id: number) => (timed ? disc[id] : id);", to: "const recordOf = (id: number) => id;" },
   { name: "one value too many is present", by: ["timed", 1, 0], file: K, from: "host ? 0 : store.count(r)", to: "host ? 0 : store.count(r) + (timed ? 1 : 0)" },
@@ -402,9 +402,9 @@ const MUTATIONS: Seen[] = [
   { name: "the replay goes on from a skip with the memo in the order of the calls, and nothing compares it", by: ["answers after a skip", 1, OPTIONS.length + 1], file: K, from: "cur = memoAsStored ? asStored(", to: "cur = memoAsStored && \"n\" in x ? asStored(",
     also: [["if (selfCheck && !inPlaces(", "if (selfCheck && !id && !inPlaces("]] },
   // the look-up of a state by its record and zone
-  { name: "a state already stored is looked for among all the zones of its record", by: ["many zones", 1, 0, "zones compared"], file: K, from: "let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);", to: "let known = false;" },
+  { name: "a state already stored is looked for among all the zones of its record", by: ["many zones", 1, 0, "zones compared"], file: K, from: "let at = same.length > ZoneTable.FEW ? exact.find(k.d, k.zone) : -1;", to: "let at = -1;" },
   { name: "the table of zones loses its states when it grows", by: ["many zones", 1, 0, "zones compared"], file: D, from: "if (ids[i] !== 0) this.put(", to: "if (ids[i] < 0) this.put(" },
-  { name: "the table of zones finds a state by its hash alone", by: ["many zones", 1, 0, "constant hash"], file: D, from: "      if (k >= 0) return true;", to: "      return true;" },
+  { name: "the table of zones finds a state by its hash alone", by: ["many zones", 1, 0, "constant hash"], file: D, from: "      if (k >= 0) return id;", to: "      return id;" },
   { name: "the table of zones does not compare the record", by: ["many zones", 1, 0, "constant hash"], file: D, from: "this.disc[id] === d && o.length", to: "o.length" },
   // a host's own component with time
   { name: "a host's state is any state in the replay", by: ["memo", 1, 0, "host"], file: K, from: "    const same = store.equals(r);", to: "    const same = host && timed ? true : store.equals(r);", also: [["if (selfCheck && same !== ((host", "if (selfCheck && !(host && timed) && same !== ((host"]] },

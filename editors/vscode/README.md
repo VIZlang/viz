@@ -32,7 +32,8 @@ and in the Problems panel.
   checker stops at the first error of a file, so at most one error per file is shown.
 - **When a component is opened or saved,** or with **VIZ: Check Component**, the same check as
   `viz check service.viz component.viz` runs, in its own process:
-  - **proved:** no problem, and the status bar shows `VIZ: proved`.
+  - **proved:** no problem, and the status bar shows `VIZ: proved`. What the proof rests on and the program does not
+    say (`assumes` of `viz check`) is in its tooltip and in the **VIZ** output channel.
   - **violation:** an error where it happened. A send that breaks a property or the protocol is marked
     when the handler has a single statement that sends it; otherwise the handler is marked, with each
     candidate send listed. A runtime error is marked on its statement. A missing handler, a deadlock, an owed response or an unreachable goal is
@@ -43,6 +44,8 @@ and in the Problems panel.
     messages in flight.
   - **inconclusive or stopped:** a warning, not a verdict. The search hit the state budget
     (`viz.maxStates`) or the time limit (`viz.timeoutSeconds`).
+  - **the warnings of `viz check`** come with any result, which they do not change. Each is a warning on the
+    `component ... for ...` line, with the property that it names beside it.
 - **Editing** a component clears its result until you save it again. Editing its service clears the
   results of its open components, and saving the service checks them again. Undoing back to the saved
   text checks again too.
