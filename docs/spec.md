@@ -520,8 +520,10 @@ service Orders {
   there, before a name: `key fresh: K` is a key named `fresh`.
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
-  nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
-  `#` and a random UUID.
+  nowhere in the state before the step (variables, monitors, keys, messages in flight, records), and that no `new` of the
+  same step made before it. So it differs from every value that the handler holds: the fields, the sender and the key of the
+  message it handles are in that state, and so is the key of a conversation that its timeout closes
+  (docs/design/item5-proof.md, Lemma 11). The runtime uses `#` and a random UUID.
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
   recorded replies are sent again, with the message ids they were first sent with, so that a receiver can tell

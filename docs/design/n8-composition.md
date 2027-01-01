@@ -140,7 +140,7 @@ exactly what a link must satisfy for that.
 - **L6, separate externals and timelines.** Each component keeps its own externals (two components that call an
   external of the same name call two functions) and its own timelines, until a later decision binds them (decision
   Q10, accepted as recommended: separate in 0.4).
-- **L7, global freshness.** `new` in `Sys` gives a value absent from the whole state of `Sys`, which the runtime's
+- **L7, global freshness.** `new` in `Sys` gives a value absent from the whole state of `Sys` before the step, which the runtime's
   UUIDs give.
 - **L8, copy alignment** (to prove, not a typing rule; see F1 below).
 

@@ -26,6 +26,23 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, or find a violation that is none, when a handler compares a `new` with a value that it
+  holds.** docs/spec.md says that `new` is a value never seen before, and the runtime makes a random one. The search took the smallest `#n` that is
+  nowhere in the state while the handler runs. By then the message has left its queue, and a conversation whose timeout fires is closed. So `new` could be
+  equal to what the handler had from them: a field, on a port that the component requires (plain, keyed or `key exchange`), and on one that it provides when the client has
+  sent its next message already; the sender (`from T`), in the same case; and the key of a conversation that timed out. With
+  `mine = new  if mine == v { … } else { … }`, the search took the first branch, which the runtime never takes, and could miss the second one. The same
+  holds for a property that compares the two, such as `only if`. Now `new` avoids every value of the state *before* the step, and those made before in the
+  same step. docs/design/item5-proof.md, 4.3, has the proof that the model and the runtime then have the same equalities, in each step and over a whole run, and the sentence of docs/spec.md says it.
+  The repair is one for all the searches, `viz run` and the reference, as they share the step function; the runtime, its modules and its default values are as they were.
+  **Whether your program is concerned:** only if a handler makes a `new`, and that value then meets one that came in by the same step (a field, the
+  sender, the key): in a comparison, of that step or of a later one; as keys of one map, set or port; or in a property. Then run `viz check` again: the result can change from `proved` to a violation or the other way
+  round, and so can the count of states. Any other program has the same result and counts, and a counterexample with a `new` can have other names. All releases since 0.1.0 have the fault.
+  Tested by `test/new-values.ts` (each kind of value that a handler can hold, in every form of the search, in `viz run` and played on the runtime with random values, with
+  five mutations) and `test/differential/run-new.ts` (random programs against a reference whose `new` never repeats, and against the runtime).
+- **On a port with a broker, such a program could end `viz check` with "internal error: the replay does not reproduce the violation".** With `redeliver`, `dead_letter` and `dup` on the port,
+  a job can come once more after its `Ack`. There the search found a violation with two equal values, and the replay, which forgets no job, had two different ones. It has the same cause
+  and the same repair: the result is now the one of the program. (`test/new-values.ts`, "a field of a job that the broker may send again".)
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
   durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of

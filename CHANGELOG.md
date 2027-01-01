@@ -58,6 +58,7 @@ the proof of 0.1 could be false.
 | `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
 | Durations of thousands of years (near 2^47 ms), and a few instants and timers at once | proved, or a violation | can be `inconclusive`, `limit.beyond_exact`, exit code 3 | the numbers of the search are then beyond the exact integers, and such a proof could be false. Hold fewer at once; or divide all durations by a common factor, the lag too: the result is the same, if the component has no clock of dates and adds no duration to a date |
 | An enum value named as a member of JavaScript objects, such as `toString` or `constructor`, compared in a handler | proved | its real result, such as a `deadlock` | the comparison was always false, so the proof could be false |
+| A handler that makes a `new`, and the new value then meets one that came in by the same step (a field, the sender or the key of the message, or the key of a conversation that timed out): in a comparison, of that step or of a later one; as keys of one map, set or port; or in a property | proved | violation | the search could give `new` the very value that the message had, so the case of two different values, the only one that happens, was not always tried |
 | `loss -1` or `dup -1` | proved, or an internal error | error `type.negative_fault_budget` | give the most faults of a run, or `loss any` |
 | One name for two parameters of a handler: `on p?M(x, x)` | a result | error `type.duplicate_param` | the last field won in silence. Give each its name |
 | One name twice in the event of a `count` or of a `goal` | a result | error `type.duplicate_bind` | the same |
@@ -70,6 +71,7 @@ the proof of 0.1 could be false.
 | Your program | 0.1 | 0.2.0 | Why |
 |---|---|---|---|
 | A handler run that needs more than 12 results of externals | violation `runtime_error`, or another one | another violation, or `inconclusive`, exit code 3, with `limit.external_calls` or with a limit that the longer search meets. `limit.trace_rebuild`: a violation was found, and to write its run takes a larger `--max-states` | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call. The same holds with `--engine bdd` |
+| A handler with `new`, as in the first table | violation, or an internal error | proved, or another violation | the run of the violation had two equal values that are never equal in the runtime |
 | `never p~Refused` on a port with a broker | violation | proved, or a fault that comes later | the broker sends only where the port has a place |
 | Two answers for one delivery, and a property about `p~DeadLetter` | violation | a violation some steps later, a `deadlock`, or `inconclusive` where the second answer follows an `Ack` | they are one answer, the first that the broker takes |
 | A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
@@ -269,6 +271,9 @@ come for a service that is not `durable`, which it did not in 0.1.
 - A proof on a port with a broker could be false: see the first table above.
 - A proof could be false in a program with time and durations near the largest that the language takes, 2^47 ms (some 4,400 years): with eleven instants of that size, a violation was
   not found. The result of such a program is now `inconclusive`, with `limit.beyond_exact`.
+- A proof could be false in a program with `new`, and a violation too: in the search a `new` could be equal to a value that the handler holds. All releases since 0.1.0 have the fault;
+  a program is concerned only if a handler makes a `new`, and that value then meets one that came in by the same step: in a comparison, then or later, as keys of one map, set or port, or in a property.
+  On a port with a broker, with `dup` and `dead_letter`, such a program could also end `viz check` with "internal error: the replay does not reproduce the violation".
 - A proof could be false in a program with an enum value named as a member of JavaScript objects, such as `toString`: a comparison with it was always false.
 - An external, or a timeline, named `toString`, `constructor` or `hasOwnProperty`, with no function of that name in your `externals` or `counters`: the function that every object
   has was asked, so a step could be taken on an answer that nobody gave. It is a `runtime_error` now, as for any other name.

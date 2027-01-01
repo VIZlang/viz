@@ -402,6 +402,95 @@ whose canonical skeleton and integers are those of the witness's next state (as 
 opaque value a name not used before in the trace (`TraceFresh`). So `viz run` replays it, and its length is the
 level's (for a program with a clock of dates, `viz run` replays its conversion, Theorem 2's proof). ∎
 
+### 4.3 The values that `new` makes
+
+`new` is outside E4's subset; it is in the forms of 0.1, whose search (`check/keyed.ts`) renames opaque values as
+above. The runtime gives a random name, which no run ever had. The step function gives the smallest name that it may,
+and the question is which names those are. It is asked while a handler runs, and then the state is not all that holds
+values: the message that is delivered has left its queue, and a conversation whose timeout fires is gone, while the
+handler has the fields, the sender and the key.
+
+*The rule.* Write H(s) for the opaque values of a state s: in its variables, queues, conversations, the clients' last
+messages, the records, the monitors, the memo and the used keys. In a step from s, each `new` gives a value that is
+not in H(s) and that no `new` before it in the step gave. So it is the state *before* the step that counts.
+
+**Lemma 11 (`new` in one step).** Let π be one-to-one on H(s). Let the runtime's step of a from s, with results r of
+the externals, end in s′ with the events e, and let u_1, u_2, … be the values that its `new`s made. Then the step of
+π(a) from π(s) with r, by the rule, ends in π′(s′) with the events π′(e), where π′ is π on H(s) and takes u_k to the
+k-th value that the rule gives. And π′ is one-to-one on H(s) and the u_k: two values of the step, of its events and of
+the state after it are equal in the one exactly when they are in the other. The converse holds too: each step by the
+rule is such a step of the runtime.
+
+*Proof.* (1) *Every opaque value that the step holds is in H(s), or one of its `new`s made it.* A handler runs in
+three actions: a delivery, a timer and a timeout. None brings an opaque value: a delivery names a message in a queue
+of s, a timer an entry of s, a timeout a conversation of s. The handler starts with the fields and the sender of that
+message, the key of the conversation or of the entry, the key of the instance, and the variables and collections of s.
+From there it only moves values (the variable of a `for` is an element of a collection; what it removes, drops or
+sends is one of these), and an external gives a boolean. The events of the step carry values of the handler, and the
+monitors, the records and the memo hold those and the ones of s.
+
+(2) *π′ is one-to-one.* It is on H(s). A u_k is not in H(s) and is none of the u_j before it, since the run never had
+it. The value of the rule is not in H(π(s)) = π(H(s)), and is none of those made before it in the step.
+
+(3) The handler reads an opaque value only with `==` and `!=`, and so do the monitors (Lemma 1). By induction on what
+it does, both runs hold at each point the same values up to π′, which is one-to-one there by (1) and (2). So they take
+the same branches, make the same calls, and come to the same `new`s. A `for each` that is not watching may start to
+watch a value that `new` makes, in both. For the converse take the inverse of π′: the runtime has names without end
+that the run never had. ∎
+
+*A whole run.* A value may leave the state everywhere. Then its name is free, and a later `new` may take it. But a
+peer may remember the value and send it again. So one more system stands between the runtime and the model. Let O(P)
+be the step function in which each `new` gives *any* value that is not in H(s) and that no `new` before it in the step
+gave, and in which a peer may put any value at all in an opaque field or a key.
+
+**Lemma 12 (`new` over a whole run).** (a) Each run of the runtime is a run of O(P), with the same values. (b) For
+each run s_0, s_1, … of O(P) there is a run of the model, and for each run of the model there is one of O(P), of the
+same length, with maps π_i that are one-to-one on H(s_i), such that the i-th state of the model's run is π_i(s_i) and
+the events of each step are the same up to the map π′ of that step. So the two break the same properties at the same
+steps.
+
+*Proof.* (a) A random name was never in the run before, so it is not in H(s) and no `new` of the step gave it; what a
+peer sends is free in O(P).
+
+(b) By induction on the steps. At the start there is no opaque value, or the key of the instance alone. A step with a
+handler is Lemma 11, whose proof uses of the values of `new` only what O(P) says of them; π_(i+1) is π′ on H(s_(i+1)).
+In a step where a peer sends the values x_1, …, x_f (the key first), each x_j is in H(s_i), or is an earlier x of the
+message, or is neither. In the first two cases the model's peer sends its name. In the third it sends the name that
+the model offers as one that the state does not have (4.1): that is not in π_i(H(s_i)) and not an earlier one, and
+π_(i+1) takes x_j to it. This case does not ask where x_j was before: it may be a value that no run had, or *one that
+the component had long ago and that left the state*. Let u be such a value, and let its old name be by now the name of
+another value w, which a later `new` made. If w is in the state, then u gets another name than w has, and they are two
+values in the model as in the run. If w is gone too, no step can compare the two (Lemma 11, (1)). The other actions of
+the peers, the network and the clock bring no value. For the converse, let each value that the model's run brings or
+makes at a step be one that the run of O(P) never had, which O(P) allows. ∎
+
+So "equal" is kept over the whole run, and not in each step alone. The values to compare over time are those of the
+run of O(P), which are the runtime's. A name of the model stands for one of them as long as the state holds it; after
+that the same name can be another value, in the text of a counterexample too. The program and the properties never see
+this, as all that they compare at a step is in the state before it or was made by it. What the program can still ask
+about a value that its variables have lost is in H(s): the used keys, the records of `dedup`, and the memo of `pure`
+externals. Where the search forgets one of these, the argument that it may is that of the place that forgets it
+(item9-proof.md, Lemma K and 6.12; f9-redelivery-proof.md, Lemmas M1 and M2).
+
+*Less is wrong, in both directions.* Leave out of the rule one value v of H(s) that a handler can hold. The rule takes
+the smallest name, so there is a state in which it takes that of v. In the program `mine = new  if mine == v { A }
+else { B }` the model then does A, which the runtime never does, and has no run that does B: with "never A" it reports
+a violation that is none, and with "never B" it proves a property that the runtime breaks. Until this rule the step
+function read the state *during* the step, and v was: a field or the sender of a message, on a port that the component
+requires, and on one that it provides once the client has sent another message after it; and the key of a conversation
+that its timeout closed.
+
+*More is not wrong.* The rule also avoids what only the state held and the step took out (a value that a monitor
+watched, a message in a conversation that closes). By Lemma 11 that changes names alone. So within one step, its
+events and the states before and after it, a name means one value. It is also the rule of the runtime when it is asked
+for the model's names (`fresh: { avoid }`).
+
+*Checked.* `test/new-values.ts`: for each kind of value that a handler can hold, a program for each direction, in
+every form of the search, in `viz run`, and played on the runtime with random names; and a value that comes back when
+its name is another's. `test/differential/run-new.ts`: random programs, with the verdict against a reference whose
+`new` never repeats, and the traces against the runtime in the same way, once with new values from the peers and once
+with the ones that they remember. Both find the rule from before.
+
 ## 5. The proof of PO8
 
 **Lemma 6 (date values).** The map from a concrete date value to E4's representation (`none` in the skeleton, or a

@@ -114,7 +114,7 @@ carries a statement on one instance to many. Everything below is about one entit
 (`check/keyed.ts`): no `keepRecords` (a `dedup` record goes once no copy of its message can arrive, `tidy`), no
 `keepMemo` (a memo entry goes once an opaque or ordered argument of it, other than `none`, is nowhere in the state,
 `forget`), no `fresh`
-(a `new` value is the smallest `#n` absent from the state, `freshValue`), no `epoch`. `viz run` (run/run.ts) differs
+(a `new` value is the smallest `#n` absent from the state before the step, `freshValue`), no `epoch`. `viz run` (run/run.ts) differs
 only by `keepMemo: true` and by where a run with date clocks starts (`dateStart`); section 8 checks both.
 
 States are `State`s. The **component part** of a state is: `v`; `mv`; for each conversation of `cv`, its key `k`, `o`,
@@ -756,7 +756,8 @@ The runtime's state is the model's up to four renamings. τ and η are fixed alo
 each point of it, and change only for a value or an id that no part of the state holds any more:
 
 - **π, opaque values.** The runtime's `new` gives a value that never repeats (`#` and a UUID, or the host's), the
-  model's the smallest `#n` absent from the state and from the step's earlier values (`freshValue`); the runtime's
+  model's the smallest `#n` absent from the state before the step and from the step's earlier values (`freshValue`;
+  item5-proof.md, Lemma 11, has why it is the state before the step); the runtime's
   instance key is `Runtime.instanceKey(entity)`, the model's `#1`. π maps each value present in `I.state` to the one
   present in `α`; it changes only when a value leaves the state, and then only for that value.
 - **σ, `dedup` ids.** The runtime numbers a port's ids 1, 2, ... in the order first taken and never again (I4); the
