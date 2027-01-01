@@ -11,6 +11,14 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   (`runtime.component_missing`). Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
   check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
   `test/store-folder.ts`.
+- **The rules of the native log, as functions of its state** (`src/runtime/log/rules.ts`; docs/design/0.4-log.md, and section 1 of
+  docs/design/log-proof.md). They say what a group is given next of each key, what of a log a step commits (cursors, floors, appends), what has
+  to leave for an append or by age and how a group that has not done it is told (`Truncated`), how a group is registered and removed, which
+  limits a log can have, and how long a wait goes on after the store was closed. Nothing serves a log yet, and nothing of it is exported: the
+  reader and the binding come after this. Each rule answers with changes for one frame, or with a refusal that names what is in the way.
+  Two instances that are given one message do not both end it: the second step is `stale`, and is not committed. `test/log-rules.ts` runs every
+  log of 3 operations (with `--all`, 4) in 26 settings, and long runs by chance, some of them on the reference store too. In each state it
+  compares the rules with a book that is written from the statements of the proof, and 170 broken rules are each found.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The
