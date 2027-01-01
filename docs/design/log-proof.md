@@ -896,37 +896,42 @@ that reads it; and from each component to the peer of each of its `requires` por
 - (d) of the steps and appends that wait for a log, the one that has waited longest goes first at *every* log that it
   waits for, and nothing else is appended there before it;
 - (e) each step fits into its logs when they are empty;
-- (f) a request that a component sends to another one is taken at one of its tries.
+- (f) each message that comes to a component by a port, and not from a log, is taken at one of its tries: a request,
+  and an answer just as well, also that of a service outside the host.
 
 Then every wait for room, and for an answer, ends.
 
-*Proof.* Without a circle the components have an order in which each edge, and each path, goes down. Go through it
-from below. Let C wait, and let every wait of those below it end. *For an answer* of C': it is below C, so by (c) it
-answers, once it has taken the request (f). *For room* in some logs: everybody who reads one is below C. Take the step
-that has waited longest. By (d) nothing more comes into its logs. What they have is given to their groups (Theorem 2
-(a), with (b) and (c)), and done at last; what is done stays so, and may leave. So from some time on all of it may
-leave, and by (e) the step fits, however often its handler asked for more than the time before. Then the next one has
-waited longest. Those that were before the step of C are a finite number. An append from outside that waits in the same
-row is a step too. ∎
+*Proof.* Without a circle the components have an order in which each edge, and each path, goes down. Go through it from
+below. Let C wait, and let every wait of those below it end. *For an answer* of C': it takes the request (f). It is
+below C, so by (c) it answers then. And C takes the answer (f). *For room* in some logs: everybody who reads one is
+below C. Take the step that has waited longest. By (d) nothing more comes into its logs. What they have is given to
+their groups (Theorem 2 (a), with (b) and (c)), and done at last; what is done stays so, and may leave. So from some
+time on all of it may leave, and by (e) the step fits, however often its handler asked for more than the time before.
+Then the next one has waited longest. Those that were before the step of C are a finite number. An append from outside
+that waits in the same row is a step too. ∎
 
 *Who sees to it.* (a) and (e): the binding refuses. A peer that it does not know is not in the graph, and for an
 address that is put there after the start (a) is told (`log_circle`) and not enforced. (d): the reader, for each step
 and append that waits in it. These are the steps on a message of a log, those of a timer or of a timeout, and an append
-from outside that says that it waits. *(f) is so by itself where the step on the request appends to no
-such log.* Where it does, (f) is an assumption, and nobody sees to it: see below. *(b) and (c) are duties of the one who
-runs the store, and nobody enforces them.* When they are not kept a notice says so, and no more than that:
-`log_unserved` names a group that nobody serves, at the start, since a log with `refuse` keeps for it what it has not
-done; `log_stalled` and `log_lag` name a message that is not ended, and a group that falls behind.
+from outside that says that it waits. *(f) holds by itself only where no step on such a message appends to such a log:*
+then none is turned away for want of room. Where some step does, (f) is an assumption, and nobody sees to it: see
+below. (The other reasons to turn such a message away, those of 6.7 in durable-l0.md among them, have nothing to do
+with the room of a log.) *(b) and (c) are duties of the one who runs the store, and nobody enforces them.* When they
+are not kept a notice says so, and no more than that: `log_unserved` names a group that nobody serves, at the start,
+since a log with `refuse` keeps for it what it has not done; `log_stalled` and `log_lag` name a message that is not
+ended, and a group that falls behind.
 
-*Who sends a request does not wait here, whoever it is.* Where the append of a client, or a request whose step appends,
-finds no room, whoever sent it is told at once, and may ask again. It has no place in the row meanwhile, so (d) does not
-speak of it: another one can take the room each time. That is so for a client, and just as well for a component of the
-same host that calls another one. Its request is sent again until it is taken, but each try is as the first one, and a
-third component that appends often enough can take the room before each of them. Then the one that asked waits for its
-answer, and what it was given waits with it: that is what (f) leaves out. (Seen in a run of 20 seconds: 912 messages of a
-third component went into the log, and the request was still not taken.) Among those that send requests nobody is
-promised a turn. What is promised is that they do not go before a step that waits, and that there is room again. OL-21 of
-0.4-log.md has how a component gets its place.
+*A message that comes by a port does not wait here, whoever sent it.* Where the append of a client finds no room, or
+the step on a request or on an answer, whoever sent it is told at once, and may send it again. It has no place in the
+row meanwhile, so (d) does not speak of it: another one can take the room each time. That is so for a client, and just
+as well between two components of one host. Their messages are sent again until they are taken, but each try is as the
+first one, and a third component that appends often enough can take the room before each of them. So it goes for a
+request whose step appends. And so it goes for an answer, where the one that asked appends on it, though the peer
+itself appends to nothing. In both cases the one that asked does not go on, and what it was given waits with it: that
+is what (f) leaves out. (Seen in two runs of 20 seconds each. In one 912 messages of a third component went into the
+log, and the request was still not taken; in the other 1,007, and the answer was not.) Among those that send such
+messages nobody is promised a turn. What is promised is that they do not go before a step that waits, and that there is
+room again. OL-21 of 0.4-log.md has how they get a place.
 
 *(c) is more than `respond`.* `after p?M respond p!Ack` is asked in a state at rest. So it says: a component that
 comes to rest has sent its `Ack`. One that never does passes: it asks its peer again at each answer, or starts its
@@ -990,7 +995,7 @@ No verdict rests on these. Without them the component is right, and the whole is
 | **O1** | the messages of a key in the order of the log, and none passed over; behind one that could not be handed over, nothing later of its key | messages are lost in silence |
 | **O2** | after a message that could not be handed over, a `Nack`, a restart, *and a time without an `Ack`*, it goes back to the first one of the key that has none | a job that was not answered never comes again |
 | **O3** | it commits an offset only when every message before it has its `Ack` | after a restart a message is skipped |
-| **O5** | a key that waits holds back no other key | one message stops its whole partition |
+| **O5** | a key that waits holds back no other key, but for a place of `max` and for room in a log (RD6) | one message stops its whole partition |
 | **K** | what had its `Ack` is known, as long as the log can give it again | it comes as a new one, and runs again |
 | **the gap** | where messages of a key are missing, `Truncated` is given in their place, once the component has what was before them: one for all that are missing by then, no message in two of them (5.4), and only for messages that it has not had | the component goes on as if nothing were missing |
 
@@ -1055,7 +1060,7 @@ A log that was put back has another identity, and takes nothing that names the o
 | Theorem 2, it goes on | closed, given RD5 and RD6 | proof |
 | Theorem 3, one commit | closed, given section 2 | proof; a run that is killed at each of its points, on the reference store (`test/log-reader.ts`, `test/log-durable.ts`) and as a process on a folder (`test/log-durable-folder.ts`), comes to the same logs, states and answers; its three controls find a case each |
 | Lemma W, an append in its step | closed | proof; `test/log-port.ts` |
-| Lemma 5, room | closed for its premises; (b) and (c) are duties that a notice tells of and nobody enforces: **open**, OL-19; (f), a request whose step appends to a log that refuses: **open**, OL-21 | proof; 1,396 small systems (3.4 of 0.4-log.md) |
+| Lemma 5, room | closed for its premises; (b) and (c) are duties that a notice tells of and nobody enforces: **open**, OL-19; (f), a message that comes by a port, request or answer, and whose step appends to a log that refuses: **open**, OL-21 | proof; 1,396 small systems (3.4 of 0.4-log.md) |
 | the claim of 9.1, a log of somebody else | **open:** argued and searched | `test/broker-log-reader.ts`, one key |
 | Lemmas 4, 6, 7 | closed on paper, not built | proof; the searches of 10.2 |
 | that the code is the rules | tested, not proved | the rules against a full record of what happened, in each state, with mutations |

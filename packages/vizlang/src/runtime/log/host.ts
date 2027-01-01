@@ -15,7 +15,7 @@ import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import { commitId, newNonce, type Change, type Clock, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
 import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType, type Plan } from "./bind.js";
-import { Logs, doubts, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
+import { Logs, TRUNCATED, doubts, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
 import { beat, before, done, opened, read, remove, report, step, type Count, type Full } from "./rules.js";
 
 // ---------------------------------------------------------------- what a host has
@@ -408,8 +408,8 @@ export class Host {
     this.tell(`log_full: the log ${f.log} has no room${its.again ? " again and again" : ""}${lasted ? ` for ${span(lasted)} now` : ""}: ${port !== undefined ? `a step of ${component ?? "the component"} waits for` : "an append from outside was refused, of"} ${many(f.asked, "byte")}, and of its ${log.limits.room!.bytes} there can be ${f.free} free. ${e ? `In the way is ${g!.name}, which has not done the message ${placeAt(log, e.at[3])}` : log.groups.length ? "What is in the way is done by now" : "No group reads it, and nothing leaves that nobody has read"}`);
   }
   private stalls(s: Stalled): void {
-    const log = this.store.log(s.log), why = { refused: "its step broke a property or threw, or its body cannot be read (the notice before this one says which), and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
-    this.tell(`log_stalled: ${groupName(s.component ?? "", s.port)} does not go on with the message ${log ? placeAt(log, s.at[3]) : s.at.join(".")} of the log ${s.log}: ${why}. It was given ${many(s.times, "time")} so far, and comes again. What is behind it of the same key waits; the other keys go on`);
+    const log = this.store.log(s.log), at = log ? placeAt(log, s.at[3]) : s.at.join("."), what = s.mark ? `the ${TRUNCATED} that stands for the missing messages of its key up to ${at}` : `the message ${at}`, why = { refused: "its step broke a property or threw, or its body cannot be read (the notice before this one says which), and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
+    this.tell(`log_stalled: ${groupName(s.component ?? "", s.port)} does not go on with ${what} of the log ${s.log}: ${why}. It was given ${many(s.times, "time")} so far, and comes again. What is behind it of the same key waits; the other keys go on`);
   }
   private shut({ shut, open, lasted }: Shut): void {
     const gap = open - shut, set = lasted * 2 < gap;

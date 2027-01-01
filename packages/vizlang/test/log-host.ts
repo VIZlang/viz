@@ -524,6 +524,23 @@ async function turns(H: Hosting): Promise<string | null> {
     h.close();
   }
   {
+    // a message that is refused each time, and then the marker that stands for those that left meanwhile: the host is told of each, as what it is
+    const f = new Folder(binding), { h, notices } = start(H, f, { ...asks({ stalledAfter: 2 }), logs: { orders: { largest: 300, room: { bytes: 900, policy: "oldest" } } } });
+    let free = false;
+    new Worker(h, "pass", f.gen, (m) => (free && !m.read.mark ? "ack" : "nack"));
+    const put = async (b: string): Promise<void> => { await h.logs.orders!.append("Entry", "#k", { b }); passes(f, h, MIN); };
+    await put("#0");
+    const at = h.logs.orders!.report().groups[0]!.first!.at;
+    for (let i = 1; i < 9 && !h.logs.orders!.report().groups[0]!.marks; i++) await put(`#${i}`);
+    free = true; // (the first one is kept until its Ack, though the log has it no more, and nothing of its key comes before)
+    passes(f, h, MIN);
+    const [one, two, ...more] = named(notices, "log_stalled");
+    if (!one?.includes(` does not go on with the message ${at} of the log orders: it was ended without an Ack each time.`)) return `of a message that is refused each time the host is told ${J(one)}`;
+    const { groups: [g] } = h.logs.orders!.report();
+    if (more.length || !two?.includes(` does not go on with the Truncated that stands for the missing messages of its key up to ${g!.stalled[0]?.at} of the log orders: it was ended without an Ack each time.`)) return `and of the marker for those that left: ${J(two)}, ${J(more)}, ${J(g)}`;
+    h.close();
+  }
+  {
     // what a run does after its frame is cut, once: the frame is there, so the append has its answer; the host is told; and the message is given, though nobody has said that there is something to do
     const f = new Folder(binding), a = asks();
     let armed = false, cut = false;
@@ -727,6 +744,7 @@ const MUTATIONS: Mutation[] = [
   { name: "turn-lost", gate: "turns", what: "a later run is not told to the host", from: " o.over?.({ why: \"fenced\" }); }", to: " }" },
   { name: "append-lost", gate: "turns", what: "an append that a later run cut off is a log without room", from: "if (is !== undefined) throw new Error(", to: "if (false) throw new Error(" },
   { name: "stalled-untold", gate: "turns", what: "a message that does not go on is not told of", from: "stalled: (s) => { this.stalls(s); }", to: "stalled: () => { /* nothing */ }" },
+  { name: "stalled-marker", gate: "turns", what: "the marker that does not go on is taken for the message at its place, which is not there", from: "what = s.mark ?", to: "what = !s ?" },
   { name: "served-order", gate: "turns", what: "the values of a message are not given", from: "values: fields(port, m.message).map((f) => m.fields[f])", to: "values: []" },
   { name: "clock-behind", gate: "clock", what: "a clock that is behind is not told of", from: "if (least - own > MINUTE) this.tell(", to: "if (false) this.tell(" },
   { name: "clock-any", gate: "clock", what: "a clock that is a little behind is told of", from: "if (least - own > MINUTE) this.tell(", to: "if (least > own) this.tell(" },
