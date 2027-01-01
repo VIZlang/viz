@@ -2845,7 +2845,8 @@ export class Runtime {
       const copy = !!dead && dup && is !== "new";
       if (copy && is === undefined && !sameEnqueue(L.dead, i, id!, enq, what)) this.note(fresh, "message_run_as_copy", i, key, { id }, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
       if (copy) over = dead;
-      arrival = done || copy ? { is: "stale", name, holes: 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(dead?.how === "replaced" && this.answered(inst, i, key, id!, dead) ? { same: L.work.get(qk)?.id === id ? 2 as const : 1 as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
+      // (9.5: of one that is `presumed` the report is still to come, and counts the sends: one that makes a step as a copy is none that was lost, and those between are)
+      arrival = done || copy ? { is: "stale", name, holes: copy && dead!.how === "presumed" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(dead?.how === "replaced" && this.answered(inst, i, key, id!, dead) ? { same: L.work.get(qk)?.id === id ? 2 as const : 1 as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
     }
     // A1: a place is taken until the component's part of a conversation is over
     if ((!c || c.o === 0) && ct.trans.get(ct.initial)!.has(`?${m.m}`) && this.placesOf(inst, i).places === 0) {
@@ -2920,8 +2921,8 @@ export class Runtime {
   /** The delivery `a` on the state that its step starts from: the message `head` waits in the conversation `c` */
   private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {
     const N = this.brokerOf(i)!.deadLetter;
-    // (a message that is over has no mark of an `Ack` that may come too late: `gone` in step.ts)
-    if (a.is === "stale") { head.g = 1; delete (head as { l?: 1 }).l; }
+    // (a message that is over has no mark of an `Ack` that may come too late: `gone` in step.ts. And a copy of one of which only the dead letter is left is stale: rule 6)
+    if (a.is === "stale" || (a.is === "copy" && this.gaveUp(i, c))) { head.g = 1; delete (head as { l?: 1 }).l; }
     if (a.is !== "new") head.d = 1;
     if (a.is === "again" && N !== undefined) c.nk = Math.min(a.name.d, N);
     if (a.is !== "new") return;
@@ -3022,6 +3023,9 @@ export class Runtime {
       // (it sends the message again once it took what is on its way: then the `Ack` came too late, and moved nothing)
       if (x.after || m === undefined) { delete x.now; delete x.after; } else if (x.now) x.now = [...new Set(x.now.map((e) => this.peerMove(i, e, S, m) ?? e))];
       L.kept.set(qk, x);
+    } else if (a.is === "stale" && name.id !== undefined) {
+      const x = overOf(L.dead, i, name.id, name.enq, a.c);
+      if (x?.how === "presumed" && name.d > x.d) saved(x).came = Math.max(name.d, x.came ?? 0);
     }
     if (a.past) this.nowPast(L, qk, a.past);
     if (a.holes) this.holes(L, i, a.holes, true);

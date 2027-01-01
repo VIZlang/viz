@@ -1073,6 +1073,10 @@ const scripts: Script[] = [
     await h.settle("unknown");
     is([say(await h.send("j", { n: 2 })), h.notices.map((t) => /: (\w+): /.exec(t)?.[1]), h.breaches], ["ignored acknowledged", ["message_not_run"], []], "its second one");
   } },
+  // (a copy of a message whose `Ack` was not known makes a step, so its send did not get lost)
+  scene("9.5: with `dup` a send that runs as a copy before the report is none that was lost", { faults: `${N2}, dup 1 on jobs` }, "j#1:later go unknown j#2:ack>message_not_run !j"),
+  scene("9.5: with `dup` a send between two that ran is told at the second, and once", { faults: `${N3}, dup 1 on jobs` }, "j#1:later go unknown j#3:ack>broker_sends_lost,message_not_run !j"),
+  scene("9.5: with `dup` the sends after the copy are told at the report", { faults: `${N3}, dup 1 on jobs` }, "j#1:later go unknown j#2:ack>message_not_run !j>broker_sends_lost"),
   { name: "9.6: with `dup` a dead message that comes again runs as a copy, and the host is told", p: { faults: `${N1}, dup 1 on jobs` }, async run(h, is) {
     next = "nack";
     await h.send("j", { n: 1 }); await h.settle();
@@ -1282,6 +1286,14 @@ const scripts: Script[] = [
     h.answers.reverse(); await h.settle("unknown");
     is([say(await h.send("j1", { n: 2, ...(enq ? { enq } : {}) })), h.notices.length], ["ignored acknowledged", told], "the second delivery");
   } })),
+  { name: "L5: a copy that runs once the broker took the last Nack is stale, and what the broker says of its Ack changes nothing", p: { faults: `${N1}, dup 1 on jobs`, max: 4 }, async run(h, is) {
+    next = "nack"; await h.send("j", { n: 1 }); await h.settle();
+    next = "ack"; const g = say(await h.send("j", { n: 1 }));
+    // (over HTTP the record of the request answers, and nothing runs)
+    is([g, h.answers.map((a) => [a.msg, a.stale])], h.http ? ["received again", []] : ["received", [["Ack", "true"]]], "the copy");
+    if (!h.http) await h.settle("unknown");
+    next = "nack"; is([say(await h.send("j2", { n: 1 })), say(await h.report("j")), h.breaches, h.notices], ["received inferred", "ignored told", [], []], "the next message shows the dead letter");
+  } },
   { name: "L5: a settlement that comes once more changes nothing", p: { faults: N1, back: "P", regret: true, both: true }, async run(h, is) {
     if (!h.data) return;
     next = "ack"; await h.send("j1", { n: 1 });
@@ -2237,6 +2249,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5, clause 3: an Ack that is not known does not wait for a Nack sent after it", "(this.inOrder(i) ? all.slice(0, n) : all).some((y) => !y.ack)", "(i >= 0 ? all.slice(0, n) : all).some((y) => !y.ack)", I, "L5: out of order, an Ack that is not known waits for a Nack that was sent after it"),
   m("L5, clause 3: out of order the first one sent decides", "(this.inOrder(i) ? all[0].ack : all.some((x) => x.ack))", "all[0].ack", I, "L5: out of order, neither is known"),
   m("L5, clause 4: a message that settled speaks for the Nack before it", "this.answerSettles(entity, inst, s, j, qk, conv, ids, k, how, fresh);", "[...earlier.filter((x) => q[x].m === \"Nack\"), k].map((x) => this.answerSettles(entity, inst, s, j, qk, conv, ids, x, how, fresh)).some(Boolean);", I, "L5: a message between them"),
+  m("L5: a copy that runs once the broker took the last Nack is an answer to it", "(a.is === \"copy\" && this.gaveUp(i, c))", "(a.is === \"copy\" && N === -1)", I, "L5: a copy that runs once the broker took the last Nack"),
   m("L5: a settlement that comes once more counts", "    if (off?.h) return;\n", "", I, "L5: a settlement that comes once more"),
   m("L5: a Nack that was refused before the Ack was taken is not told", "if (kept.no === a.d) {", "if (kept.no === -1) {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the refusal"),
   m("L5: a Nack that was refused after the Ack was taken is not told", "return ids.length ? {", "return ids.length > 99 ? {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the Ack settles first"),
@@ -2273,6 +2286,8 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a refused Nack of a delivery before the last is told, the Ack first", "    if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};\n", "", I, "L5: the Nack of a delivery before the last"),
   m("9.4: answer_in_time: a Nack before the last excuses the Ack of its step", "(last && [...L.ans.values()]", "([...L.ans.values()]", I, "9.4: answer_in_time: the Ack followed a Nack"),
   m("9.5: a send that came and did not run counts as lost", "saved(dead!).came = Math.max(d, dead!.came ?? 0);", "", I, "9.5: the sends that came after the end"),
+  m("9.5: with `dup` a send that ran as a copy counts as lost", "saved(x).came = Math.max(name.d, x.came ?? 0);", "void saved;", I, "9.5: with `dup` a send that runs as a copy"),
+  m("9.5: with `dup` the sends before a copy are lost with no word", "copy && dead!.how === \"presumed\" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0", "0", I, "9.5: with `dup` a send between two that ran"),
   m("L5: a send that did not run is not counted for the wait of the next message", "Math.max(c.nk!, kept?.came ?? 0) >= N ||", "c.nk! >= N ||", I, "L5: a Nack before the last is not known to the broker"),
   m("L5: a send that did not run is lost at the next message", "N - Math.max(kept?.d ?? c.nk!, kept?.came ?? 0)", "N - (kept?.d ?? c.nk!)", I, "L5: the same, and the Ack was refused before"),
   m("L5: a send that did not run is lost at the report", "N! - Math.max(kept.d, kept.came ?? 0)", "N! - kept.d", I, "L5: the same, and the report comes before the Ack settles"),
