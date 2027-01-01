@@ -40,10 +40,10 @@ export function logPort(service: Pick<RService, "ports" | "broker">, reads: bool
   return ports.find((p) => p.append || (reads && !!broker && Object.hasOwn(broker, p.name) && !!broker[p.name].log));
 }
 
-/** Until the third part of item 9's M3 is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. And until the log
- *  of a folder is there (docs/design/0.4-log.md), each port with `log on`: what one appends has to be in the commit of its step. `logs`: its store has them. */
+/** Until the third part of item 9's M3 is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. And without the logs
+ *  of a folder (log/serve.ts), each port with `log on`: what one appends has to be in the commit of its step. `logs`: it has them. */
 export function refuseClauses(service: unknown, logs = false): void {
   const s = service as Pick<RService, "ports" | "broker">, log = logPort(s, true), p = s.ports.find(pairsReplies);
-  if (log && !logs) throw new RuntimeErr(`port '${log.name}' has 'log on ${log.name}', and the durable runtime has no log yet; Runtime runs the program, in process, and hands the host what it appends`, undefined, { code: "runtime.log_unsupported", values: { port: log.name } });
+  if (log && !logs) throw new RuntimeErr(`port '${log.name}' has 'log on ${log.name}', and serveDurable has no log: serveFolder serves the program, with the logs of its folder. Runtime runs it in process, and hands the host what it appends`, undefined, { code: "runtime.log_unsupported", values: { port: log.name } });
   if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, and the durable runtime does not keep the record of a reply yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });
 }

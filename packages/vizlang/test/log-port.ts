@@ -554,7 +554,7 @@ const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads
   { name: "most: a loop sends nothing", file: B, from: '    if (s.k === "for") return n + cap.get(s.coll)! * most(s.body);\n', to: "", by: ["loops", [3]] },
   { name: "most: every port together", file: B, from: "return s.port === port ? n + 1n : n;", to: "return n + 1n;", by: ["loops", [1]] },
   { name: "most: the first handler alone", file: B, from: "(b > a ? b : a), 0n);\n  return top", to: "(a > 0n ? a : b), 0n);\n  return top", by: ["plays", [-1]] },
-  { name: "what a step appends is not handed over", file: R, from: "          emitted.push({ j, k: e.key, id: o.id });\n          sent.push(o);\n        } else", to: "        } else", by: ["plays", [0]] },
+  { name: "what a step appends is not handed over", file: R, from: "          emitted.push({ j, k: e.key, id: o.id });\n          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });\n          sent.push(o);\n        } else", to: "        } else", by: ["plays", [0]] },
   { name: "it goes out without its key", file: R, from: "${++this.seq}`, key: e.key! };", to: "${++this.seq}` };", by: ["plays", [0]] },
   { name: "it goes out as on a queue", file: R, from: "if (this.sem.ports[j].append) { // `log on p`", to: "if (false) { // `log on p`", by: ["plays", [0]] },
   { name: "serveHttp takes a program that appends", file: "runtime/http-frontend.ts", from: "log = logPort(s, false), p", to: "log = undefined as RPort | undefined, p", by: ["refusals", [0]] },

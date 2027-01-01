@@ -80,7 +80,8 @@ jobs:
           name: judged-broker-${{ matrix.machine }}
           path: judged
 
-  # The store under the log: every seed, every place at which a disk can be full, and a process that is killed. On a busy laptop, in minutes: log-store 6, log-engine 11, killed 2
+  # The store under the log: every seed, every place at which a disk can be full, and a process that is killed. On a busy laptop, in minutes: log-store 6, log-engine 11, killed 2.
+  # And the components on it, killed more often than in the CI while orders come in: log-serve 8, order-log 4
   logs:
     name: The store under the log
     runs-on: ubuntu-latest
@@ -103,6 +104,8 @@ jobs:
           run log-store
           run log-engine
           npx tsx packages/vizlang/test/log-engine.ts --no-mutants --gate killed > logs/killed.log 2>&1 || bad=1
+          npx tsx packages/vizlang/test/log-serve.ts --gate kills --rounds 60 > logs/log-serve.log 2>&1 || bad=1
+          npx tsx test/examples/order-log.ts --kills 40 --orders 200 > logs/order-log.log 2>&1 || bad=1
           cat logs/*.log; exit $bad
 
   # each defect that is reached has a verdict of one of the parts

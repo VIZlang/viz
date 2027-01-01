@@ -416,3 +416,8 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   changes the form. *Recommended:* (b), with (a) inside it, before a log of 0.4 takes more than 0.2.0's 100,000 records.
 - **OS-3. Records are in memory, without their bodies:** about 400 bytes each. An index on the disk comes with the larger
   sizes of 0.4.
+- **OS-5. A program that gains or loses `log on` begins anew.** A folder refuses it (`runtime.store_other_program`), also where its instances owe nothing. The state has another form there: an
+  instance keeps the conversation of a port that appends only without the word, and with it a message in hand is on record in the log too. So to let the new program go on needs a conversion of
+  the stored state, for each of the four changes (the word gained or lost, by a port that reads or one that appends), which is refused where a message waits on the queue, is in hand, or has
+  a client that waits for its answer; and a proof that each converted state is one that the new program reaches itself. Until then it takes another name in the folder, and the logs stay
+  (docs/guide/logs.md, "When the program changes"). *Recommended:* the conversion for a port that appends and gains the word first, since a service that exists comes to a log that way.

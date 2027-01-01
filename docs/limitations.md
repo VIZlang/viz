@@ -225,8 +225,11 @@ suggests. The language reference is [spec.md](spec.md).
   - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
   - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
     else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
-  - **Logs (`log on p`, 0.2).** The durable runtime has no log yet, so it refuses a program with the word, and `serveHttp` refuses one that appends. Such a program
-    runs in process, and the host puts what `output` gives it into the log (docs/spec.md, "Logs"; the log in the store is in docs/design/0.4-log.md).
+  - **Logs (`log on p`, 0.2).** `serveFolder` serves a program with the word, with the components and the logs of one process in one folder (docs/spec.md,
+    "Components and logs in one folder"). `serveDurable` refuses each one, and `serveHttp` one that appends. In process the host puts what `output` gives it into the
+    log. `viz openapi` has no description yet of a program that `serveFolder` alone serves; what closes that is the description for `serveDurable`, without the ports that are at a log.
+  - That two components with a log between them do together what each is proved to do is argued (docs/design/log-proof.md) and tested, and not proved by `viz check`, which takes one component. The
+    code of the log is tested against its rules, and is not itself proved.
   - That a reader which keeps the rules of docs/spec.md, "Logs", is the broker of the model before a log of somebody else is open: it is argued, and
     searched with one key and up to three messages (`test/broker-log-reader.ts`), and not proved. What closes it is a proof for any number of messages that also covers what the
     runtime makes of each delivery (docs/design/log-proof.md, 9.1). A log in the store needs no such reader.

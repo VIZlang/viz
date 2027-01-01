@@ -202,8 +202,10 @@ come for a service that is not `durable`, which it did not in 0.1.
   are served by both adapters. Programs with `request` run in process only, and both adapters refuse them.
   [Spec](docs/spec.md#requests-reads-and-senders-02), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
 - **Logs**: `log on p` says that the peer of a port is a log. A port that the component provides reads it, with the model of `redeliver`, and
-  one that it requires appends to it in the step that sends. The contracts are in `std/log.viz`. `serveHttp` serves a program that only reads;
-  one that appends runs in process only, and `serveDurable` refuses both. [Spec](docs/spec.md#logs-02), [design](docs/design/0.4-log.md).
+  one that it requires appends to it in the step that sends. The contracts are in `std/log.viz`. `serveFolder` runs
+  several components in one process, with their state and the logs between them in one folder, so that what a step appends is there with the
+  step, also after a crash. `serveHttp` serves a program that only reads, and `serveDurable` refuses both. [Guide](docs/guide/logs.md),
+  [spec](docs/spec.md#logs-02), [design](docs/design/0.4-log.md), [examples/order-log](examples/order-log).
 
 **Dates and zones**
 

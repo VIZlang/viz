@@ -18,7 +18,7 @@ export function describe(serviceSrc: string, componentSrc: string, given?: Adapt
     const log = logPort(service, adapter === "serveDurable"), at = not ?? log;
     if (at) {
       const loc = parse(serviceSrc, "service").decls.flatMap((d) => (d.kind === "service" ? d.ports : [])).find((p) => p.name === at.name)!.loc;
-      const why = !not ? `has 'log on ${at.name}', and ${adapter === "serveHttp" ? "serveHttp has no log that takes what a step appends" : "serveDurable has no log yet"}` : client ? "requires a contract with request clauses or reads, and no adapter runs a component as their client yet"
+      const why = !not ? `has 'log on ${at.name}', and ${adapter === "serveHttp" ? "serveHttp has no log that takes what a step appends" : "serveDurable has no log: serveFolder serves it, and has no description yet"}` : client ? "requires a contract with request clauses or reads, and no adapter runs a component as their client yet"
         : adapter === "serveHttp" ? "has request clauses, and serveHttp never serves them: it keeps nothing on disk, and the record of a reply must outlive the process; serveDurable does not serve them yet"
           : "has request clauses, and serveDurable does not serve them yet";
       throw new LangError("type", `viz openapi does not describe this service: ${adapter} does not start it (port '${at.name}' ${why}), so no request to it would be answered; viz check and viz run take it`, loc, "service", { code: "gen.openapi_not_served", values: { port: at.name, adapter } });

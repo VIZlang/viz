@@ -195,8 +195,8 @@ to time: each step is then in a file with what it read and what came of it. It i
 - **Queues**: a broker that delivers again, a limit of deliveries and dead letters (`redeliver`, `dead_letter`). A proof needs a
   contract that ends with the `Ack`, as `Deliver` of `std/broker.viz` does. The adapter to your broker is yours to write, and
   `assumes` in the result lists what it must do.
-- **Logs**: a log that keeps the messages of a key in order, read and appended to (`log on p`, with the contracts of `std/log.viz`). A
-  component that appends runs in process, for now.
+- **Logs**: a log that keeps the messages of a key in order, read and appended to (`log on p`, with the contracts of `std/log.viz`).
+  `serveFolder` runs several components in one process, with their state and the logs between them in one folder.
 - **Time**: deadlines, retries, timeouts, calendar dates, and time zones with daylight saving.
 - **Frontends**: what a client may read, and who may send.
 - **Many instances**: one for each order, room or account, with maps and sets of a declared size.

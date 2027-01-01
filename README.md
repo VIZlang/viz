@@ -193,8 +193,9 @@ await service.ended;
 - **With a broker** (`redeliver`, `dead_letter`), the runtime counts the deliveries and reports a dead letter to the
   properties. The adapter to your broker is yours to write. The result of `viz check` lists what it must do
   (`assumes`), and the runtime reports what it sees done otherwise. See [brokers](docs/spec.md#brokers-01).
-- **With a log** (`log on p`), `serveHttp` serves a component that reads it. One that appends runs in process only, for now, and
-  `serveDurable` refuses both. See [logs](docs/spec.md#logs-02).
+- **With a log** (`log on p`), `serveFolder` runs several components in one process, with their state and the logs between them in one
+  folder. A step, what it appends and its `Ack` are on the disk together, or not at all. See [the guide](docs/guide/logs.md), and
+  [examples/order-log](examples/order-log), which kills the service while orders come in. `serveHttp` serves a component that only reads a log.
 - **A program with `request`** in a contract runs in process only, for now: both adapters refuse it.
 
 ## Install

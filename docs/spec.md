@@ -420,14 +420,14 @@ bound to, and these after them:
 **What runs a program with `log`.** `viz check`, `viz run` and `viz gen` take it, and so does `new Runtime`, in process. What a step appends
 comes to `output` with the other messages of the step, in the order of the sends. It is on no queue, so it needs no `settle`: to put it into the
 log, once and in order, is the host's part (`append_taken`). `serveHttp` serves a port that reads, as it serves one with `redeliver`, and refuses
-a program that appends: a message that it sends to a peer can be lost after the step. The durable runtime has no log yet and refuses each
-program with `log` (`runtime.log_unsupported`, and `gen.openapi_not_served` from `viz openapi`). `viz check --engine bdd` refuses each
-one too, as it does each port with a key (`type.outside_e4`).
+a program that appends: a message that it sends to a peer can be lost after the step. `serveFolder` serves both, with VIZ's own log in the
+folder that has the state ([Components and logs in one folder](#components-and-logs-in-one-folder)). `serveDurable` has no log, and refuses each
+program with `log` (`runtime.log_unsupported`). `viz openapi` describes a program as `serveHttp` or `serveDurable` serves it, and has no
+description of one that `serveFolder` alone serves (`gen.openapi_not_served`). `viz check --engine bdd` refuses each one with `log` too, as it does each port with a key (`type.outside_e4`).
 
-VIZ's own log, which the durable runtime does not have yet, is made to keep all three by itself when it is in the store of the component: the
-message that is read, what the step makes of the state, its `Ack` and its appends are in one commit. With a log of VIZ in another store an
-append is there later than the state, once and in order, by the number that the step gave it. With a log of somebody else the three are the
-duties of whoever connects it.
+VIZ's own log (`serveFolder`) is made to keep all three by itself, since it is in the store of the component: the
+message that is read, what the step makes of the state, its `Ack` and its appends are in one commit. A log of VIZ in another store is not there
+yet (`runtime.log_form`, `other_store`). With a log of somebody else the three are the duties of whoever connects it.
 
 **A log of somebody else** (Kafka, for example). `log on p` is right for it with a reader that keeps the rows above. A common consumer
 does not: it hands over the next message of a key before the last one has its `Ack`, and a proof says nothing of that. That these rules are

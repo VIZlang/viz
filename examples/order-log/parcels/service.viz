@@ -37,8 +37,10 @@ service Parcels {
 
   // no order is done before its parcel is packed
   property packed_first: out!Packed(_, _) precedes each orders!Ack
-  // a parcel has what was ordered, and there is one for each time that the log hands the order over
-  property one: orders?Ordered(g) precedes each out!Packed(g, _)
+  // a parcel has what was ordered
+  property same: orders?Ordered(g) precedes each out!Packed(g, _)
+  // and there is one parcel at most for each order that is done
+  property one: per orders!Ack: at_most 1 out!Packed
   // and once it is packed, the order does not come back
   property no_second: after out!Packed until orders!Ack: never orders!Nack
 

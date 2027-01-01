@@ -32,12 +32,13 @@ service Copy {
   provides jobs: Entries
   requires out: Append
   faults { log on jobs, log on out }
-  property once: jobs?Entry(_) precedes each out!Entry(_)
+  property one_for_an_ack: per jobs!Ack: at_most 1 out!Entry
 }
 ```
 
 `log on` says that what is at the other side of a port is a log. A port that the component *provides* reads it. One
-that it *requires* writes to it.
+that it *requires* writes to it. The property says that for each `Ack` one message is
+written at most.
 
 ```
 component Map for Copy per m: MsgKey {
@@ -179,6 +180,20 @@ seven days there are two million: too many. With an `age` of eight hours there a
 longer belongs in the state of a component that reads the log, where it takes the room of what is known, and not of
 everything that happened.
 
+## When the program changes
+
+A component with other contracts or other properties is another program, and so is one that gains or loses `log on`.
+`serveFolder` does not give it the state of the old one, since nothing that is proved of it holds there: the start is
+refused, and the old one can go on. To change over:
+
+1. Let the old one run until it owes nothing: each message that it has in hand has its `Ack`, and none waits to be sent.
+2. Start the new one in the same folder under another name, with `create: true`. It begins with new instances. The logs
+   stay, and `from` says where in a log it begins to read.
+3. If the old one read a log, call `service.remove("old name")`, so that the log does not wait for it.
+
+If only the handlers changed, or a newer vizlang writes the same program in another form, `replaces` lets the new one go
+on from the old state. The error says how, and what you vouch for when you write it.
+
 ## What is proved, and what is not
 
 `viz check` proves each component for every content of its log. Beside that:
@@ -191,7 +206,8 @@ everything that happened.
 - A program outside the components that appends, gets no answer and appends again can have its message in the log twice.
   What has to be there once comes in by a port of a component, whose request has an id.
 - After a folder was copied back, say so at the next start: `restored: true`. Nobody can find it out by itself.
-- The loss of power was tested with an emulated disk, and never by cutting the power.
+- A loss of power can leave the files in more ways than a kill. An emulated disk tests many of them, and not all; the rest
+  is argued ([log-store.md](../design/log-store.md), section 5). No test cuts the power.
 
 ## Next
 

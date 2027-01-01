@@ -396,7 +396,7 @@
       "code": "runtime.log_unsupported",
       "area": "runtime",
       "rule": "spec.md#logs-02",
-      "summary": "serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet.",
+      "summary": "serveHttp was given a program that appends to a log, which it does not have; or serveDurable a program with 'log on' a port: serveFolder serves it.",
       "values": [
         "port"
       ]

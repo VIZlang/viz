@@ -10,6 +10,7 @@
 //   npx tsx test/log-serve.ts [--gate NAME] [--find] [--rounds N]
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +59,11 @@ const SOURCES = {
     `component Tally for S per order: OrderId { var n: int[0..1000] = 0  on orders?Ordered(goods) { if n < 999 { n = n + 1 }  send orders!Ack } }`],
   /** orders again what it reads: it waits for the answer of a shop, and then it is done with the message */
   again: [`${TYPES}${SHOP}${ENTRIES}service S { provides orders: Entries  requires shop: Shop max 2  faults { log on orders } }`,
+    `component Again for S per order: OrderId { on orders?Ordered(goods) { send shop[order]!Place(goods) }  on shop?Placed { send orders!Ack } }`],
+  /** the shop and the one that orders again, without the word `log on` */
+  shop0: [`${TYPES}${SHOP}${append("Ordered(goods: Goods)")}service S { provides cli: Shop  requires out: Append max 5 }`,
+    `component Counter for S per order: OrderId { on cli?Place(goods) { send out[order]!Ordered(goods)  send cli!Placed } }`],
+  again0: [`${TYPES}${SHOP}${ENTRIES}service S { provides orders: Entries  requires shop: Shop max 2 }`,
     `component Again for S per order: OrderId { on orders?Ordered(goods) { send shop[order]!Place(goods) }  on shop?Placed { send orders!Ack } }`],
   /** no log at all */
   alone: [`contract Counter { message Add(k: int[1..3])  message Total(n: int[0..1000])  protocol { initial I  I ? Add -> W  W ! Total -> I } }\nservice S { provides cli: Counter }`,
@@ -115,12 +121,79 @@ const packerOf = async (in_stock: () => boolean = () => true) => ({ generated: a
 const create = true;
 /** a port of this machine that is taken, and its number */
 const taken = (): Promise<{ port: number; free(): void }> => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { ok({ port: (s.address() as { port: number }).port, free: () => { s.close(); } }); }); });
+/** a peer that answers each request with this status; `got`: what it was sent */
+const peerOf = (status: number): Promise<{ url: string; got: string[]; free(): void }> => new Promise((ok) => {
+  const got: string[] = [], s = http.createServer((q, a) => { let b = ""; q.on("data", (d: Buffer) => { b += d.toString(); }).on("end", () => { got.push(`${q.url} ${b}`); a.statusCode = status; a.end("{}"); }); });
+  s.listen(0, "127.0.0.1", () => { ok({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, got, free: () => { s.close(); } }); });
+});
 const isFree = (port: number): Promise<boolean> => new Promise((ok) => { const s = net.createServer().once("error", () => { ok(false); }).listen(port, "127.0.0.1", () => { s.close(() => { ok(true); }); }); });
 /** the next turn of the run on the logs throws this */
 async function withTurn(error: Error, f: () => Promise<void>): Promise<void> {
   const was = Logs.prototype.turn;
   Logs.prototype.turn = () => { Logs.prototype.turn = was; throw error; };
   try { await f(); } finally { Logs.prototype.turn = was; }
+}
+
+const RUNTIME = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime"), FILES = { serve: path.join(RUNTIME, "log", "serve.ts"), folder: path.join(RUNTIME, "store", "folder.ts") };
+const TEXTS = { serve: "", folder: "" };
+for (const k of ["serve", "folder"] as const) TEXTS[k] = fs.readFileSync(FILES[k], "utf8").replace(/\r\n/g, "\n");
+/** `serveFolder` with this text of one of its two files, beside the other files of src as they are */
+async function mutated(name: string, file: keyof typeof FILES, its: string): Promise<Serving> {
+  const write = (to: string, of: keyof typeof FILES, what: string): string => {
+    const at = path.join(tmp, `${to}.mts`);
+    fs.writeFileSync(at, what.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${J(pathToFileURL(path.resolve(path.dirname(FILES[of]), `${p}.ts`)).href)}`));
+    return pathToFileURL(at).href;
+  };
+  const serving = file === "serve" ? its : TEXTS.serve.replace('from "../store/folder.js"', `from ${J(write(`${name}-folder`, "folder", its))}`);
+  if (file === "folder" && serving === TEXTS.serve) throw new Error("serve.ts does not import the folder by that name");
+  return await import(write(name, "serve", serving)) as Serving;
+}
+/** the one of an earlier version of vizlang, as far as a folder names it */
+let was: Promise<Serving> | undefined;
+const earlier = (): Promise<Serving> => (was ??= mutated("earlier", "folder", TEXTS.folder.replace("vizlang: VERSION", 'vizlang: "0.1.99"')));
+
+/** The gates `word` and `upgrade`: the word gained or lost, by a port that reads or one that appends, while an instance owes something there */
+async function words({ serve, refused }: World, upgrade: boolean): Promise<void> {
+  const [shop, shop0, again, again0] = await Promise.all((["shop", "shop0", "again", "again0"] as const).map(of)), logs = { orders: {} }, before = await earlier();
+  interface Case { what: string; had: (url: string) => FolderOptions["components"]; now: (url: string) => FolderOptions["components"]; first: Partial<FolderOptions>; then?: Partial<FolderOptions>; prepare: (s: FolderService) => Promise<void>; goes: (s: FolderService, got: string[]) => Promise<void> }
+  const asks = async (s: FolderService): Promise<void> => { same(await place(s.components.a!.url, "k", "#lamp", "1"), 200, "the order"); };
+  const answers = async (s: FolderService, got: string[]): Promise<void> => {
+    await until("the shop is asked", () => got.includes('/v0/k/shop/Place {"goods":"#lamp"}'));
+    const a = await fetch(`${s.components.a!.url}/v0/k/shop/Placed`, { method: "POST", headers: { "message-id": "p1", "conversation-key": "#k", connection: "close" }, body: "{}" });
+    must(a.status === 200 && /"msg":"Ack"/.test(await a.text()), "the one that waited for the shop is done");
+  };
+  const CASES: Case[] = [
+    { what: "a port that appends gains the word, and a message waits on its queue", had: (url) => ({ a: { generated: shop0!, peers: { out: url } } }), now: () => ({ a: { generated: shop!, logs: { out: "orders" } } }), first: { create }, then: { create, logs },
+      prepare: asks, goes: async (_, got) => { await until("the message that waited is handed on", () => got.includes('/v0/k/out/Ordered {"goods":"#lamp"}')); } },
+    { what: "a port that appends loses the word", had: () => ({ a: { generated: shop!, logs: { out: "orders" } } }), now: (url) => ({ a: { generated: shop0!, peers: { out: url } } }), first: { create, logs },
+      prepare: asks, goes: async (s) => { same((await s.logs.orders!.read()).records.length, 1, "the log"); } },
+    { what: "a port that reads loses the word, and a message is in hand", had: (url) => ({ a: { generated: again!, logs: { orders: "orders" }, peers: { shop: url } } }), now: (url) => ({ a: { generated: again0!, peers: { shop: url } } }), first: { create, logs },
+      prepare: async (s) => { await s.logs.orders!.append("Ordered", "#k", { goods: "#lamp" }); await until("the message is in hand", () => s.logs.orders!.report().groups[0]?.held.length === 1); },
+      goes: async (s, got) => { await answers(s, got); await until("the message is done", () => s.logs.orders!.report().groups[0]?.left.count === 0); } },
+    { what: "a port that reads gains the word, and a client waits for an answer", had: (url) => ({ a: { generated: again0!, peers: { shop: url } } }), now: (url) => ({ a: { generated: again!, logs: { orders: "orders" }, peers: { shop: url } } }), first: { create }, then: { create, logs },
+      prepare: async (s) => { same((await fetch(`${s.components.a!.url}/v0/k/orders/Ordered`, { method: "POST", headers: { "message-id": "1", connection: "close" }, body: J({ goods: "#lamp" }) })).status, 200, "the message of a client"); }, goes: answers },
+  ];
+  const bad: string[] = [];
+  for (const c of CASES) {
+    const { what } = c, dir = fresh(), deaf = await peerOf(503);
+    const first = upgrade ? await before.serveFolder({ folder: dir, components: c.had(deaf.url), onNotice: () => { /* not of this gate */ }, ...c.first }) : await serve(dir, c.had(deaf.url), c.first);
+    await c.prepare(first).finally(() => first.close());
+    deaf.free();
+    const now = c.now(deaf.url), why = "runtime.store_other_program";
+    try {
+      const id = /\(program ([0-9a-f]+)\), and this is/.exec(await refused(dir, now, why, c.then))?.[1];
+      must(id, "the text does not name the program that the folder has");
+      await refused(dir, { a: { ...now.a!, replaces: id! } }, why, c.then);
+    } catch (e) { if (!(e instanceof Bad)) throw e; bad.push(`${what}: ${e.message}`); continue; }
+    // under another name it begins in the same folder, with instances of its own
+    const other = await serve(dir, { b: now.a! }, { create, ...c.then });
+    same([Object.keys(other.components), named(other.told, "made").length], [["b"], 1], what);
+    await other.close();
+    // (nothing of the old one is lost: it goes on)
+    const peer = await peerOf(200), s = await serve(dir, c.had(peer.url));
+    await c.goes(s, peer.got).finally(async () => { await s.close(); peer.free(); });
+  }
+  must(!bad.length, bad.join("\n       "));
 }
 
 // ---------------------------------------------------------------- the gates
@@ -191,6 +264,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
 
     // the second one is refused for its program: the first one has not begun
     await refused(dir, { shop, packer: { generated: await of("alone") } }, "runtime.store_other_program");
+    s = await serve(dir, { shop, packer });
+    same(s.told.filter((n) => !/^shop: a hand-off/.test(n)), [], "what the start right after that refusal tells");
+    await s.close();
     // an error of the logs while the components begin (the name of a host is looked up in a later turn of the event loop, and an address is not)
     await withTurn(new Error("a turn that fails"), () => refusedAs(() => serve(dir, { shop, packer: { ...packer, host: "localhost" } }), /a turn that fails/));
     same(stopped(dir), last(dir), "the stop record after an error at the start");
@@ -295,6 +371,11 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await refused(dir, { ...other, packer: { ...await packerOf() } }, "runtime.log_group", { create });
   },
 
+  // A program that gains or loses `log on` is another one, whatever the host says (`replaces`) and whichever version of vizlang wrote the state: what its instances owe on that port, or have in hand, is of the other kind
+  word: (w) => words(w, false),
+  /** the same after an upgrade: the folder names another version of vizlang, and then the form of a program says nothing */
+  upgrade: (w) => words(w, true),
+
   told: async ({ serve }) => {
     // (nobody takes the answer at the port `cli`: its hand-off is lost, which the runtime of the component tells)
     const dir = fresh(), shop = { ...await shopOf(), attempts: 1, retryDelay: 1 }, own: string[] = [];
@@ -392,7 +473,9 @@ async function kills(rounds: number): Promise<string | null> {
 
 // ---------------------------------------------------------------- the mutations
 
-const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string }[] = [
+/** `file`: that of the folder, and not this module */
+const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string; file?: "folder" }[] = [
+  { name: "word-replaced", gate: "word", file: "folder", what: "the word of the host is enough for another contract", from: "if (!other && replaces === was.id) return;", to: "if (replaces === was.id) return;" },
   { name: "options-any", gate: "start", what: "an option that is none is taken", from: "if (!OPTIONS.includes(k)) no(", to: "if (false) no(" },
   { name: "options-folder", gate: "start", what: "an option of the folder is taken from a component", from: "for (const k of OF_FOLDER) if (", to: "for (const k of OF_FOLDER) if (false && " },
   { name: "options-words", gate: "start", what: "create and restored are whatever they are", from: `if (o[k] !== undefined && typeof o[k] !== "boolean") no(`, to: "if (false) no(" },
@@ -422,33 +505,29 @@ const MUTATIONS: { name: string; gate: string; what: string; from: string; to: s
   { name: "logs-none", gate: "told", what: "a folder without a log is given a clock", from: "if (host.store.logs().length) internalOf", to: "internalOf" },
 ];
 
-const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime", "log", "serve.ts"), text = fs.readFileSync(src, "utf8").replace(/\r\n/g, "\n");
-/** the module with this text, beside the other files of src as they are */
-async function mutated(name: string, its: string): Promise<Serving> {
-  const file = path.join(tmp, `${name}.mts`);
-  fs.writeFileSync(file, its.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${J(pathToFileURL(path.resolve(path.dirname(src), `${p}.ts`)).href)}`));
-  return await import(pathToFileURL(file).href) as Serving;
-}
 if (CHILD !== undefined) await child(CHILD);
 else {
   const t0 = Date.now();
   try {
+    const red = new Set<string>();
     for (const [name, gate] of Object.entries(GATES)) {
       if (only && name !== only) continue;
       const t = Date.now(), bad = await inWorld(real, gate);
+      if (bad) red.add(name);
       say(!bad, `${name}${bad ? `: ${bad}` : ""} (${Date.now() - t} ms)`);
     }
     if (!only || only === "kills") { const t = Date.now(), bad = await kills(ROUNDS); say(!bad, `kills${bad ? `: ${bad}` : ""} (${Date.now() - t} ms)`); }
-    if (!failures) {
-      const t = Date.now(), mine = MUTATIONS.filter((m) => !only || m.gate === only);
+    // (those of a gate that is red say nothing)
+    {
+      const t = Date.now(), mine = MUTATIONS.filter((m) => (!only || m.gate === only) && !red.has(m.gate));
       let found = 0;
       patience = 3000;
       for (const m of mine) {
-        const n = text.split(m.from).length - 1;
+        const file = m.file ?? "serve", text = TEXTS[file], n = text.split(m.from).length - 1;
         if (n !== 1) { say(false, `mutation ${m.name}: the text to replace occurs ${n} times`); continue; }
         const its = text.replace(m.from, () => m.to);
-        checkNames(m.name, "serve.ts", text, its);
-        const S = await mutated(m.name, its), by: [string, string][] = [];
+        checkNames(m.name, `${file}.ts`, text, its);
+        const S = await mutated(m.name, file, its), by: [string, string][] = [];
         for (const g of FIND ? Object.keys(GATES) : [m.gate]) { const bad = await inWorld(S, GATES[g]!); if (bad) by.push([g, bad]); }
         if (FIND) console.log(`${m.name}: ${by.map(([g, bad]) => `${g} (${bad.slice(0, 200)})`).join("; ") || "NOT FOUND"}`);
         if (by.some(([g]) => g === m.gate)) found++; else say(false, `mutation ${m.name}: the gate ${m.gate} does not find it`);

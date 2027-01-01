@@ -3,6 +3,16 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **`serveFolder`: several components of one process, and the logs between them, in one folder** (LG3 of docs/design/0.4-log.md; docs/spec.md, "Components and logs in one
+  folder"). It is exported by `vizlang/runtime/http`. Each component is served as by `serveDurable`, and each port with `log on` is bound to a log of the folder. A start asks everything before it
+  changes anything: whether the contracts fit what the logs take, whether a reader can miss a message without being told, whether components and logs can wait for each other in a circle, whether each
+  group goes on where it was, and what each component would refuse as it restarts. Then it fences once for all of them, makes what is new by the host's word (`create`), and each component restarts and
+  listens. A start that fails half way ends with its stop record, and the next one is a clean start. At the end the clock of the logs goes on record, and then each component stops; one that stops ends
+  them all. The host is told what was made, which group is behind, what has no room, what left unread and what does not go on (`onNotice`), and has each log in `service.logs`.
+  `test/log-bind.ts` has each refusal of the binding beside the nearest one that is bound; `test/log-host.ts` runs the host's side on the reference store and on the engine; `test/log-serve.ts` runs real
+  folders, and kills the process while orders come in; `test/log-programs.ts` has five small programs on a log, each proved, with what is wrong about the nearest wrong ones. Each rule of the three
+  modules is taken out by a mutation that its gate finds. The guide is docs/guide/logs.md, and its example examples/order-log, which `test/examples/order-log.ts` runs with kills. That two components do together
+  what each is proved to do is argued and tested, and not proved.
 - **The store takes logs, and several components of one folder** (LG1 of docs/design/0.4-log.md; docs/design/log-store.md). One commit changes one instance, or none, and any number of logs, in one frame
   and with one `fsync`. A log has records, groups and rows, and one sum over all that it has, which the check of each pass compares, so that a commit of which a store lost a part is found. The bodies of
   the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
@@ -36,7 +46,7 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   messages alone (`type.log_append_contract`). The contracts are in `std/log.viz`. `assumes` has three rows more: `log_in_order`, on which the
   verdict rests, `log_gap_told` and `append_taken`. The generated module has `most` on each append port, the most messages that one step can append
   there. In process the runtime hands an append to `output` with the step, and it needs no `settle`. `serveHttp` serves a port that reads and refuses
-  one that appends, the durable runtime refuses each program with the word (`runtime.log_unsupported`), and `viz openapi` says so
+  one that appends, `serveDurable` refuses each program with the word (`runtime.log_unsupported`), and `viz openapi` says so
   (`gen.openapi_not_served`). No verdict of a program without `log` changes. What is claimed of a log of somebody else (section 9 of
   docs/design/log-proof.md) is argued and searched, and not proved: `test/broker-log-reader.ts` has one reader, runs it on small logs against the
   rules of the model and by chance against the runtime, and finds a run that is not in the model when one of its rules is taken out.

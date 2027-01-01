@@ -29,7 +29,7 @@ function copy(name: string, { wrong = false, unasked = false } = {}): string {
   fs.mkdirSync(path.join(to, "run"));
   return to;
 }
-const run = (dir: string, kills: string, orders: string) => spawnSync(process.execPath, [...process.execArgv, path.join(dir, "try.ts"), "--kills", kills, "--orders", orders, "--in", path.join(dir, "run"), "--quiet"], { encoding: "utf8", timeout: 300_000 });
+const run = (dir: string, kills: string, orders: string) => spawnSync(process.execPath, [...process.execArgv, path.join(dir, "try.ts"), "--kills", kills, "--orders", orders, "--in", path.join(dir, "run"), "--quiet"], { encoding: "utf8", timeout: Math.max(300_000, Number(kills) * 30_000) });
 
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, "package.json"), '{ "type": "module" }');
