@@ -26,8 +26,8 @@ In short:
 2. Run `viz gen` again on each component. A module of 0.1 does not start in the runtime of 0.2.
 3. If you use `serveHttp`, read "What `serveHttp` does now". A message that gets no answer is no longer given up after three tries,
    and `close()` ends the tries.
-4. If you read the JSON output, read "The output of the commands". Keys are added. One thing is taken away: `enabled` of `viz run` no longer lists
-   the checker's own `tick`.
+4. If you read the JSON output, read "The output of the commands". Keys are added. What is taken away is in `enabled` of `viz run`: the
+   checker's own `tick`, and, at the end of a range of dates, each step that is refused there.
 
 If you come from 0.1.0 to 0.1.3, read the entries up to 0.1.4 too. They repair false proofs and faults of `serveHttp`.
 
@@ -49,8 +49,11 @@ the proof of 0.1 could be false.
 | A property about the next job of a key, such as the fields of its dead letter, and a worker that sends the `Ack` in a later step | proved | violation | the broker can take that `Ack` while the worker has the job again, and then send the next one. Send the `Ack` in the step that takes the message |
 | `redeliver`, and a component that leaves a job without an answer | proved | `deadlock` | the job keeps its place of `max`. Answer each job |
 | `redeliver`, a component `per` key that answers `Nack`, and a client of another port that waits for an answer | proved | `deadlock` | the broker keeps the job, and need not send it again. Answer the client |
-| `redeliver`, and a contract in which the conversation goes on after the `Ack` | proved | `inconclusive`, `limit.broker_client_side`, exit code 3; or a violation, if one is found | such a proof could be false. Let the `Ack` end the conversation, as `Deliver` of `std/broker.viz` does |
+| `redeliver`, and a contract in which the client can send after a `Nack`, in which the component can send first, or in which the conversation goes on after the `Ack` | proved | `inconclusive`, `limit.broker_client_side`, exit code 3; or a violation, if one is found | such a proof could be false, and a larger `--max-states` does not help. Let the client send only in the initial state, and the component only after it. Let the `Ack` end the conversation, as `Deliver` of `std/broker.viz` does. What the client has to send later gets a conversation of its own |
+| `redeliver`, and a contract in which the component can send first and so end the conversation, such as `Ready ! Hi -> Done` | proved | `inconclusive`, `limit.state_budget`, exit code 3, with a large limit too | the search may not end, and can take very long. Give that message a port of its own |
+| `redeliver`, and a program that has more states in the new model | proved | `inconclusive`, `limit.state_budget`, exit code 3 | one small program has 26,334 states, and had 405. Raise `--max-states`. If the search does not end, see [the limits](docs/limitations.md) |
 | `redeliver`, a contract in which only the component can send first, and a `goal` that needs a job | proved | `unreachable_goal` | the broker sends a job only where the contract lets it open the conversation |
+| `redeliver`, and a `goal` that needs another job under the key of one that had a `Nack` | proved | `unreachable_goal` | after a `Nack` the broker sends the same job again, with the same fields |
 | `dead_letter` without `redeliver` on the port | a result | error `type.dead_letter_needs_redeliver` | add `redeliver` |
 | `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
 | An enum value named as a member of JavaScript objects, such as `toString` or `constructor`, compared in a handler | proved | its real result, such as a `deadlock` | the comparison was always false, so the proof could be false |
@@ -65,11 +68,14 @@ the proof of 0.1 could be false.
 
 | Your program | 0.1 | 0.2.0 | Why |
 |---|---|---|---|
-| A handler run that needs more than 12 results of externals | violation `runtime_error` | another violation, or `inconclusive` with `limit.external_calls`, exit code 3 | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call. The same holds with `--engine bdd` |
+| A handler run that needs more than 12 results of externals | violation `runtime_error`, or another one | another violation, or `inconclusive`, exit code 3, with `limit.external_calls` or with a limit that the longer search meets. `limit.trace_rebuild`: a violation was found, and to write its run takes a larger `--max-states` | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call. The same holds with `--engine bdd` |
 | `never p~Refused` on a port with a broker | violation | proved, or a fault that comes later | the broker sends only where the port has a place |
 | Two answers for one delivery, and a property about `p~DeadLetter` | violation | a violation some steps later, a `deadlock`, or `inconclusive` where the second answer follows an `Ack` | they are one answer, the first that the broker takes |
 | A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
 | `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
+| A rule that breaks only when another job comes under the key of one that had a `Nack` | violation | proved, or another result | after a `Nack` the broker sends the same job again, with the same fields |
+| A contract that the first table has with `limit.broker_client_side` | violation | that code, if no violation is found | the model does not follow all that such a client may still send |
+| Any other program with `redeliver` | violation | can be `inconclusive`, `limit.state_budget` | where that violation is gone, the search goes on. Raise `--max-states` |
 | A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
 | An enum value named as a member of JavaScript objects, such as `toString`, assigned or compared | violation `runtime_error`, or a `deadlock` that is not there | its real result | the name was read as a variable |
 | `now(D)`, where no variable, entry or field has a date type | it could be a violation `runtime_error`, "internal error: now(D) without its date clock" | its result | |
@@ -78,8 +84,7 @@ the proof of 0.1 could be false.
 | A set of integers too deep for `--engine bdd` | `inconclusive` | can have a result | the engine needs less stack and memory |
 
 **Other changes on a port with `redeliver` or `dead_letter`.** The count of states changes, and a counterexample can be longer than the
-shortest one. A program that ran out of states can now have a result. The reverse is also possible, above all with a field of type `time`
-or with many jobs that wait. The [full table](docs/changelog-0.2-details.md) is under "Broker ports: a program proved before may now be
+shortest one. A program that ran out of states can now have a result. The [full table](docs/changelog-0.2-details.md) is under "Broker ports: a program proved before may now be
 refused". The model is in ["Brokers" of the spec](docs/spec.md#brokers-01), and its proof in
 [f9-redelivery-proof.md](docs/design/f9-redelivery-proof.md).
 
@@ -103,8 +108,9 @@ come for a service that is not `durable`, which it did not in 0.1.
   `pipefail` sends the output to a program that can close it early, such as `head`, write it to a file first.
 - **A whole number of an `ordered` type is a string from 2^53 on**: `"9007199254740993000"`, where 0.1 wrote a number. This holds for traces,
   and for the messages that a component sends. Both forms are read.
-- **`viz run`:** a `runtime_error` has `where`. `enabled` no longer lists the checker's own `tick`. In a program with two
-  timers, or with a clock of dates, a run with `--seed` goes on where that of 0.1 ended in an error.
+- **`viz run`:** a `runtime_error` has `where`. `enabled` no longer lists the checker's own `tick`. At the end of a range of
+  dates it lists only the moves of a timeline, because every other step is refused there. In a program with two timers, or with a clock
+  of dates, a run with `--seed` goes on where that of 0.1 ended in an error.
 - **A trace of 0.1 replays, but not always on a port with a broker.** There it can end with `trace.invalid`. Make it again with `viz check`.
 
 #### Generated code
