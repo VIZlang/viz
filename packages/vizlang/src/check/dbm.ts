@@ -185,7 +185,7 @@ export class ZoneTable {
   private ids = new Uint32Array(0); // id + 1, or 0 for none
   private hashes = new Uint32Array(0);
   size = 0;
-  /** the zones that `has` compared, for the test of what the search costs */
+  /** the zones that `find` compared, for the test of what the search costs */
   compared = 0;
   /** `constantHash`: for tests, every state with one hash */
   constructor(private readonly disc: readonly number[], private readonly zones: readonly Zone[], private readonly constantHash = false) {}
@@ -196,9 +196,9 @@ export class ZoneTable {
     h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
     return (h ^ (h >>> 13)) >>> 0;
   }
-  /** Whether a state in the table has the record `d` and the bounds of `z`. */
-  has(d: number, z: Zone): boolean {
-    if (!this.size) return false;
+  /** The state in the table that has the record `d` and the bounds of `z`, or -1. */
+  find(d: number, z: Zone): number {
+    if (!this.size) return -1;
     const mask = this.ids.length - 1, h = this.hash(d, z.m), m = z.m;
     for (let i = h & mask; this.ids[i] !== 0; i = (i + 1) & mask) {
       if (this.hashes[i] !== h) continue;
@@ -206,9 +206,9 @@ export class ZoneTable {
       const id = this.ids[i] - 1, o = this.zones[id].m;
       let k = this.disc[id] === d && o.length === m.length ? 0 : -1;
       while (k >= 0 && k < m.length) k = m[k] === o[k] ? k + 1 : -1;
-      if (k >= 0) return true;
+      if (k >= 0) return id;
     }
-    return false;
+    return -1;
   }
   /** Adds state `id`, which is not there. */
   add(id: number): void {

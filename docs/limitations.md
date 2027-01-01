@@ -21,9 +21,10 @@ suggests. The language reference is [spec.md](spec.md).
 - **Alternatives that bind values** must bind the same names, with the same types, in every alternative;
   fields of different types cannot be joined.
 - **No properties across instances.** In a `per` component, every property is about one instance, and the cutoff
-  theorem ([proof](design/cutoff-proof.md)) carries the verdict for one instance to any number of them: a property proved for one
-  instance holds for every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
-  orders, cannot be written. The way around it is a map in one component, whose `max N` then bounds the entities it
+  theorem ([proof](design/cutoff-proof.md)) carries the verdict for one instance to any number of them: a property proved for one instance holds for
+  every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
+  orders, cannot be written. A `for each` over another key than the instance's is for each value within one instance too, and `viz check` warns where
+  that can be misread (`warning.for_each_in_one_instance`). The way around it is a map in one component, whose `max N` then bounds the entities it
   holds: one more is `capacity_exceeded`.
 - **Requests and responses are paired only by a request clause.** With `request Add -> Added within 200ms else Busy` in the
   contract (docs/spec.md, "Request clauses") each request has one reply, and `viz check` proves it. Elsewhere no property ties a
@@ -222,7 +223,7 @@ suggests. The language reference is [spec.md](spec.md).
     with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
     their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
     their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
-  - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
+  - The broker's adapter has eight duties, and the broker one, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
   - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
     else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
