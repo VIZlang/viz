@@ -556,6 +556,8 @@ async function until(done: () => boolean, what: string) {
 // A walk
 
 const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0, units: 0, mixed: 0, gone: 0 };
+/** what is left out: the seeds that make no program, and the programs with no walk over HTTP; at the usual seeds no more may be than are today */
+const left = { empty: 0, unserved: 0 }, MOST: typeof left = { empty: 50, unserved: 79 };
 /** Plays the steps of `written`, or `STEPS` at random; then all that is on its way comes. What went wrong, or null. */
 async function walk(pair: Pair, p: Program, seed: number, written: string | undefined, trail: string[]): Promise<string | null> {
   const r = rng(seed), int = (n: number) => Math.floor(r() * n), late: { u: Unit; e: number; taken: boolean }[] = [], came = new Set<string>(), name = (u: Unit) => `${u.ms.join("+")}${u.key ?? ""}`;
@@ -911,7 +913,7 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
   const programs = [...(one ? [] : WRITTEN), ...seeds.map((n) => program(n)), ...seeds.filter((n) => one || n <= UNITS).map((n) => program(n, true))];
   let net = 0, last = "";
   for (const p of programs) {
-    if (!p) continue;
+    if (!p) { left.empty++; continue; }
     if (!made.has(p.name)) made.set(p.name, await gensOf(p, tmp));
     const gens = made.get(p.name)!, script = (p as { walk?: string }).walk;
     if (one) console.log(p.ends.map(([s, c]) => `${s}\n${c}`).join("\n\n"));
@@ -920,6 +922,7 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
     // whose walk asks for no more are played over HTTP, with the walk's clock and timers, as a host may give its own)
     const wire = overNet && !(p as { local?: true }).local && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? SERVED : [];
     last = p.name;
+    if (!wire.length) left.unserved++;
     /** the walks of `grouped`, by their number: those of the durable runtime, and of the one in memory given units, are the same */
     const each: string[] = [];
     for (const how of [...HERE, ...wire]) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "mixed0" || how === "mixed1" ? MIXED : isServed(how) ? 1 : DURABLE); w++) {
@@ -967,6 +970,8 @@ if (!one) {
     const least = many ? Math.floor(usual * Math.min(1, many / 90) / 2) : usual;
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
   }
+  console.log(`  left out: ${left.empty} seeds whose contract has no message for the end that provides to send, and, over HTTP, ${left.unserved} of ${stats.programs} programs`);
+  for (const k of ["empty", "unserved"] as const) if (!many && left[k] > MOST[k]) { failures++; console.log(`  FAIL left out (${k}): ${left[k]}, and ${MOST[k]} are recorded`); }
   if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
 }
 console.log(`${failures ? `\n${failures} FAILED` : "\nno message is lost between two services, and none waits for ever"}: ${Object.entries(stats).map(([k, v]) => `${k} ${v}`).join(", ")} (~${Math.round((performance.now() - t0) / 1000)} s: ${Object.entries(spent).map(([k, v]) => `${k} ${Math.round(v / 1000)}`).join(", ")})`);

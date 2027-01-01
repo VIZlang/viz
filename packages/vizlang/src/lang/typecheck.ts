@@ -941,7 +941,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const cerr: CtxErr = (code, msg, loc, more) => err(code, msg, loc, componentFile, more);
   if (c.service !== s.name) cerr("type.wrong_service", `the component says 'for ${c.service}', but the service is '${s.name}'`, c.loc, { values: { found: c.service, service: s.name } });
 
-  // `per k: K` (R1 to R5 of docs/design/0.1-language.md, "The per-instance cutoff theorem")
+  // `per k: K` (R1 to R5 of docs/design/0.1-language.md, "The per-instance cutoff theorem"; the proof: docs/design/cutoff-proof.md)
   let per: RComponent["per"];
   if (c.per) {
     const t = resolve(c.per.type, c.per.loc, componentFile);

@@ -275,8 +275,8 @@ The store interface does not change for PostgreSQL (O1): a commit record is a ro
 as the state row, with the same `trace`; the exporter reads the rows of an instance in a repeatable-read transaction
 (SA4) by version; D3 is the same clause on the same manifest. Nothing in sections 2 to 4 depends on the engine. When
 several executors become legitimate (durable-proof.md Q18), each instance is still one chain (L7), so per-instance logs
-stay totally ordered and the checker needs no order across instances (each instance is its own model, the cutoff of
-0.1). Decision Q14 (decided): item 2's gates G10 and G11 run on PostgreSQL when it lands, and D3 is part of its
+stay totally ordered and the checker needs no order across instances (each instance is its own model:
+docs/design/cutoff-proof.md). Decision Q14 (decided): item 2's gates G10 and G11 run on PostgreSQL when it lands, and D3 is part of its
 obligations.
 
 ## 3. PO4: trace checking
