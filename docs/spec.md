@@ -1711,9 +1711,9 @@ A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, a
 written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
 
 **An output that cannot be written in full** ends every command with 2, whatever its result, and one line on stderr: `viz: cannot write the
-output: EPIPE`. It is so when the reader closes the pipe before the end, as `head` does in `viz run --seed 1 --steps 1000 … | head`, and when stdout is a
-file that takes no write, or only a part of it (a disk that becomes full).
-The code is that of a file that cannot be written, and not that of the result: to a caller that has not the whole output, 0 would say that all is
+output: ` and the code of the system's error. It is so when the reader closes the pipe before the end, as `head` does in `viz run --seed 1 --steps 1000 … | head`
+(`EPIPE`; on Windows also `EOF`), and when stdout is a file that takes no write, or only a part of it (`ENOSPC` when the disk is full).
+The exit code is that of a file that cannot be written, and not that of the result: to a caller that has not the whole output, 0 would say that all is
 well, and 1 that the component has a violation. In two cases nothing tells the command that its output is lost, so the code is that of the result:
 
 - *What is still in the pipe when its reader closes.* A pipe gives the error only for what is written after that. So a short output that nobody read, as
