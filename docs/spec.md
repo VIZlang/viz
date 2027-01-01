@@ -550,7 +550,9 @@ service Orders {
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
-  per instance).
+  per instance). Over another type it is allowed, and it is for each value within one instance: with
+  `for each c: at_most 1 pay[c]!Charge` in a component `per o: Order`, no order charges a card twice, and two orders may each
+  charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
 - Goals are reached in any conversation, and are written without a key.
@@ -576,9 +578,13 @@ breadth-first search (`src/check/keyed.ts`):
 - The counterexample's `protocol` lists the component's state in each conversation it takes part in
   (`"cli[#1]": "Busy"`); `in_flight` names queues as `'cli[#1]'`.
 - **Cutoff.** For a `per` component the verdict of one instance is the verdict of any number of them: the
-  instances share no variable and no queue, a property is per instance, and an instance's run depends only
-  on the messages of its own key. The differential test (`test/differential/run-keyed.ts`) checks the
-  checker's verdict against a concrete explorer with 1, 2 and 3 instances on random programs.
+  instances share no variable and no queue, and a property is per instance. They may share the clock, the counters of
+  timelines, the fault budgets and the function behind a `pure` external, and the verdict is the same. This asks
+  one thing of the peer of each `requires` port: it keeps the conversations of two instances apart, also where both use the
+  same key or the port has no key. The HTTP adapter gives it the entity in the path of each request, and the peer must use it.
+  The proof is [docs/design/cutoff-proof.md](design/cutoff-proof.md) (H3 is the peer). Two differential tests (`test/differential/run-keyed.ts` and
+  `test/differential/run-instances.ts`) check the checker's verdict against 1, 2 and 3 instances on random programs, and
+  `test/instances-apart.ts` checks that two instances of one runtime do what each does alone.
 
 ## Maps, sets and loops (0.1)
 
@@ -1250,6 +1256,11 @@ whose contracts declare a read of one name and the same types share its definiti
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
   on a state. The checker explores only the reads that a property or a goal names.
+  The runtime evaluates a read only when it is asked for one, and runs no monitor at it: `rt.read` and a read over HTTP give the value and
+  record nothing. So a property that a read breaks is told by `viz check` and by `viz run`, and not at run time.
+  And a property that asks for a read before another event (`cli@Total precedes cli!Ok`) is judged at run time as if no read had
+  come: the runtime refuses that event, where `viz run` takes it. Not in a program that is proved: a run without its reads is a run
+  of the model as well, so the property holds in it.
 
 ### Senders
 
@@ -2090,9 +2101,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   one such line. The other texts that a hook is given (a notice, a breach, the reason of `onLost`) are as they are, and so is the message of an error that the host made.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
-  whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
-  on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
-  reading). A timeline value in a message is the counter's absolute whole number, checked against its window
+  whole step, and an instance starts at its first reading. The counter may have moved several times since the reading before, so
+  the runtime counts the fewest moves back, each by at most R, that give a fall, and takes them from the N that the instance has. A fall that
+  needs more than are left, or any on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
+  reading). Such a counter has moved back more than declared
+  ([proof](design/f6b-proof.md), Lemma 5), and each later fall is a breach too. A counter that went back and up again between two steps is not seen: no proof rests on it, since
+  the component has read only what a counter within its declaration gives. A timeline value in a message is the counter's absolute whole number, checked against its window
   H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it, with no event, as every
   rejection). Inside, an instance holds its counter and every timeline value less its first reading, as the
   semantics starts each counter at 0, so that a value is checked to be exact where the semantics checks it; it
