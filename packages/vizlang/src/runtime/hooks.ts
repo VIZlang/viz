@@ -172,6 +172,8 @@ function heldCalls(given: object, option: string): object {
   const held: object = new Proxy(Object.create(null) as object, {
     get: (_o, k) => {
       const f = applied(given, Reflect.get, undefined, [given, k]);
+      // what every object has (`toString`, `constructor`, …) is nothing that the host gave for an external, or a timeline, of that name
+      if (f === Reflect.get(Object.prototype, k) || f === Object.prototype) return undefined;
       if (typeof f !== "function") return f;
       // (one read here, and put back, is heard already)
       const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = applied(given, f as () => unknown, this === held ? given : this, args); if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };

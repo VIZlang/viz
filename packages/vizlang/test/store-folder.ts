@@ -1823,11 +1823,12 @@ const service = await serveDurable(generated, {
 });
 console.log(service.url);
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void service.close(); });
-const { why } = await service.ended;
-process.exit(why === "closed" ? 0 : 1);
+const { why, error } = await service.ended; // "closed", or it ended by itself: "failed" or "fenced"
+const free = why === "failed" || (error as { code?: string } | undefined)?.code === "runtime.store_taken_ended";
+process.exit(why === "closed" ? 0 : free ? 1 : 2); // 1: start it again. 2: do not, another process may have the folder
 `;
     fs.writeFileSync(path.join(app, "server.ts"), host);
-    fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").replace("const { why }", 'process.once("SIGTERM", () => { let looks = 0; setInterval(() => { if (++looks === 100) console.error(`still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 20).unref(); });\nconst { why }'));
+    fs.writeFileSync(path.join(app, "left.ts"), host.replace("process.exit(", "process.exitCode = (").replace("const { why, error }", 'process.once("SIGTERM", () => { let looks = 0; setInterval(() => { if (++looks === 100) console.error(`still open: ${process.getActiveResourcesInfo().join(", ")}`); }, 20).unref(); });\nconst { why, error }'));
     fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, outDir: "out", rootDir: ".", types: ["node"], typeRoots: [path.join(ROOT, "node_modules", "@types")] }, files: ["server.ts", "left.ts", "types.ts"] }));
     // the types that a host sees: a folder, and neither a store nor a generation; and the names that the package gives
     fs.writeFileSync(path.join(app, "types.ts"), `import { serveDurable, type DurableHttp, type DurableHttpOptions } from "vizlang/runtime/http";
