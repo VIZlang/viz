@@ -1060,8 +1060,8 @@ export class Runtime {
     this.handed = handedOf.get(opts) ?? (() => true);
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
-    const tap = tapOf.get(opts);
-    if (!tap && this.opts.trace) this.lines = new TraceLines((text) => { saidDone(this.opts.trace?.(text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
+    const tap = tapOf.get(opts), trace = this.opts.trace;
+    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
@@ -1678,6 +1678,7 @@ export class Runtime {
   private unstepped(entity: string, hold: Hold, fresh: string[], report: boolean, d: Delivery): Delivery {
     const { rec } = hold;
     if (!rec || rec.told) return d;
+    rec.told = true;
     const { port, key } = rec.act as { port: string; key?: Value };
     this.tap!.none(entity, { port, ...(key !== undefined ? { key } : {}), ...(rec.message!.id !== undefined ? { id: rec.message!.id } : {}), outcome: d.outcome, ...(d.reason !== undefined ? { reason: d.reason } : {}), ...(d.code !== undefined ? { code: d.code } : {}) },
       { report, bare: d.outcome === "deferred" || d.outcome === "replayed" || d.outcome === "pending" || !!d.replayed }, this.seen(fresh));
@@ -3252,6 +3253,8 @@ export class Runtime {
         this.atStart(inst, i, qk);
         dropped();
         const armed = this.ledgerKept(entity, inst, i), d = answer({ outcome: "ended" });
+        // (the trace's line first: one that throws leaves the message held, and the report to be told again)
+        this.unstepped(entity, hold, fresh, true, d);
         this.handsOver(hold);
         hold.done = d;
         this.arms(entity, inst, armed, (hold.met ??= []));

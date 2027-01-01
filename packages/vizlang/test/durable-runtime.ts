@@ -12389,7 +12389,7 @@ const entriesOn = (lines: string[], x: string) => onceEach(lines).filter((l) => 
 interface TraceRun {
   say(x: string, port: string, msg: string, values: Value[], o: { id: string; key?: string; delivery?: number }, retry?: boolean): void;
   unit(x: string, port: string, msgs: { msg: string; values: Value[]; id: string }[]): void;
-  dead(x: string, port: string, msg: string, values: Value[], o: { id: string; key?: string }): void;
+  dead(x: string, port: string, msg: string, values: Value[], o: { id: string; key?: string; reason?: "limit" | "expired" }): void;
   settle(how?: DurT.Answer): void;
   fire(x: string): void;
   /** a move of the durable runtime alone */
@@ -12464,7 +12464,7 @@ let traceBrokerPair: Pair | null = null;
 /** the clock and the answers of the host of TRACE_BROKER, of one run */
 interface BrokerHost { now: number; bad: boolean }
 const job = (id: string, key: string, n: number, delivery = 1): TraceMove => (r, retry) => { r.say("x", "jobs", "Job", [n], { id, key, delivery }, retry); };
-const dead = (id: string, key: string, n: number): TraceMove => (r) => { r.dead("x", "jobs", "Job", [n], { id, key }); };
+const dead = (id: string, key: string, n: number, reason: "limit" | "expired" = "limit"): TraceMove => (r) => { r.dead("x", "jobs", "Job", [n], { id, key, reason }); };
 const settled = (how?: DurT.Answer): TraceMove => (r) => { r.settle(how); };
 const goOn = (...keys: string[]): TraceMove => (r, retry) => { if (keys.length === 1) r.say("x", "ctl", "Go", keys, { id: `g${keys[0]}` }, retry); else r.unit("x", "ctl", keys.map((k) => ({ msg: "Go", values: [k], id: `g${k} of ${keys.join("")}` }))); };
 /** each move, and the entries that it is to leave, from the description of the forms (2.2) */
@@ -12493,31 +12493,43 @@ const brokerScript = (h: BrokerHost): [move: TraceMove, ...left: string[]][] => 
   [settled("unknown")], [(r) => { r.only((dr) => { dr.wake("x"); }); }, "observation: counted 2 readings"], [settled("unknown")], [(r) => { r.only((dr) => { dr.wake("x"); }); }, "observation: counted 2, 2 beyond readings breach the unit"],
   [(r) => { r.only((dr, handed) => { const u = handed.find((x) => x.queue.port === "log"); if (u) dr.settleUnit("x", { unit: u.unit, as: "taken", reason: "it is in its log", log: () => {} }); }); }, "settlement: taken 2 by a person"],
   [settled(), "settlement: taken 1", "settlement: taken 1", "settlement: taken 2"], [(r) => { h.now = 1025; r.fire("x"); }, "timer: [t received sent E at 1025 lines 0]"],
+  // a message that ended at its broker in another way than by its limit: an entry with no step
+  [job("k3", "#10", 0), "delivery: [k3 received sent E+E asked 1 at 1025 lines 0]"], [dead("k3", "#10", 0, "expired"), "dead_letter: (k3 ended) breach message_dropped"],
 ];
 const brokerWorld = (): TraceWorld => {
   const h: BrokerHost = { now: 1000, bad: false };
   return { script: brokerScript(h).map(([m]) => m), opts: { clock: () => h.now, counters: { H: () => 7 }, externals: { ok: () => (h.bad ? 7 as never : true) }, outside: () => true } };
 };
-/** a script run in process, with the trace on: its lines, each before any effect of its step; the messages that were handed out with no line before */
-function inProcessRun(mod: Mod, gen: Generated, made: () => TraceWorld): { lines: string[]; early: string[] } {
+/** a script run in process, with the trace on: its lines, each before any effect of its step; the messages that were handed out with no line before; how many lines the file was given; and
+ *  the state at the end. The file fails at the `failAt`-th line (0: at none), and the host asks for what that line was of once more */
+function inProcessRun(mod: Mod, gen: Generated, made: () => TraceWorld, failAt = 0): { lines: string[]; early: string[]; given: number; state: string } {
   const { script, opts } = made(), lines: string[] = [], early: string[] = [], out: RtT.Outbound[] = [], due: RtT.Scheduled[] = [];
   const has = (id: string) => lines.some((l) => !isHeader(l) && ((JSON.parse(l) as Entry).steps ?? []).some((s) => s.sent.some((y) => (y.ref ?? y.id) === id)));
   const { transport: _t, store: _s, ...host } = { clock: () => 1000, onBreach: () => {}, onViolation: () => {}, onNotice: () => {}, ...opts } as Partial<DurT.DurableOptions>;
-  const rt = new mod.R.Runtime(gen, { ...host, trace: (l) => { lines.push(l); }, schedule: (t) => { due.push(t); }, output: (o) => { if (!has(o.ref ?? o.id)) early.push(o.id); out.push(o); } } as RtT.RuntimeOptions);
+  let given = 0, fell = false;
+  const again = <A>(f: () => A): A => { fell = false; try { return f(); } catch (e) { if (!fell) throw e; return f(); } };
+  const rt = new mod.R.Runtime(gen, { ...host, trace: (l) => { if (++given === failAt) { fell = true; throw new Error("the disk is full"); } lines.push(l); }, schedule: (t) => { due.push(t); }, output: (o) => { if (!has(o.ref ?? o.id)) early.push(o.id); out.push(o); } } as RtT.RuntimeOptions);
   /** what an entry of the runtime gives its caller: of a violation, once it has a line (a retry is answered by the adapter of this runtime, from its record) */
   const asked = (f: () => { outcome: string; turned?: { outcome: string } }, retry = false) => {
     if (retry) return;
-    const n = lines.length, d = f();
+    const n = lines.length, d = again(f);
     if ((d.turned ?? d).outcome === "violation" && !lines.slice(n).some((l) => l.includes('"kind":"refusal"'))) early.push("a refusal");
   };
   const run: TraceRun = {
     say: (x, port, msg, values, o, retry) => { asked(() => rt.receive(x, port, msg, values, o), retry); }, unit: (x, port, msgs) => { asked(() => rt.receiveUnit(x, port, msgs, {})); }, dead: (x, port, msg, values, o) => { asked(() => rt.deadLetter(x, port, msg, values, o)); },
     // (in process every message is settled by itself, and what has no answer is given to the host once)
-    settle: (how = "taken") => { if (how !== "unknown") for (const o of out.splice(0)) rt.settle(o.entity, o.port, o.ref ?? o.id, o.answers && how === "absent" ? "unknown" : how === "lost" ? "lost" : "taken"); },
-    fire: (x) => { const t = due.find((d) => "timer" in d && d.entity === x) as { timer: string; generation: number } | undefined; if (t) rt.fire(x, t.timer, t.generation); }, only: () => {},
+    settle: (how = "taken") => { if (how !== "unknown") for (const o of out.splice(0)) again(() => { rt.settle(o.entity, o.port, o.ref ?? o.id, o.answers && how === "absent" ? "unknown" : how === "lost" ? "lost" : "taken"); }); },
+    fire: (x) => { const t = due.find((d) => "timer" in d && d.entity === x) as { timer: string; generation: number } | undefined; if (t) again(() => { rt.fire(x, t.timer, t.generation); }); }, only: () => {},
   };
   for (const m of script) m(run, false);
-  return { lines, early };
+  return { lines, early, given, state: JSON.stringify(rt.snapshot("x")) };
+}
+/** what the entries of a run in process say, which breaches and notices there are by name, and the state at the end: two runs of one script say the same, also where a line failed and was asked for again.
+ *  (The ids are by their order, since a unit that was cut gives some of its again and leaves the rest; what was seen before a line failed stays seen: it has an observation then; and one refused is refused again, where it was the line after its refusal that failed) */
+function saidBy(mod: Mod, r: { lines: string[]; state: string }): string[] {
+  const es = r.lines.filter((l) => !isHeader(l)).map((l) => JSON.parse(l) as Entry), seen = new Set(es.flatMap((e) => [...(e.breach ?? []).flatMap((y) => y.breach), ...(e.notes ?? [])]).map((x) => x.split(":")[0]!)), ids = new Map<string, number>();
+  return [...es.flatMap((e) => { const { v: _v, c: _c, hprev: _p, hstate: _s, breach: _b, notes: _n, ...what } = e; return e.kind === "observation" ? [] : [mod.S.canonical(what as unknown as StoreT.Json)]; }).filter((l, k, all) => l !== all[k - 1] || !l.includes('"kind":"refusal"')), [...seen].sort().join(), r.state]
+    .map((l) => l.replace(/[0-9a-f]{8}-[0-9a-z]+:\d+/g, (id) => { if (!ids.has(id)) ids.set(id, ids.size); return `m${ids.get(id)}`; }));
 }
 /** every step of `x`, kept or refused, with the ids of its messages by their place in the trace: two runs of one script are then the same text */
 function stepsOn(mod: Mod, lines: string[], x: string): string[] {
@@ -12612,6 +12624,54 @@ async function gateTrace(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const wrong = traceWrong(mod, sem, { wa, files: exp.files, st: be.now() }), no = [0, 1.5, -1, NaN].filter((n) => { try { dr.exportTrace(n); return true; } catch (e) { return !(e instanceof TypeError); } });
     f.ok(calls.join("; ") === "7+; 7+; 4; 0; (the store is away) 0; 3+; 3+; (the store is away) 0; 3" && wrong === null && !no.length, `[${b}] an export with a limit appends so much at most, syncs once, and says whether there is more, and the next ones go on from there (${calls.join("; ")}; ${wrong}; ${no.join()})`);
   }
+  // nothing of an instance that an export skips is lost: the store keeps it, and the first export that may read the instance has the rest, each entry once. One in quarantine is so for the run, and the next one, whose
+  // store gives what was committed, has it; one in the middle of its own step, the next call
+  {
+    const be = backendOf(mod, b), exp = memTrace(), wa = writeAhead(mod), st = be.forRun(), read = st.read.bind(st), calls: string[] = [];
+    let old: StoreT.Snapshot | undefined, id = 0;
+    st.read = (x) => (old && x === "z" ? old : read(x));
+    const run = (generation: number, store: StoreT.Store) => { const dr = new mod.D.DurableRuntime(scenario, { store, generation, clock: () => 1000, observe: wa.observe, onNotice: () => {}, onStoreBreach: () => {}, transport: (h) => { h.done("taken"); }, trace: exp.make }); dr.start(); return dr; };
+    const take = (dr: DurT.DurableRuntime, x: string) => { dr.receive(x, "cli", "Go", [1], { id: `${++id}`, ack: () => {} }); }, exports = (of: DurT.DurableRuntime) => { const d = of.exportTrace(); calls.push(`${d.entries}${d.more ? "+" : ""}${d.skipped.length ? ` but ${d.skipped.join()}` : ""}`); };
+    // the lines of `x` in the files against its commits, with none of the store's: each is there, and once. (Of `p`, which was exported after its last step in the run, the next run appends those again: the store notes an export with the next step)
+    const whole = (files: string[][], committed: Map<string, string>, x: string) => { const its = (l: string) => l !== "" && !isHeader(l) && (JSON.parse(l) as Entry).x === x, have = files.flat().filter(its).sort(), want = [...committed.values()].filter(its).sort(); return have.length === want.length && have.every((l, i) => l === want[i]); };
+    const one = run(1, st);
+    take(one, "z"); exports(one);
+    take(one, "z"); const was = read("z"); take(one, "z"); take(one, "p"); old = was;
+    exports(one); take(one, "p"); exports(one);
+    const before = whole(exp.files, wa.committed, "z");
+    one.stop();
+    old = undefined;
+    const two = run(2, be.forRun());
+    exports(two); take(two, "z"); exports(two); exports(two);
+    const wrong = traceWrong(mod, sem, { wa, files: exp.files, st: be.now() });
+    const mine = memTrace(), seen = writeAhead(mod), own: DurT.DurableRuntime = new mod.D.DurableRuntime(jobs, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, counters: { H: () => 7 }, externals: { ok: () => { exports(own); return true; } }, observe: seen.observe, onNotice: () => {}, transport: () => {}, trace: mine.make });
+    own.start();
+    for (const k of [1, 2, 3]) own.receive("x", "jobs", "Job", [0], { id: `${k}`, key: `#${k}`, delivery: 1, ack: () => {} });
+    exports(own); exports(own);
+    f.ok(calls.join("; ") === "3; 3 but z; 3 but z; 9; 3; 0; 0; 0 but x; 0 but x; 3; 0" && !before && whole(exp.files, wa.committed, "z") && wrong === null && whole(mine.files, seen.committed, "x"),
+      `[${b}] what an export skips is lost in no way: the first one that may read the instance has the rest of its entries, each once (${calls.join("; ")}; ${before}, ${whole(exp.files, wa.committed, "z")}; ${wrong}; ${whole(mine.files, seen.committed, "x")})`);
+  }
+  // what an export leaves: a step taken while it goes on, of an instance that it has read or of a new one, is `more`. An instance in quarantine, or in the middle of its own step, is `skipped` and no `more`: a call made now could not read it
+  {
+    const be = backendOf(mod, b), exp = memTrace(), st = be.forRun(), read = st.read.bind(st), calls: string[] = [];
+    let id = 0, old: StoreT.Snapshot | undefined, inWrite: (() => void) | undefined;
+    st.read = (x) => (old && x === "z" ? old : read(x));
+    const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(scenario, { store: st, generation: 1, clock: () => 1000, onNotice: () => {}, onStoreBreach: () => {}, transport: (h) => { h.done("taken"); },
+      trace: () => { const to = exp.make(); return { write: (l) => { to.write(l); const g = inWrite; inWrite = undefined; g?.(); }, sync: () => { to.sync(); } }; } });
+    dr.start();
+    const take = (x: string) => { dr.receive(x, "cli", "Go", [1], { id: `${++id}`, ack: () => {} }); }, exports = (of = dr) => { const d = of.exportTrace(); calls.push(`${d.entries}${d.more ? "+" : ""}${d.skipped.length ? ` but ${d.skipped.join()}` : ""}`); };
+    exports();
+    take("p"); inWrite = () => { take("p"); }; exports(); exports();
+    take("p"); inWrite = () => { take("q"); }; exports(); exports();
+    take("z"); const was = read("z"); take("z"); old = was; take("p"); exports(); take("p"); exports(); exports();
+    // (one that the export had read: a step is taken on it, and then its breach is found, as the export goes on)
+    take("q"); old = undefined; const q = read("q"); take("q"); inWrite = () => { take("q"); st.read = (x) => (x === "q" ? q : read(x)); try { take("q"); } catch { /* the breach */ } }; exports();
+    const own: DurT.DurableRuntime = new mod.D.DurableRuntime(jobs, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, counters: { H: () => 7 }, externals: { ok: () => { exports(own); return true; } }, onNotice: () => {}, transport: () => {}, trace: exp.make });
+    own.start();
+    for (const k of [1, 2]) own.receive("x", "jobs", "Job", [0], { id: `${k}`, key: `#${k}`, delivery: 1, ack: () => {} });
+    exports(own);
+    f.ok(calls.join("; ") === "0; 3+; 3; 3+; 3; 3 but z; 3 but z; 0 but z; 6 but z,q; 0; 0 but x; 2", `[${b}] an export says with more what a call made now would append, and names the instances that it may not read (${calls.join("; ")})`);
+  }
   // one export at a time: a function of the host that an export calls exports too, when the disk is full. What the file then takes off is no line of the export around it, which goes on
   {
     const be = backendOf(mod, b), exp = memTrace(), wa = writeAhead(mod), st = be.forRun(), read = st.read.bind(st), told: string[] = [], calls: string[] = [];
@@ -12637,6 +12697,34 @@ async function gateTrace(mod: Mod, f: Fails, b: Backend): Promise<void> {
     exports();
     const wrong = traceWrong(mod, sem, { wa, files: exp.files, st: be.now() });
     f.ok(told.join("; ") === "write: runtime.reentrant_export; write: runtime.reentrant_export; write: runtime.reentrant_export; sync: runtime.reentrant_export; onStoreBreach: runtime.reentrant_export" && calls.join() === "3,3,3,12" && wrong === null, `[${b}] an export from within an export is refused, and the one around it loses nothing (${told.join("; ")}; ${calls.join()}; ${wrong})`);
+  }
+  // the end of the run: no export after it, also of a store with nothing in it. Its file is closed then, once; where a function of the host stopped the run in an export, at the end of that; also where the store does not take the stop record; and one that cannot be closed is told, and cuts nothing
+  {
+    const saw: string[] = [];
+    for (const [steps, when] of [[0, "not"], [0, "before"], [1, "not"], [1, "before"], [1, "within"], [1, "away"]] as const) {
+      const log: string[] = [], told: string[] = [], st = backendOf(mod, b).forRun();
+      if (when === "away") st.stop = () => { throw new Error("the store is away"); };
+      const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(scenario, { store: st, generation: 1, clock: () => 1000, onNotice: (t) => { told.push(t); }, transport: (h) => { h.done("taken"); },
+        trace: () => ({ write: () => { log.push("w"); if (when === "within" && log.join("") === "wsw") dr.stop(); }, sync: () => { log.push("s"); }, close: () => { log.push("c"); throw new Error("the disk is away"); } }) });
+      dr.start();
+      if (steps) dr.receive("x", "cli", "Go", [1], { id: "1", ack: () => {} });
+      if (when !== "not") dr.exportTrace();
+      try { dr.stop(); } catch (e) { told.push((e as Error).message); }
+      const after = (() => { try { return JSON.stringify(dr.exportTrace()); } catch (e) { return (e as Error).name; } })();
+      saw.push(`${log.join("") || "-"} ${after} ${told.filter((t) => /the trace's file could not be closed: .*the disk is away|^the store is away/.test(t)).length}`);
+    }
+    f.ok(saw.join("; ") === "- RunStopped 0; wsc RunStopped 1; - RunStopped 0; wswwwsc RunStopped 1; wswwwsc RunStopped 1; wswwwsc RunStopped 2", `[${b}] no export is made after the stop of the run, which closes the file, once the export that it was stopped in is over (${saw.join("; ")})`);
+  }
+  // the option is read as the runtime is made, in both: what the host does to its own object later changes nothing
+  {
+    const exp = memTrace(), lines: string[] = [], o: DurT.DurableOptions = { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => { h.done("taken"); }, trace: exp.make }, p: RtT.RuntimeOptions = { clock: () => 1000, output: () => {}, trace: (l) => { lines.push(l); } };
+    const dr = new mod.D.DurableRuntime(scenario, o), rt = new mod.R.Runtime(scenario, p), got: string[] = [];
+    delete o.trace; delete p.trace;
+    dr.start();
+    for (const x of [dr, rt]) x.receive("x", "cli", "Go", [1], { id: "1" });
+    try { got.push(String(dr.exportTrace().entries)); } catch (e) { got.push((e as Error).message); }
+    got.push(String(lines.length));
+    f.ok(got.join() === "3,2", `[${b}] the trace goes where the options said as the runtime was made (${got.join()})`);
   }
   // an error of the engine (a full stack) as a commit puts its instance on the list of what no file has: the next export has all that the store has, then and after the message came again
   {
@@ -12693,6 +12781,13 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(a.length === d.length && at < 0, `in process, ${what}: the steps of '${x}' are those of the durable runtime (${a.length} and ${d.length}; the first that differs is ${at}: ${a[at]} and ${d[at]})`);
     }
     f.ok(!r.early.length && (JSON.parse(r.lines[0]) as RtT.TraceHeader)["viz-trace"] === 1 && w.ok, `in process, ${what}: a header, and each entry before the step's messages are handed out and before its refusal is answered; and it is well formed (${r.early.join()}; ${w.ok ? "" : `${w.rule} at v${w.v}: ${w.why}`})`);
+    // (the line of a step is before all that the step gives the host: one that the file does not take leaves the step to be asked for again, whole)
+    const want = saidBy(mod, r), bad: string[] = [];
+    for (let k = 1; k <= r.given; k++) {
+      const q = inProcessRun(mod, gen, made, k), its = saidBy(mod, q), at = want.findIndex((l, i) => l !== its[i]), v = W(q.lines, { sem: new mod.R.Runtime(gen, { onNotice: () => {} }).sem });
+      if (at >= 0 || q.early.length || !v.ok) bad.push(`at ${k}: ${at >= 0 ? `${its[at]}, not ${want[at]}` : q.early.length ? `early ${q.early.join()}` : v.ok ? "" : `${v.rule}: ${v.why}`}`);
+    }
+    f.ok(!bad.length && r.given > 20, `in process, ${what}: whatever line its file fails at, nothing of the step is made, and asked for again it leaves the trace of a run whose file never failed (${r.given} lines; ${bad.length}: ${bad.slice(0, 2).join("; ")})`);
   }
   // 3.1: a settlement that drops a record by its age changes nothing of the component: the head has the part of the last step
   {
@@ -12743,11 +12838,31 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
       ["W2", "a tail that is lost", (ls) => ls.filter((e) => e !== last(ls, "x")), /a lost tail/], ["W2", "another state at the head than the store has", (ls) => { last(ls, "x").hstate = "0".repeat(64); }, /the store's head/],
       ["W3", "a generation that goes back", (ls) => { on(ls, "x", 3).g = 0; }],
       ["W4", "an id that is taken again, and was not the last", (ls) => { taken(ls, "a3").message.id = "a1"; }],
-      ["W6", "a settlement of a message that was never sent", (ls) => { first(ls, (e) => e.settles).settles.keys[0] = "O:99:zz:1"; }], ["W6", "a settlement by another id", (ls) => { first(ls, (e) => e.settles).settles.ids[0] = "nobody"; }],
-      ["W6", "a message that is settled twice", (ls) => { const [p, q] = ls.filter((e) => e.settles && e.x === "x"); q.settles = p.settles; }], ["W6", "a message that is taken off twice", (ls) => { const e = first(ls, (y) => y.left); e.left = { keys: [e.left.keys[0], ...e.left.keys], ids: [e.left.ids[0], ...e.left.ids] }; }],
-      ["W6", "a settlement of a message that was taken off", (ls) => { const e = first(ls, (y) => y.left), q = ls.find((y) => y.x === e.x && y.v > e.v && y.settles)!; q.settles = { ...q.settles, ...e.left }; }],
+      ["W6", "a settlement of a message that was never sent", (ls) => { first(ls, (e) => e.settles).settles.keys[0] = "O:99:zz:1"; }, /never sent/], ["W6", "a settlement by another id", (ls) => { first(ls, (e) => e.settles).settles.ids[0] = "nobody"; }, /not by its/],
+      ["W6", "a message that is settled twice", (ls) => { const [p, q] = ls.filter((e) => e.settles && e.x === "x"); q.settles = p.settles; }, /settled before/], ["W6", "a message that is taken off twice", (ls) => { const e = first(ls, (y) => y.left); e.left = { keys: [e.left.keys[0], ...e.left.keys], ids: [e.left.ids[0], ...e.left.ids] }; }],
+      ["W6", "a settlement of a message that was taken off", (ls) => { const e = first(ls, (y) => y.left), q = ls.find((y) => y.x === e.x && y.v > e.v && y.settles)!; q.settles = { ...q.settles, ...e.left }; }, /taken off before/],
+      ["W6", "a settlement of no message", (ls) => { Object.assign(first(ls, (e) => e.settles).settles, { keys: [], ids: [] }); }, /no messages or fate/], ["W6", "a settlement of a part of its unit", (ls) => { const { settles } = first(ls, (e) => e.settles?.ids.length > 1); settles.keys.pop(); settles.ids.pop(); }, /a part of its unit/],
       ["W8", "one id of a breach with two contents", (ls) => { on(ls, "x", 2).breach = [{ id: "z", breach: ["a"] }]; on(ls, "x", 3).breach = [{ id: "z", breach: ["b"] }]; }],
     ], t.heads);
+    // a copy behind a later message (W4), and a unit of which a part is settled or taken off alone (W6): what the runtime does is well formed, and is not without what makes it so
+    const small = async (what: string, svc: string, comp: string, play: (dr: DurT.DurableRuntime, hands: DurT.HandOff[]) => void, cases: Parameters<typeof wrongs>[3] = []) => {
+      const gen = await generatedFor(mod, load(svc, comp), `form-${what.replace(/\W+/g, "-")}`), be = backendOf(mod, b), exp = memTrace(), hands: DurT.HandOff[] = [];
+      const dr = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, onNotice: () => {}, onUnknown: () => {}, trace: exp.make, transport: (h) => { hands.push(h); } });
+      dr.start();
+      play(dr, hands);
+      dr.exportTrace();
+      const t = traceOf(mod, exp.files, be.now());
+      wrongs(what, gen, t.lines, cases, t.heads);
+    };
+    const give = (dr: DurT.DurableRuntime, msg: string, id: string, port = "cli", key?: string) => { dr.receive("x", port, msg, [], { id, ...(key ? { key, delivery: 1 } : {}), ack: () => {} }); };
+    const copies = (order: string, faults: string): [string, string, (dr: DurT.DurableRuntime) => void] => [`contract Api { message Go  ${order}  queue 4  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: Api  faults { ${faults} } }`, "component C for S { on cli?Go { } }", (dr) => { for (const id of ["a", "b", "a"]) give(dr, "Go", id); }];
+    await small("a copy under order none", ...copies("order none", "dup 1 on cli"));
+    await small("a copy with a reorder budget", ...copies("", "dup 1 on cli, reorder 1 on cli"));
+    await small("a copy out of place", ...copies("", "dup 1 on cli"), [["W4", "such a copy with no breach that says so", (ls) => { delete on(ls, "x", 3).breach; }, /not the last taken on its queue/]]);
+    await small("a unit of which a step took a part off", "contract Api { message Go  queue 1  protocol { initial I  I ? Go -> I } }\ncontract Log { message M  message N  message X  queue 4  protocol { initial I  I ? M -> P  P ? N -> Q  P ! X -> D  Q ! X -> I  D ? N -> I } }\nservice S { provides cli: Api  requires log: Log }",
+      "component C for S { var n: int[0..1] = 0  on cli?Go { if n == 0 { n = 1  send log!M  send log!N } }  on log?X { n = 0 } }", (dr, hands) => { give(dr, "Go", "a"); give(dr, "X", "b", "log"); hands[0]!.done("taken"); });
+    await small("two messages of one step to a broker", "type K = opaque\ncontract Jobs { key m: K  message Job  message More  message Ack  queue 9  protocol { initial I  I ? Job -> W  W ! More -> V  V ! Ack -> D } }\nservice S { provides jobs: Jobs max 2  faults { redeliver on jobs } }",
+      "component C for S { on jobs[m]?Job { send jobs[m]!More  send jobs[m]!Ack } }", (dr, hands) => { give(dr, "Job", "a", "jobs", "#1"); for (let h = hands.shift(); h; h = hands.shift()) h.done("taken"); });
     // what a later version may add under the same number: a field that binds nothing
     const more = onceEach(t.lines).map((l, i) => (i ? JSON.stringify({ ...JSON.parse(l), colour: "red" }) : l)), wm = W(more, { sem: semOf(scenario), heads: t.heads });
     f.ok(wm.ok && W([...onceEach(t.lines), "{\"c\":\"cut"], { sem: semOf(scenario), heads: t.heads }).ok, `a field that the reader does not know, and a last line that a crash cut, change nothing (${wm.ok ? "" : wm.why})`);
@@ -14574,7 +14689,6 @@ const owesEntries: OwesEntry[] = [
   { name: "a unit over the capacity", via: "receiveUnit", at: 1300, out: /more than the port's capacity/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
   { name: "the restart", via: "start", at: 1300, restart: "itself", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.dr.start() },
   { name: "the first message after a restart", via: "receive", at: 1300, restart: "before", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.send("Beat", "b2") },
-  { name: "the export of the trace", via: "exportTrace", at: 1300, opts: { trace: () => ({ write: () => {}, sync: () => {} }) }, still: { asks: 2 }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.exportTrace(); } },
   { name: "a read", via: "read", svc: "reading", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.read("x", "cli", "Held", []); } },
   { name: "the report of a message that its broker gave up", via: "deadLetter", svc: "broker", at: 1300, before: (h) => h.send("Go", "a1"),
     run: (h) => { h.dr.deadLetter("x", "jobs", "Job", [], { id: "j1", key: "#j", delivery: 3, ack: () => {} }); } },
@@ -14584,6 +14698,8 @@ const owesEntries: OwesEntry[] = [
     run: (h) => { try { h.dr.authorize("x", "who", "Hello", who); } catch (e) { if (who === "B" ? (e as { code?: string }).code !== "runtime.sender_refused" : !/sender_form/.test(String(e))) throw e; return; } throw new Error(`the sender ${who} is allowed`); } })),
   { name: "a question about an instance's key", via: "ownConversation", svc: "keyed", at: 1300, still: { asks: true }, opts: { instanceKey: () => "#x" }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.ownConversation("x", "cli"); } },
   { name: "the same of a port without one", via: "ownConversation", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.ownConversation("x", "cli"); } },
+  // (after the others: its reads are the last ones that a mutation of them all fails at, so each of these has its own check before)
+  { name: "the export of the trace", via: "exportTrace", at: 1300, opts: { trace: () => ({ write: () => {}, sync: () => {} }) }, still: { asks: 2 }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.exportTrace(); } },
 ];
 
 async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -20627,9 +20743,9 @@ MUTATIONS.push(
   { name: "trace-export-no-limit", what: "the limit of an export counts nothing within an instance", file: DUR,
     edits: [["const now = todo.slice(0, most - entries), all", "const now = todo.slice(0), all"]] },
   { name: "trace-export-reads-past-its-limit", what: "the instances that an export reads count for nothing", file: DUR,
-    edits: [["if (reads === most || entries === most) {", "if (entries === most) {"]] },
+    edits: [["if (reads === most || entries === most) break;", "if (entries === most) break;"]] },
   { name: "trace-export-says-no-more", what: "an export that stopped within the last instance says that there is nothing more", file: DUR,
-    edits: [["      if (!all) more = true;\n", ""]] },
+    edits: [["skipped.push(x); else more = true;", "skipped.push(x); else if (!put.some((p) => p.x === x && !p.all)) more = true;"]] },
   { name: "trace-export-one-in-the-way", what: "an instance that the store cannot read comes first at each export", file: DUR,
     edits: [["      unfiled.delete(x);\n      unfiled.set(x, newest);\n", ""]] },
   { name: "trace-export-syncs-each", what: "an export syncs its file for each instance", file: DUR,
@@ -20637,7 +20753,30 @@ MUTATIONS.push(
   { name: "trace-export-within-an-export", what: "a function of the host that an export calls may export: the file takes off what the export around it wrote, and marks", file: DUR,
     edits: [["    if (this.exporting) throw new RuntimeError(", "    if (false) throw new RuntimeError("]] },
   { name: "trace-export-shut-by-a-failed-one", what: "an export that threw leaves the next ones refused", file: DUR,
-    edits: [["try { return yield* this.exportOnce(most); } finally { this.exporting = false; }", "const done = yield* this.exportOnce(most); this.exporting = false; return done;"]] },
+    edits: [["try { return yield* this.exportOnce(most); } finally { this.exporting = false; if (this.stopped) this.closeTrace(); }", "const done = yield* this.exportOnce(most); this.exporting = false; if (this.stopped) this.closeTrace(); return done;"]] },
+  { name: "trace-export-late-step-unsaid", what: "an export does not say that a step which came while it went on is left", file: DUR,
+    edits: [["skipped.push(x); else more = true;", "skipped.push(x); else if (!put.some((p) => p.x === x && p.all)) more = true;"]] },
+  { name: "trace-export-skips-unsaid", what: "an instance that an export may not read is not named, and is more for ever", file: DUR,
+    edits: [["if (this.mems.get(x)?.quarantined || this.holding(x)) skipped.push(x); else more = true;", "more = true;"]] },
+  { name: "trace-export-skips-in-neither", what: "an instance that an export may not read is not named, and is no more: the host takes the trace for whole", file: DUR,
+    edits: [["skipped.push(x); else more = true;", "continue; else more = true;"]] },
+  { name: "trace-export-skips-for-good", what: "an instance that an export may not read is read by no later one of the run, until it takes a step", file: DUR,
+    edits: [["if (m.quarantined || this.holding(x)) continue;", "if (m.quarantined || this.holding(x)) { unfiled.delete(x); continue; }"]] },
+  { name: "trace-export-own-step-unsaid", what: "an export from within a step says that its instance is more, which no call reads until the step is over", file: DUR,
+    edits: [["?.quarantined || this.holding(x)) skipped.push(x);", "?.quarantined) skipped.push(x);"]] },
+  { name: "trace-export-after-the-stop", what: "a run that has stopped makes a file of its trace where nothing is to be exported", file: DUR,
+    edits: [["    if (this.stopped) throw new RunStopped(\"no export is made after the stop\");\n", ""]] },
+  { name: "trace-file-left-open", what: "the stop of a run leaves the trace's file open", file: DUR,
+    edits: [["finally { try { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); } finally { this.closeTrace(); } }", "finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }"]] },
+  { name: "trace-file-open-with-no-stop-record", what: "the trace's file stays open where the store does not take the stop record", file: DUR,
+    edits: [["finally { try { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); } finally { this.closeTrace(); } }", "finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); this.closeTrace(); }"]] },
+  { name: "trace-file-closed-in-an-export", what: "a run that is stopped in an export closes the file that the export writes", file: DUR,
+    edits: [["if (!file || this.exporting) return;", "if (!file) return;"]] },
+  { name: "trace-file-open-after-its-export", what: "the file of a run that was stopped in an export stays open", file: DUR,
+    edits: [["finally { this.exporting = false; if (this.stopped) this.closeTrace(); }", "finally { this.exporting = false; }"]] },
+  { name: "trace-option-read-again", what: "the option 'trace' is read at the first export", file: DUR, edits: [["this.tracing!.call(this.opts, this.sid)", "this.opts.trace!(this.sid)"]] },
+  { name: "trace-in-process-option-read-again", what: "the option 'trace' is read at each line", file: "runtime/index.ts", edits: [["saidDone(trace.call(this.opts, text), false)", "saidDone(this.opts.trace?.(text), false)"]] },
+  { name: "trace-report-after-its-effects", what: "in process the line of a message that its broker ended comes after the message has gone", file: "runtime/index.ts", edits: [["        this.unstepped(entity, hold, fresh, true, d);\n        this.handsOver(hold);", "        this.handsOver(hold);"]] },
   { name: "trace-export-misses-a-cut-commit", what: "an instance goes on the list of the export only after its commit, where an error of the engine can keep it off", file: DUR,
     edits: [["    this.unfiled?.set(x, ++this.commits);\n    if (!P.inst", "    if (!P.inst"], ["      m.exported = new Set();\n", "      m.exported = new Set();\n      this.unfiled?.set(x, ++this.commits);\n"]] },
   { name: "trace-untraced-run-forgets", what: "a run that keeps no trace lets go of what the one before it had not exported", file: "runtime/store/rule.ts",
@@ -20722,7 +20861,14 @@ MUTATIONS.push(
   { name: "trace-cut-line-refused", what: "a last line that a crash cut is an error", file: TRACE_TS, edits: [["return es.filter(({ e }, i) => e !== undefined || (i < es.length - 1 && !isHead(es[i + 1].e))); });", "return es.filter((_e, i) => i < es.length - 1 || ls[i] !== \"\"); });"]] },
   { name: "trace-cut-line-of-one-file", what: "the last line of the last file alone may be cut", file: TRACE_TS, edits: [["(i < es.length - 1 && !isHead(es[i + 1].e))", "i < es.length - 1"]] },
   { name: "trace-cut-line-anywhere", what: "a line that is cut is left out wherever it stands", file: TRACE_TS, edits: [["e !== undefined || (i < es.length - 1 && !isHead(es[i + 1].e))", "e !== undefined"]] },
-  { name: "trace-w4-in-process", what: "W4: in process an id may be given again only by the message after it", file: TRACE_TS, edits: [["(copy && (!durable || last.get(conv) === id || outOfPlace))", "(copy && (last.get(conv) === id || outOfPlace))"]] },
+  { name: "trace-w4-in-process", what: "W4: in process an id may be given again only by the message after it", file: TRACE_TS, edits: [["(copy && (!durable || last.get(conv) === id || anyOrder(pi) || outOfPlace))", "(copy && (last.get(conv) === id || anyOrder(pi) || outOfPlace))"]] },
+  { name: "trace-w4-order", what: "W4: a copy behind a later message is refused where the contract has no order", file: TRACE_TS, edits: [["=> sem.ports[i].contract.orderNone || sem.faults", "=> sem.faults"]] },
+  { name: "trace-w4-reorder", what: "W4: a copy behind a later message is refused where the network may reorder", file: TRACE_TS, edits: [["f.kind === \"reorder\" && f.ports.includes(i) && f.n !== 0", "f.kind === \"reorder\" && f.n === 0"]] },
+  { name: "trace-w4-no-order", what: "W4: a copy behind a later message is taken on a queue in order", file: TRACE_TS, edits: [["|| anyOrder(pi) || outOfPlace)", "|| anyOrder(pi) || copy)"]] },
+  { name: "trace-w6-none", what: "W6: a settlement may be of no message", file: TRACE_TS, edits: [[" || !st.ids.length || !", " || !"]] },
+  { name: "trace-w6-part", what: "W6: a settlement may be of a part of its unit", file: TRACE_TS, edits: [["if (rest) return fail(", "if (rest > 99) return fail("]] },
+  { name: "trace-w6-left-is-open", what: "W6: what a step took off is missing in the settlement of the rest of its unit", file: TRACE_TS, edits: [["          counts(unitOf(a, k), -1);\n          a.off = \"left\";", "          a.off = \"left\";"]] },
+  { name: "trace-w6-broker-units", what: "W6: what one step sent to a broker is one unit", file: TRACE_TS, edits: [["canonical(redelivers(a.port) ? [k] : [a.v,", "canonical([a.v,"]] },
   { name: "trace-in-process-refusal-whole", what: "in process the steps of a unit that is refused say what the state was after each", file: TRACE_TS, edits: [["refusal: { steps: steps.map(({ after: _a, ...st }) => st), violation }", "refusal: { steps, violation }"]] },
 );
 OWN_GATE["trace"] = {
@@ -20730,6 +20876,10 @@ OWN_GATE["trace"] = {
   "each export has what no export had, and the store releases what was exported": ["trace-never-marks"],
   "an export with a limit appends so much at most, syncs once, and says whether there is more, and the next ones go on from there": ["trace-export-no-limit", "trace-export-reads-past-its-limit", "trace-export-says-no-more", "trace-export-one-in-the-way", "trace-export-syncs-each"],
   "an export from within an export is refused, and the one around it loses nothing": ["trace-export-within-an-export"],
+  "what an export skips is lost in no way: the first one that may read the instance has the rest of its entries, each once": ["trace-export-skips-unsaid", "trace-export-skips-in-neither", "trace-export-skips-for-good", "trace-export-own-step-unsaid"],
+  "an export says with more what a call made now would append, and names the instances that it may not read": ["trace-export-late-step-unsaid"],
+  "no export is made after the stop of the run, which closes the file, once the export that it was stopped in is over": ["trace-export-after-the-stop", "trace-file-left-open", "trace-file-open-with-no-stop-record", "trace-file-closed-in-an-export", "trace-file-open-after-its-export"],
+  "the trace goes where the options said as the runtime was made": ["trace-option-read-again", "trace-in-process-option-read-again"],
   "an error of the engine at a commit hides no entry from the next export": ["trace-export-misses-a-cut-commit"],
   "what a run with a trace wrote, and did not export, stays in the store through a run with none": ["trace-untraced-run-forgets"],
   "an export reads the instances with something that no file has, and the first one of a run every instance": ["trace-export-reads-all", "trace-export-forgets-a-commit", "trace-export-not-whole", "trace-export-shut-by-a-failed-one"],
@@ -20751,6 +20901,7 @@ OWN_GATE["trace-form"] = {
   ],
   "what a step takes off a queue with no word of a transport is in its entry": ["trace-left-untold"],
   "in process, …: a header, and each entry before the step's messages are handed out and before its refusal is answered": ["trace-in-process-after-output"],
+  "in process, …: whatever line its file fails at, nothing of the step is made, and asked for again it leaves the trace of a run whose file never failed": ["trace-report-after-its-effects"],
   "in process, …: the steps of '…' are those of the durable runtime": ["trace-in-process-unit-untold", "trace-in-process-refusal-whole"],
   "with no trace, an entry is short, a refused step leaves no entry of its own, and no record waits for an export": ["trace-off-untold"],
   "a settlement that drops a record by its age changes no component part": ["trace-dropped-records-counted"],
@@ -20760,7 +20911,9 @@ OWN_GATE["trace-form"] = {
   "W2 refuses a tail that is lost (": ["trace-w2-tail"],
   "W2 refuses another state at the head than the store has (": ["trace-w2-head"],
   "W3 refuses a generation that goes back (": ["trace-w3-any"],
-  "W4 refuses an id that is taken again, and was not the last (": ["trace-w4-any"],
+  "W4 refuses an id that is taken again, and was not the last (": ["trace-w4-any", "trace-w4-no-order"],
+  "the trace of a copy under order none is well formed: ": ["trace-w4-order"],
+  "the trace of a copy with a reorder budget is well formed: ": ["trace-w4-reorder"],
   "W5 refuses a copy with another id (": ["trace-w5-other"],
   "W5 refuses a copy that is not marked as one (": ["trace-w5-unmarked"],
   "W6 refuses a settlement of a message that was never sent (": ["trace-w6-never-sent"],
@@ -20769,6 +20922,10 @@ OWN_GATE["trace-form"] = {
   "W6 refuses a settlement of a message that was taken off (": ["trace-w6-left-settled"],
   "W6 refuses a message that is taken off twice (": ["trace-w6-left-twice"],
   "W6 refuses a settlement of the messages of two units (": ["trace-w6-units"],
+  "W6 refuses a settlement of no message (": ["trace-w6-none"],
+  "W6 refuses a settlement of a part of its unit (": ["trace-w6-part"],
+  "the trace of a unit of which a step took a part off is well formed: ": ["trace-w6-left-is-open"],
+  "the trace of two messages of one step to a broker is well formed: ": ["trace-w6-broker-units"],
   "W7 refuses a rejection with an event (": ["trace-w7-event"],
   "an opening past max is a step, and an answer that the memo of a pure external gave is marked": ["trace-memo-untold"],
   "the trace of an opening past max is well formed: ": ["trace-w7-refusal-invisible", "trace-w7-refusal-unseen"],

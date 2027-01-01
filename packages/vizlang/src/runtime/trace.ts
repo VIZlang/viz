@@ -252,6 +252,7 @@ class Lines {
   private end = 0;
   private synced = 0;
   private broken: unknown;
+  private closed = false;
   constructor(private readonly fd: number, private readonly file: string) {}
   write(line: string): void {
     const b = Buffer.from(`${line}\n`, "utf8");
@@ -259,7 +260,10 @@ class Lines {
     this.end += b.length;
   }
   sync(): void { this.sure(() => { fs.fsyncSync(this.fd); }); this.synced = this.end; }
+  /** once: the number of a descriptor that is closed may be that of another file the next moment */
+  close(): void { if (this.closed) return; this.closed = true; fs.closeSync(this.fd); }
   private sure(f: () => void): void {
+    if (this.closed) throw new Error(`the trace's file ${this.file} takes no more lines: it was closed`);
     if (this.broken !== undefined) throw new Error(`the trace's file ${this.file} takes no more lines: an earlier one failed, and what it left could not be taken off`, { cause: this.broken });
     try { f(); } catch (e) {
       this.end = this.synced;
@@ -269,18 +273,27 @@ class Lines {
   }
 }
 
-/** The sink of the in-process runtime (Q4 (c); `RuntimeOptions.trace`): a new file at `file` (refused if it exists), one line per call, each written and
- *  synced before the call returns, so that an entry is durable before any effect of its step. */
-export function traceFile(file: string): (line: string) => void {
-  const to = new Lines(fs.openSync(file, "wx"), file);
-  syncDir(path.dirname(path.resolve(file)));
-  return (line) => { to.write(line); to.sync(); };
+/** The file `file`, new and open as `fd`, for lines: its name is made durable too. Where that fails it is as if it had not been made, so the host may ask for it again */
+function newLines(fd: number, file: string): Lines {
+  try { syncDir(path.dirname(path.resolve(file))); } catch (e) {
+    // (one that stays all the same has nothing in it, which a reader takes as no trace)
+    for (const undo of [() => { fs.closeSync(fd); }, () => { fs.unlinkSync(file); }]) try { undo(); } catch { /* the first error is the one to tell */ }
+    throw e;
+  }
+  return new Lines(fd, file);
 }
 
-/** A file of the durable runtime's trace (2.3): lines appended, then synced. After one of them threw, the lines since the last `sync` are to be written again. */
-export interface TraceSink { write(line: string): void; sync(): void }
+/** The sink of the in-process runtime (Q4 (c); `RuntimeOptions.trace`): a new file at `file` (refused if it exists), one line per call, each written and
+ *  synced before the call returns, so that an entry is durable before any effect of its step. It is open until the host calls `close`, after which it takes no line, and so the runtime no step. */
+export function traceFile(file: string): ((line: string) => void) & { close(): void } {
+  const to = newLines(fs.openSync(file, "wx"), file);
+  return Object.assign((line: string) => { to.write(line); to.sync(); }, { close: () => { to.close(); } });
+}
+
+/** A file of the durable runtime's trace (2.3): lines appended, then synced. After one of them threw, the lines since the last `sync` are to be written again. `close`, where there is one, is called once the run has stopped. */
+export interface TraceSink { write(line: string): void; sync(): void; close?(): void }
 /** the host's sink `to`, whose answers are read (`saidDone`) */
-export const sinkOf = (to: TraceSink): TraceSink => { saidDone(to, false); return { write: (line) => { saidDone(to.write(line), true); }, sync: () => { saidDone(to.sync(), true); } }; };
+export const sinkOf = (to: TraceSink): Required<TraceSink> => { saidDone(to, false); return { write: (line) => { saidDone(to.write(line), true); }, sync: () => { saidDone(to.sync(), true); }, close: () => { hear(to.close?.(), rejected("trace", [])); } }; };
 /** The files of the durable runtime's trace in the folder `dir`, which is there (2.3; `DurableOptions.trace`): one per store and run, named by the store's id and a sequence
  *  number (`<store>.<n>.viztrace`, the first number free), made at the run's first export. */
 export function traceFiles(dir: string): (store: string) => TraceSink {
@@ -291,8 +304,7 @@ export function traceFiles(dir: string): (store: string) => TraceSink {
       file = path.join(dir, `${store}.${n}.viztrace`);
       try { fd = fs.openSync(file, "wx"); } catch (e) { if ((e as { code?: string }).code !== "EEXIST") throw e; }
     }
-    syncDir(dir);
-    return new Lines(fd, file);
+    return newLines(fd, file);
   };
 }
 
@@ -396,6 +408,8 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   const portOf = (name: string) => sem.ports.findIndex((p) => p.name === name);
   const broker = (sem.service as { broker?: Record<string, { redeliver?: unknown }> }).broker;
   const redelivers = (port: string) => !!broker && Object.hasOwn(broker, port) && !!broker[port].redeliver;
+  /** whether a message of port `i` may be taken after a later one of its queue (`order none`, or a `reorder` budget), and so a copy of it too (rule 7) */
+  const anyOrder = (i: number) => sem.ports[i].contract.orderNone || sem.faults.some((f) => f.kind === "reorder" && f.ports.includes(i) && f.n !== 0);
   /** the ids of the replies `sent` but for one `Ack`: each list that leaves one out */
   const butOneAck = (sent: TraceSent[]) => sent.flatMap((y, k) => (y.msg === "Ack" ? [sent.filter((_y, n) => n !== k).map((z) => z.id)] : []));
   for (const [x, es] of entries) {
@@ -406,6 +420,9 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
     const setOf = (m: Map<string, Set<string>>, q: string) => { let s = m.get(q); if (!s) m.set(q, (s = new Set())); return s; };
     // the messages appended (outbox key or id), and whether settled
     const appended = new Map<string, { v: number; c: string; port: string; key?: Value; id: string; ref?: string; off?: "settled" | "left" }>();
+    // the messages of each unit that are neither settled nor taken off. A unit is what one commit appended to one queue; on a port with `redeliver` each message is one (Q1)
+    const open = new Map<string, number>(), unitOf = (a: { v: number; c: string; port: string; key?: Value }, k: string) => canonical(redelivers(a.port) ? [k] : [a.v, a.c, a.port, a.key ?? null]);
+    const counts = (u: string, by: number) => { open.set(u, (open.get(u) ?? 0) + by); };
     let prev: Json | undefined;
     const fail = (rule: WRule, e: TraceEntry, why: string): WellFormed => ({ ok: false, rule, x, v: e.v, why });
     for (const e of es) {
@@ -424,7 +441,7 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
             const copy = p.provided && !p.dedup;
             const outOfPlace = (e.breach ?? []).some((b) => b.breach.some((y) => y.includes("a copy out of place")));
             // (in process the runtime tells no copy from a message: whatever the host gives it is one)
-            if (!(copy && (!durable || last.get(conv) === id || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? " and not the last taken on its queue" : ""}`);
+            if (!(copy && (!durable || last.get(conv) === id || anyOrder(pi) || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? " and not the last taken on its queue" : ""}`);
           }
           if (s.outcome === "discarded" && !a.has(id) && !redelivers(p.name) && !(sem.kind[pi] === "exchange" && !p.provided))
             return fail("W4", e, `'${id}' discarded on '${p.name}' with no delivery of it before`);
@@ -462,10 +479,12 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
         for (const y of s.sent) {
           j++;
           const k = durable ? `O:${e.v}:${e.c}:${j}` : (y.ref ?? y.id);
-          appended.set(k, { v: e.v, c: e.c, port: y.port, ...(y.key !== undefined ? { key: y.key } : {}), id: y.id, ...(y.ref !== undefined ? { ref: y.ref } : {}) });
+          const a = { v: e.v, c: e.c, port: y.port, ...(y.key !== undefined ? { key: y.key } : {}), id: y.id, ...(y.ref !== undefined ? { ref: y.ref } : {}) };
+          appended.set(k, a);
+          counts(unitOf(a, k), 1);
         }
       }
-      // W6: a settlement names messages sent before and not settled, of one unit, a copy by its ref; and what a commit takes off with no word of a transport was sent, and is taken off once.
+      // W6: a settlement names messages sent before and not settled, all that is left of one unit, a copy by its ref; and what a commit takes off with no word of a transport was sent, and is taken off once.
       // (On a port with `redeliver` the word on an answer that was taken off may still come: it says what the broker did with it)
       const named = (what: string, x: { keys?: string[]; ids: string[] }, each: (a: { port: string; v: number; c: string; key?: Value; off?: "settled" | "left" }, k: string) => WellFormed | undefined): WellFormed | undefined => {
         const keys = durable ? (x.keys ?? []) : x.ids;
@@ -479,13 +498,15 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
         }
         return undefined;
       };
+      const units = new Set<string>();
       if (e.kind === "settlement" || e.settles) {
         const st = e.settles;
-        if (!st || !Array.isArray(st.ids) || !["taken", "lost", "unknown"].includes(st.how)) return fail("W6", e, "a settlement with no messages or fate");
-        const units = new Set<string>();
+        if (!st || !Array.isArray(st.ids) || !st.ids.length || !["taken", "lost", "unknown"].includes(st.how)) return fail("W6", e, "a settlement with no messages or fate");
         const bad = named("a settlement", st, (a, k) => {
           if (a.off === "settled" || (a.off && !redelivers(a.port))) return fail("W6", e, `a settlement of ${k}, ${a.off === "left" ? "taken off" : "settled"} before`);
-          units.add(canonical([a.v, a.c, a.port, a.key ?? null] as Json));
+          const u = unitOf(a, k);
+          units.add(u);
+          if (!a.off) counts(u, -1);
           a.off = "settled";
           return undefined;
         });
@@ -495,11 +516,15 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
       if (e.left) {
         const bad = named("a message taken off", e.left, (a, k) => {
           if (a.off) return fail("W6", e, `a message taken off, ${k}, ${a.off === "left" ? "taken off" : "settled"} before`);
+          counts(unitOf(a, k), -1);
           a.off = "left";
           return undefined;
         });
         if (bad) return bad;
       }
+      // (in process each message is settled by itself)
+      const rest = durable ? [...units].reduce((n, u) => n + open.get(u)!, 0) : 0;
+      if (rest) return fail("W6", e, `a settlement of a part of its unit: ${rest} more of its messages ${rest === 1 ? "is" : "are"} in it`);
     }
   }
   return { ok: true, header, entries };

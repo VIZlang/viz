@@ -902,9 +902,9 @@ export class DurableRuntime {
    *  that rejects is told by both */
   readonly opts: DurableOptions;
   private readonly emptied: InternalOptions["emptied"];
-  /** whether a trace is kept, and its file, once the run has made its first export */
-  private readonly tracing: boolean;
-  private sink: TraceSink | undefined;
+  /** what makes the trace's file, where a trace is kept, as it was when the runtime was made; and the file, from the first export of the run to its stop */
+  private readonly tracing: DurableOptions["trace"];
+  private sink: Required<TraceSink> | undefined;
   /** whether its header is in it */
   private headed = false;
   /** the instances that may have a commit which no file of the trace has, each with the number of its newest one; undefined before the first export of the run, which looks at every instance */
@@ -926,7 +926,7 @@ export class DurableRuntime {
     wholeOption("idHorizon", opts.idHorizon, 1);
     wholeOption("recordHorizon", opts.recordHorizon, 0);
     const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { told: [], steps: [], answered: [], out: [], sched: [], breach: [], occ: [], at: new Map() })); return c; };
-    this.tracing = !!this.opts.trace;
+    this.tracing = this.opts.trace;
     const its = this.innerOptions({
       output: (o) => { capOf(o.entity).out.push(o); },
       schedule: (t) => { capOf(t.entity).sched.push({ t, un: false, waited: this.inner.waited(t) }); },
@@ -1086,10 +1086,11 @@ export class DurableRuntime {
   wake(entity: string): void { this.drive(entity, this.wakeSteps(entity)); }
   /** Appends to the trace's file (`DurableOptions.trace`, without which it throws) the entry of each commit that is not in it yet, of every instance, in the
    *  order of its commits, and syncs the file once. Returns how many `entries` it appended. Nothing else of the process runs meanwhile, so give it `most`: it then stops once it has appended that many, or read that many
-   *  instances, and says with `more` that the next call goes on from there. One that throws (a full disk, say) has lost nothing: the next call appends what the file does not have for certain,
-   *  so an entry may be there twice, the same both times. An instance with an entry going on, or in quarantine, is left for a later call.
+   *  instances. `more`: a call made now has something to append, left by that limit or by a step that was taken meanwhile. `skipped`: the instances that it may not read, in quarantine or with an entry going on (this call is then from a function of the host that the entry calls):
+   *  what they have that no file has stays in the store, for a later call or the next run. One that throws (a full disk, say) has lost nothing: the next call appends what the file does not have for certain,
+   *  so an entry may be there twice, the same both times. After the stop of the run it throws, and the file is closed.
    *  One export at a time: a call from a function of the host that an export calls (`onStoreBreach`, the trace's own file) throws `runtime.reentrant_export` */
-  exportTrace(most?: number): { entries: number; more: boolean } { return this.drive("", this.exportSteps(most)); }
+  exportTrace(most?: number): { entries: number; more: boolean; skipped: string[] } { return this.drive("", this.exportSteps(most)); }
   /** OU, the operator's command (durable-op6.md 11.5): settles the unit at the head of one queue of `entity`, given by its
    *  name (`HandOff.unit`), whatever is left of it, as `taken` (the operator asserts that its receiver took it) or as `lost`
    *  (that no receiver took it and none will, an attempt under way included): for a unit no answer settles (Lemma U). The
@@ -1243,30 +1244,39 @@ export class DurableRuntime {
   }
 
   /** EXPORT (item2-proof.md 2.3) */
-  private *exportSteps(most = Infinity): Gen<{ entries: number; more: boolean }> {
+  private *exportSteps(most = Infinity): Gen<{ entries: number; more: boolean; skipped: string[] }> {
     if (!this.started) throw new Error("the durable runtime takes no entry before its restart (start)");
     if (!this.tracing) throw new Error("exportTrace: the runtime was made without the option 'trace'");
     if (most !== Infinity && !(Number.isSafeInteger(most) && most > 0)) throw new TypeError("exportTrace: the most entries that one call appends are a whole number, 1 or more");
-    if (this.exporting) throw new RuntimeError("exportTrace from a function of the host that an export is calling: one export at a time. Nothing is lost: the one that is going on goes on, and says whether there is more", undefined, { code: "runtime.reentrant_export", values: {} });
+    if (this.stopped) throw new RunStopped("no export is made after the stop");
+    if (this.exporting) throw new RuntimeError("exportTrace from a function of the host that an export is calling: one export at a time. Nothing is lost: the one that is going on goes on where this error is caught, and ends with it where it is not", undefined, { code: "runtime.reentrant_export", values: {} });
     this.exporting = true;
-    try { return yield* this.exportOnce(most); } finally { this.exporting = false; }
+    try { return yield* this.exportOnce(most); } finally { this.exporting = false; if (this.stopped) this.closeTrace(); }
   }
-  private *exportOnce(most: number): Gen<{ entries: number; more: boolean }> {
-    const sink = this.sink ??= sinkOf(this.opts.trace!(this.sid));
+  /** The trace's file, closed once the run has stopped. (A function of the host may stop it in an export, which goes on to its end, and closes the file there) */
+  private closeTrace(): void {
+    const file = this.sink;
+    if (!file || this.exporting) return;
+    this.sink = undefined;
+    // (each line that an export said it has was synced: a close that fails takes none)
+    try { file.close(); } catch (e) { giveNotice(this.opts, () => `the trace's file could not be closed: ${say(e)}`); }
+  }
+  private *exportOnce(most: number): Gen<{ entries: number; more: boolean; skipped: string[] }> {
+    const sink = this.sink ??= sinkOf(this.tracing!.call(this.opts, this.sid));
     if (!this.headed) {
       sink.write(canonical(headerOf(this.generated, "durable", { horizon: this.R, idHorizon: this.opts.idHorizon ?? 4096, recordHorizon: this.opts.recordHorizon ?? 64 }, this.sid)));
       sink.sync();
       this.headed = true;
     }
     const errs: HostErrors = { first: null }, put: { x: string; m: Mem; newest: number; keys: RecordKey[]; all: boolean }[] = [];
-    let entries = 0, reads = 0, more = false;
+    let entries = 0, reads = 0;
     const unfiled = this.unfiled ??= new Map(this.store.list().map((x) => [x, 0]));
     let round = unfiled.size;
     for (const [x, newest] of unfiled) {
       if (!round--) break;
       const m = this.mem(x);
       if (m.quarantined || this.holding(x)) continue;
-      if (reads === most || entries === most) { more = true; break; }
+      if (reads === most || entries === most) break;
       reads++;
       // (to the end of the list: one that the store cannot read, at each export, keeps no other from its turn)
       unfiled.delete(x);
@@ -1284,7 +1294,6 @@ export class DurableRuntime {
         continue;
       }
       const now = todo.slice(0, most - entries), all = now.length === todo.length;
-      if (!all) more = true;
       // line 2: each appended, outside the window, so that no step waits for the file
       for (const [, r] of now) {
         yield "eps1";
@@ -1305,7 +1314,11 @@ export class DurableRuntime {
       if (all && unfiled.get(x) === newest) unfiled.delete(x);
     }
     this.rethrow(errs);
-    return { entries, more };
+    // what is on the list still: of the instances that may be read, those that the limit left, and those with a commit that came since
+    const skipped: string[] = [];
+    let more = false;
+    for (const x of unfiled.keys()) if (this.mems.get(x)?.quarantined || this.holding(x)) skipped.push(x); else more = true;
+    return { entries, more, skipped };
   }
 
   private *wakeSteps(x: string): Gen<void> {
@@ -1678,7 +1691,7 @@ export class DurableRuntime {
     try {
       for (const [x, m] of this.mems) if (m.effects.length) effects[x] = [...m.effects];
       this.endAll();
-    } finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }
+    } finally { try { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); } finally { this.closeTrace(); } }
     this.opts.observe?.({ t: "stop", g: this.g });
   }
 

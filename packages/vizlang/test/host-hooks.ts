@@ -1057,14 +1057,14 @@ async function named(mod: Mod, g: Any, small: Any, must: (ok: boolean, what: str
     const its = [...new Set(texts.flatMap((l) => [...l.matchAll(/(\S+) is not a function/g)].map((m) => m[1])))];
     must(its.join() === name, `${of}: ${name} is no function: it is told ${its.length ? `that ${its.join(", ")} is none` : `by ${JSON.stringify(texts.slice(0, 3))}`}`);
   };
-  // (`fresh` may be a word; `serveDurable` reads `onNotice` as it starts, and the durable runtime asks no `outside` here)
+  // (`fresh` may be a word; `serveDurable` reads `onNotice` as it starts, and a runtime its `trace`, as it is made; and the durable runtime asks no `outside` here)
   for (const name of Object.keys(HOOKS)) for (const mode of HOOKS[name].at.filter((m) => !AUTH.includes(m))) {
-    if (["externals", "counters", "fresh"].includes(name) || (name === "onNotice" && mode === "serveDurable") || (name === "outside" && mode === "DurableRuntime")) continue;
+    if (["externals", "counters", "fresh", "trace"].includes(name) || (name === "onNotice" && mode === "serveDurable") || (name === "outside" && mode === "DurableRuntime")) continue;
     const r = await play(mod, g, mode, name, () => "no function", true);
     says(mode, name, [...r.told, ...r.lines]);
   }
   const thrown = (f: () => unknown): string[] => { try { f(); } catch (e) { return [textOf(e), textOf((e as Any)?.cause)]; } return []; }, host = { clock: () => 0, instanceKey: (e: string) => `#${e}`, output: () => {}, schedule: () => {} };
-  for (const [name, its] of [["externals.ok", { externals: { ok: "no function" }, counters: { L: () => 5 } }], ["counters.L", { externals: { ok: () => true }, counters: { L: "no function" } }]] as [string, Any][])
+  for (const [name, its] of [["externals.ok", { externals: { ok: "no function" }, counters: { L: () => 5 } }], ["counters.L", { externals: { ok: () => true }, counters: { L: "no function" } }], ["trace", { externals: { ok: () => true }, counters: { L: () => 5 }, trace: "no function" }]] as [string, Any][])
     says("Runtime", name, thrown(() => new mod.R.Runtime(g, { ...host, ...its }).receive("e", "u", "Go", [], { id: "1", key: "#e" })));
   for (const mode of ["serveHttp", "serveDurable"]) for (const name of ["onNotice", "onError", "onRequestError", "onLost"]) {
     if (name === (mode === "serveDurable" ? "onLost" : "onNotice")) continue; // (the one has no `onLost`, and the other is played above)

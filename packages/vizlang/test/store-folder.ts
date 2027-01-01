@@ -1691,6 +1691,43 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const e = (() => { try { traceFile(file); return null; } catch (x) { return (x as { code?: string }).code; } })();
       same(e, "EEXIST", "a file that is there");
     }
+    // the trace's files that are open: none once the run has ended, or the host has closed the one of a run in process, which takes no line after that. And none where the folder's own sync fails: no file is left, so the next try makes it
+    {
+      const data = fresh(), traces = fresh(), file = path.join(traces, "one.viztrace"), open = new Map<number, string>(), saw: unknown[] = [];
+      fs.mkdirSync(traces);
+      const tries = <T>(f: () => T): T | string => { try { return f(); } catch (x) { return (x as { code?: string }).code ?? String(x).replace(/^.*(takes no more lines: it was closed)$/, "$1"); } };
+      await patched("openSync", (real) => ((f: string, flags: string) => { const fd = f === traces ? real(file, "r+") : real(f, flags); if (f === traces || f.endsWith(".viztrace")) open.set(fd, path.basename(f)); return fd; }) as never, () => patched("closeSync", (real) => ((fd: number) => { open.delete(fd); real(fd); }) as never, async () => {
+        for (const how of ["close", "stop"] as const) {
+          const s = await w.serve(data, { trace: traceFiles(traces) });
+          await add(s.url, "e", how);
+          s.runtime.exportTrace();
+          const was = open.size;
+          if (how === "stop") s.runtime.stop();
+          await s.close();
+          saw.push(was, open.size);
+        }
+        same(saw.splice(0), [1, 0, 1, 0], "the trace's files that are open in a run that has exported, and once it has ended");
+        const to = traceFile(file), rt = new Runtime(g, { trace: to, output: () => {} }), go = (id: string) => tries(() => rt.receive("e", "cli", "Add", [1], { id }).outcome);
+        saw.push(go("1"), open.size);
+        to.close();
+        saw.push(open.size);
+        // (another file may have the number of the one that is closed)
+        const size = fs.statSync(file).size, other = path.join(traces, "other"), fd = fs.openSync(other, "wx");
+        to.close();
+        saw.push(go("2"), rt.snapshot("e")!.variables.n, fs.statSync(file).size - size, fs.statSync(other).size, tries(() => { fs.closeSync(fd); return "open"; }));
+        same(saw.splice(0), ["received", 1, 0, "takes no more lines: it was closed", 1, 0, 0, "open"], "a run in process whose file the host closes");
+        const on = process.platform;
+        for (const make of [() => { traceFile(path.join(traces, "two.viztrace")).close(); }, () => { (traceFiles(traces)("S") as { close(): void }).close(); }]) {
+          let bad = true;
+          await patched("fsyncSync", (real) => ((n: number) => { if (bad) { bad = false; throw EIO("EIO"); } real(n); }) as never, async () => {
+            // (a folder is synced where the system can)
+            Object.defineProperty(process, "platform", { value: "linux" });
+            try { saw.push(tries(make), open.size, tries(make), open.size); } finally { Object.defineProperty(process, "platform", { value: on }); }
+          });
+        }
+        same([...saw, fs.readdirSync(traces).filter((n) => /^(two|S)/.test(n)).sort().join()], ["EIO", 0, undefined, 0, "EIO", 0, undefined, 0, "S.1.viztrace,two.viztrace"], "a file whose folder could not be synced, and the next try");
+      }));
+    }
   },
 };
 
@@ -1787,7 +1824,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the code of what is not known is that of a later run", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; whether", to: "coded(\"runtime.store_taken\", `${what}${more}; whether" }] },
   { name: "the code of a peer's word is that of a later run in the folder", gate: "ends", edits: [{ from: "coded(\"runtime.store_taken_unknown\", `${what}${more}; no later", to: "coded(\"runtime.store_taken\", `${what}${more}; no later" }] },
   { name: "a run of a later version has no code", gate: "format", edits: [{ from: "coded(\"runtime.store_taken\", `a later version of vizlang has the folder${met}`, { folder: this.folder }, cause)", to: "new Error(`a later version of vizlang has the folder${met}`)" }] },
-  { name: "an own error as the hand-offs end leaves the store unstopped", gate: "ends", edits: [{ file: "durable/index.ts", from: "} finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }", to: "} finally { /* nothing */ }\n    this.store.stop(this.g, { reason, nonce: this.nonce, effects });" }] },
+  { name: "an own error as the hand-offs end leaves the store unstopped", gate: "ends", edits: [{ file: "durable/index.ts", from: "} finally { try { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); } finally { this.closeTrace(); } }", to: "} finally { /* nothing */ }\n    this.store.stop(this.g, { reason, nonce: this.nonce, effects });" }] },
   { name: "the end of a fenced run hangs on its stop", gate: "ends", edits: [{ from: "if (this.engine.beaten && !this.ended) setImmediate(", to: "if (!this.g) setImmediate(" }, { from: "if (r === \"fenced\") setImmediate(", to: "if (!this.g) setImmediate(" }] },
   { name: "a later run that has ended is told as one that serves", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "ended: g > 0, lock }", to: "ended: false, lock }" }] },
   { name: "that a later run has ended is said by the first list", gate: "ends", edits: [{ file: "store/engine/engine.ts", from: "if (g && !names.includes(`STOP-${g}`)) return { g, ended: false, lock: 0 };", to: "if (g) return { g, ended: names.includes(`STOP-${g}`), lock: 0 };" }] },
@@ -1894,7 +1931,12 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a line whose file failed is not written again", gate: "trace", edits: [{ file: "durable/index.ts", from: "        sink.write(canonical(entryOf(x, r)));\n", to: "        m.exported.add(commitKey(r.v, r.c));\n        sink.write(canonical(entryOf(x, r)));\n" }] },
   { name: "a run goes on with the trace's file of the one before", gate: "trace", edits: [{ file: "trace.ts", from: "try { fd = fs.openSync(file, \"wx\"); }", to: "try { fd = fs.openSync(file, \"a\"); }" }] },
   { name: "a run in process writes over the trace that is there", gate: "trace", edits: [{ file: "trace.ts", from: "fs.openSync(file, \"wx\"), file);", to: "fs.openSync(file, \"w\"), file);" }] },
-  { name: "a line of a run in process is not synced before its step", gate: "trace", edits: [{ file: "trace.ts", from: "return (line) => { to.write(line); to.sync(); };", to: "return (line) => { to.write(line); };" }] },
+  { name: "a line of a run in process is not synced before its step", gate: "trace", edits: [{ file: "trace.ts", from: "Object.assign((line: string) => { to.write(line); to.sync(); }", to: "Object.assign((line: string) => { to.write(line); }" }] },
+  { name: "the trace's file stays open after the run", gate: "trace", edits: [{ file: "trace.ts", from: "close: () => { hear(to.close?.(), rejected(\"trace\", [])); }", to: "close: () => {}" }] },
+  { name: "a file of the trace that is closed is closed again, by a number that another has", gate: "trace", edits: [{ file: "trace.ts", from: "if (this.closed) return; this.closed = true;", to: "this.closed = true;" }] },
+  { name: "a file of the trace takes lines after it was closed, by a number that another has", gate: "trace", edits: [{ file: "trace.ts", from: "    if (this.closed) throw new Error(", to: "    if (this.closed && this.broken) throw new Error(" }] },
+  { name: "a file whose folder could not be synced stays open", gate: "trace", edits: [{ file: "trace.ts", from: "[() => { fs.closeSync(fd); }, () =>", to: "[() =>" }] },
+  { name: "a file whose folder could not be synced stays there", gate: "trace", edits: [{ file: "trace.ts", from: ", () => { fs.unlinkSync(file); }]", to: "]" }] },
   { name: "any text is the id of a store in the name of a file", gate: "trace", edits: [{ file: "trace.ts", from: "if (!/^[A-Za-z0-9_-]+$/.test(store)) throw", to: "if (!store) throw" }] },
 ];
 let copies = 0;
