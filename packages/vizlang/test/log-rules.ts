@@ -4,6 +4,7 @@
 //     book is asked for each group, key and offset, and from each state a run has to lead to one in which all is done;
 //   - the time while the store was closed: every history of 3 closings out of a list, against what is left of each wait;
 //   - what a rule refuses, and what it throws at, each by a call; and a floor that was held for long;
+//   - room in a log that refuses: what leaves, and who is in the way, against a walk through the whole log; and how much of the log is looked at for it;
 //   - long runs by chance: up to 9 keys and 4 groups, two logs, limits that change, a clock that jumps, a store that is closed in between, also by
 //     a crash. Some of them, and each case, on the reference store too: each rule is asked on its logs as well, and each frame is a commit there;
 //   - each broken rule is a mutation of the file, and the gate that is named with it has to find it.
@@ -12,8 +13,8 @@
 // each mutation that names no gate yet, those that find it.
 import * as rules from "../src/runtime/log/rules.js";
 import { eachMutant, foundBy, type FoundBy, type Mutation, type MutantGate } from "./mutant.js";
-import { apply, chance, held, made, onStore, overAt, search, walk, type Op, type Result, type Rules, type World } from "./log-world.js";
-import type { Change, Clock, Closing, Log } from "../src/runtime/store/types.js";
+import { apply, chance, held, made, numbers, onStore, overAt, search, walk, type Op, type Result, type Rules, type World } from "./log-world.js";
+import type { Change, Clock, Closing, Entry, Group, Key, Log, Position, Records, Row } from "../src/runtime/store/types.js";
 
 const ALL = process.argv.includes("--all"), FIND = process.argv.includes("--find");
 let failures = 0;
@@ -292,16 +293,79 @@ function calls(R: Rules): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------- room in a log that refuses
+
+/** records that count how often one of them, or a key, is looked at */
+class Counted implements Records {
+  looked = 0;
+  readonly bytes: number;
+  private readonly keys = new Map<Key, Entry[]>();
+  constructor(readonly l: readonly Entry[]) { this.bytes = l.reduce((n, e) => n + e.size, 0); for (const e of l) this.keys.set(e.key, [...(this.keys.get(e.key) ?? []), e]); }
+  get count(): number { return this.l.length; }
+  get(offset: number): Entry | undefined { return this.l.find((e) => e.at[3] === offset); }
+  private *each(l: readonly Entry[], offset: number): Iterable<Entry> { for (const e of l) if (e.at[3] >= offset) { this.looked++; yield e; } }
+  from(offset: number): Iterable<Entry> { return this.each(this.l, offset); }
+  of(key: Key, from = 0): Iterable<Entry> { this.looked++; return this.each(this.keys.get(key) ?? [], from); }
+  [Symbol.iterator](): Iterator<Entry> { return this.each(this.l, 0)[Symbol.iterator](); }
+}
+const at = (offset: number): Position => [0, 0, 0, offset];
+const refusing = (l: readonly Entry[], end: number, groups: { floor: number; rows: Map<Key, Row> }[], bytes: number): Log & { records: Counted } => {
+  const records = new Counted(l), group = (g: { floor: number; rows: Map<Key, Row> }, i: number): Group => ({ name: `g${i}`, id: `g${i}`, component: `C${i}`, set: `set ${i}`, by: "key", tells: true, began: { place: "beginning", from: [0], gone: 0 }, floors: [g.floor], rows: g.rows });
+  return { name: "log", id: "id", life: 0, layouts: [{ pieces: 1, type: null }], pieces: [{ layout: 0, piece: 0, start: l[0]?.at[3] ?? end, end, records }], limits: { largest: 3, room: { bytes, policy: "refuse" } }, groups: groups.map(group), past: [], seen: 0, records };
+};
+/** Logs drawn by chance, of up to 60 records and 3 groups that have done what they have, and a step that appends, and may end what it was given: what leaves for it, or how much is free and who is in the way,
+ *  is what a walk through the whole log finds (1.4 of log-proof.md, point 4). Then how much is looked at, where a walk would look at all. What is wrong, or null. */
+function room(R: Rules, n: number): string | null {
+  const ask = (log: Log, rows: Parameters<Rules["step"]>[1]["rows"], sizes: number[]): unknown => {
+    const r = R.step(new Map([["log", log]]), { rows, appends: sizes.map((size) => ({ log: "log", key: '"new"', size, time: 0, body: "b" })) });
+    return "changes" in r ? { leave: r.changes.get("log")!.flatMap((c) => (c.do === "leave" ? [c.at[3]] : [])) } : r;
+  };
+  for (let seed = 1; seed <= n; seed++) {
+    const next = numbers(seed), int = (k: number): number => Math.floor(next() * k), keys = 1 + int(8), end = 1 + int(60), most = 1 + int(3);
+    const l = Array.from({ length: end }, (_, o): Entry => ({ at: at(o), key: `"k${int(keys)}"`, size: 1 + int(most), time: 0 })).filter(() => next() < 0.8);
+    const groups = Array.from({ length: int(4) }, () => {
+      const rows = new Map<Key, Row>(), much = next(), open: Entry[] = [];
+      for (let k = 0; k < keys; k++) { const its = l.filter((e) => e.key === `"k${k}"`), c = next() < much ? int(its.length + 1) : 0; if (c) rows.set(`"k${k}"`, { c: its[c - 1]!.at }); if (c < its.length) open.push(its[c]!); }
+      const first = Math.min(end, ...open.map((e) => e.at[3])), floor = next() < 0.5 ? first : int(first + 1);
+      for (const [key, r] of rows) if (r.c![3] < floor) rows.delete(key);
+      for (const e of open) if (next() < 0.1) rows.set(e.key, { ...rows.get(e.key), h: { at: e.at, by: "x", again: 0 } });
+      return { floor, rows, open };
+    });
+    const sizes = Array.from({ length: 1 + int(2) }, () => 1 + int(3)), asked = sizes.reduce((a, b) => a + b), bytes = l.reduce((m, e) => m + e.size, 0), log = refusing(l, end, groups, Math.max(6, bytes + asked - int(next() < 0.5 ? 6 : bytes + 1)));
+    const of = next() < 0.6 ? int(3) : 3, e = groups[of]?.open[int(groups[of]!.open.length)], rows = e ? [{ log: "log", group: `g${of}`, set: `set ${of}`, by: "x", key: e.key, read: { at: e.at, size: e.size, body: "b" }, end: { as: "ack" as const } }] : [];
+    const done = groups.map((g, i) => (x: Entry): boolean => x.at[3] < g.floor || x.at[3] <= (g.rows.get(x.key)?.c?.[3] ?? -1) || (i === of && x === e));
+    let stay = bytes, way: { group: string; key: Key } | undefined;
+    const leave: number[] = [], limit = log.limits.room!.bytes;
+    for (const x of l) { if (stay + asked <= limit) break; const g = done.findIndex((f) => !f(x)); if (g >= 0) way ??= { group: `g${g}`, key: x.key }; else if (groups.length) { leave.push(x.at[3]); stay -= x.size; } }
+    const want = JSON.stringify(stay + asked <= limit ? { leave } : { full: [{ log: "log", asked, free: Math.max(0, limit - stay), ...way }] }), got = JSON.stringify(ask(log, rows, sizes));
+    if (got !== want) return `log ${seed}: ${got}, and not ${want}`;
+  }
+  // 3,000 records of 1,000 keys. One group has done them all, and the other one ...
+  const all = (count: number): Entry[] => Array.from({ length: count }, (_, o) => ({ at: at(9000 + o), key: `"k${o % 1000}"`, size: 1, time: 0 })), other = (count: number) => ({ floor: 9000 + count, rows: new Map<Key, Row>() }), some = (k: number, n: number, r: (o: number) => Row) => new Map(Array.from({ length: n }, (_, i): [Key, Row] => [`"k${k + i}"`, r(k + i)]));
+  const COSTS: [what: string, count: number, rows: Map<Key, Row>, most: number][] = [
+    ["has done none", 3000, new Map(), 2],
+    ["has done the first one of 10 keys", 3000, some(5, 10, (o) => ({ c: at(9000 + o) })), 100],
+    ["has done none of the 5 that are there, and has markers for 3,000 keys", 5, some(0, 3000, (o) => ({ m: at(o) })), 20],
+    ["has done all but those of the first key", 3000, some(1, 999, (o) => ({ c: at(11_000 + o) })), 10],
+  ];
+  for (const [what, count, rows, most] of COSTS) {
+    const log = refusing(all(count), 9000 + count, [{ floor: 9000, rows }, other(count)], count), got = JSON.stringify(ask(log, [], [1]));
+    if (log.records.looked > most) return `where a group ${what}, ${log.records.looked} looks are needed to see what leaves: ${got.slice(0, 200)}`;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- the gates, and the broken rules
 
 const RUNS = ALL ? 1000 : 30, STORED = ALL ? 300 : 5, MOVES = 300;
-type Gate = "runs" | "time" | "calls" | "held" | "chance";
+type Gate = "runs" | "time" | "calls" | "held" | "room" | "chance";
 /** The gates of the broken rules. A case has a small bound on its states, to which only a broken rule can come. */
 const gates = (R: Rules): Record<Gate, MutantGate> => ({
   runs: { programs: () => Object.keys({ ...CASES, ...NEVER }), bad: (x) => run(R, CASES[x] ?? NEVER[x]!, 20_000).bad ?? null },
   time: { bad: () => time(R, 2) },
   calls: { bad: () => calls(R) },
   held: { bad: () => held(R) },
+  room: { bad: () => room(R, 2000) },
   chance: { programs: () => Array.from({ length: 40 }, (_, i) => i + 1), bad: (x) => chance(R, x as number, MOVES) },
 });
 type Broken = [name: string, from: string, to: string, by: FoundBy<Gate>, ...also: [string, string][]];
@@ -352,7 +416,7 @@ const BROKEN: Broken[] = [
   ["a new marker says that its first one is done", "at[2], at[3] - 1] as const", "at[2], at[3]] as const", { runs: ["three are over by age, and two leave in a frame"] }],
   ["a new marker at the first record has a cursor", "!r.h && at[3] > 0", "!r.h && at[3] >= 0", { runs: ["room for 2, the oldest go"] }],
   ["of two that leave by age in one frame the last one is the first", "{ if (draft.gone.size >= most || due(e.time, age, closings) > now) break; draft.leave(e); }", "{ if (l.length >= most || due(e.time, age, closings) > now) break; l.unshift(e); }\n  for (const e of l) draft.leave(e);", { runs: ["three are over by age, and two leave in a frame"] }, ["const draft = new Draft(log), { age } = log.limits;", "const draft = new Draft(log), { age } = log.limits, l: Entry[] = [];"]],
-  ["of two that leave for room in one frame the last one is the first", "    draft.leave(e);\n    stay -= e.size;\n  }", "    l.unshift(e);\n    stay -= e.size;\n  }\n  for (const e of l) draft.leave(e);", { runs: ["records of 1 to 3 bytes, the oldest go"] }, ["let stay = records.bytes, way", "const l: Entry[] = [];\n  let stay = records.bytes, way"]],
+  ["of two that leave for room in one frame the last one is the first", "    draft.leave(e);\n    stay -= e.size;\n    if (stay + asked <= room.bytes) break;\n  }", "    l.unshift(e);\n    stay -= e.size;\n    if (stay + asked <= room.bytes) break;\n  }\n  for (const e of l) draft.leave(e);", { runs: ["records of 1 to 3 bytes, the oldest go"] }, ["let stay = records.bytes;", "const l: Entry[] = [];\n  let stay = records.bytes;"]],
   ["the cursor before a marker goes on with it", "else if (before(r.m, e.at)) this.put(g, e.key, { ...r, m: e.at });", "else if (before(r.m, e.at)) this.put(g, e.key, marked({ ...(r.h && { h: r.h }), ...(r.kept && { kept: r.kept }) }, e.at));", { runs: ["room for 2, the oldest go"] }],
   ["what is late goes on to the appends", "    if (stale.length) continue;\n", "", { runs: ["two instances, and what both are given leaves"] }],
   ["a late step ends what another instance holds", " && h.by === by;", ";", { runs: ["two instances, and both are given one message"] }],
@@ -382,16 +446,27 @@ const BROKEN: Broken[] = [
   ["one log is done, and another has no room", ": large.length ? { large } : full.length ? { full } : { changes };", ": changes.size ? { changes } : large.length ? { large } : full.length ? { full } : { changes };", { runs: ["a second log that refuses, two appends in a step"] }],
   ["room is not asked", "const no = room && appends.length ? makeRoom", "const no = room && appends.length > 9 ? makeRoom", { runs: ["room for 2, the oldest go"] }],
   ["one leaves that did not have to", "    if (stay + asked <= room.bytes) break;", "    if (stay + asked < room.bytes) break;", { runs: ["room for 2, the oldest go, two keys"] }],
-  ["room is a byte more", "return stay + asked <= room.bytes ? undefined", "return stay + asked <= room.bytes + 1 ? undefined", { runs: ["room for 2, the oldest go, two keys"] }, ["    if (stay + asked <= room.bytes) break;", "    if (stay + asked <= room.bytes + 1) break;"]],
-  ["the bodies that are kept count", "let stay = records.bytes, way", "let stay = records.bytes + bytes(log.groups.flatMap((g) => [...g.rows.values()].flatMap((r) => r.kept ?? []))), way", { runs: ["the same, to its own key"] }],
-  ["room is what one group has done", "const g = log.groups.find((x) => !draft.done(x, e));", "const g = log.groups.every((x) => !draft.done(x, e)) ? log.groups[0] : undefined;", { runs: ["a late group, refuse"] }],
-  ["room is what had been done before the step", "(x) => !draft.done(x, e));", "(x) => !done(x, e));", { runs: ["a step appends to the log that it reads, refuse, room for 1"] }],
+  ["one leaves, and there was room", "if (stay + asked > room.bytes) for (const e", "if (stay + asked >= room.bytes) for (const e", { runs: ["room for 2, the oldest go, two keys"] }],
+  ["room is a byte more", "return stay + asked <= room.bytes ? undefined", "return stay + asked <= room.bytes + 1 ? undefined", { runs: ["room for 2, the oldest go, two keys"] }, ["    if (stay + asked <= room.bytes) break;", "    if (stay + asked <= room.bytes + 1) break;"], ["if (stay + asked > room.bytes) for", "if (stay + asked > room.bytes + 1) for"]],
+  ["the bodies that are kept count", "let stay = records.bytes;", "let stay = records.bytes + bytes(log.groups.flatMap((g) => [...g.rows.values()].flatMap((r) => r.kept ?? [])));", { runs: ["the same, to its own key"] }],
+  ["room is what one group has done", "groups.every((g) => draft.done(g, e))", "groups.some((g) => draft.done(g, e))", { runs: ["a late group, refuse"] }],
+  ["room is what had been done before the step", "groups.every((g) => draft.done(g, e))", "groups.every((g) => done(g, e))", { runs: ["a step appends to the log that it reads, refuse, room for 1"] }],
   ["room is made before the answer", "    for (const { of, ...t } of took) {", "    const answers = (): void => { for (const { of, ...t } of took) {", { runs: ["a step appends to the log that it reads, refuse, room for 1"] }, ["{ again: end.from }) } });\n    }", "{ again: end.from }) } });\n    } };"], ["    if (no) { full.push(no); continue; }", "    if (no) { full.push(no); continue; }\n    answers();"]],
-  ["room without a group", "if (g || !log.groups.length) continue;", "if (g) continue;", { runs: ["no group, refuse, room for 2"] }],
-  ["room is made below the first that is not done", "if (g || !log.groups.length) continue;", "if (g || !log.groups.length) break;", { runs: ["room for 2, refuse, a key that never gets its Ack"] }],
-  ["the last one that is in the way is named", "if (g) way ??= {", "if (g) way = {", { runs: ["records of 1 to 3 bytes, refuse"] }],
+  ["room without a group", "  if (!last) return;\n", "  if (!last) { yield* records; return; }\n", { runs: ["no group, refuse, room for 2"] }],
+  ["room is made below the first that is not done", "if (all(e)) yield e; }", "if (!all(e)) return; yield e; }", { runs: ["room for 2, refuse, a key that never gets its Ack"] }],
+  ["what is done is not looked for beyond the walk", "  yield* more.sort((", "  if (!more) yield* more.sort((", { room: [] }],
+  ["what is done beyond the walk leaves key by key", "yield* more.sort((e, f) => e.at[3] - f.at[3]);", "yield* more;", { room: [] }],
+  ["what the group of the lowest floor has done leaves, though another one has not", "if (!all(e)) break; more.push(e);", "if (!draft.done(last, e)) break; more.push(e);", { room: [] }],
+  ["what the step itself ends does not leave for it", "new Set([...last.rows.keys(), ...own.keys()])", "last.rows.keys()", { room: [] }],
+  ["beyond the walk one is left out", "records.of(key, from)", "records.of(key, from + 1)", { room: [] }],
+  ["the walk ends below the lowest floor", "e.at[3] >= floor && look-- === 0", "look-- === 0", { room: [] }],
+  ["the group of the highest floor says what every group has done", "l.floors[0]! <= g.floors[0]!", "l.floors[0]! >= g.floors[0]!", { room: [] }],
+  ["the walk goes through the whole log", "look-- === 0", "look-- === Infinity", { room: [] }],
+  ["each key that has a row is looked at, where the first record can leave", "const LOOK = 4;", "const LOOK = 0;", { room: [] }],
+  ["the last one that is in the way is named", "for (const e of records.from(lowest(groups)?.floors[0] ?? Infinity)) {", "for (const e of [...records.from(lowest(groups)?.floors[0] ?? Infinity)].reverse()) {", { runs: ["records of 1 to 3 bytes, refuse"] }],
+  ["of two groups that are in the way the last one is named", "const g = groups.find((x) => !draft.done(x, e)); if (g)", "const g = [...groups].reverse().find((x) => !draft.done(x, e)); if (g)", { room: [] }],
   ["there is room of less than nothing", "free: Math.max(0, room.bytes - stay)", "free: room.bytes - stay", { runs: ["less room, refuse"] }],
-  ["the newest go", "  for (const e of records) {\n    if (stay", "  for (const e of [...records].reverse()) {\n    if (stay", { runs: ["room for 2, refuse"] }],
+  ["the newest go", "for (const e of refuse ? spent(draft) : records) {", "for (const e of [...(refuse ? spent(draft) : records)].reverse()) {", { runs: ["room for 2, refuse"] }],
   ["the appends come before what leaves", "if (list.length) changes.set(name, list);", "if (list.length) changes.set(name, list.reverse());", { runs: ["records of 1 to 3 bytes, the oldest go"] }],
   // what leaves
   ["a marker for one group alone", "    for (const g of this.log.groups) {\n      if (this.done(g, e)) continue;", "    for (const g of this.log.groups.slice(0, 1)) {\n      if (this.done(g, e)) continue;", { runs: ["two groups, by age"] }],
@@ -497,6 +572,7 @@ if (!FIND && !process.argv.includes("--mutations")) {
   one(`the time while the store was closed, every history of up to ${ALL ? 4 : 3} closings`, () => time(rules, ALL ? 4 : 3));
   one("what is refused, and what is an error", () => calls(rules));
   one("600 records behind one that is not done", () => held(rules));
+  one(`what leaves from ${ALL ? 200_000 : 20_000} logs that refuse, and how much is looked at for it`, () => room(rules, ALL ? 200_000 : 20_000));
   for (const k of Object.keys(made)) delete made[k];
   one(`${RUNS} long runs by chance`, () => { for (let i = 1; i <= RUNS; i++) { const bad = chance(rules, i, MOVES); if (bad) return bad; } return null; });
   one(`${STORED} more, with each rule asked on the reference store too, and each frame a commit there`, () => { for (let i = 1; i <= STORED; i++) { const bad = chance(onStore(rules), 1e6 + i, MOVES); if (bad) return bad; } return null; });
@@ -508,7 +584,7 @@ if (!ALL) {
   const t = Date.now(), by = new Map(BROKEN.map(([name, , , b]) => [name, b]));
   let found = 0;
   await eachMutant(BROKEN.filter(([, , , b]) => !FIND || !Object.keys(b).length).map(([name, from, to, , ...also]): Mutation => ({ name, file: "runtime/log/rules.ts", from, to, also: also.map(([a, b]) => [a, b]) })), async (m, _, load) => {
-    const r = foundBy(m.name, FIND ? { runs: [], calls: [], time: [], held: [], chance: [] } : by.get(m.name)!, gates((await load("runtime/log/rules.ts")) as Rules), FIND);
+    const r = foundBy(m.name, FIND ? { runs: [], calls: [], time: [], held: [], room: [], chance: [] } : by.get(m.name)!, gates((await load("runtime/log/rules.ts")) as Rules), FIND);
     if (r.ok) found++;
     if (!r.ok || FIND || process.env.VIZ_SHOW) say(r.ok, r.text);
   }, false, false, "runtime");
