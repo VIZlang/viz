@@ -3,6 +3,14 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **The store takes logs, and several components of one folder** (LG1 of docs/design/0.4-log.md; docs/design/log-store.md). One commit changes one instance, or none, and any number of logs, in one frame
+  and with one `fsync`. A log has records, groups and rows, and one sum over all that it has, which the check of each pass compares, so that a commit of which a store lost a part is found. The bodies of
+  the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
+  the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
+  folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
+  (`runtime.component_missing`). Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
+  check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
+  `test/store-folder.ts`.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The

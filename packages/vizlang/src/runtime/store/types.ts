@@ -115,7 +115,7 @@ export type CommitResult = "ok" | "conflict" | "fenced" | "full";
 export type FenceResult = "ok" | "fenced";
 
 /** What a look reads: the instances and their records, as they were at one moment */
-export type Look = Pick<Store, "list" | "read">;
+export type Look = Pick<Store, "list" | "read" | "log" | "logs">;
 
 /** The operations of 2.3 (with durable-op6.md 3.1). Synchronous (decision Q13). */
 export interface Store {
@@ -128,6 +128,8 @@ export interface Store {
   /** optional: once fenced, the instances of which the store may have lost an acknowledged commit, with what an operator is
    *  told: the run takes no step on them (Q12) */
   quarantined?(): { x: string; why: string }[];
+  /** optional: once fenced, the logs of which the store may have lost an acknowledged frame, with what an operator is told: no step and no change is made on one */
+  doubted?(): { log: string; why: string }[];
   /** the state record of `x` (or none), every commit record and outbox entry of `x`, and `F`, as one snapshot */
   read(x: string): Snapshot;
   /** at one instant: if `g < F`, nothing changes and the answer is `fenced`; if the version of `x` is `expect` (0: no
@@ -266,9 +268,9 @@ export interface Row {
   /** The body of `h` is kept aside, since its record left. By `keep` and `unkeep` alone: a change of the row does not touch it */
   kept?: { at: Position; size: number };
 }
-/** `mark`: it is a marker (`Truncated`), and not a record. `again`: absent while the component still works on it; else its part of the conversation is over without an
- *  `Ack`, and it is handed over again from this time on */
-export interface Held { at: Position; mark?: true; again?: number }
+/** `by`: the instance that has it: of two that may be given one record, a late `Ack` of the one is not the other's. `mark`: it is a marker (`Truncated`), and not a record.
+ *  `again`: absent while the component still works on it; else its part of the conversation is over without an `Ack`, and it is handed over again from this time on */
+export interface Held { at: Position; by: string; mark?: true; again?: number }
 
 export interface Log {
   name: string;
@@ -327,8 +329,9 @@ export interface LogTxn { c: CommitId; clock: Clock; log?: LogPart }
 export interface Logged { log: string; seen: number; at: { at: Position; hash: string }[] }
 
 /** The clock that a frame puts on record. `now`: never below the one before it. `next`: until when the next one is on record if the run goes on; at an orderly stop it
- *  is `now`. After a crash the store takes itself to have been open until `next`, and no longer than until the opening */
-export interface Clock { now: number; next: number }
+ *  is `now`. After a crash the store takes itself to have been open until `next`, and no longer than until the opening. `shut`, in a commit alone: the store was not open from
+ *  then until `now`, though the run went on (a clock that was put on, a machine that slept): a closing as one between two runs */
+export interface Clock { now: number; next: number; shut?: number }
 /** a time at which the store was closed: until when it takes itself to have been open, and when it was opened */
 export interface Closing { shut: number; open: number }
 /** `incarnation`: drawn at each opening (OL-17 (b)). It is the nonce of the run, with which each of its commit ids begins */

@@ -185,6 +185,16 @@
       ]
     },
     {
+      "code": "runtime.component_missing",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveFolder was given a component that the folder does not have, without create: true. Its name may be wrong, and its state then is under another one; or the component is new, and this is its first start. Nothing is run, and nothing is begun.",
+      "values": [
+        "folder",
+        "component"
+      ]
+    },
+    {
       "code": "runtime.contract_mismatch",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-02",
@@ -444,6 +454,16 @@
         "stored",
         "given",
         "component"
+      ]
+    },
+    {
+      "code": "runtime.store_shared",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that serveFolder has opened: it has several components, or logs, which 'components' names. Nothing is run, and no file of it was changed; serveFolder serves it.",
+      "values": [
+        "folder",
+        "components"
       ]
     },
     {

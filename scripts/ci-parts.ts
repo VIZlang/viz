@@ -30,6 +30,7 @@ export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name:
 export const LONG: readonly string[] = ["test/differential/run-timed.ts"];
 /** the tests run beside a part of a split one, by the name of the part, with whatever options they are run */
 export const BESIDE: Readonly<Record<string, readonly string[]>> = {
+  "durable-runtime-1": ["test/log-store.ts", "test/log-engine.ts"],
   "durable-runtime-2": ["test/durable-l0.ts", "test/tz-host.ts"],
   "durable-runtime-3": ["test/honest-peers.ts"],
   "durable-runtime-4": ["test/frontend.ts", "test/conformance/conformance.ts"],

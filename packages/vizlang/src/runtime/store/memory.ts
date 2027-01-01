@@ -26,7 +26,17 @@ function readOnce<T extends object>(r: T): T {
 export interface Taken { reg: string; v: number; recs: Map<RecordKey, string>; del: RecordKey[]; on?: TakenLogs }
 /** What a store takes of what a transaction does to logs, and of its clock: absent when it has neither. `bodies`: their texts, in the order of the changes that have one; `c`: its commit, and `gen` the generation */
 export interface TakenLogs { c: CommitId; gen: number; parts: TakenPart[]; bodies: string[]; clock?: Clock }
-const takeLogs = (c: CommitId, gen: number, logs: readonly LogPart[] | undefined, clock: Clock | undefined): TakenLogs => ({ c, gen, ...takeParts(logs ?? []), ...(clock && { clock: readOnce(clock) }) });
+/** the same of a commit without an instance. Throws as `takeTxn` does, and as it does it runs what the caller's `T` runs */
+export function takeChange(g: number, T: LogTxn): TakenLogs {
+  const { c, clock, log } = T;
+  if (typeof c !== "string") throw new TypeError(`a transaction with a commit id of type ${typeof c}`);
+  if ("logs" in T) throw new Error("a commit without an instance is of one log");
+  return takeLogs(c, g, log && [log], clock);
+}
+function takeLogs(c: CommitId, gen: number, logs: readonly LogPart[] | undefined, clock: Clock | undefined): TakenLogs {
+  const { now, next, shut } = clock ?? {};
+  return { c, gen, ...takeParts(logs ?? []), ...(clock && { clock: { now: now!, next: next!, ...(shut !== undefined && { shut }) } }) };
+}
 /** What a transaction does to the logs, computed before anything of it applies: a plan for each part, and the clock */
 export interface Staged { plans: Plan[]; clock: Clock }
 /** throws unless what a key of `r` is made of, and the version compared by, are strings and whole numbers: a key made of anything else
@@ -101,7 +111,8 @@ export class MemoryStore implements Store {
   }
 
   fence(h: number): FenceResult {
-    const { all } = this, joins = h === all.F && all.served.size > 0 && !all.served.has(this.component);
+    // (once the run has its stop record it does nothing more, and a component that comes then is one of no run)
+    const { all } = this, joins = h === all.F && all.served.size > 0 && !all.served.has(this.component) && !all.stopRecs.has(h);
     if (h > all.F) { all.F = h; all.fences.push(h); all.served.clear(); all.incarnation = newNonce(); all.times.opens(); } else if (!joins) return "fenced";
     all.served.set(this.component, null);
     return "ok";
@@ -143,11 +154,9 @@ export class MemoryStore implements Store {
     return "ok";
   }
   change(g: number, T: LogTxn): CommitResult {
-    const { c, clock, log } = T, refuses = (): CommitResult | null => (g < this.F ? "fenced" : g !== this.F ? "conflict" : null), no = refuses();
+    const refuses = (): CommitResult | null => (g < this.F ? "fenced" : g !== this.F ? "conflict" : null), no = refuses();
     if (no) return no;
-    if (typeof c !== "string") throw new TypeError(`a transaction with a commit id of type ${typeof c}`);
-    if ("logs" in T) throw new Error("a commit without an instance is of one log");
-    const t = takeLogs(c, g, log && [log], clock), since = refuses();
+    const t = takeChange(g, T), since = refuses();
     if (since !== null) return since;
     if (this.moved(t)) return "conflict";
     this.applyLogs(t, this.stage(t)!);

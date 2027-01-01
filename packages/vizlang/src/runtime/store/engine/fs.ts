@@ -12,6 +12,8 @@ export interface EngineFS {
   read(name: string): Uint8Array;
   /** `len` bytes of a file from `off` on, fewer where it ends before; an error with code `ENOENT` if it has no such name */
   readAt(name: string, off: number, len: number): Uint8Array;
+  /** lets go what `readAt` keeps open */
+  release(): void;
   /** `stat` of a name: whether it exists. Any error but `ENOENT` counts as existing (the safe side of the writer's
    *  check: on Windows a name deleted while a process holds the file open answers `EPERM` until it is closed). */
   exists(name: string): boolean;
@@ -38,6 +40,8 @@ export interface EngineFS {
   syncDir(): void;
 }
 
+/** how many files `readAt` keeps open */
+const READING = 8;
 /** an error of the file system, with its code */
 export const fsError = (code: string, what: string): Error => Object.assign(new Error(`${code}: ${what}`), { code });
 export const codeOf = (e: unknown): string | undefined => (e as { code?: string } | null)?.code;
@@ -48,6 +52,8 @@ export const noRoom = (e: unknown): boolean => ["ENOSPC", "EDQUOT", "EFBIG", "EM
 
 /** The engine's file system on a real directory (`node:fs`, synchronous). */
 export class RealFS implements EngineFS {
+  /** the files that `readAt` read last, open still: on some systems it costs a hundred times as much to open one as to read a record of it */
+  private reading = new Map<string, number>();
   constructor(readonly dir: string) {}
   protected p(name: string): string { return path.join(this.dir, name); }
   list(): string[] { return fs.readdirSync(this.dir); }
@@ -62,11 +68,18 @@ export class RealFS implements EngineFS {
     } finally { fs.closeSync(fd); }
   }
   readAt(name: string, off: number, len: number): Uint8Array {
-    const fd = fs.openSync(this.p(name), "r"), all = Buffer.allocUnsafe(len);
+    const fd = this.reading.get(name) ?? fs.openSync(this.p(name), "r"), all = Buffer.allocUnsafe(len);
+    this.reading.delete(name); this.reading.set(name, fd);
+    if (this.reading.size > READING) this.letGo(this.reading.keys().next().value!);
     let n = 0;
-    try { for (let m = 1; m > 0 && n < len; n += m) m = fs.readSync(fd, all, n, len - n, off + n); } finally { fs.closeSync(fd); }
+    try { for (let m = 1; m > 0 && n < len; n += m) m = fs.readSync(fd, all, n, len - n, off + n); } catch (e) { this.letGo(name); throw e; }
     return all.subarray(0, n);
   }
+  private letGo(name: string): void {
+    const fd = this.reading.get(name);
+    if (this.reading.delete(name)) fs.closeSync(fd!);
+  }
+  release(): void { for (const name of [...this.reading.keys()]) this.letGo(name); }
   exists(name: string): boolean {
     try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; return true; }
   }
@@ -80,7 +93,8 @@ export class RealFS implements EngineFS {
     }
   }
   link(from: string, to: string): void { fs.linkSync(this.p(from), this.p(to)); }
-  unlink(name: string): void { fs.unlinkSync(this.p(name)); }
+  // (on Windows a name stays until nobody has its file open)
+  unlink(name: string): void { this.letGo(name); fs.unlinkSync(this.p(name)); }
   rename(from: string, to: string): void { fs.renameSync(this.p(from), this.p(to)); }
   // not the flag "a", which adds O_CREAT: a name a higher run deleted must answer ENOENT, never come back empty
   openAppend(name: string): number { return fs.openSync(this.p(name), fs.constants.O_WRONLY | fs.constants.O_APPEND); }
@@ -105,6 +119,7 @@ export class CopyFS implements EngineFS {
   list(): string[] { return [...new Set([...this.of.list(), ...this.own.keys()])]; }
   read(name: string): Uint8Array { return this.own.get(name)?.data ?? this.of.read(name); }
   readAt(name: string, off: number, len: number): Uint8Array { const own = this.own.get(name); return own ? own.data.subarray(off, off + len) : this.of.readAt(name, off, len); }
+  release(): void { this.of.release(); }
   exists(name: string): boolean { return this.own.has(name) || this.of.exists(name); }
   create(name: string, data: Uint8Array): void { this.own.set(name, { data }); } // (a temporary file, by the nonce no other's)
   link(from: string, to: string): void {
