@@ -697,8 +697,9 @@ of the messages in it, and for the opaque values the two-way table of (g), and c
 written there, step by step and entry by entry: it does not ask the search why. A list with an action that is not
 enabled, or whose step is not that of its entry, is refused there, and the answer is then `inconclusive` with the code
 `trace.replay`, and never `accepted`. Then the same list, as JSON, is given to `run`, the function of the command `viz
-run`. So soundness rests on the step function, on `witness.ts` and on `form.ts` (2.4), and the gate asks that each of
-the rules of `witness.ts` refuses a trace that no run records when the search takes it (7.2, the mutations `both`).
+run`. So soundness rests on the step function, on `witness.ts` and on `form.ts` (2.4), and the gate shows
+of ten of the rules of `witness.ts` that each, where the search takes what it should not, is what refuses a trace that
+no run records (7.2, the mutations `both`); that is not shown of its other rules (section 9).
 (2) By Lemma C, if a run records `L`, then after each entry there are configurations that go together, so no set is
 empty and the search ends with a choice; each choice is the end of a run that records `L`, which `witness.ts` takes.
 (3) At the first entry where no choice is left, by Lemma C no run records the first `k` entries, and one records `k -
@@ -1203,9 +1204,10 @@ from the bounded reference of 7.3, not from the mutation. **Built** for changes 
 (`change` in `test/trace-programs.ts`), and by hand, with the answer written down and its reason, for one trace of
 each kind of change (`byHand` in `test/trace-check.ts`).
 
-*The mutations of the last word.* Soundness rests on `witness.ts` (3.5). So each of its rules is taken out together
-with the rule of the search that would reject the trace first, and the gate then shows a trace that is accepted and
-that no run records. A mutation that makes only the search take more is never an `accepted`: the gate asks that, of
+*The mutations of the last word.* Soundness rests on `witness.ts` (3.5). So eleven of its rules are taken out, each
+together with the rule of the search that would reject the trace first. For ten of them the gate then shows a trace that
+is accepted and that no run records; the eleventh (the messages that a step sends) is held by another rule of the file
+too, and the trace is `inconclusive`. The file has some fifty checks, and the others are not taken out so (section 9). A mutation that makes only the search take more is never an `accepted`: the gate asks that, of
 every trace of it that is none of a run.
 
 ### 7.3 The bounded checks (PO4-B built with M6c; PO3-B with M6d)
@@ -1309,12 +1311,20 @@ stands.
   agreed; until then nothing of it is in the checker.
 - **A trace across an upgrade.** The header has the hashes of the program as the module has it as data (2.3), and the
   checker refuses a trace of another. A version of VIZ that changes that form, and not the program, makes the traces
-  written before it unreadable to it. Ways to close it: (a) the header also has the hashes of the two source files,
-  which a later version can compare; (b) the command of the version that wrote the trace is used. Recommended: (a), by
-  the owner of the form; until then (b).
+  written before it unreadable to it. Decided for 0.2: such a trace is refused, with the code `trace.other_program`, and
+  the command of the version that wrote it reads it. To close it, in a later form: the header also has the hashes of the
+  two source files, which a later version can compare (a field that binds nothing, so 2.6 lets it come under the same
+  number).
 - **The head of a store.** The command reads files only, so entries that are missing at the end of an instance are not
-  seen (W2's head needs the store). Ways to close it: (a) `exportTrace` writes a last line with the head of each
-  instance; (b) the command takes the store too. Recommended: (a).
+  seen (W2's head needs the store), which docs/spec.md says. To close it, in a later form: an export writes, after its
+  entries, a line with the version and the hash of each instance that it read, and the checker asks for the entries up to
+  there. Form 1 has no such line, and a reader of it takes one for damage (2.6), so it takes a new number of the file;
+  or the command takes the store too.
+- **The rules of `witness.ts`, each by itself.** Ten of them are shown to be needed (7.2), and the others only by reading:
+  one that is missing, or too weak, would be seen only where the search is wrong in the same place. To close it, a gate
+  with no search: the run that was found for a right trace is played against the trace with one change, for each kind of
+  change, and has to be refused, unless the reference (7.3) says that this run records the changed trace too. Each check
+  of the file taken out alone is then a mutation that this gate has to find. Recommended, as the next step of M6c.
 - **`trace.replay`**: the code for a run that the search found and `witness.ts` refuses. No trace is known that gives
   it, and it is a fault of the checker if one does; the test of the codes lists it as not reached.
 - **Unrealizable runs played on the durable runtime in process** (Q5). G1 counts them as not comparable today.

@@ -42,7 +42,7 @@ function durable(g: Generated, pair: Pair, crash: (n: number) => boolean, counts
   const store = new MemoryStore(), vt = new VirtualTime(), w = watchSends(g), ext = scriptedExternals(pair.service, w.sends), files: TraceFile[] = [], x = "one";
   vt.now = dateBase(g.component.clocks);
   let dr!: DurableRuntime, generation = 0, hands: HandOff[] = [], points = 0, crashes = 0, cut = 0, over = false;
-  const pending: { key: string; port: string; id: string; how: "taken" | "lost" }[] = [], drained = new Set<string>();
+  const pending: { key: string; port: string; id: string; how: "taken" | "lost" | "unknown" }[] = [], drained = new Set<string>();
   const point = (): void => { if (!over && crash(++points)) { crashes++; throw new Crash(); } };
   /** a run that ends as it writes a line: a part of it is in the file, or nothing, or all but its end */
   const lineOf = (f: TraceFile, l: string): void => {
@@ -65,7 +65,8 @@ function durable(g: Generated, pair: Pair, crash: (n: number) => boolean, counts
       const D = store.read(x), head = D.state && D.records.get(commitKey(D.state.v, D.state.c));
       if (how === "lost" && (h.keys.some((k) => (live().get(k as string) as { held?: unknown } | undefined)?.held !== undefined) || (generation > 1 && (head as { gen?: number } | undefined)?.gen !== generation))) throw new Outside("a unit lost that an earlier run may have handed");
       hands.splice(hands.indexOf(h), 1);
-      h.done(how);
+      // (the runtime's word `unknown`, that the broker does not have the message that is answered, is `absent` of a transport: its own `unknown` leaves the message on its way)
+      h.done(how === "unknown" ? "absent" : how);
     }
   };
   const boot = (): void => {
@@ -132,7 +133,7 @@ function durable(g: Generated, pair: Pair, crash: (n: number) => boolean, counts
     async calls() { return ext.calls.splice(0); },
     step(k) { if (k % 4 === 3) quiet(() => dr.exportTrace()); },
   };
-  return { net, end: () => { over = true; if (dr.exportTrace() > 0) dr.exportTrace(); }, files, store, crashes: () => crashes, cut: () => cut };
+  return { net, end: () => { over = true; if (dr.exportTrace().entries > 0) dr.exportTrace(); }, files, store, crashes: () => crashes, cut: () => cut };
 }
 
 /** some runs of the model: the shortest to some of its steps, and random ones */
@@ -172,9 +173,7 @@ const BOTH = new Set(["form", "W1", "W2", "W3", "W8"]);
 function readings(pair: Pair, files: TraceFile[], store: MemoryStore | undefined): [string, string] {
   const heads = store && new Map(store.list().map((x) => [x, store.read(x).state] as const));
   const mine = readTrace(files, heads && new Map([...heads].map(([x, s]) => [x, s && { v: s.v, hstate: stateHash(s) }] as const)));
-  // (the last line of each file may be cut; the lines that the runtime's reading takes are those of the files one after the other)
-  const whole = (l: string): boolean => { try { JSON.parse(l); return true; } catch { return false; } };
-  const theirs = wellFormed(files.flatMap((f) => { const ls = f.text.split("\n"); return whole(ls.at(-1)!) ? ls : ls.slice(0, -1); }), { sem: semantics(pair), ...(heads ? { heads } : {}) });
+  const theirs = wellFormed(files.map((f) => f.text.split("\n")), { sem: semantics(pair), ...(heads ? { heads } : {}) });
   return [mine.k === "malformed" ? mine.rule : "ok", theirs.ok || !BOTH.has(theirs.rule) ? "ok" : theirs.rule];
 }
 /** one line of a file changed as a fault of a disk or of a writer would change it */
@@ -197,10 +196,10 @@ function damage(files: TraceFile[], rnd: (n: number) => number): TraceFile[] | n
 }
 
 if (!MUTATE) {
-  const none = { runs: 0, entries: 0, apart: 0, stopped: 0, crashes: 0, files: 0, cut: 0, refused: 0 }, sums = { "in process": { ...none }, durable: { ...none } };
+  const none = { runs: 0, entries: 0, unknown: 0, apart: 0, stopped: 0, crashes: 0, files: 0, cut: 0, refused: 0 }, sums = { "in process": { ...none }, durable: { ...none } };
   const bad: Record<keyof typeof sums | "forms", string[]> = { "in process": [], durable: [], forms: [] };
   let read = 0, damaged = 0;
-  for await (const [name, pair, g] of programs()) for (const [k, t] of runsOf(pair, LONG ? 40 : 6, LONG ? 10 : 2).entries()) for (const how of ["in process", "durable"] as const) {
+  for await (const [name, pair, g] of programs()) for (const [k, t] of runsOf(pair, LONG || /dead letter/.test(name) ? 40 : 6, LONG ? 10 : /dead letter/.test(name) ? 4 : 2).entries()) for (const how of ["in process", "durable"] as const) {
     // (the durable runtime takes no service with request clauses)
     if (how === "durable" && pair.service.ports.some((q) => q.contract.requests)) continue;
     const sum = sums[how], rnd = rng(k + 1);
@@ -215,14 +214,16 @@ if (!MUTATE) {
     }
     const r = checkTrace(pair.service, pair.component, files), other = r.entries ? otherProgram(pair.service, pair.component, readTrace(files) as never) : null;
     sum.runs++; sum.entries += r.entries; sum.files += files.length; if (diff) sum.apart++; if (r.stopped) sum.stopped++;
+    sum.unknown += files.reduce((n, f) => n + f.text.split('"how":"unknown"').length - 1, 0);
     if (name.startsWith("openings past max") && files.some((f) => /"mon":\[[1-9]/.test(f.text) && f.text.includes('"outcome":"refused"'))) sum.refused++;
     if (r.result !== "accepted" || other) bad[how].push(`${name}, run ${k + 1}${diff ? ` (${diff})` : ""}: ${other ?? why(r)}`);
-    if (r.entries) for (let n = -1; n < 4; n++) {
-      const fs = n < 0 ? files : damage(files, rnd);
+    // (as they are, those with a whole line put together as one file, and with a line changed)
+    if (r.entries) for (let n = -2; n < 4; n++) {
+      const fs = n < -1 ? [{ name: "all", text: files.filter((f) => f.text.includes("\n")).map((f, i, all) => (f.text.endsWith("\n") || i === all.length - 1 ? f.text : `${f.text}\n`)).join("") }] : n < 0 ? files : damage(files, rnd);
       if (!fs) continue;
       const [mine, theirs] = readings(pair, fs, store);
       read++; if (mine !== "ok") damaged++;
-      if (mine !== theirs || (n < 0 && mine !== "ok")) bad.forms.push(`${name}, run ${k + 1}, ${how}${n < 0 ? "" : `, change ${n + 1}`}: ${mine}, and the runtime's reading says ${theirs}`);
+      if (mine !== theirs || (n < 0 && mine !== "ok")) bad.forms.push(`${name}, run ${k + 1}, ${how}${n < -1 ? ", as one file" : n < 0 ? "" : `, change ${n + 1}`}: ${mine}, and the runtime's reading says ${theirs}`);
     }
   }
   const tell = (xs: string[]) => (xs.length ? `; ${xs.length} are not:\n       ${xs.slice(0, 5).map((x) => x.slice(0, 900)).join("\n       ")}` : "");
@@ -231,6 +232,7 @@ if (!MUTATE) {
     line(!bad[how].length, `${how}: the traces of ${s.runs} runs are accepted, ${s.entries} entries in ${s.files} files${how === "durable" ? `, over ${s.crashes} crashes, ${s.cut} within a line of the trace` : ""} (${s.stopped} of them up to a breach of the assumptions, or to a dead letter that breaks a property)${tell(bad[how])}`);
     if (ONLY) continue; // (these are of all the programs together)
     line(s.refused > 0 && (how !== "durable" || s.cut > 0), `${how}: ${s.refused} of them have openings that were refused and that a property counts`);
+    line(s.unknown > 0, `${how}: ${s.unknown} settlements say that a broker does not have the message that an answer is of`);
     line(s.runs - s.stopped > s.runs / 2 && s.apart < s.runs / 10, `${how}: most are checked whole, and ${s.apart} of the runs leave the model's run that they are played from`);
   }
   line(!bad.forms.length && damaged > read / 4, `the two readings of the form agree on ${read} traces, of which ${damaged} are malformed${tell(bad.forms)}`);

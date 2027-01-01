@@ -284,6 +284,9 @@ function forms(): Case[] {
   form("a run that ended within a line, whose entry no other file has", [all(lines.slice(0, 3)) + lines[3].slice(0, 90), all([lines[0], ...lines.slice(4)])], "malformed by W2 at 4");
   form("a run that ended within its header", [lines[0].slice(0, 90), whole], "accepted, 5 entries, f1 empty");
   form("the files of two runs in one", all([...lines.slice(0, 3), lines[0], ...lines.slice(3)]), "accepted, 5 entries");
+  form("the files of two runs in one, the first of which ended within a line", all([...lines.slice(0, 3), lines[3].slice(0, 90), lines[0], ...lines.slice(3)]), "accepted, 5 entries, f1 cut");
+  form("the same, the first ended within its header", all([lines[0].slice(0, 90), ...lines]), "accepted, 5 entries, f1 cut");
+  form("the same, and a line cut that is not the last one of a run", all([...lines.slice(0, 2), lines[2].slice(0, 90), ...lines.slice(3), lines[0]]), "malformed by form");
   form("the files of two programs in one", all([...lines, JSON.stringify({ ...HEADER, service: "1" })]), "malformed by form");
   form("the files of two programs", [whole, `${JSON.stringify({ ...HEADER, service: "1" })}\n`], "malformed by form");
   form("an entry of an earlier run after one of a later", text(chained(es.map((e, n) => ({ ...e, g: n === 2 ? 2 : n > 2 ? 1 : 0 })))), "malformed by W3 at 4");
@@ -439,15 +442,17 @@ if (!MUTATE) {
     { name: "W2: the hash of an entry is not read", file: F, from: 'if (hstate !== sha256(rest)) return bad(', to: "if (false) return bad(" },
     { name: "W3: an earlier run writes after a later one", file: F, from: "if (k && e.g < es[k - 1].g) return bad(", to: "if (false) return bad(" },
     { name: "W8: a breach has two texts", file: F, from: "if (had !== undefined && had !== t) return bad(\"W8\"", to: "if (false) return bad(\"W8\"" },
-    { name: "a line may be cut in the last file only", file: F, from: "if (!whole && parsed.length > 1", to: "if (!whole && f === files.at(-1) && parsed.length > 1" },
-    { name: "a last line that is cut is a fault of the trace", file: F, from: "if (!whole && parsed.length > 1 && parsed.at(-1) === undefined) {", to: "if (false) {" },
+    { name: "a line may be cut in the last file only", file: F, from: ": !whole && n > 0));", to: ": !whole && n > 0 && f === files.at(-1)));" },
+    { name: "a last line that is cut is a fault of the trace", file: F, from: ": !whole && n > 0));", to: ": false));" },
+    { name: "a line that is cut before the header of another run is a fault of the trace", file: F, from: "begins(all[n + 1].e)", to: "false" },
+    { name: "a line that is cut anywhere is left out", file: F, from: "begins(all[n + 1].e)", to: "true" },
     { name: "a file that a crash left empty is a fault of the trace", file: F, from: "if (f.text === \"\" || (!f.text.includes(\"\\n\") && headerPart(f.text))) {", to: "if (false) {" },
     { name: "any file is one that a crash left empty", file: F, from: "if (!first.startsWith(line) && !line.startsWith(first)) return false;", to: "" },
     { name: "the files are of any program", file: F, from: "if (first && (first.service !== h.service", to: "if (false && (first!.service !== h.service" },
     { name: "the parts of an entry have any types", file: F, from: "if (shape) return bad(", to: "if (false) return bad(" },
     { name: "an entry of a later form is read as one of this", file: F, from: "if (e.form !== 1) return no(", to: "if (false) return no(" },
     { name: "an entry with no steps kept is read as one with none", file: F, from: "if (e.short) return no(", to: "if (false) return no(" },
-    // ---- the witness, which has the last word: each of its rules, where the search takes what it should not
+    // ---- the witness, which has the last word: eleven of its rules, where the search takes what it should not
     ...([
       ["a step is not compared with the state after it", "a variable is not compared", "must(this.is(t, s.v[v], (a.v ?? {})[v]),", "must(true || this.is(t, s.v[v], (a.v ?? {})[v]),"],
       ["what a step sends is not compared", "what a step sends is not compared", "must(queued.length === sent.length && queued.every((ev, k) => event(ev, sent[k])),", "must(true || queued.length === sent.length && queued.every((ev, k) => event(ev, sent[k])),"],

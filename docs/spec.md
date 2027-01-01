@@ -799,6 +799,10 @@ component C for S {
   - `A precedes each B within D`: each B at most D after the latest A since the previous B.
   - `after S for D: never E` (or `at_most N E`): while at most D has passed since the latest S.
   - `at_most N E within D`: no N + 1 E in any window of length D.
+
+  `viz check` looks at every instant of every run. At run time `after A respond B within D` is looked at when the
+  instance makes a step or gets a `tick`: the next of them reports a D that has passed, and until one comes nothing
+  does.
 - **Delivery takes any time**: there is no bound on the network. A deadline that involves a peer is met with a
   timer or a timeout.
 
@@ -2624,7 +2628,7 @@ of the service. When it has found such a run it plays it again with the rules of
   and `message`. Each list has at most ten items, and `more_rejected` or `more_inconclusive` counts the others. When one instance is rejected, so is the trace, also if another is inconclusive.
 - **Up to where.** The entries of an instance are checked up to the first one where the runtime noted a `breach`: a peer, or the network, did what the contracts do not allow, and of what comes after nothing was proved. They are also checked only up to a dead letter that breaks a property, and up to an answer that came too late for a property with
   `respond within`, since the run of the model ends at its violation. `stopped` lists these instances with the `entry`, `why`, the `texts` that the runtime noted or the properties, and how many entries from there on are `unchecked`. Look at this list: an accepted trace with a `stopped` is accepted up to there.
-- **After a crash.** The last line of a file that a crash cut was never used, and is left out: `cut` names such files, and `empty` those that have no entry. An entry that is in two files counts once. Entries that are missing at the end of an instance cannot be seen: the trace is then the record of a shorter run.
+- **After a crash.** The last line of a file that a crash cut was never used, and is left out: `cut` names such files, and `empty` those that have no entry. Where files were put together as one, such a line is the one before the next header. An entry that is in two files counts once. An end that is missing is not seen today: when the last entries of an instance are in none of the files, the trace is the record of a shorter run, and is checked as one.
 - **What it does not check.** That the peers are in such states as the run has: they are other programs, with traces of their own. That an external answered rightly: the answers are taken as the trace has them. The time in which nothing happens: a `respond within` is looked at when the next step comes, and a deadline that passes with no step after it is in no trace. The order of the
   entries of two instances, and the steps that have no entry (a read, a delivery that made no step).
 - **The run.** `--witness FILE` writes the run that was found, `{"instance", "steps"}`: `viz run --trace FILE service.viz component.viz` takes it, and shows each state between the entries. It is one of the runs that explain the trace, and the peers may have done otherwise.

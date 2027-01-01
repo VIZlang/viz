@@ -165,13 +165,15 @@ export function readTrace(files: TraceFile[], heads?: Map<string, { v: number; h
     if (f.text === "" || (!f.text.includes("\n") && headerPart(f.text))) { empty.push(f.name); continue; }
     const lines = f.text.split("\n"), whole = lines.at(-1) === "";
     if (whole) lines.pop();
-    const parsed = lines.map((l) => { try { return JSON.parse(l) as unknown; } catch { return undefined; } });
+    const all = lines.map((l, n) => { try { return { e: JSON.parse(l) as unknown, line: n + 1 }; } catch { return { e: undefined, line: n + 1 }; } });
+    // (the files of two runs may have been put together as one: a header may come again, and the line before it is the last one of a file)
+    const begins = (e: unknown): boolean => isObject(e) && e["viz-trace"] !== undefined;
     // (a line is whole when its end is there, and a last one without its end may still be: the writer syncs after it)
-    if (!whole && parsed.length > 1 && parsed.at(-1) === undefined) { parsed.pop(); cut.push(f.name); }
-    for (let n = 0; n < parsed.length; n++) {
-      const e = parsed[n] as unknown as TraceEntry, at = { file: f.name, line: n + 1 };
-      // (the files of two runs may have been put together as one: a header may come again)
-      if (!n || (isObject(e) && e["viz-trace"] !== undefined)) {
+    const parsed = all.filter(({ e }, n) => e !== undefined || !(n + 1 < all.length ? begins(all[n + 1].e) : !whole && n > 0));
+    if (parsed.length < all.length) cut.push(f.name);
+    for (const [n, { e: read, line }] of parsed.entries()) {
+      const e = read as TraceEntry, at = { file: f.name, line };
+      if (!n || begins(e)) {
         const no = headerFault(e, header);
         if (no) return bad("form", no, at);
         header ??= e as unknown as TraceHeader;
