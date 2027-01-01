@@ -113,17 +113,17 @@ class Parser {
   /** the token `k` places ahead */
   private ahead(k: number) { return this.toks[Math.min(this.p + k, this.toks.length - 1)]; }
   private err(code: SyntaxCode, msg: string, loc: Loc = this.t.loc, more: Omit<Coded, "code"> = {}): never { throw new LangError("syntax", msg, loc, this.file, { code, ...more }); }
-  /** F9: whether the tokens `k` places ahead start a broker's freedom, `redeliver on …` or `dead_letter N …` (the words
+  /** F9: whether the tokens `k` places ahead start a broker's freedom, `redeliver on …` or `dead_letter N …`, or `log on …` (the words
    *  are not reserved: a port may be named redeliver) */
   /** whether the tokens `k` places ahead start another fault: `loss` or `dup` (reserved), `reorder N`, or a broker's
-   *  freedom; `reorder`, `redeliver` and `dead_letter` may also name ports */
+   *  freedom; `reorder`, `redeliver`, `dead_letter` and `log` may also name ports */
   private faultAhead(k: number) {
     const t = this.ahead(k);
     return ["loss", "dup"].includes(t.v) || (t.kind === "id" && t.v === "reorder" && this.ahead(k + 1).kind === "int") || this.brokerAhead(k);
   }
   private brokerAhead(k: number) {
     const t = this.ahead(k), u = this.ahead(k + 1);
-    return t.kind === "id" && ((t.v === "redeliver" && u.kind === "id" && u.v === "on") || (t.v === "dead_letter" && u.kind === "int"));
+    return t.kind === "id" && (((t.v === "redeliver" || t.v === "log") && u.kind === "id" && u.v === "on") || (t.v === "dead_letter" && u.kind === "int"));
   }
   private is(v: string) { return (this.t.kind === "sym" || this.t.kind === "id") && this.t.v === v; }
   private accept(v: string) { if (this.is(v)) { this.p++; return true; } return false; }
@@ -660,9 +660,9 @@ class Parser {
         this.expect("{");
         while (!this.accept("}")) {
           const fl = this.t.loc;
-          // F9, contextual: the broker's freedoms `redeliver on p, q` and `dead_letter N on p, q`
+          // F9, contextual: the broker's freedoms `redeliver on p, q` and `dead_letter N on p, q`, and `log on p, q`
           if (this.brokerAhead(0)) {
-            const bk = this.t.v as "redeliver" | "dead_letter";
+            const bk = this.t.v as "redeliver" | "dead_letter" | "log";
             this.p++;
             const bn = bk === "dead_letter" ? this.int() : undefined;
             if (!(this.is("on") && this.ahead(1).kind === "id")) this.err("syntax.broker_needs_ports", `'${bk}' names its ports: write ${bk}${bk === "dead_letter" ? " N" : ""} on p`);
@@ -677,7 +677,7 @@ class Parser {
           if (this.accept("loss")) kind = "loss";
           else if (this.accept("dup")) kind = "dup";
           else if (this.is("reorder") && this.ahead(1).kind === "int") { this.p++; kind = "reorder"; }
-          else this.err("syntax.expected_fault", `expected 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+          else this.err("syntax.expected_fault", `expected 'loss', 'dup', 'reorder', 'redeliver', 'dead_letter' or 'log', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
           // contextual: `any` (loss only) and `on p, q`
           let n: number | "any";
           if (kind === "loss" && this.is("any") && this.ahead(1).kind !== "int") { this.p++; n = "any"; }
