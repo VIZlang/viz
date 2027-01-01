@@ -11,7 +11,7 @@ export const AREAS: { area: Area; title: string; what: string }[] = [
   { area: "limit", title: "Limits", what: "`\"result\": \"inconclusive\"`: a bound of the search, never a verdict" },
   { area: "warning", title: "Warnings", what: "`\"warning_codes\"`, one for each text of `\"warnings\"`, in the same order" },
   { area: "stop", title: "Stops", what: "`\"result\": \"stopped\"` of viz run" },
-  { area: "trace", title: "Trace errors", what: "`\"result\": \"error\"` of viz run: a trace it cannot follow" },
+  { area: "trace", title: "Trace errors", what: "`\"result\": \"error\"` of viz run, a trace it cannot follow; and in the report of viz trace check, what is wrong with the trace of a runtime" },
   { area: "usage", title: "Usage errors", what: "`\"result\": \"usage_error\"`" },
   { area: "file", title: "File errors", what: "`\"result\": \"file_error\"`" },
   { area: "gen", title: "Generated code", what: "`\"result\": \"generated\"` of viz gen --json, `\"result\": \"refused\"` of viz gen, `\"result\": \"described\"` of viz openapi --json, and `\"result\": \"error\"` of viz openapi for a service that the adapter does not start" },

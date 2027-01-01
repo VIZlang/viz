@@ -15,6 +15,7 @@ export const LIMIT = {
   "limit.read_arguments": { rule: "spec.md#requests-reads-and-senders-02", summary: "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each." },
   "limit.date_units": { rule: "spec.md#dates-01", summary: "The units a message's date fields may take are more than the state budget." },
   "limit.beyond_exact": { rule: "spec.md#what-the-checker-explores-with-time", summary: "A bound of the zones, or an instant or a timeline's counter of a counterexample, is a number at or beyond 2^53, where whole numbers are not exact: durations or offsets near the largest (2^47), with several instants and timers at once, or many one after another. Hold fewer at once. In a program with `time`, no clock of dates and no duration added to a date, all durations divided by a common factor give the same result." },
+  "limit.trace_states": { rule: "spec.md#checking-a-trace", summary: "viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry; or more choices of the full queue for which a step was refused than are tried." },
   "limit.timeline_zones": { rule: "spec.md#timelines-01", summary: "A limit of the timeline zones of 0.1." },
 } as const satisfies Record<string, CodeInfo>;
 
@@ -35,8 +36,23 @@ export const STOP = {
   "stop.external_needed": { rule: "spec.md#running-a-component", summary: "A handler calls an external predicate whose result the trace does not give." },
 } as const satisfies Record<string, CodeInfo>;
 
-/** A trace `viz run` cannot follow. */
+/** A trace `viz run` cannot follow; and what `viz trace check` says of the trace of a runtime. */
 export const TRACE = {
+  "trace.step": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since the step is not the one of the model there: another outcome, event, message sent or external called, or a step that the model does not make." },
+  "trace.state": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since the state of the component after the step is another in the model." },
+  "trace.message": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since in no run is this the next message that the component takes: its peer cannot have sent it, or the network cannot have brought it there." },
+  "trace.settlement": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since in no run has the message of the component that the entry settles left its queue as it says (taken, lost), or the message was settled before, or was never sent." },
+  "trace.copies": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since no run has as many copies of a message as the trace counts." },
+  "trace.faults": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since each run up to the entry needs more faults than the service declares, or more conversations at once than a port has." },
+  "trace.time": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since time cannot pass to the instant of the step: it is before that of the step before it, or past a deadline, or outside the dates of the program." },
+  "trace.refusal": { rule: "spec.md#checking-a-trace", summary: "viz trace check: rejected, since the step that the runtime refused is no such violation in the model." },
+  "trace.replay": { rule: "spec.md#checking-a-trace", summary: "viz trace check: inconclusive, since the run that was found is not one that the trace is of when it is played again: a fault of the checker, and we ask you to report it." },
+  "trace.newer_form": { rule: "spec.md#checking-a-trace", summary: "viz trace check: inconclusive from an entry on that this version does not read: another number of the form, or a kind of entry, step or outcome that it does not know." },
+  "trace.starts_later": { rule: "spec.md#checking-a-trace", summary: "viz trace check: inconclusive, since the trace of the instance starts after its first step." },
+  "trace.not_kept": { rule: "spec.md#checking-a-trace", summary: "viz trace check: inconclusive from an entry on that was written while the runtime kept no trace: what its steps were is not in it." },
+  "trace.malformed": { rule: "spec.md#checking-a-trace", summary: "viz trace check: a line is damaged, an entry is missing or was changed, or two entries claim one place." },
+  "trace.other_program": { rule: "spec.md#checking-a-trace", summary: "viz trace check: the header of the trace names another service or component than the files given." },
+  "trace.no_instance": { rule: "spec.md#checking-a-trace", summary: "viz trace check: the trace has no instance of the name given, or has not one alone and --witness is given with no --instance." },
   "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program." },
   "trace.start": { rule: "spec.md#the-clock-of-dates", summary: "The start of the run is not an instant the clock can take." },
   "trace.decimals": { rule: "spec.md#time-01", summary: "An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers." },

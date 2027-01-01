@@ -23,7 +23,7 @@ export interface Item { e: number; s: number; act?: Hidden; index?: number }
 
 /** What became of a message that left its queue, while an entry to come says what did: taken by the peer (it, or a copy that the network made of it), lost, ended
  *  (the broker's time for it is over, rule 9), gone with its conversation; `x`: an entry said it was lost, so the broker takes it no more */
-export type Fate = "taken" | "lost" | "ended" | "gone" | "x";
+export type Fate = "taken" | "over" | "lost" | "ended" | "gone" | "x";
 
 export interface Cfg {
   /** the conversation in the state, or null when there is none. The first value of a message is its tag: `=n` one of the trace (`+n`: an answer given again from a
@@ -58,7 +58,10 @@ const msgText = (m: Msg): string => `${m.m} ${tagOf(m)}${m.id !== undefined ? ` 
 /** The configuration with its numbers in order: those of the messages that no step took, and the model's ids, which are names too */
 export function normal(y: Omit<Cfg, "key">): Cfg {
   const c = y.c;
-  if (!c) return { ...y, born: [], sent: [], late: [], key: `-${rest(y)}` };
+  if (!c) { const z = y.dd.length ? { ...y, dd: [] } : y; return { ...z, born: [], sent: [], late: [], key: `-${rest(z)}` }; }
+  // (a record answers a copy of its message, and where no message of its name is left, none comes any more)
+  const asked = (id: number): boolean => c.last?.id === id || c.rd?.id === id || c.ci.some((m) => m.id === id);
+  if (y.dd.some((r) => !asked(r.id))) y = { ...y, dd: y.dd.filter((r) => asked(r.id)) };
   const tags = new Map<string, string>(), ids = new Map<number, number>();
   const see = (m: Msg | null | undefined) => {
     if (!m) return;
@@ -82,12 +85,13 @@ export function normal(y: Omit<Cfg, "key">): Cfg {
   const d = out.c!;
   return { ...out, key: `${d.o}${d.mv} ${d.ev} ${d.te ?? ""}|${d.ci.map(msgText).join()}|${d.co.map(msgText).join()}|${d.last ? msgText(d.last) : ""}|${d.rd ? msgText(d.rd) : ""}|${d.nk ?? ""}|${d.gu ?? ""}|${out.late.join()}${rest(out)}` };
 }
-const rest = (y: Omit<Cfg, "key">): string => `|${y.dd.length ? JSON.stringify(y.dd) : ""}|${y.fates.join(";")}|${y.copies.join(";")}|${y.met.join(";")}|${y.root ?? ""}`;
+const rest = (y: Omit<Cfg, "key">): string => `|${y.dd.length ? JSON.stringify(y.dd) : ""}|${y.fates.join(";")}|${y.copies.join(";")}|${y.root ?? ""}`;
 
-/** `a` leaves as much as `b` of everything shared, and its messages were sent no earlier: what `b` may do from here, `a` may (Lemma B) */
-function covers(a: Cfg, b: Cfg): boolean {
-  for (let r = 0; r < a.use.length || r < b.use.length; r++) if ((a.use[r] ?? 0) > (b.use[r] ?? 0)) return false;
-  return a.born.every((n, k) => n >= b.born[k]);
+/** `a` leaves as much as `b` of everything shared, its messages were sent no earlier, and it keeps no name from a message to come that `b` does not: what
+ *  `b` may do from here, `a` may (Lemma B). `n`: of what is shared, the first `n` are looked at */
+export function covers(a: Cfg, b: Cfg, n = Infinity): boolean {
+  for (let r = 0; r < n && (r < a.use.length || r < b.use.length); r++) if ((a.use[r] ?? 0) > (b.use[r] ?? 0)) return false;
+  return a.born.every((n, k) => n >= b.born[k]) && a.met.every((id) => b.met.includes(id));
 }
 /** A set of configurations, without those that another covers */
 export class Cfgs {
@@ -263,7 +267,7 @@ export class Sets {
           if (y.fates.some(([t, f]) => t === a.ack && f === "x")) return [];
           fate(a.ack, "taken");
         }
-      } else fate(tagOf(c!.co[a.index ?? 0]), "taken");
+      } else { const m = c!.co[a.index ?? 0]; fate(tagOf(m), m.g ? "over" : "taken"); }
     } else if (a.type === "lose" && a.queue === "from_component") {
       const m = c!.co[a.index], ends = !!m.l && (!a.index || !!p.contract.orderNone);
       if (itself(m)) fate(tagOf(m), ends ? "ended" : "lost");

@@ -51,7 +51,7 @@ export interface TraceHeader { "viz-trace": 1; runtime: "durable" | "in-process"
 /** What is wrong with the trace's own form: `rule` is that of 2.4, or `form` where a line is no entry. */
 export interface Malformed { k: "malformed"; rule: "form" | "W1" | "W2" | "W3" | "W8"; file?: string; line?: number; x?: string; v?: number; why: string }
 /** What this version cannot read, in a trace that may be right: nothing is concluded from it. */
-export interface Unread { k: "unread"; code: "trace_check.newer_form" | "trace_check.starts_later" | "trace_check.not_kept"; x: string; v: number; why: string }
+export interface Unread { k: "unread"; code: "trace.newer_form" | "trace.starts_later" | "trace.not_kept"; x: string; v: number; why: string }
 export interface ReadTrace {
   k: "ok";
   /** none where every file was cut before its own was whole */
@@ -82,14 +82,14 @@ const OUTCOMES = new Set(["received", "rejected", "discarded", "replayed", "refu
 /** What this version does not know of entry `e`, and can conclude nothing from, or null. */
 function unread(e: TraceEntry): Unread | null {
   const no = (code: Unread["code"], why: string): Unread => ({ k: "unread", code, x: e.x, v: e.v, why });
-  if (e.form !== 1) return no("trace_check.newer_form", `the entry has the form ${JSON.stringify(e.form) ?? "of no number"}, and this version reads form 1`);
-  if (e.kind === "start") return no("trace_check.starts_later", "the trace of this instance starts after its first step, which this version does not check");
-  if (e.kind === "log" || (e as { log?: unknown }).log !== undefined) return no("trace_check.newer_form", "the entry is a step whose message comes from a log that VIZ keeps, which this version does not check");
-  if (!KINDS.has(e.kind)) return no("trace_check.newer_form", `this version does not know an entry of the kind ${JSON.stringify(e.kind)}`);
-  if (e.short) return no("trace_check.not_kept", "the entry was written while no trace was kept, so its steps are not in it");
+  if (e.form !== 1) return no("trace.newer_form", `the entry has the form ${JSON.stringify(e.form) ?? "of no number"}, and this version reads form 1`);
+  if (e.kind === "start") return no("trace.starts_later", "the trace of this instance starts after its first step, which this version does not check");
+  if (e.kind === "log" || (e as { log?: unknown }).log !== undefined) return no("trace.newer_form", "the entry is a step whose message comes from a log that VIZ keeps, which this version does not check");
+  if (!KINDS.has(e.kind)) return no("trace.newer_form", `this version does not know an entry of the kind ${JSON.stringify(e.kind)}`);
+  if (e.short) return no("trace.not_kept", "the entry was written while no trace was kept, so its steps are not in it");
   for (const s of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]) {
-    if (!ACTS.has(s.act?.type)) return no("trace_check.newer_form", `this version does not know a step of the act ${JSON.stringify(s.act?.type)}`);
-    if (!OUTCOMES.has(s.outcome)) return no("trace_check.newer_form", `this version does not know a step of the outcome ${JSON.stringify(s.outcome)}`);
+    if (!ACTS.has(s.act?.type)) return no("trace.newer_form", `this version does not know a step of the act ${JSON.stringify(s.act?.type)}`);
+    if (!OUTCOMES.has(s.outcome)) return no("trace.newer_form", `this version does not know a step of the outcome ${JSON.stringify(s.outcome)}`);
   }
   return null;
 }
@@ -141,6 +141,15 @@ function headerPart(line: string): boolean {
   try { JSON.parse(line); return false; } catch { return true; }
 }
 
+/** What is wrong with the header `h`, where `first` is that of the trace */
+function headerFault(h: unknown, first: TraceHeader | undefined): string | null {
+  if (!isObject(h) || h["viz-trace"] === undefined) return "the first line is not the header of a trace";
+  if (h["viz-trace"] !== 1) return `the header is of the format ${JSON.stringify(h["viz-trace"])}, and this version reads format 1`;
+  if (typeof h.service !== "string" || typeof h.component !== "string" || (h.runtime !== "durable" && h.runtime !== "in-process")) return "the header does not name its program and its runtime";
+  if (first && (first.service !== h.service || first.component !== h.component || first.store !== h.store || first.runtime !== h.runtime)) return "the files are not of one program and one store";
+  return null;
+}
+
 /**
  * Reads the files of one trace: each has its header, then an entry on each line; the last line of a file may be cut (a crash, 2.3) and is then
  * left out, and a file that a crash left without its header has no entries. W1: two entries of one key are one, and are equal. W2: the entries of an instance are its versions 1, 2, 3 and so on, each `hprev`
@@ -159,14 +168,15 @@ export function readTrace(files: TraceFile[], heads?: Map<string, { v: number; h
     const parsed = lines.map((l) => { try { return JSON.parse(l) as unknown; } catch { return undefined; } });
     // (a line is whole when its end is there, and a last one without its end may still be: the writer syncs after it)
     if (!whole && parsed.length > 1 && parsed.at(-1) === undefined) { parsed.pop(); cut.push(f.name); }
-    const h = parsed[0] as TraceHeader | undefined;
-    if (!isObject(h) || h["viz-trace"] === undefined) return bad("form", "the first line is not the header of a trace", { file: f.name, line: 1 });
-    if (h["viz-trace"] !== 1) return bad("form", `the header is of the format ${JSON.stringify(h["viz-trace"])}, and this version reads format 1`, { file: f.name, line: 1 });
-    if (typeof h.service !== "string" || typeof h.component !== "string" || (h.runtime !== "durable" && h.runtime !== "in-process")) return bad("form", "the header does not name its program and its runtime", { file: f.name, line: 1 });
-    if (header && (header.service !== h.service || header.component !== h.component || header.store !== h.store || header.runtime !== h.runtime)) return bad("form", "the files are not of one program and one store", { file: f.name, line: 1 });
-    header ??= h;
-    for (let n = 1; n < parsed.length; n++) {
+    for (let n = 0; n < parsed.length; n++) {
       const e = parsed[n] as unknown as TraceEntry, at = { file: f.name, line: n + 1 };
+      // (the files of two runs may have been put together as one: a header may come again)
+      if (!n || (isObject(e) && e["viz-trace"] !== undefined)) {
+        const no = headerFault(e, header);
+        if (no) return bad("form", no, at);
+        header ??= e as unknown as TraceHeader;
+        continue;
+      }
       if (!isObject(e) || typeof e.x !== "string" || !Number.isSafeInteger(e.v) || typeof e.c !== "string" || typeof e.kind !== "string") return bad("form", "the line is not an entry", at);
       const key = JSON.stringify([e.x, e.v, e.c]);
       let text: string;

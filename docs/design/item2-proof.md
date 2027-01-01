@@ -9,7 +9,8 @@ run it records is a run of the model and that no effect of a step leaves before 
 is measured and why no measurement can change a verdict, and lists the assumptions, the gates with the mutations that
 show each gate bites, the milestones, the open items and the decisions left to the owner. **Status:** the log, its
 export and its rules are built (milestone M6b) on the durable runtime as 0.2 has it (2.2 and 2.6 say what they gained
-since this document was reviewed); what is not built yet is in section 8.
+since this document was reviewed), and so is the trace checker (M6c; section 3 is as it was built); what is not built
+yet is in section 8.
 
 This document rests on item 1 as it stands on release/0.2 (milestones M3, M4a, M4b-1 and M5 built), and on three
 pieces of milestone M4b-2 that were written on its branch and were not yet merged into release/0.2 when this document
@@ -116,7 +117,7 @@ Theorem 1' and D-FT-10 (section 4.8), and properties across instances (the desig
   runtime's entries, as the conformance harness) or over HTTP (a proxy between the adapter and every peer).
 - **Realization**: the concrete operations by which the injector makes one action of a schedule happen.
 - **Explanation set** `X_k`: the states of `M(P)` that a run whose observation is that of the first `k` entries of a
-  log can be in with entry `k` (section 3.2).
+  log can be in with entry `k`; it is held as one set for each conversation (section 3.2).
 
 ## 2. The log
 
@@ -370,7 +371,11 @@ a message that a step appends to a log is in its `sent` as any, and has no outbo
 
 ## 3. PO4: trace checking
 
-### 3.1 The observation of a log, and the run it records
+Built in milestone M6c: `src/trace` (the reading of the form in `form.ts`, the search in `check.ts` and `sets.ts`, the
+last word in `witness.ts`) and the command `viz trace check`. To a host and a user the log is the *trace* (1.3), and
+so it is called here.
+
+### 3.1 The observation of a trace, and the run it records
 
 Fix a program `P` and an instance `x`. The **component part** of a state is durable-proof.md 4.1's without the
 queues from the component: the variables, the component's protocol states, the `dedup` records, the monitors and
@@ -392,141 +397,256 @@ skip it, and a group of retention by age stays whole while one of its records is
 **The entry's `after` is read through the abstraction.** Besides the records, the runtime's component part differs
 from the model's in two ways: its memo of pure externals may hold more than the model's, and it arms a timer at a date
 its own way. The abstraction `α` of durable-l0.md 4.1 (durable-proof.md 4.4), by which Theorem 1 relates the two, sets
-these apart. So a model state `s` **matches** an `after` when the component part of `s` is that of `after` with the
-differences of `α`, evaluated on `s`: the `dedup` records of `after` are exactly the records of `s` the model keeps by
-L0-F4, with the same content (`s` may hold more: the records `tidy` keeps for a copy still in its queues to the
-component); every memo entry of `s` is one of `after` with the same result, and `after` may hold more; a timer waiting
-for a date is read the model's way; every other field is equal; each up to the renamings. This is a consequence of
-Theorem 1: `α`'s records are those of the runtime's state that `tidy` keeps on `α`, which include every record of
-`last` and `rd`, and `α`'s `last` and conversations are the runtime's (I2 of durable-l0.md); so the records of `α` kept
-by L0-F4 are the runtime's records kept by L0-F4, the `after`, and the model's state, whose component part is `α`'s,
-has the same. A run with two distinct requests on a plain `dedup` port and a copy of the first still in flight, in
-which the runtime keeps both records, the `after` the latest only, and the model both, therefore matches.
+these apart. So a model state `s` **matches** an `after` when its component part is that of `after`, each part equal
+up to the renaming of (g) below, but for two parts, each of which is compared one way:
+- *the records of `dedup`*: each record of `after` is of a message that a step of the trace took, and holds what that
+  step sent for it, and on a port with a broker also the `Ack` of a later step (rule 12 of f9-redelivery-proof.md). A
+  record that `s` has and `after` has not is not asked for: it is a record that the runtime lost, and the message that
+  comes again is then `received` in the trace and `replayed` in the model, which is rejected there;
+- *the memo*: each answer of `after` is one that the trace gave, and an answer that `s` has and `after` has not is of
+  a value that is nowhere in `s`.
 
-The **observation** of a log `L` of `x`, `obs(L)`, is the sequence of its visible steps (as defined in 1.2), each with
-its `act`, message, events, external calls with their results, `sent`, `replies`, instant, readings and `after`. A dead letter is one of them (R2): it has an event. Its
-**constraints** are: (i) every `taken` settlement of a message `m` at entry `k` (`m` left the queue by the peer's
-take, at or before `k`), every `lost` one (`m` left by a loss, at or before `k`), every `unknown` one and every `left` one (`m` left by either, at or before `k`); and for
-an `Ack` whose time was over (rule 9 of f9-redelivery-proof.md), `taken` also by rule 10 at or before `k`, and `lost` also by rule 9 with no rule 10 before `k`; (ii) under Theorem 1', every copy
-counted at entry `k` (section 3.8); (iii) the instant and readings of each invisible step and of each refusal for
-a violation, which fix time and the counters where it is placed, as (c) below does for a visible one.
+**Names.** An entry names a message that the component takes by its `id`, and a message that it sends by its `ref` or,
+without one, its `id`. The names of the messages sent are all different. That of a message taken is the peer's: the
+same name again in one conversation is the same message again (a copy, or a broker that sends it again; docs/spec.md,
+"Ids"), and two conversations may use one name. So where the port has no `dup`, no `dedup` and no broker, no run has
+one name twice, and the rejection says both things that it can be: a copy, or a sender that named two messages so.
 
-A run `ρ` of `M(P)` **records** `L` if (a) the sequence of `ρ`'s visible steps, with their action kind, port, key,
-message name and values, events, calls and results, sent messages and component part after (which matches the entry's
-`after`, above), is `obs(L)`, up to a renaming of opaque values that is a bijection and of ordered values that keeps
-their order (lemma R of durable-l0.md), and up to the position of each delivered message in its queue (the log has no
-`index`); (b) `ρ` satisfies the constraints; (c) at each visible step, `ρ`'s `now` is the entry's instant and each
-counter is its reading, and between the place of an entry and that of the next entry with no step of the model (a
-settlement, an observation, a host refusal of 3.2), `ρ` takes no `advance`, `tick` or `move`: such an entry has no
-instant or reading that binds the model (a settlement has none, 2.2; an observation's readings are the monitors' data; a
-host refusal is no step of the model, 3.2), and in the run Theorem 1 constructs time and the counters move only right
-before a step (cases 4 and 5 of durable-proof.md 4.6), never at a settlement (case 7) or at a commit that is no action
-of `ρ` (case 8).
+**The observation** of a trace `L` of `x` is the sequence of the steps of its entries, each with its `act`, message,
+events, external calls with their results, `sent`, `replies`, instant, readings and `after` (1.2). A dead letter is
+one of them (R2): it has an event. A run `ρ` of `M(P)` **records** `L` if each entry has a place in `ρ`, in the order
+of `L`, and each step of an entry has one in the place of its entry, such that:
 
-The **trace checker** `TC(P, L)` answers `accepted(ρ)`, `rejected(k, why)` or `malformed(rule, k)`.
+- (a) **The steps.** The step of an entry is the action of `ρ` at its place: the same kind, port, key, message name
+  and values, the same outcome, events, calls with their results and messages sent, and the state of `ρ` after it
+  matches `after`. `ρ` has no other step with an event. The position of the message in its queue is not in the trace,
+  and may be any that the port allows. Three outcomes change nothing that the component has: `rejected`, `discarded`
+  and `replayed`. Such a step may be in `ρ`, and `ρ` may leave it out with what the peer and the network did for it
+  alone (Lemma N of durable-proof.md, for any message and not for copies only). What the component did with the
+  message must be right all the same: the model rejects it in that state; or a step of `L` had the message before, and
+  what is sent again is what that step sent.
+- (b) **The names.** A message of `ρ` that several steps of `L` take has one name in all of them, and two messages of
+  one conversation have two names. This holds for a message that the component rejected too, where `ρ` has it, and
+  within a unit that was refused.
+- (c) **Time.** At the place of each step, `now` is the entry's instant and each counter is its reading, and between
+  the place of an entry and that of the next entry with no step of the model (a settlement, an observation, a host
+  refusal of 3.2), `ρ` takes no `advance`, `tick` or `move`: such an entry has no instant or reading that binds the
+  model (a settlement has none, 2.2; an observation's readings are the monitors' data; a host refusal is no step of
+  the model, 3.2), and in the run Theorem 1 constructs time and the counters move only right before a step (cases 4
+  and 5 of durable-proof.md 4.6), never at a settlement (case 7) or at a commit that is no action of `ρ` (case 8).
+- (d) **An entry is one commit.** What a step of an entry sent is on its queue until the last step of that entry was
+  made: no effect leaves before the commit (Lemma W), so no peer takes it, and the network neither loses nor copies
+  it.
+- (e) **What became of the messages sent.** Of a message that an entry settles, by the place of that entry:
+  - `taken`: the peer took it, or a copy that the network made of it. So it is with an `Ack` whose time was over, if
+    the broker took it after all (rule 10);
+  - `lost`: it left its queue, and the peer did not take it: the network lost it, or a contract timeout ended its
+    conversation with the message on its way, or it is an `Ack` whose time was over (rule 9) and that the broker did
+    not take, and then does not later. Of the two answers to a broker it may also be so that the broker took it, in
+    one case each, below;
+  - `unknown`, and a message that an entry has in `left`: it left its queue.
+
+  The fate is that of the message and not of a copy that the runtime handed again. Under Theorem 1', each copy that an
+  entry counts is a `dup` of `ρ` by then (3.8).
+
+  *A refused answer that the run takes.* A broker that refuses an answer has the message, and says so with `lost`. The
+  model has no refusal, only takes and losses, and a loss costs a budget that the port may not have. (1) A `Nack`: a
+  broker that refuses it sends the message again, or gives it up after the last send, as one does that took it
+  (f9-redelivery-proof.md 9.4); so `lost` of a `Nack` asks only that it left its queue. (2) An `Ack` whose message was
+  over already in the state of `ρ` before the take: the take of such an `Ack` changes nothing in the model
+  (`ignored`), and a broker that refuses it changes nothing either, so the two are one. This is not from 9.4, which is
+  without `dup`: it comes up where the last `Nack` was refused, a copy of that delivery runs, and its `Ack` is refused
+  too. The take that *ended* the message is never `lost`: for the broker that said so the message goes on, and in the
+  run it does not. An `Ack` of the delivery's own step has no time that is over before it, and one that is refused is
+  a loss, which the runtime tells as the breach `ack_refused` where the port has none. Of a message that is no answer,
+  a refusal is a loss.
+- (f) **Refusals.** For a step that was refused for a violation, or a unit refused whole, there is a run `ρ'` that is
+  `ρ` up to the place of the entry, goes on by actions no entry shows and by the steps of the unit before the last,
+  each as in (a), and whose next step is that violation: its kind, its property, and for an error of the handler its
+  text and code. `ρ` goes on from that place as if the step had not been, but that time has passed to its instant.
+- (g) **The values of the program's own types.** At each place the opaque values of `L` and those of `ρ` are one to
+  one on what the state holds there, and ordered values keep their order (lemma R of durable-l0.md). It is not asked
+  of the whole run: when nothing holds a value any more, `new` of the model may give it again, and that of the runtime
+  never does.
+
+`L` is followed up to its first breach of a monitored assumption (Q10, 3.7), or up to a step whose event breaks a
+property (a dead letter that is one is a fact, and the run of the model ends with it).
+
+The **trace checker** `TC(P, L)` answers `accepted(ρ)`, `rejected(k, why)`, `malformed(rule)` or `inconclusive(k, code)`.
 
 ### 3.2 The explanation sets
 
-Let `U` be the actions the runtime cannot see: `env_send`, `env_receive` (that a late `Ack` is taken after its time was over among them, rule 10), `lose`, `dup`, `resend`, a `redeliver` that makes
-no event (the broker sends the message again; one that gives it up is a step of an entry, R2), that the time of an `Ack` is over (rule 9), the
-deliveries that are invisible (a discard, rule 3; a rejection, rule 4; a replay), `begin` (the start of a run with a
-date clock, in any unit of its range), `advance`, `tick`, `move`. For a set `S` of states, `cl_k(S)` is the set of
-states reachable from `S` by actions of `U` that respect the constraints due by entry `k` and move time and the counters
-to entry `k`'s instant and readings when entry `k` has a step of the model (a visible or invisible step, a refusal for
-a violation), and not at all when it has none (a settlement, an observation, a host refusal: no `advance`, `tick` or
-`move`, by (c) of 3.1): the actions of `U` between entry `k - 1` and entry `k`, so that each entry's constraints,
-instant and readings are applied when that entry is checked, and a rejection names the entry whose constraint no run
-meets. The checker's state is a model state with, for each message of a queue from the component that
-left it and whose settlement the log has not reached yet, its fate (`taken` or `lost`), so that (i) can be checked at
-the settlement: a pair the checker keeps, finite since a fate is dropped at its settlement.
+Let `U` be the actions that no entry shows: `env_send`, `env_receive` (that a late `Ack` is taken after its time was
+over among them, rule 10), `lose`, `dup`, `resend`, a `redeliver` that makes no event (the broker sends the message
+again; one that gives it up is a step of an entry, R2), that the time of an `Ack` is over (rule 9), and the deliveries
+that `ρ` has and that change nothing of the component. Time and the counters are not among them: `begin`, `advance`,
+`tick` and `move` are made with the step that needs them, to its instant and its readings, by (c).
+
+**A set for each conversation.** A state of `ρ` is its component part, which the trace gives, and for each
+conversation what the peer and the network have there. The checker keeps the component part `K` once, and for each
+conversation `q` a set `X(q)` of **configurations**: the two queues of `q`, the state of its peer, the message that
+its client or a broker may send again, for each message of `ρ` that no step took yet when it was sent, for each
+message of the component that left its queue and that an entry to come settles what became of it, the names of the
+messages that the component rejected, and the vector `use`: what it used of each thing that conversations share. These
+things are the fault budgets and, for each opening of a conversation that another may have been in the way of, the
+room of its port. A conversation is a port without keys, or a key of one with keys. (The set of states would be the
+product of these sets, which grows with the number of conversations as a power; the sum does not.)
+
+**Lemma P (the conversations are apart).** (1) What a step of the component makes of `K`, its outcome, its events, its
+calls and what it sends depend on the environment only by the message that it takes, by whether what it sends has room
+in the queue it goes to, and by the number of conversations of the port that the component is in, which `K` has. (2)
+An action of `U` changes one conversation and the budgets, and whether it may be made depends on that conversation, on
+`K`, on the budget that it spends, and, for the opening of a conversation, on how many others of the port are open.
+(3) So two actions of `U` in two conversations, neither of which is an opening on a port with `max`, may change
+places, and so may an action of `U` and a step that is of other conversations. *Proof.* Read from `step.ts`:
+`deliver`, `send`, `stepConv` and `budget` read nothing else of a state; `held` and `mayOpen` are the two places where
+a conversation looks at others. The fresh value of a message that the peer sends avoids the values of the whole state,
+and by lemma R any fresh value will do. ∎
+
+So a run that records `L` is a script for each conversation, and the scripts are put together in the order of the
+steps of `L`: **the scripts of configurations `c(q)`, one for each conversation, are a run if and only if for each
+shared thing the sum of their `use` is at most what there is** (`share` in `check.ts`). For a budget this is its rule.
+For room: an opening in `q` at a place needs that fewer than `max` conversations of the port are open. Those the
+component is in are in `K`. Another one is in the way if its peer opened it and the component is not in it, or its
+last answers are still on their way; whether it may be out of the way at that place depends on its own script only,
+and it uses 1 of the room where it is not. By (3) the others can go first. (A conversation that a broker alone still
+has takes no room: `mayOpen`.)
+
+**Lemma B (what is as good).** If two configurations of a conversation are equal but for `use`, for when their
+messages were sent, and for the names of rejected messages, and the first uses no more of each thing, sent each of its
+messages no earlier (so it may carry each value of `new` that the second may), and keeps no name from a message to
+come that the second does not keep, then every run that goes on from the second is, action by action, one from the
+first. *Proof.* A budget and a room only enable (`budget`, `spend`, `mayOpen`); no rule reads them otherwise; the
+other two only forbid, by (b) and (g). ∎ So the checker leaves the second out.
+
+**Lemma O (an opening that is over).** What a configuration used of the room of an opening does not change after the
+place of that opening, whatever comes, and the same is true of every other conversation. So of two configurations that
+are equal but for the rooms that they used, the first may stand for the second if each choice of the others that goes
+with the second goes with the first; and a room may be forgotten if each choice that has too much of it has too much
+of another thing that is kept. *Proof.* `use` of a room is written at the place of its opening (`closed`) and only
+copied after that, so the vectors of the others at any later place are among those that they have now. ∎ The checker
+does both after each entry (`settle`). Without it, the set of a port at its `max` doubles with each opening: a right
+trace of 174 entries had more than 20,000 configurations, and has 24.
+
+**What comes no more.** The name of a message serves (b) alone: it says which steps to come may take it, or a copy of
+it. After the last entry that has the name, no step to come may, and two messages that are equal but for such names
+are equal in all that follows: so each of them gets one and the same mark, which is no name of a step to come
+(`fade`). Likewise a record of `dedup` of whose message nothing is left, neither in a queue nor to be sent again, is
+asked for by nothing that follows, and is left out of the configuration (`normal`); that the trace's own records are
+right is looked at where they are (3.1).
+
+**The checker.** `closure(q)` is the set of all configurations that actions of `U` in `q` give from those of `X(q)`,
+each made by the step function on a state with `q` alone.
 
 ```
-CHECK-LOG(P, L)
-  0  W1 to W8, else malformed
-  1  X_0 := {init}                                              the initial state, as viz run builds it
-  2  for k := 1 .. n:
-       Y_k := cl_k(X_{k-1})                                      the actions of U before entry k
-       if entry k is invisible (W7), a host refusal (below), or has no step (a settlement, an observation):
-         X_k := the states of Y_k that satisfy entry k's constraints
-       else if entry k is a refusal: for each state s of Y_k and each a of acts(s, k):
-         r := Semantics.step(s, a, externals_k)
-         keep s if r is the refusal entry k records, up to the renamings (a violation: its kind, property, calls
-         and values; a unit refused whole: its members run in a row from s, the last one deferred or
-         refused)
-         X_k := what was kept
-       else for each state s of Y_k and each a of acts(s, k):
-         r := Semantics.step(s, a, externals_k)
-         keep r if its outcome, events, calls and sent are entry k's and its state matches entry k's after
-         (3.1), up to the renamings
-         X_k := what was kept
-       if X_k is empty: rejected(k, Y_k empty: the constraint, instant or reading of entry k no run from X_{k-1}
-                        meets; else the successors of Y_k with how each differs from entry k)
-  3  accepted(ρ), where ρ is the run to the first state of X_n in the search's order, read back from parents
-
-acts(s, k): for a `deliver`, act_k with index i, for each position i of entry k's message in its queue in s;
-            for a `timer` or `timeout`, act_k itself (it takes no queued message, so it has no position)
+CHECK-TRACE(P, L)
+  0  the form of the files and W1 to W3 and W8 (2.4), else malformed
+  1  K := the component part of the initial state; X(q) := {the configuration with nothing} for each q that comes up
+  2  for k := 1 .. n, and for each step s of entry k in its order:
+       time passes to the instant and the readings of s, and no deadline is passed on the way, else rejected(k, trace.time)
+       for the conversation q that s is of, and each one that s sends to:  X(q) := closure(X(q))
+       where s opens q at a port with max: for each other conversation that may be in the way, its closure too, each configuration with its use of this room
+       s is made by Semantics.step on K with each configuration of q, for each message of the name of s, or with none yet, at a position that the port allows,
+         and with each configuration of the conversations it sends to
+       kept: what has the outcome, the events, the calls and the messages of s, and its after; else rejected(k, trace.step or trace.state), and trace.message where no configuration has such a message
+       if no choice shares what there is: rejected(k, trace.faults)
+     after the last step: for what entry k settles and counts, X(q) := those of closure(X(q)) where it is so, else rejected(k, trace.settlement or trace.copies)
+  3  one choice that shares what there is, its scripts put together as one run ρ, which is played (3.5): accepted(ρ)
 ```
 
-An entry may have several steps (R1: of a unit, or a dead letter before the delivery that shows it). They are taken in their order, each as line 2 has it, **and each with the closure before it**, which
-moves time and the counters to that step's own instant and readings: the run that Theorem 1 constructs has, before each of them, the lazy receipts and the late send that this one needs
-(durable-proof.md 4.6 case 4), and a queue of one message could not hold two sends. That the steps are of one commit binds nothing more, since the actions between them are all of `U`. So is a
-step of an entry of any kind, and what an entry has beside its steps (`settles`, `left`, `counted`) is due with its last one. A refusal (Q3) is checked as a step whose result is that violation from a state of the set
-(case 8 of 4.6): the refused step is run and its violation compared, and the state kept is the one before it, since a
-refused step changes nothing (the entry has no `after`). A **host refusal** is a refusal whose violation is not the step
-function's (case 8 of durable-proof.md 4.6; T10 and T3 of durable-l0.md, section 3), which the entry marks with `host`: a `runtime_error` with the code
-`runtime.no_adapter`, `runtime.adapter_not_boolean` or `runtime.impure_answer` (the host's external failed,
-`AnswerStop`, in `src/runtime/index.ts`), an error of a function of the host in the step (`fresh`), or an
-`outside_date_range` (the step outside the date clocks' ranges, recorded with its breach). Such a step has no answer the
-step function could replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`; it is checked as
-an invisible entry, by the closure and the entry's constraints only. The step function never gives these violations
-(their codes are the runtime's, `src/codes/runtime.ts`), so the two kinds of refusal are told apart by the entry alone. A refusal may have `steps` of its own too (a dead letter that the refused delivery showed): they are
-kept, and are checked as those of any entry, before what was refused.
-A delivery that reenters a running step (`runtime.reentrant_delivery`) has no entry: it is a no-step answer (3.6).
-An `outside_date_range` refusal carries a breach, so it also ends the prefix checked (Q10). The last entry is followed
-by no closure: a run that records `L` may go on with actions of `U`, but its prefix to entry `n` records `L` as well
-(3.1), so the witness ends with entry `n`, and line 2 needs no entry after the last. The search is breadth-first in the
-step function's fixed order, and two states are one only when their canonical forms are equal (PO18's rule: a hash only
-speeds up a look-up), so the answer, the witness and the first rejection are the same on every run, byte for byte.
+A step that changes nothing (`rejected`, `discarded`, `replayed`) is asked of the model on `K` with its message alone,
+and each `X(q)` keeps, beside the configurations where `ρ` has it, those where it has not. An entry that has no step
+of the model has the last part of line 2 only. What the entry of a commit sent stays on its queue while the steps of
+that entry are made (`held`), by (d).
 
-**Lemma B (budgets dominate).** If two states differ only in their fault budgets and in each budget the first has at
-least as much left, every run from the second is a run from the first with the same observation. *Proof.* A budget
-only enables fault actions (`budget` and `spend` in step.ts); no rule reads it otherwise, and a run's observation does
-not contain it. ∎ So the checker may keep, among states equal but for budgets, only those with maximal budgets, and
-stays exact.
+**A step that was refused** is tried on a copy of `K` and of the sets: the steps of the unit before it are made, then
+the refused one, which must be that violation; of each `X(q)`, the configurations from which the try goes through are
+kept as they were before it, `use` included (`refusal`, `alongside`). What a try needs of a budget beyond what its
+configuration has used already is used by `ρ'` and not by `ρ`, but all the conversations of the try must have it at
+once. So where the tries of several might need more than there is, that is one more thing that they share, with its
+own numbers, from there on.
+
+*A full queue.* A refused step that sends to several conversations, and was refused for `queue_full`, does not say
+which queue was full, and the sets where the one or the other is full are not one set for each conversation. So one is
+followed, and where the rest of the trace has no run, the next one (`queues`): at most 32 ways, and then the answer is
+`inconclusive` (`limit.trace_states`). A trace that no way explains is rejected at the last entry that one of them
+came to.
+
+A **host refusal** is a refusal whose violation is not the step function's (case 8 of durable-proof.md 4.6; T10 and T3
+of durable-l0.md, section 3), which the entry marks with `host`: a `runtime_error` with the code `runtime.no_adapter`,
+`runtime.adapter_not_boolean` or `runtime.impure_answer` (the host's external failed, `AnswerStop`, in
+`src/runtime/index.ts`), an error of a function of the host in the step (`fresh`), or an `outside_date_range` (the
+step outside the date clocks' ranges, recorded with its breach). Such a step has no answer the step function could
+replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`: of it, nothing is checked but what
+the entry has beside it. The step function never gives these violations (their codes are the runtime's,
+`src/codes/runtime.ts`), so the two kinds of refusal are told apart by the entry alone. A refusal may have `steps` of
+its own too (a dead letter that the refused delivery showed): they are kept, and are checked as those of any entry,
+before what was refused. A delivery that reenters a running step (`runtime.reentrant_delivery`) has no entry: it is a
+no-step answer (3.6).
+
+**W4 to W7 are not the form.** The rules of 2.4 on ids, on settlements and on steps that change nothing are not asked
+of the files: a trace that breaks one of them is the trace of something, and of no run of the model. So it is
+`rejected`, with the entry where that is so, and `malformed` is left for what no runtime writes: a line that is
+damaged, an entry that is missing or was changed, two that claim one place. The gate compares the two readings of the
+form, that of the checker and that of the runtime's gates (`wellFormed`), on the traces of the runtimes and on the
+same with a line changed.
+
+**The budget of the checker.** A set of more than `--limit` configurations (20,000), or as many ways to share the
+budgets, ends the search of that instance with `inconclusive` and the entry: never with one of the other two answers.
+So do an entry of a form, or of a kind, that this version does not know, one written while no trace was kept, and a
+trace that starts after the first step of its instance; but not before every entry up to there was checked, so a
+rejection before that entry is one.
+
+**The order of the search.** It first tries only the actions that the trace to come gives a reason for (no copy where
+no message comes again, for instance), and where that explains nothing it starts again with all of them: so a
+rejection never comes from that choice. Two configurations are one only when their texts are equal (PO18's rule: a
+hash only speeds up a look-up), and nothing is chosen by chance or by the clock, so the answer, the run and the first
+rejection are the same on every run, byte for byte.
+
+**What `viz run` lists.** The run is given as actions that `viz run --trace` takes. Of several messages in a queue
+that are equal in every part the step function lists one take (`enabled`; Lemmas R1 to R5 of reorder-takes.md), and
+the trace may name another of them: the run then takes the one that is listed, which is the same run but for which of
+the equal messages is which (`listed` in `witness.ts`).
 
 ### 3.3 Lemma C: the explanation set is finite and exact
 
-**Lemma C.** For every log and every `k`, `Y_k` and `X_k` are finite, and `X_k` is the set of states `s` such that
-some run `ρ` records the first `k` entries of `L` (3.1) and ends in `s` with entry `k`: with entry `k`'s step, or, for
-an entry checked by the closure only (invisible, a host refusal, no step), with the actions of `U` before it; for a
-refusal, `s` is the state the refused step left unchanged.
+Say that configurations `c(q)`, one for each conversation, **go together** when for each shared thing the sum of their
+`use` is at most what there is.
 
-*Finite.* Between two entries, the component part does not change (only visible steps change it, and the invisible
-ones change only `now`, W7), and time and the counters are fixed by the entry the closure leads to (`cl_k` stops at
-entry `k`'s instant and readings, and every closure has its entry, the last included; for an entry with no step of
-the model, `cl_k` moves neither, so they stay where the previous entry put them): `advance` and `tick` go to each
-date unit's end in order and then to the instant (the units are determined by the instants), `move` goes to the
-reading, by the fewest moves back (by Lemma B any other way leaves less budget). What `U` changes is the environment
-part: the queues to the component hold at most `queue` messages that are not copies (rule 1) and at most the `dup`
-budgets of copies, on at most `max + 1` conversations per keyed port; the queues from the component hold what the log
-sent and has not settled; the peers' protocol states are finite; the budgets are finite (`loss any` is never spent,
-and only removes). The values of a message `U` sends and no later entry delivers matter only by equality with values
-in the state (the memo of pure externals keeps an entry while a value is anywhere in the state; a fresh value avoids
-the values in flight): by lemma R, each may be taken among the values in the log and one fresh value per slot, finitely
-many. Integer ranges, enums and dates are finite; an instant or a timeline value of a message never delivered is read
-by no rule, so one representative suffices. So the states reachable by `U` are finitely many, and the closure is
-computed by a search that terminates.
+**Lemma C.** For every trace and every `k` at which the search has not stopped, each `X(q)` after entry `k` is finite,
+and some run `ρ` records the first `k` entries of `L` if and only if there are configurations of the `X(q)` that go
+together; each such choice is the end of such a run, and the end of each such run is covered (Lemmas B and O) by such
+a choice.
 
-*Exact.* By induction on `k`. `X_0 = {init}`: the run with no action records the empty log, and every run starts
-in `init`. Step: a run recording `k` entries, cut as the lemma says, is a run recording `k - 1` entries, cut there,
-then actions of `U` that meet entry `k`'s constraints, instant and readings (with no `advance`, `tick` or `move` before
-an entry with no step of the model), then entry `k`'s step (none for an entry
-checked by the closure only). The first part ends in `X_{k-1}` (induction); `cl_k` adds exactly the actions of `U`
-that follow, so `Y_k` is the set of states those runs reach before entry `k`; line 2 tries every action of `acts`
-(every position of a delivered message; a timer's or timeout's act as recorded), so every successor that matches is
-kept, and none that does not. The constraints are exactly (b) and (c) of 3.1: a fate kept per message from its
-departure checks (i) at its settlement; instants and readings are imposed by `cl_k` at the entry that carries them, and
-an entry with no step of the model lets `cl_k` move neither, as (c) asks. ∎
+*Finite.* Between two entries the component part does not change (only visible steps change it), and time and the
+counters are moved only with a step. The queues to the component hold at most `queue` messages that are not copies
+(rule 1) and at most the `dup` budgets of copies; the queues from the component hold what the trace sent and what the
+budgets copied; the peers' protocol states are finite; the budgets are finite (`loss any` is never spent, and only
+removes; a broker that sends again without a budget does so when nothing of the conversation is on its way). The
+values of a message that no step has taken yet are not chosen: it has a number, and when it was sent; the step that
+takes it gives it its values, and by (b) each later one must be the same. That a peer may send these values there is
+asked then: the types of the message, the senders that `allow` lists, and that a value of `new` was made before the
+message was sent. What a message that no step takes carries matters to nothing in the trace: in the run it is given
+any value of its type, and a date or an instant of it is read by no rule. So `closure` ends.
+
+*Exact.* By induction on `k`. With no entry there is one configuration for each conversation, that of the initial
+state. Let `ρ` record `k` entries. Cut at the place of entry `k - 1`, it records `k - 1` of them, so configurations
+that go together cover its end (induction); by Lemmas B and O what follows in `ρ` may be made from them too. By Lemma
+P the actions of `U` that follow are those of each conversation by itself, and `closure` has every one of them that
+changes a conversation that entry `k` is about or that must be out of the way of an opening; the others are made
+later, when an entry asks for them, which (3) of Lemma P allows, since between the steps of the trace nothing of other
+conversations is observed. Each step is made with every position of its message that the port allows. So what `ρ` has
+is kept or covered. In the other direction, each configuration that is kept has its script (`from` and `items`), each
+action of which the step function made, and by Lemma P the scripts of configurations that go together are one run. The
+constraints of (e) are the filter after the last step: a configuration keeps what became of a message from when it
+left its queue to the entry that settles it. For a refusal, the try is a run `ρ'` in the same sense, and the
+configurations kept are those before it from which there is one: that the tries of all of the conversations can be
+made at once is the thing that they share from there (`alongside`). Where one more choice is made, that of the full
+queue, the lemma holds for each choice, and every choice is followed. ∎
+
+The gate PO4-B (7.3) compares the two directions on short traces of small programs with a search of whole states that
+shares nothing with the checker but the step function: two conversations at a `max` of one, two ports that share a
+budget, a broker with a late `Ack`, a unit refused for its second step.
 
 ### 3.4 Lemma E: an entry is its step
 
@@ -542,32 +662,43 @@ component part is that of the committed payload's state (L2). ∎ The gate G10 c
 
 ### 3.5 Theorem 4 (PO4)
 
-*What it rests on for a broker.* On a port with `redeliver` or `dead_letter`, that the log the runtime writes is one of these (Corollary 4.1, and so what completeness is worth there) rests on
-f9-redelivery-proof.md 9.4: that the steps and the settlements which the ledger commits are those of a run of the model. Theorem 4 itself is about the model and a log, and needs nothing of it.
+*What it rests on for a broker.* On a port with `redeliver` or `dead_letter`, that the trace the runtime writes is one
+of these (Corollary 4.1, and so what completeness is worth there) rests on f9-redelivery-proof.md 9.4: that the steps
+and the settlements which the ledger commits are those of a run of the model. Theorem 4 itself is about the model and
+a trace, and needs nothing of it.
 
-**Theorem 4.** For every program `P` and every log `L` that passes W1 to W8:
+**Theorem 4.** For every program `P` and every trace `L` whose form is whole (W1 to W3 and W8), where the answer is
+not `inconclusive`:
 1. **Soundness.** If `TC(P, L) = accepted(ρ)`, then `ρ` is a run of `M(P)` that records `L`.
 2. **Completeness.** If some run of `M(P)` records `L`, then `TC(P, L)` is `accepted`.
 3. **The first rejection.** If `TC(P, L) = rejected(k, ...)`, then some run records the first `k - 1` entries and no
-   run records the first `k`; and no run records any log that extends the first `k` entries.
+   run records the first `k`; and no run records any trace that extends the first `k` entries.
 
-*Proof.* (1) `ρ` is built from parent links, each a step of `Semantics.step` enabled in its source (line 2, and each
-action of `cl`), so it is a run of `M(P)`; its visible steps are the kept successors of line 2, which match the entries;
-the constraints are imposed by `cl` (Lemma C). The witness is also written in the trace format and replayed by `viz
-run`, which refuses a trace that cannot happen, and its observation is compared with `obs(L)` by the comparison of the
-conformance harness (`compare`, test/conformance/harness.ts): soundness then rests on the step function and that
-comparison only, not on the search. (2) If `ρ` records `L`, by Lemma C its state with entry `k` (cut as Lemma C does) is
-in `X_k` for every `k`, so no `X_k` is empty and the checker accepts. (3) `X_{k-1}` is not empty and `X_k` is (line 2
-stops at the first empty set); by Lemma C no run records the first `k` entries. A run that records a longer log records
-its prefix of `k` entries (cut it as Lemma C does, with entry `k`), so none exists. As each entry's constraints, instant
-and readings are applied only when that entry is checked (`cl_k`), an empty `X_k` is due to entry `k` and to no later
-one. ∎
+*Proof.* (1) rests on nothing of 3.2. The run that the search found is written as a list of actions, and `witness.ts`
+plays it from the initial state with `Semantics.step`, in the mode of `viz run`. It keeps, for each queue, the names
+of the messages in it, and for the opaque values the two-way table of (g), and checks (a) to (g) of 3.1 as they are
+written there, step by step and entry by entry: it does not ask the search why. A list with an action that is not
+enabled, or whose step is not that of its entry, is refused there, and the answer is then `inconclusive` with the code
+`trace.replay`, and never `accepted`. Then the same list, as JSON, is given to `run`, the function of the command `viz
+run`. So soundness rests on the step function, on `witness.ts` and on `form.ts` (2.4), and the gate asks that each of
+the rules of `witness.ts` refuses a trace that no run records when the search takes it (7.2, the mutations `both`).
+(2) By Lemma C, if a run records `L`, then after each entry there are configurations that go together, so no set is
+empty and the search ends with a choice; each choice is the end of a run that records `L`, which `witness.ts` takes.
+(3) At the first entry where no choice is left, by Lemma C no run records the first `k` entries, and one records `k -
+1`. A run that records a longer trace records its first `k` entries (cut it there), so none exists. ∎
 
-The rejection names entry `k` and, when `Y_k` is empty, the constraint, instant or reading of entry `k` that no run from
-`X_{k-1}` meets; otherwise, for each state of `Y_k` (deduplicated), how the step function's result differs from the
-entry: the outcome, an event, a variable, a call, a sent message, a constraint (a `taken` settlement of a
-message no run lets the peer take, a loss beyond the budget). It is versioned JSON (`viz-trace-check/1`), as every
-output of 0.2 (principle 6).
+`inconclusive` is an answer of three kinds: the budget of the search ended (3.2); the trace has an entry that this
+version does not read, or starts late; and `trace.replay`, a fault of the checker itself, which no trace has shown.
+
+The rejection names entry `k`, its step where it has several, a code and a sentence of what is not so (the outcome, an
+event, a variable, a call, a message sent, a settlement, the time, the budgets), what the model has there and what the
+entry has, and the configurations of the conversation before the entry (three at most, with how many more there are).
+The report is versioned JSON (`viz-trace-check/1`), as every output of 0.2 (principle 6), and `--text` says it in
+lines.
+
+*What is not asked.* That a deadline of `respond within` passed is known when a step or a `tick` comes: a trace that
+ends, or is silent, with a response due is accepted up to its last entry. The model says more of such a program than
+its trace can (`viz check` has every run), and the runtime reports the late response when it makes the next step.
 
 ### 3.6 Write-ahead and the completeness of the log
 
@@ -640,7 +771,7 @@ visible step of `E` is committed, and its entry is the step (Lemma E), whose obs
 the component part it committed being `ρ`'s through `α` (durable-proof.md 4.4), so `ρ`'s state matches its `after`
 (3.1); each invisible committed step is a stutter of `ρ` (case 5, and Lemma N for a copy whose delivery changes
 nothing); each settlement commit is where `ρ` takes `env_receive` or `lose` (case 7) or has taken it earlier as a lazy
-receipt, so (i) of 3.1 holds; each refusal for a violation is the model's violation from that state, and each host
+receipt, so (e) of 3.1 holds; each refusal for a violation is the model's violation from that state, and each host
 refusal (3.2) no action of `ρ` (case 8); instants and readings are those of `ρ`'s `advance` and `move`, taken right
 before a step (cases 4 and 5), and `ρ` takes none at a settlement, an observation commit or a host refusal, as (c) of
 3.1 asks. So `ρ` records the prefix, and Theorem 4 (2) applies. On a port with a broker the cases are those of f9-redelivery-proof.md 9.4, on which this rests there: a dead letter that was reported or shown is a
@@ -665,27 +796,38 @@ run there (a timer fired beyond its lag, for instance, is no `advance` the model
   settled by their own `ref` (W5, W6). They are not the model's messages (`α` leaves them out, L4): a copy's
   settlement constrains nothing under Theorem 1; under Theorem 1' it is the copy's `env_receive` (below).
 - **Theorem 1', EA6 and Lemma N** (M4b-2). On a port whose receiver acts on copies, the runtime counts each unit it
-  hands again (its `counted` entry, made by an observation commit before the hand-off). The constraint (ii) of 3.1:
+  hands again (its `counted` entry, made by an observation commit before the hand-off). The constraint (e) of 3.1:
   `ρ` has one `dup` of the counted message per counted copy, taken while the original is in its queue (L5 places it
   right after the step that appended it), and the copy's `taken` settlement is its `env_receive`. By EA6, on such a
-  port and every port sharing its `dup` budget, the network makes no copy of the component's messages, so the
-  closure `cl` takes no other `dup` of a message from the component there. A copy to the component whose delivery
+  port and every port sharing its `dup` budget, the network makes no copy of the component's messages, so no
+  other `dup` of a message from the component is needed there. A copy to the component whose delivery
   changes nothing (a rejection, or the last step, refused) is left out with the action that made it (Lemma N): it is an
   invisible entry or a refusal, and no `dup` is required for it. This is G1''s construction (`extendedRun`), done by
   the checker from the log alone.
 - **D-FT-1, unknown outcomes.** A hand-off answered `unknown` commits nothing (3.5 of durable-proof.md): its messages
-  stay in the queue from the component in the explanation set, to be taken later or lost within the budget. A unit is
-  settled `lost` only when no attempt may have reached the receiver (3.5), so a `lost` settlement is a loss in every
-  run; the checker needs no more.
-- **Units.** A unit receipt is one entry with several steps, checked in their order (3.2), those of messages rejected or
-  refused past `max` among them (durable-l0.md, L0-F16), and with the members that made no step in `answered`; a unit refused whole commits
-  nothing of the unit (a refusal entry by Q3 when a step of it was a violation, or nothing but an observation commit); a unit's settlement has one fate
-  for all its messages (W6).
+  stay in the queue from the component in the explanation set, to be taken later or lost within the budget. On a port
+  without a broker a unit is settled `lost` only when no attempt may have reached the receiver (3.5), so a `lost`
+  settlement is a loss in every run, or the end of the conversation by a contract timeout, which costs nothing (the
+  message was on its way at the timeout, and its transport gave it up after that). **On a port with a broker `lost` is
+  the word of a broker that has the message and refuses the answer, and it need be no loss**: the `Ack` of a later
+  step may have come after its time (rule 9), a `Nack` that is refused has the effect of one that is taken, and an
+  answer that came when the message was over in the run has none. An answer of which the broker says that it does not
+  have the message is `unknown`, and only left its queue. (e) of 3.1 has each of these, and the step function says
+  what it costs. The table of the three words and of every kind of message, each asked at the states where an honest
+  peer can say it, was gone through once by script, with the checker and the reference: `taken` and `unknown` are free
+  in each, and `lost` was not in two, which (e) has since: the refused `Nack`, and the message that a contract timeout
+  had discarded. Each case of (e) has a trace by hand in `test/trace-check.ts`.
+- **Units.** A unit receipt is one entry with several steps, checked in their order (3.2), those of messages rejected
+  or refused past `max` among them (durable-l0.md, L0-F16), and with the members that made no step in `answered`; a
+  unit refused whole commits nothing of the unit (a refusal entry by Q3 when a step of it was a violation, or nothing
+  but an observation commit); a unit's settlement has one fate for all its messages (W6). An opening refused past
+  `max` is a step as any other, with its one event `p~Refused` and with the monitors and the goals after it, which a
+  property and a goal may ask of.
 - **Brokers.** What the component answers is settled as any message of it, by `taken`, `lost` or `unknown` (2.2, 5 to 7). What the broker did with a message, the runtime learns from the next
   delivery or from a report: the sends that reached no step are `redeliver`s of `U`, each followed by a `lose` within the budget, and the last one, where it gives the message up, is the step (R2).
 - **Observation commits** are entries with no step: they carry readings and ledgers, which are the monitors' data
-  and bind no counter of the model; like a settlement, an observation lets the closure move neither time nor the
-  counters (3.1 (c)): they move in the closure of the next entry with a step.
+  and bind no counter of the model; as at a settlement, no time passes and no counter moves there in the run (3.1
+  (c)): they move with the next step.
 - **Fencing.** The generation in each entry orders runs (W3). A commit answered `fenced` that applied before the fence
   is in the chain and in the log; a commit of a fenced generation after the fence never applies (SA2g), and a log that
   shows one is malformed (W3): the trace checker monitors SA2g after the fact, as K0 does at the next check.
@@ -919,6 +1061,27 @@ design's step 9). Two quantities that look like measurements are monitors, and s
 effect's lag after a pause (D-FT-8). The measured distributions of them say how close a run came; the breach says when
 it left. A network delivery bound (D10) is never derived from a measurement.
 
+**What the trace checker costs (M6c, measured).** Traces that the writer of the tests makes of random runs, on a
+laptop with other work; the largest set is the smallest limit, of those tried, with which the trace is accepted:
+
+| program | entries | time for each entry | largest set |
+|---|---|---|---|
+| three keys, and two places at the `max` of the port | 10,000 | 0.7 ms | 50 |
+| messages that overtake, with a `reorder` budget | 10,000 | 1.9 ms | 100 |
+| a broker, and two conversations at its `max` | 4,000 | 2.4 ms | 50 |
+| a broker, and an `Ack` of a later step | 4,000 | 1.4 ms | 50 |
+| a broker, and records (`dedup`) | 4,000 | 2.8 ms | 100 |
+| messages in any order (`order none`) | 2,000 | 8 ms | 200 |
+
+The time for each entry does not grow with the length (part 4 of `test/trace-check.ts` asks that), since what is over
+is forgotten: Lemma O, the names of messages that the trace has no more, and the records that no copy can ask for.
+Without the first, a right trace of 174 entries of a broker with a late `Ack` had more than 20,000 configurations. A
+port with `order none` costs most, since each subset of what is on its way may have been taken. A rejection costs more
+than an acceptance, as the search starts again with every action (3.2): up to five seconds at entry 501 of these
+traces. Memory grows with the trace, which is read whole, and with its run, which is kept to be played: 100,000
+entries of the first program, 45 MB of text, took 52 s and 900 MB, and as many of the one with the later `Ack` 143 s
+and 840 MB.
+
 ## 6. The assumption ledger of item 2
 
 The rows item 2 adds to the ledger (the design's "The closed loop"; durable-proof.md 1.3 lists item 1's, on which
@@ -954,7 +1117,7 @@ these rest):
 | Gate | What | For |
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
-| G10 | the trace checker: (i) the log of every run of G1, G1' and G9 accepted (Corollary 4.1), its witness replayed by `viz run`; (ii) every mutated log (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; (iii) the bounded check PO4-B (7.3) | PO4 |
+| G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted (Corollary 4.1), each witness replayed by `viz run`; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on traces with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`) | PO4 |
 | G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key; on the reference store and the engine | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
@@ -974,14 +1137,19 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | the checker's closure omits `dup` (or `resend`) | G10 (i): a log of G1 with a copy delivered visibly is rejected |
 | the checker's closure omits the lazy receipt (no `env_receive` before a settlement) | G10 (i): a peer's answer before the settlement has no explanation |
 | the checker keeps only the first state of each `X_k` (one explanation, chosen without hindsight) | G10 (i) and (iii): the logs of CX2 of durable-l0.md 5.2 are rejected |
-| the checker compares events only (not variables, calls, sent, `after`) | G10 (ii): the mutated logs with a changed variable are accepted |
-| the checker forgets the fates (a `taken` settlement explained by a loss) | G10 (ii): the log whose `taken` message the model can only lose is accepted |
-| the checker identifies states by a hash of 8 bits | G10 (iii): a colliding pair accepted |
-| the checker drops Lemma B's condition (keeps the smaller budget) | G10 (iii): a log that needs the budget is rejected |
+| the checker does not compare a variable, an event, a call, a message sent, or `after` (each by itself) | G10 (ii); and with the same rule taken out of `witness.ts` too, the changed trace is accepted |
+| the checker takes any fate for the one that an entry tells (a loss for `taken`, an `Ack` settled as lost that the broker takes after all, the take that ended the message for an `Ack` that is refused) | G10 (ii) and (iii): a trace that no run records is not rejected |
+| a refused `Nack`, a message that a contract timeout discarded, or an `Ack` that changed nothing is `lost` only by a loss (3.1 (e)) | G10 (ii): a right trace is rejected |
+| the checker identifies configurations by a hash of 8 bits | G10 (i) and (iii): a colliding pair is one, and a right trace is rejected |
+| the checker drops a condition of Lemma B (keeps the configuration that used more, or that keeps more names) | G10 (ii) and (iii): a trace that needs the other one is rejected |
+| of two ways to have had room one is dropped whatever the others had, or a room is forgotten that alone tells two ways apart (Lemma O) | G10 (i) and (iii) |
+| nothing of Lemma O is done, or a message that comes no more keeps its name | G10 (iv): the sets grow past their bound |
+| what conversations use of a budget, or of the room of a port, is not added up | G10 (iii): a trace with one copy more than there are is taken by the search |
+| a unit's own message leaves its queue before the unit ends (3.1 (d)); a refused step is tried without the others that share its budget | G10 (ii) |
 | the trace entry without `externals` (I2-F1 unfixed) | G10 (i): no step with a call can be replayed |
 | a replay's copies with new ids (F1 unfixed, `replay-new-ids`) | G10: `malformed` W5 |
 | `hprev` over the whole state record read (I2-F5 unfixed) | G10 (i): every log with two commits on an instance is `malformed` W2; G11 as well (`log-hprev-whole`: W2 on the gate's logs) |
-| the checker compares the `dedup` records of `after` as they are, not through `α` (3.1) | G10 (i): the log of a run with two distinct requests on a plain `dedup` port and a copy of the first in flight is rejected |
+| the checker asks for no record of `dedup`, or takes a record with other answers, or without the later `Ack` of rule 12 | G10 (ii); and (i) for the last |
 | the component part counts the `dedup` records the model does not keep (3.1) | G11 (vi): a settlement that drops a group by age changes the component part (`log-dropped-records-counted`) |
 | the deletion rule without D3 | G11: a record deleted before its export is missing |
 | the exporter marks before `fsync` | G11: a crash at ε2 loses a record |
@@ -991,16 +1159,23 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | the observer's exception rethrown | G12 |
 
 Mutations of the log, for G10 (ii), each on every log of G1 at every entry where it applies: a variable, an event, a
-call's result, an outcome, a sent message, an instant (moved past a deadline plus the lag), a reading (moved back beyond
-its budget) changed; an entry removed, duplicated with a new key, or two entries of an instance swapped; a `taken`
-settlement turned `lost` (beyond the `loss` budget), or of a message the peer's protocol cannot take; a delivery of a
-message the peer's protocol cannot send at that point; a copy counted beyond the `dup` budget. The expected answer
-(rejected at entry `k`, or accepted when the mutated log happens to be recorded by another run) comes from the bounded
-reference of 7.3, not from the mutation.
+call's result, an outcome, a sent message, an instant (moved past a deadline plus the lag), a reading (moved back
+beyond its budget) changed; an entry removed, duplicated with a new key, or two entries of an instance swapped; a
+`taken` settlement turned `lost` (beyond the `loss` budget), or of a message the peer's protocol cannot take; a
+delivery of a message the peer's protocol cannot send at that point; a copy counted beyond the `dup` budget. The
+expected answer (rejected at entry `k`, or accepted when the mutated log happens to be recorded by another run) comes
+from the bounded reference of 7.3, not from the mutation. **Built** for changes at random places of short traces
+(`change` in `test/trace-programs.ts`), and by hand, with the answer written down and its reason, for one trace of
+each kind of change (`byHand` in `test/trace-check.ts`).
 
-### 7.3 The bounded checks (described; built with M6c and M6d)
+*The mutations of the last word.* Soundness rests on `witness.ts` (3.5). So each of its rules is taken out together
+with the rule of the search that would reject the trace first, and the gate then shows a trace that is accepted and
+that no run records. A mutation that makes only the search take more is never an `accepted`: the gate asks that, of
+every trace of it that is none of a run.
 
-`packages/vizlang/test/item2-bounded.ts`, two parts, each on a set of small programs: the conformance cases and
+### 7.3 The bounded checks (PO4-B built with M6c; PO3-B with M6d)
+
+Two parts, each on a set of small programs: the conformance cases and
 examples whose state graph has at most a few thousand states, and generated ones (as `generate-ints.ts` does for E4)
 with `loss`, `dup`, `reorder` and `order none` on each kind of port, a keyed port, a `dedup` port, a timeline and a
 timer.
@@ -1011,7 +1186,14 @@ timer.
   shortest explanation needs between two entries (at most the queues' capacities times two, plus the budgets, per
   program: the finiteness argument of Lemma C, made a number). For every log of `Obs_d`, the checker must accept, and
   its witness must replay in `viz run`; for every single-field mutation of each, the checker must accept iff the
-  mutated log is in `Obs_D`. This is the reference for G10 (ii).
+  mutated log is in `Obs_D`. This is the reference for G10 (ii). **Built** as
+  `packages/vizlang/test/trace-reference.ts`, the other way round, which needs no slack `D`: for one trace, every
+  state of the whole model that a run which records the first `k` entries may end in, by every action of `U` between
+  two entries until no new state comes, with the values of `U`'s messages from the trace. It keeps whole states, no
+  sets for each conversation and none of the Lemmas P, B and O, and shares only the step function with the checker.
+  The checker must give the same answer and the same entry on traces of random runs, on those with one change, and on
+  those of a component whose peers keep to no contract; a trace with too many states for it is counted and left out.
+  PO4-B is the evidence for Lemma C, which is argued above and not mechanized.
 - **PO3-B.** Compute `Runs_d(P)` and `R_d(P)` by the same enumeration, and the schedules the enumerator of the injector
   produces up to `d`, each compared as a whole run (its sequence of actions, every action with its port, key, index
   and values, the delay directives left out, up to lemma R's renaming), not by its fault projection alone: two runs may
@@ -1028,7 +1210,7 @@ timer.
 |---|---|---|---|
 | M6a | This document reviewed; the decisions Q1 to Q15 taken (2026-12-19, section 10) | M4b-2 merged (EA6, Lemma N, G1') | — |
 | M6b | The log: the trace entry of 2.2 (I2-F1), the refusal entries (Q3, I2-F2), the exporter and D3 (I2-F3), the chain link of I2-F5, W1 to W8 as a library, the export file and its header, the 0.1 runtime's log sink with its entry synced before any effect of its step (Q4); G11 and its mutations. **Built:** the entry and W1 to W8 in `packages/vizlang/src/runtime/log.ts` (`wellFormed`, `logFile`, `exportFile`, exported by the runtime); the entries, the refusal entries, the exporter (`exportLog`, the option `export`, the points `eps1` to `eps3`) and D3 in `src/runtime/durable/` and `src/runtime/store/rule.ts` (`stateHash`, I2-F5 (a)); the 0.1 runtime's option `log`; G11 as the gate `log` of `packages/vizlang/test/durable-runtime.ts` (both stores), with eight mutations, each failing it (the deletion rule without D3, the exporter marking at its append, the acknowledgement before the commit, a refusal answered before its entry, a refusal with no entry, `hprev` over the whole record, the 0.1 entry after the hand-offs, the dropped `dedup` records counted in the component part). D3 holds when the runtime is given an export; a no-step answer (a deferral, the 422 and 403 before any step, a reentrant delivery), a stale firing and a step that throws commit no entry (3.6, section 10, 2026-12-22) | M6a | about 400 lines and tests (built) |
-| M6c | The trace checker: the explanation sets, Lemma B, the witness through `viz run`, the rejection report, `viz trace check` (versioned JSON); PO4-B; G10 and its mutations | M6b | about 700 lines and tests |
+| M6c | The trace checker: the explanation sets, Lemma B, the witness through `viz run`, the rejection report, `viz trace check` (versioned JSON); PO4-B; G10 and its mutations. **Built:** `packages/vizlang/src/trace/` (`form.ts`, `sets.ts`, `check.ts`, `witness.ts`, `index.ts`, and `command.ts` for the command), with the codes `trace.*` and `limit.trace_states`; G10 in `test/trace-check.ts`, `test/trace-runtime.ts` and `test/trace-cli.ts`, with PO4-B in `test/trace-reference.ts`; docs/spec.md, "Checking a trace". The 0.1 runtime's traces and the durable one's are both read. Not in it: a trace that starts after the first step (`inconclusive`), and the online checker (M6f) | M6b | about 2,100 lines and tests |
 | M6d | The injector: the enumerator (Q6), the in-process boundary (from `durableNet`), the HTTP proxy and its realization table, the delay directives (Q7), the breach gates, with D-FT-10's count of losses (Q12, I2-F4); PO3-B; G9 and its mutations | M6b; M6c for G9 (iv)'s logs | about 800 lines and tests |
 | M6e | Measurement: the observer, the scripts, `viz-measure/1`; G12 | M6b | about 300 lines |
 | M6f | The online checker (Q8 (b)) | M6c | about 250 lines |
@@ -1075,14 +1257,31 @@ stands.
 - **The broker's side of Corollary 4.1** rests on f9-redelivery-proof.md 9.4, which is argued and tested and not proved yet: its proof closes this one.
 - **The dependency on M4b-2.** EA6, Lemma N and G1' are on M4b-2's branch. Proposed: review this document against them
   once M4b-2 is merged; M6a waits for it.
-- **The online checker's values** (Q8). An online checker does not know the values of later entries, which Lemma C's
-  finiteness uses ("the values in the log"). Proposed: one fresh value per slot, bound to a value when an entry first
-  shows it, which lemma R makes exact; to be written out with M6f.
-- **The cost of the explanation sets** on ports with `loss` or `dup` budgets: Lemma C bounds the sets, but the bound
-  grows with the budgets and the queues. Proposed: Lemma B's pruning; a fast path that first tries the run Theorem 1's
-  construction gives (late send, lazy receipt; for most logs the set has one state) and falls back to the full set;
-  and, if M6e's measurements show a log the checker cannot check in reasonable time, a symbolic explanation set as a
-  research item, with no change to Theorem 4's statement.
+- **The online checker's values** (Q8). An online checker does not know the values of later entries. Solved with M6c:
+  a message that no step took yet has a number and no values in the explanation set, and the step that takes it gives
+  it them (3.3), so the sets ask nothing of the trace to come. What the trace to come does choose is the order of the
+  search, and when a name may be forgotten: to be written out with M6f.
+- **The cost of the explanation sets** on ports with `loss` or `dup` budgets. Closed for the traces measured (section
+  5): a set for each conversation (Lemma P), Lemmas B and O, and a search that first tries what the trace to come
+  gives a reason for. What is open is a bound: Lemma C has one that grows with the budgets and the queues, and no
+  trace is known that comes near it. A trace beyond the limit is `inconclusive`, never a wrong answer. If one is met,
+  a symbolic explanation set is a research item, with no change to Theorem 4's statement.
+- **An `Ack` that the runtime does not send.** A component may send an `Ack` behind the `Nack` of the same last
+  delivery (a copy of it ran). If the runtime is to hold that one back, it is among the events of its step and not in
+  `sent`, and (a) of 3.1 rejects the trace there (`trace.step`), as it does for a message that was forgotten. The two
+  have to be told apart by what the trace says of the message that is answered: its last send, and the `Nack` of it
+  before. The condition is the ledger's (f9-redelivery-proof.md 9.4), and comes into (a) when it is written and
+  agreed; until then nothing of it is in the checker.
+- **A trace across an upgrade.** The header has the hashes of the program as the module has it as data (2.3), and the
+  checker refuses a trace of another. A version of VIZ that changes that form, and not the program, makes the traces
+  written before it unreadable to it. Ways to close it: (a) the header also has the hashes of the two source files,
+  which a later version can compare; (b) the command of the version that wrote the trace is used. Recommended: (a), by
+  the owner of the form; until then (b).
+- **The head of a store.** The command reads files only, so entries that are missing at the end of an instance are not
+  seen (W2's head needs the store). Ways to close it: (a) `exportTrace` writes a last line with the head of each
+  instance; (b) the command takes the store too. Recommended: (a).
+- **`trace.replay`**: the code for a run that the search found and `witness.ts` refuses. No trace is known that gives
+  it, and it is a fault of the checker if one does; the test of the codes lists it as not reached.
 - **Unrealizable runs played on the durable runtime in process** (Q5). G1 counts them as not comparable today.
   Decided: Q5 (a).
 - **Out-of-order departures on the durable runtime in process** (4.5, Q5 (a)). A test-only transport that hands one
@@ -1240,9 +1439,11 @@ durable-proof.md 2.1, 2.2 and 5.6 amended when it lands.
   per-step numbers need the runtime's events, and Lemma M makes the observer harmless.
 - **Q14. PostgreSQL.** When the PostgreSQL store lands, G10 and G11 run on it, and D3 is part of its obligations.
   **Recommended: yes.**
-- **Q15. The checker's exactness.** States compared by their canonical forms only, and Lemma B's pruning by budgets the
-  only reduction of an explanation set. **Recommended: yes**: any other reduction (a cap on the set, a hash) can reject
-  a log a run records, which Theorem 4 (2) forbids.
+- **Q15. The checker's exactness.** States compared by their canonical forms only, and Lemma B's pruning by budgets
+  the only reduction of an explanation set. **Recommended: yes**: any other reduction (a cap on the set, a hash) can
+  reject a log a run records, which Theorem 4 (2) forbids. (Built with two more, each of which 3.2 shows to leave out
+  no run: Lemma O, and the names and records that come no more. Without them a trace of a busy port with a broker
+  reaches the limit.)
 
 ## 11. For the reviewer
 

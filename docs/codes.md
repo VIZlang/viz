@@ -363,6 +363,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | `limit.step_runs` | One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger. |  | [what-the-checker-explores-with-collections](spec.md#what-the-checker-explores-with-collections) |
 | `limit.timeline_zones` | A limit of the timeline zones of 0.1. |  | [timelines-01](spec.md#timelines-01) |
 | `limit.trace_rebuild` | A violation was found, and rebuilding its trace past a cut needs more runs than the state budget. |  | [checker-output](spec.md#checker-output) |
+| `limit.trace_states` | viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry; or more choices of the full queue for which a step was refused than are tried. |  | [checking-a-trace](spec.md#checking-a-trace) |
 
 ## Warnings
 
@@ -389,13 +390,28 @@ In `"result": "stopped"` of viz run.
 
 ## Trace errors
 
-In `"result": "error"` of viz run: a trace it cannot follow.
+In `"result": "error"` of viz run, a trace it cannot follow; and in the report of viz trace check, what is wrong with the trace of a runtime.
 
 | code | meaning | values | rule |
 |---|---|---|---|
+| `trace.copies` | viz trace check: rejected, since no run has as many copies of a message as the trace counts. |  | [checking-a-trace](spec.md#checking-a-trace) |
 | `trace.decimals` | An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers. |  | [time-01](spec.md#time-01) |
+| `trace.faults` | viz trace check: rejected, since each run up to the entry needs more faults than the service declares, or more conversations at once than a port has. |  | [checking-a-trace](spec.md#checking-a-trace) |
 | `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program. |  | [running-a-component](spec.md#running-a-component) |
+| `trace.malformed` | viz trace check: a line is damaged, an entry is missing or was changed, or two entries claim one place. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.message` | viz trace check: rejected, since in no run is this the next message that the component takes: its peer cannot have sent it, or the network cannot have brought it there. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.newer_form` | viz trace check: inconclusive from an entry on that this version does not read: another number of the form, or a kind of entry, step or outcome that it does not know. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.no_instance` | viz trace check: the trace has no instance of the name given, or has not one alone and --witness is given with no --instance. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.not_kept` | viz trace check: inconclusive from an entry on that was written while the runtime kept no trace: what its steps were is not in it. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.other_program` | viz trace check: the header of the trace names another service or component than the files given. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.refusal` | viz trace check: rejected, since the step that the runtime refused is no such violation in the model. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.replay` | viz trace check: inconclusive, since the run that was found is not one that the trace is of when it is played again: a fault of the checker, and we ask you to report it. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.settlement` | viz trace check: rejected, since in no run has the message of the component that the entry settles left its queue as it says (taken, lost), or the message was settled before, or was never sent. |  | [checking-a-trace](spec.md#checking-a-trace) |
 | `trace.start` | The start of the run is not an instant the clock can take. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
+| `trace.starts_later` | viz trace check: inconclusive, since the trace of the instance starts after its first step. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.state` | viz trace check: rejected, since the state of the component after the step is another in the model. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.step` | viz trace check: rejected, since the step is not the one of the model there: another outcome, event, message sent or external called, or a step that the model does not make. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `trace.time` | viz trace check: rejected, since time cannot pass to the instant of the step: it is before that of the step before it, or past a deadline, or outside the dates of the program. |  | [checking-a-trace](spec.md#checking-a-trace) |
 
 ## Usage errors
 

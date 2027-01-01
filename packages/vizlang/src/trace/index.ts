@@ -5,9 +5,11 @@
 import { Semantics, entryTimersOf } from "../run/step.js";
 import { DslComponent, type ComponentImpl } from "../check/impl.js";
 import type { RService, RComponent, Value } from "../lang/typecheck.js";
+import type { Code } from "../codes/index.js";
 import { Search, type Found } from "./check.js";
 import { Player, Refused, type Played } from "./witness.js";
-import { readTrace, type Malformed, type ReadTrace, type TraceEntry, type TraceFile, type Unread } from "./form.js";
+import { inModule, serviceToData } from "../gen/model.js";
+import { readTrace, sha256, type Malformed, type ReadTrace, type TraceEntry, type TraceFile, type Unread } from "./form.js";
 
 export { readTrace, type TraceFile } from "./form.js";
 export type { RunStep } from "./witness.js";
@@ -16,6 +18,8 @@ export type { RunStep } from "./witness.js";
 export const DEFAULT_TRACE_LIMIT = 20_000;
 /** the most instances of one kind that a report lists, and the most states that it shows of a rejection */
 const LISTED = 10, SHOWN = 3;
+/** how many times an instance is searched, each with another of the queues that may have been full where a step was refused */
+const TRIES = 32;
 
 /** What the conversations may have been in before an entry that no run explains */
 export interface TraceState { conversation: string; /** the state of the conversation for its peer, and the messages on their way each way */ peer: string; to_component: string[]; from_component: string[]; faults_used?: Record<string, number> }
@@ -23,7 +27,7 @@ export interface TraceRejection {
   instance: string; entry: number; commit: string; kind: string;
   /** the step of the entry, from 1, where the entry has more than one */
   step?: number;
-  code: string; message: string; expected?: unknown; found?: unknown;
+  code: Code; message: string; expected?: unknown; found?: unknown;
   /** the last states that explain the trace up to there, and how many more there are */
   states?: TraceState[]; more_states?: number;
   /** what the runtime noted at this entry */
@@ -31,7 +35,7 @@ export interface TraceRejection {
 }
 /** An instance of which only the first entries are checked: what comes after is outside the assumptions of the proof, or outside the run */
 export interface TraceStop { instance: string; entry: number; why: "breach" | "dead_letter" | "late_response"; texts: string[]; /** the entries from there on, which are not checked */ unchecked: number }
-export interface TraceOpen { instance: string; entry: number; code: string; message: string }
+export interface TraceOpen { instance: string; entry: number; code: Code; message: string }
 export interface TraceReport {
   format: "viz-trace-check/1";
   result: "accepted" | "rejected" | "malformed" | "inconclusive";
@@ -66,25 +70,37 @@ export function checkInstance(service: RService, component: RComponent, x: strin
   const make = (fresh: (type: string, n: number) => Value, quiet?: true) => new Semantics(quiet ? { ...service, properties: [], goals: [] } : service, impl, {
     ...(per ? { per } : {}), timers: component.timers, entryTimers: entryTimersOf(impl.variables()), ...(clocks ? { clocks, epoch: true } : {}), fresh, keepRecords: true,
   });
-  const open = (entry: number, code: string, message: string): Checked => ({ k: "inconclusive", why: { instance: x, entry, code, message } });
+  const open = (entry: number, code: Code, message: string): Checked => ({ k: "inconclusive", why: { instance: x, entry, code, message } });
   let first: Checked | undefined;
   for (const key of per ? keysOf(entries) : [null]) {
     // the trace to come says where to look first; what that does not find is searched for without it
     let r: Checked | undefined;
     for (const guided of [true, false]) {
-      const s = new Search(make, entries, { limit, guided }), f = s.run(key);
-      if (f.k === "limit") { r = open(f.e + 1, "trace_check.limit", `more than ${limit} configurations of one conversation, or ways to share the faults, explain the trace up to this entry: give a larger limit`); continue; }
-      if (f.k === "rejected" && s.narrowed) { r = open(f.e + 1, "trace_check.choice", "a step before this entry was refused because a queue was full, the entry does not say which, and one of the queues that may have been alone was followed"); continue; }
+      let s = new Search(make, entries, { limit, guided }), f = s.run(key), last: Search | undefined = s, tries = 1;
+      // where more than one full queue explains a refusal, each of them is followed until one explains the rest. Where none does, the trace is rejected at the last entry that one came to
+      for (let queues = next(s); f.k === "rejected" && queues; queues = next(last)) {
+        if (++tries > TRIES) { f = { k: "limit", e: f.e }; break; }
+        last = new Search(make, entries, { limit, guided, queues });
+        const g = last.run(key);
+        if (g.k !== "rejected" || g.e > f.e) { s = last; f = g; }
+      }
+      if (f.k === "limit") { r = open(f.e + 1, "limit.trace_states", tries > TRIES ? `steps were refused because a queue was full, the entries do not say which, and more than ${TRIES} ways to choose them were tried` : `more than ${limit} configurations of one conversation, or ways to share the faults, explain the trace up to this entry: give a larger limit`); continue; }
       if (f.k === "rejected") { r = { k: "rejected", why: rejection(s, x, entries, f) }; continue; }
       try { return { k: "accepted", run: new Player({ service, component, impl }, entries, per, key).play(f, (port, k) => s.at(port, k)), ...stopOf(x, entries, f) }; } catch (e) {
         if (!(e instanceof Refused)) throw e;
-        r = open(Math.min(f.n + 1, entries.length), "trace_check.replay", `a run was found, and played again it is not one that the trace is of: ${e.message}. Please report it with the trace`);
+        r = open(Math.min(f.n + 1, entries.length), "trace.replay", `a run was found, and played again it is not one that the trace is of: ${e.message}. Please report it with the trace`);
       }
     }
     if (r!.k === "inconclusive") return r!;
     first ??= r;
   }
   return first!;
+}
+/** The next choice of the full queues to follow after that of `s`, or none: in the order of a count, whose last place moves first */
+function next(s: Search): number[] | undefined {
+  const now = s.queues.map((_n, k) => s.o.queues?.[k] ?? 0);
+  for (let k = now.length - 1; k >= 0; k--) if (now[k] + 1 < s.queues[k]) return [...now.slice(0, k), now[k] + 1];
+  return undefined;
 }
 /** What the key of the instance may be: that of its first state, or, where every step was refused, one that a message names or another */
 function keysOf(entries: TraceEntry[]): Value[] {
@@ -131,6 +147,19 @@ export const malformedReport = (m: Malformed, files: number): TraceReport => ({
   format: "viz-trace-check/1", result: "malformed", files, instances: 0, entries: 0, accepted: 0,
   malformed: { rule: m.rule, ...(m.file !== undefined ? { file: m.file } : {}), ...(m.line !== undefined ? { line: m.line } : {}), ...(m.x !== undefined ? { instance: m.x } : {}), ...(m.v !== undefined ? { entry: m.v } : {}), message: m.why },
 });
+
+/** Whether the header of the trace names another program than this, in words, or null: it has the hashes of the module that the runtime ran, as data (2.3) */
+export function otherProgram(service: RService, component: RComponent, { header }: ReadTrace): string | null {
+  if (!header) return null;
+  const asData = (v: unknown): unknown => JSON.parse(JSON.stringify(v)), facts = { ...service, portByName: undefined as unknown as RService["portByName"] };
+  const { name, vars, per, timers, clocks, lines } = component, list = <T>(k: string, xs: readonly T[] | undefined): Record<string, unknown> => (xs?.length ? { [k]: xs } : {});
+  const mine = {
+    name, variables: inModule(vars.map((v) => ({ name: v.name, type: v.type }))), ...(vars.some((v) => v.type.k === "map" || v.type.k === "set") ? { collections: "map" } : {}), ...(per ? { per: inModule(per) } : {}),
+    ...list("timers", timers), ...list("clocks", clocks && inModule(clocks)), ...list("lines", lines?.map((l) => ({ name: l.name, R: l.R, N: l.N }))), ...(component.reads?.size ? { reads: {} } : {}),
+  };
+  const what = header.service !== sha256(asData(serviceToData(facts))) ? "service" : header.component !== sha256(asData(mine)) ? "component" : null;
+  return what && `the trace was written by a runtime with another ${what} than this: give the files that its module was made from`;
+}
 
 /** Reads the files of a trace and checks it. */
 export function checkTrace(service: RService, component: RComponent, files: TraceFile[], o: TraceOptions = {}): TraceReport {

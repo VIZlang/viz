@@ -125,6 +125,8 @@ repeated:
 The output is one JSON object, the same on every run and every machine, so an agent can read it and try again.
 Each error and each limit has a stable `code`; an `internal_error` has none.
 
+`viz trace check` says of the trace that a runtime wrote whether it is a run of the model: `accepted` (exit code 0), `rejected` (1), `malformed` (2) or `inconclusive` (3).
+
 ## Run what you checked
 
 `viz gen` writes the component as a TypeScript module, and `serveHttp` serves it. The module imports the runtime, so the

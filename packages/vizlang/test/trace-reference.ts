@@ -54,6 +54,12 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       if (sem.service.broker?.[p.name]) hidden.push({ type: "redeliver", ...at }, { type: "env_receive", ...at, late_ack: "taken" }, { type: "env_receive", ...at, late_ack: "passed" });
     }
   }
+  /** whether the peer's take of the message at `index` left everything as it was, but for the queue */
+  const idle = (from: State, to: State, i: number, key: Value | undefined, index: number): boolean => {
+    const at = (s: State) => sem.convIndex(s, i, sem.kind[i] === "keyed" ? key! : s.ik!), m = at(from), n = at(to), c = from.cv![i][m], d = to.cv![i][n] as Conv | undefined;
+    const others = (s: State, x: number) => text({ ...s, fb: 0, cv: s.cv!.map((cs, j) => cs.filter((_c, k) => j !== i || k !== x).map(text).sort()) }), plain = (x: Conv, had: number) => text({ ...x, co: x.co.length - had });
+    return others(from, m) === others(to, n) && (d ? plain(c, 1) === plain(d, 0) : c.o === 0 && !c.rd && !c.ci.length && c.co.length === 1 && index === 0);
+  };
   const step = (s: State, a: Action, st?: TraceStep): StepResult | null => {
     let n = 0;
     try {
@@ -83,7 +89,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
   /** every point one hidden action on; `held`: the messages of an entry that is not over, which have not left */
   const unseen = (p: Point, held: ReadonlySet<string>): Point[] => hidden.flatMap((a) => {
     const i = portOf((a as { port: string }).port), k = (a as { key?: Value }).key, c = conv(p.s, i, k);
-    const index = (a as { index?: number }).index ?? 0, queue = a.type === "env_receive" ? "co" : a.type === "lose" || a.type === "dup" ? (a.queue === "to_component" ? "ci" : "co") : null;
+    const p0 = sem.ports[i], index = (a as { index?: number }).index ?? 0, queue = a.type === "env_receive" ? "co" : a.type === "lose" || a.type === "dup" ? (a.queue === "to_component" ? "ci" : "co") : null;
     if (queue && !(a as { late_ack?: string }).late_ack && index >= (c?.[queue].length ?? 0)) return [];
     if (!c && a.type !== "env_send") return [];
     const r = step(p.s, a);
@@ -94,7 +100,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       const may = l.late.filter((m) => !n.lost.includes(m.id!));
       if (!may.length) return l.late.length ? [] : settle(n) ? [n] : [];
       return may.map((m) => { const z = clone(n, n.s); fate(z, m, "t"); settle(z); return z; });
-    } else if (a.type === "env_receive") { const [m] = l.co.splice(index, 1); if (held.has(m.id!)) return []; fate(n, m, "t"); } else if (a.type === "lose") {
+    } else if (a.type === "env_receive") { const [m] = l.co.splice(index, 1); if (held.has(m.id!)) return []; fate(n, m, sem.service.broker?.[p0.name] && idle(p.s, r.state, i, k, index) ? "s" : "t"); } else if (a.type === "lose") {
       const late = a.queue === "from_component" && !!c!.co[index].l && (!index || !!sem.ports[i].contract.orderNone), [m] = l[queue!].splice(index, 1);
       if (a.queue === "from_component") { if (held.has(m.id!)) return []; if (!m.copy) fate(n, m, late ? "e" : "l"); if (late) l.late.push(m); }
     } else if (a.type === "dup") {
@@ -228,10 +234,12 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       if (about.some((id) => !sentAll.has(id)) || x.settles?.ids.some((id) => settled.has(id))) return { k: "rejected", e };
       for (const c of x.counted ?? []) counts[c.id] = (counts[c.id] ?? 0) + 1;
       const how = x.settles?.how;
+      // that a broker refused a `Nack` says no more of the run than that it is not on its way: it has the message, and delivers it again, and the model has no other word for that
+      const answer = (msg: string) => new Set(all.flatMap((z) => z.sent).filter((m) => m.msg === msg && sem.service.broker?.[m.port]).map((m) => m.ref ?? m.id)), refusable = answer("Nack"), acks = answer("Ack");
       X = closure(X, none).filter((p) => {
         const on = (id: string) => Object.values(p.lanes).some((l) => l.co.some((m) => m.id === id && !m.copy)), absent = (id: string) => p.absent.includes(id), was = (id: string, f: string) => (p.fate[id] ?? "").includes(f);
         return (x.left?.ids ?? []).every((id) => absent(id) || !on(id)) && (x.counted ?? []).every((c) => absent(c.id) || (p.copies[c.id] ?? 0) >= counts[c.id])
-          && (x.settles?.ids ?? []).every((id) => absent(id) || (how === "taken" ? was(id, "t") : !on(id) && (how === "unknown" || was(id, "l") || was(id, "e"))));
+          && (x.settles?.ids ?? []).every((id) => absent(id) || (how === "taken" ? was(id, "t") || was(id, "s") : !on(id) && (how === "unknown" || refusable.has(id) || was(id, "l") || was(id, "g") || (was(id, "e") && !was(id, "t")) || (acks.has(id) && was(id, "s") && !was(id, "t")))));
       });
       for (const id of x.settles?.ids ?? []) { settled.add(id); if (how === "lost") X = X.map((p) => ({ ...p, lost: [...p.lost, id].sort() })); }
       if (!X.length) return { k: "rejected", e };

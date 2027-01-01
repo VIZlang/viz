@@ -57,7 +57,7 @@ type Due = { id: string; how: "taken" | "lost" | "unknown" }[];
 
 /** A random run of `pair`, and its trace. */
 export function write(pair: Pair, seed: number, o: WriteOptions): Written {
-  const sem: Semantics = semantics(pair, undefined, true), rnd = rng(seed), values = domains(pair), first = sem.initial();
+  const sem: Semantics = semantics(pair, undefined, true), rnd = rng(seed), word = rng(seed * 131 + 7), values = domains(pair), first = sem.initial();
   if (first.k !== "ok") throw new Error("trace-writer: the component has no first state");
   const entries: TraceEntry[] = [], run: Written["run"] = [], recs = new Map<string, string[]>(), names = new Map<string, string>();
   let s = first.state, lanes = new Map<string, Lane>(), n = 0, due: Due = [];
@@ -113,7 +113,11 @@ export function write(pair: Pair, seed: number, o: WriteOptions): Written {
     const kept = mine?.rd;
     if (a.type === "deliver") took = mine!.ci.splice(a.index ?? 0, 1)[0];
     else if (a.type === "env_receive") {
-      if (a.late_ack === "taken") { const t = mine!.late.pop(); if (t) settle(t, "taken"); } else settle(mine!.co.splice(a.index ?? 0, 1)[0], "taken");
+      if (a.late_ack === "taken") { const t = mine!.late.pop(); if (t) settle(t, "taken"); } else {
+        // (a broker may refuse a `Nack` whose time was over, and then sends the message again as if it had taken it)
+        const m = before!.co[a.index ?? 0], refuses = m.m === "Nack" && !!sem.service.broker?.[p.name] && !word(3);
+        settle(mine!.co.splice(a.index ?? 0, 1)[0], refuses ? "lost" : "taken");
+      }
     } else if (a.type === "lose") {
       const t = mine![a.queue === "to_component" ? "ci" : "co"].splice(a.index, 1)[0];
       if (a.queue === "from_component") if (before!.co[a.index].l && (!a.index || p.contract.orderNone)) mine!.late.push(t); else settle(t, "lost");
@@ -186,7 +190,8 @@ export function write(pair: Pair, seed: number, o: WriteOptions): Written {
     // a conversation that is over takes what was on its way with it
     for (const [at, x] of lanes) {
       const j = Number(at.split(" ")[0]), d = conv(j, at.includes(" ") ? at.slice(at.indexOf(" ") + 1) : null);
-      if (!d) { for (const t of x.co) if (!t.copy) gone.push(t.id); for (const t of x.late) settle(t, "lost"); lanes.delete(at); continue; }
+      // (its sender may hear later that nobody took it, or that nobody knows)
+      if (!d) { for (const t of x.co) if (!t.copy) { gone.push(t.id); if (!word(2)) settle(t, word(2) ? "lost" : "unknown"); } for (const t of x.late) settle(t, "lost"); lanes.delete(at); continue; }
       if (d.ci.length !== x.ci.length || d.co.length !== x.co.length) throw new Error(`trace-writer: after ${JSON.stringify(a)}, the queues are not those of the state`);
       if (!d.rd) delete x.rd;
       if (!d.rd?.l) { for (const t of x.late) settle(t, "lost"); x.late = []; }
@@ -202,8 +207,8 @@ export function write(pair: Pair, seed: number, o: WriteOptions): Written {
   return { entries: chained(entries), run };
 }
 
-/** What is given to the component: a message with its name, which some transport brought, a timer, or nothing but time */
-export type Given = { port: string; key?: Value; msg: string; values: Value[]; id: string } | { timer: string } | { ms: number };
+/** What is given to the component: a message with its name, which some transport brought, a timer, the message of a contract timeout on a port of one conversation, or nothing but time */
+export type Given = { port: string; key?: Value; msg: string; values: Value[]; id: string } | { timer: string } | { timeout: string; of: string } | { ms: number };
 /** The trace of a component that was given these, one after the other, whether a run of the model gives them or not: its peers keep to no
  *  contract, and nothing says what became of a message that it sent. A step that the component refuses is a refusal */
 export function given(pair: Pair, list: readonly Given[]): TraceEntry[] {
@@ -214,7 +219,7 @@ export function given(pair: Pair, list: readonly Given[]): TraceEntry[] {
   for (const g of list) {
     if ("ms" in g) { const r = sem.step(s, { type: "advance", ms: g.ms }); if (r.k !== "ok") throw new Error("trace-writer: the time does not pass"); s = r.state; continue; }
     let act: Action, i = -1;
-    if ("timer" in g) act = { type: "timer", timer: g.timer }; else {
+    if ("timer" in g) act = { type: "timer", timer: g.timer }; else if ("timeout" in g) act = { type: "timeout", port: g.of, msg: g.timeout }; else {
       i = sem.ports.findIndex((p) => p.name === g.port);
       const m: Msg = { m: g.msg, a: [...g.values] }, p = sem.ports[i];
       if (p.dedup) m.id = Number(g.id.replace(/\D/g, ""));
@@ -230,7 +235,7 @@ export function given(pair: Pair, list: readonly Given[]): TraceEntry[] {
     }
     s.cv?.forEach((cs) => cs.forEach((c) => { c.co = []; }));
     s.co = s.co.map(() => []);
-    const r = sem.step(s, act, () => true), from = "timer" in g ? undefined : g;
+    const r = sem.step(s, act, () => true), from = "timer" in g || "timeout" in g ? undefined : g;
     if (r.k !== "ok" && r.k !== "violation") throw new Error(`trace-writer: ${JSON.stringify(g)} is no step`);
     const message = from && { msg: from.msg, id: from.id, values: [...from.values], ...(from.key !== undefined ? { key: from.key } : {}) };
     const step = { act: act as unknown as TraceAct, ...(message ? { message } : {}), externals: structuredClone(r.calls ?? []), ...(s.now !== undefined ? { now: s.now } : {}) };
@@ -244,7 +249,7 @@ export function given(pair: Pair, list: readonly Given[]): TraceEntry[] {
     for (const e of r.events) { const p = sem.ports.find((x) => x.name === e.port)!; if (e.dir === "!" && !(p.provided && isRR(p))) sent.push({ port: e.port, ...(e.key !== undefined ? { key: e.key } : {}), msg: e.msg, values: [...e.values], id: `o${++n}` }); }
     if (at && outcome === "received") recs.set(at, sent.filter((x) => x.port === from.port && x.key === from.key).map((x) => x.id));
     s = r.state;
-    entry({ kind: "timer" in g ? "timer" : "delivery", steps: [{ ...step, outcome, events: structuredClone(r.events), sent, after: component(s) }] });
+    entry({ kind: "timer" in g ? "timer" : "timeout" in g ? "timeout" : "delivery", steps: [{ ...step, outcome, events: structuredClone(r.events), sent, after: component(s) }] });
   }
   return chained(entries);
 }
