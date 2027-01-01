@@ -568,7 +568,7 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
       RegExp.prototype.test = how.includes("cannot be made") ? function (this: RegExp, x: string) { if (String(x).startsWith("viz runtime: the settlement")) throw new Cut(FULL); return test.call(this, x); } : test;
       const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
       const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
-      rt.settle = function (...a: unknown[]) { tries++; within = !late; try { inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); };
+      rt.settle = function (...a: unknown[]) { tries++; within = !late; let r: unknown; try { r = inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); return r; };
       const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
       try {
         rt.receive("f", "a", "Inc", [], { id: "1" });
