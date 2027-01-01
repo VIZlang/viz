@@ -88,6 +88,17 @@ export function answersInStep(impl: ComponentImpl, p: string, kept: boolean): bo
   return !component || [...component.handlers.values()].some((h) => (kept || (!h.timer && h.port === p)) && sendsOn(h, p).some((s) => s.msg === "Ack"));
 }
 
+/** Whether the `Ack` of a message of `msgs` can come on port `p` in a later step than the one that took it: a handler of one of them can end without an `Ack` in its own conversation, and a handler sends
+ *  an `Ack` that is not in the conversation of the message that it took. It reads the statements and not their conditions, so it can be true of a program that never does this. Of a component that is not of
+ *  the language nothing is known, so it may. */
+export function acksLater(impl: ComponentImpl, p: string, msgs: readonly string[]): boolean {
+  const component = readable(impl);
+  if (!component) return true;
+  const own = (h: Handler, key?: Expr): boolean => !h.timer && h.port === p && (key === undefined ? h.key === undefined : key.k === "id" && key.name === h.key), all = [...component.handlers.values()];
+  const always = (h: Handler, b: Handler["body"]): boolean => b.some((s) => (s.k === "send" ? s.port === p && s.msg === "Ack" && own(h, s.key) : s.k === "if" && always(h, s.then) && always(h, s.else)));
+  return all.some((h) => !h.timer && h.port === p && msgs.includes(h.msg) && !always(h, h.body)) && all.some((h) => sendsOn(h, p).some((s) => s.msg === "Ack" && !own(h, s.key)));
+}
+
 /** (c3) replies only: the first send on `p` that is not a reply in its handler's own conversation, or null. The key
  *  binder of a handler cannot be assigned or hidden (type.assign_fixed, type.name_hidden), so a send whose key is the
  *  binder's name is in the handler's conversation; a port keyed by the instance (`per`) has one conversation, and its

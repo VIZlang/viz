@@ -42,7 +42,8 @@ contract Entries {
 
 // The same for a message with a value that is right for a time only: an instant, or a date or a timeline value with a window. One whose time is over
 // before the component has it is a gap, so Truncated is needed; and one that the component has had cannot be refused, since
-// its time can be over when it comes again: there is no Nack. To try again later, keep the message and start a timer.
+// its time can be over when it comes again: there is no Nack. To try again later, keep the message and start a timer. (The reader of
+// a log of somebody else then has to count no delivery that was rejected: docs/spec.md "Logs".)
 contract TimedEntries {
   key m: MsgKey
   message Entry(b: Body, by: time[0s..1h])

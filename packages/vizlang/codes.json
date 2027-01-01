@@ -393,6 +393,16 @@
       ]
     },
     {
+      "code": "runtime.log_unsettled",
+      "area": "runtime",
+      "rule": "spec.md#logs-02",
+      "summary": "Runtime.importInstance was given an instance with messages on the queue of a port that appends to a log: a program without 'log on' that port sent them, and nothing would settle them. Nothing is changed.",
+      "values": [
+        "entity",
+        "port"
+      ]
+    },
+    {
       "code": "runtime.log_unsupported",
       "area": "runtime",
       "rule": "spec.md#logs-02",
@@ -3117,6 +3127,16 @@
         "provides",
         "requires",
         "add_timeouts"
+      ]
+    },
+    {
+      "code": "warning.window_ack_later",
+      "area": "warning",
+      "rule": "spec.md#logs-02",
+      "summary": "On a port that reads a log the Ack of a message with a window can come in a later step than the one that took the message: with a log of somebody else, whose reader sends it again after a time, its key can stop for ever.",
+      "values": [
+        "port",
+        "fields"
       ]
     },
     {

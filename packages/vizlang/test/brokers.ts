@@ -820,7 +820,7 @@ service View { provides jobs: Jobs  external ready(): bool${/^time/.test(field) 
   await eachMutant([
     { name: "dead_letter ends nothing", file: X, from: "if (!b?.redeliver || b.deadLetter !== undefined) return [];", to: "if (!b?.redeliver) return [];" },
     { name: "any port is a broker's", file: X, from: "if (!b?.redeliver || b.deadLetter !== undefined) return [];", to: "if (b?.deadLetter !== undefined) return [];" },
-    { name: "a window that reaches back is warned of too", file: X, from: " && t.win.lo >= 0)", to: ")" },
+    { name: "a window that reaches back is warned of too", file: X, from: " && (back || t.win.lo >= 0)", to: "" },
     { name: "an instant is not", file: X, from: "(t.k === \"time\" || ((t.k", to: "(((t.k" },
     { name: "what the component sends is warned of too", file: X, from: ".filter(([m]) => sent.has(m))", to: "" },
     { name: "only the first port is looked at", file: X, from: "return service.ports.flatMap(({ name, contract: ct }) => {\n    const b = service.broker &&", to: "return service.ports.slice(0, 1).flatMap(({ name, contract: ct }) => {\n    const b = service.broker &&" },

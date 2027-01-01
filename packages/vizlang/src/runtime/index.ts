@@ -4584,6 +4584,9 @@ export class Runtime {
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
     const inst: Instance = { ...this.stored(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
+    // (`log on p` puts nothing on a queue: what is on that of a port that appends is of a program without the word, and nothing here would end its conversations)
+    const at = settling ? undefined : [...inst.inflight.keys()].map((qk) => this.sem.ports[Number(qk.slice(0, qk.indexOf("|")))]).find((p) => p.append)?.name;
+    if (at !== undefined) throw new RuntimeErr(plain(`the instance '${entity}' has messages on the queue of port '${at}', from a program without 'log on ${at}'. With it nothing settles them, and their conversations would keep their places of max for ever: settle them in the program that sent them, and export the instance again`), undefined, { code: "runtime.log_unsettled", values: { entity, port: at } });
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) line(() => `viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);

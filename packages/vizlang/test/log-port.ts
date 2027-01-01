@@ -11,12 +11,17 @@
 //   copy      consume, transform and produce in one step: proved, and its mutants not
 //   rows      what a proof assumes of a log, and what the rows mean: a reader that breaks the first one breaks a proved property, and a
 //             reader that keeps it does not
+//   later     the warning of an `Ack` that can come in a later step than a message with a window: which programs have it, and that it is all
+//             that it changes
+//   host      what the spec says of the host of an append in process: no room, two writers of one key, an `output` that throws, and an
+//             instance of a program without the word
 //   tsx test/log-port.ts [--mutations] [--count N]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CheckOptions } from "../src/check/explore.js";
+import { type CheckOptions, lateAckWarnings } from "../src/check/explore.js";
+import { DslComponent } from "../src/check/impl.js";
 import { type OracleResult, check as plain, disposeWorkers, runComponent } from "../src/check/oracle.js";
 import { parse } from "../src/lang/parser.js";
 import { Semantics, type State } from "../src/run/step.js";
@@ -470,11 +475,12 @@ const readers: [name: string, say: [string, string, unknown[]][], sent: string, 
 
 /** The rows that a program has for a log, each with its ports, and what each has to say */
 const ROWS: [name: string, svc: string, comp: string, rows: [string, string[], RegExp[]][]][] = [
-  ["a log on both sides", service(BOTH), COPY, [["log_in_order", ["jobs"], [/behind jobs /, /kept until its Ack, also when the log removes it/, /answer to an earlier delivery changes nothing/, /The proof rests on this/]], ["log_gap_told", ["jobs"], [/On jobs, .* it hands over Truncated/, /only for messages that the component has not had/, /No property rests on this/]], ["append_taken", ["out"], [/behind out /, /no failure that only the wait makes: a full queue there, too many conversations that are over .*, and a message that begins a key's next conversation/, /No property rests on this/]]]],
+  ["a log on both sides", service(BOTH), COPY, [["log_in_order", ["jobs"], [/behind jobs /, /kept until its Ack, also when the log removes it/, /answer to an earlier delivery changes nothing/, /A delivery that was rejected or deferred is none/, /The proof rests on this/]], ["log_gap_told", ["jobs"], [/On jobs, .* it hands over Truncated/, /only for messages that the component has not had/, /No property rests on this/]], ["append_taken", ["out"], [/behind out /, /no failure that only the wait makes: a full queue there, too many conversations that are over .*, and a message that begins a key's next conversation/, /No property rests on this/]]]],
   ["it only appends", service("log on out"), COPY, [["append_taken", ["out"], []]]],
   ["it only reads", service("log on jobs"), COPY.replace("send out[m]!Put(b)  ", ""), [["log_in_order", ["jobs"], []], ["log_gap_told", ["jobs"], []]]],
   ["a contract without Truncated", service(BOTH, entries(["  message Truncated\n", ""], ["  Ready ? Truncated -> Working", ""])), COPY.replace(/ {2}on jobs\?Truncated.*\n/, ""), [["log_in_order", ["jobs"], []], ["log_gap_told", ["jobs"], [/wait for another\. The log behind jobs, whose contract has no Truncated, removes no message that the component has not had/]], ["append_taken", ["out"], []]]],
   ["no log", service("redeliver on jobs"), COPY.replace("send out[m]!Put(b)  ", ""), []],
+  ["with a clock", service(BOTH, { ...entries(DATED("by: time[0s..1h]"), ["  message Nack\n", ""], LOOSE), ...TIMER }), TWO, [["log_in_order", ["jobs"], []], ["log_gap_told", ["jobs"], [/No property rests on this/]], ["append_taken", ["out"], [/^(?!.*No property rests)/, /Only what is proved of a time rests on this: .* a `within` can be broken and a timer be later than its lag/]]]],
 ];
 const rowsBad = (check: Check) => (i: number): string | null => {
   const [, svc, comp, want] = ROWS[i], v = check(svc, comp, {}) as unknown as Obj;
@@ -497,11 +503,99 @@ const asideBad = (check: Check) => (i: number): string | null => {
   return v.result === "proved" && got === want ? null : `${String(v.result)} ${String((v.errors as Obj[] | undefined)?.[0]?.message ?? v.detail ?? "")} ${got}, and not ${want}`;
 };
 
+// ------------------------------------------------------------------ an `Ack` in a later step
+const TIMED = (field: string) => entries(DATED(field), ["  message Nack\n", ""], LOOSE), SOON = "  timer work\n", DONE = "  on jobs?Truncated { send jobs!Ack }\n", WORKS = "  on work { send jobs!Ack }\n";
+const per = (body: string) => `component Map for Copy per m: MsgKey {\n${body}}\n`, AFTER = per(`${SOON}  on jobs?Entry(b, _) { start work after 50min }\n${DONE}${WORKS}`), keyed = (body: string) => `component Map for Copy {\n${body}}\n`;
+const LATER = (field: string, word = "log on jobs", items = "") => service(word, { ...TIMED(field), items: TIMER.items + items }), HOUR = "by: time[0s..1h]";
+const CHOICE = (a: string, b: string) => per(`${SOON}  on jobs?Entry(b, _) { if keep(b) { ${a} } else { ${b} } }\n${DONE}${WORKS}`), KEEPS = "  external keep(b: Body): bool\n";
+const TICKED = (field: string, clock: string) => service("log on jobs", { ...TIMED(field), items: `  provides tick: Tick\n${clock}`, append: `${APPEND}\ncontract Tick { key m: MsgKey  message Go  queue 1  protocol { initial I  I ? Go -> I } }` });
+const TICKS = per(`  var busy: bool = false\n  on jobs?Entry(b, _) { busy = true }\n${DONE}  on tick?Go { if busy { busy = false  send jobs!Ack } }\n`), MAX2 = (svc: string) => swap(svc, ["provides jobs: Entries", "provides jobs: Entries max 2"]);
+/** Each with the fields of its warning, or null: it has none */
+const LATE: [name: string, svc: string, comp: string, fields: string[] | null][] = [
+  ["a timer sends it", LATER(HOUR), AFTER, ["Entry.by"]],
+  ["a handler of another port sends it", TICKED(HOUR, TIMER.items), TICKS, ["Entry.by"]],
+  ["one branch of the handler starts a timer", LATER(HOUR, undefined, KEEPS), CHOICE("send jobs!Ack", "start work after 50min"), ["Entry.by"]],
+  ["each branch has it", LATER(HOUR, undefined, KEEPS), CHOICE("send jobs!Ack", "send jobs!Ack"), null],
+  ["the step has it", LATER(HOUR), per(`  on jobs?Entry(b, _) { send jobs!Ack }\n${DONE}`), null],
+  ["the step has it, and a timer that the component never starts has one too", LATER(HOUR), per(`${SOON}  on jobs?Entry(b, _) { send jobs!Ack }\n${DONE}${WORKS}`), null],
+  ["it never comes", LATER(HOUR, undefined, KEEPS), CHOICE("send jobs!Ack", "").replace(WORKS, "  on work { }\n"), null],
+  ["only Truncated has it later, which has no window", LATER(HOUR), per(`${SOON}  on jobs?Entry(b, _) { send jobs!Ack }\n  on jobs?Truncated { start work after 50min }\n${WORKS}`), null],
+  ["the key of the message", MAX2(LATER(HOUR)), keyed("  on jobs[k]?Entry(b, _) { send jobs[k]!Ack }\n  on jobs[k]?Truncated { send jobs[k]!Ack }\n"), null],
+  ["another key", MAX2(LATER(HOUR)), keyed("  var last: MsgKey\n  on jobs[k]?Entry(b, _) { if last != none { send jobs[last]!Ack }  last = k }\n  on jobs[k]?Truncated { send jobs[k]!Ack }\n"), ["Entry.by"]],
+  ["a date", LATER("d: Day[0..1]"), AFTER, ["Entry.d"]],
+  ["a date whose window reaches back", LATER("d: Day[-1..0]"), AFTER, ["Entry.d"]],
+  ["a timeline value", TICKED("h: H[0..3]", ""), TICKS, ["Entry.h"]],
+  ["a date without a window", LATER("d: Day"), AFTER, null],
+  ["two values", LATER("by: time[0s..1h], d: Day[0..1]"), AFTER.replace("(b, _)", "(b, by, d)"), ["Entry.by", "Entry.d"]],
+  ["no value that is right for a time", LATER("c: Body"), AFTER, null],
+  ["redeliver in its place", LATER(HOUR, "redeliver on jobs"), AFTER, null],
+];
+/** Nothing is known of when a component that is not of the language sends its `Ack`: so it is warned of, where there is a window. The fields for one of the language and for a host's, with a window and without */
+const hosted = (warn: typeof lateAckWarnings, D: typeof DslComponent, build: typeof buildModel): string => [HOUR, "c: Body"].map((field) => {
+  const { service: s, component: c } = build(parse(LATER(field), "service"), parse(per(`  on jobs?Entry(b, _) { send jobs!Ack }\n${DONE}`), "component"));
+  class Host extends D { }
+  return [D, Host].map((K) => warn(s, new K(c!, s)).map((w) => String(w.values.fields) || "nothing").join() || "none").join(" and ");
+}).join("; "), HOSTED = "none and Entry.by; none and none";
+const lateBad = (check: Check) => (i: number): string | null => {
+  const [, svc, comp, want] = LATE[i], v = check(svc, comp, { maxStates: 300 }) as unknown as Obj;
+  if (v.result === "error") return `${String((v.errors as Obj[])[0].message)}`;
+  const all = ((v.warning_codes ?? []) as { code: string; values: Obj }[]).map((w, k) => ({ ...w, text: (v.warnings as string[])[k] })), got = all.filter((w) => w.code === "warning.window_ack_later");
+  if (JSON.stringify(got.map((w) => w.values)) !== JSON.stringify(want ? [{ port: "jobs", fields: want }] : [])) return `${JSON.stringify(got.map((w) => w.values))}, and not ${JSON.stringify(want)}`;
+  const broker = check(svc.replace("log on", "redeliver on"), comp, { maxStates: 300 });
+  if (bare(broker) !== inBrokerWords(bare(v as unknown as OracleResult))) return `another result than with redeliver: ${bare(v as unknown as OracleResult).slice(0, 200)} and ${bare(broker).slice(0, 200)}`;
+  if (all.length !== got.length + (svc.includes("redeliver") ? 1 : 0)) return `other warnings: ${all.map((w) => w.code).join()}`;
+  return got.every((w) => want!.every((f) => w.text.includes(`'${f}'`)) && /^port 'jobs': .* a log of somebody else .* count no delivery that was rejected, or .* in the step that takes the message\. VIZ's own log does not/.test(w.text)) ? null : got[0].text;
+};
+
+// ------------------------------------------------------------------ the host of an append
+const APPENDED = "contract Lines { key m: MsgKey  message Head  message End  message Put  queue 9  protocol { initial Open  Open ? Put -> Open  Open ? Head -> In  In ? End -> Open } }";
+const HOST = (word: boolean, more = "", max = 1, cmds = "") => `type MsgKey = opaque
+contract Cmd { key m: MsgKey  message Go(to: MsgKey)  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+${APPENDED}
+service Host { provides c: Cmd${cmds}  requires out: Lines max ${max}  ${more}${word ? "  faults { log on out }" : ""} }
+`;
+type Sent = { port: string; msg: string; key?: string; id: string; ref?: string };
+/** What the spec says of the host of an append: [what, got, want] */
+async function hosts(dir: string, Run: typeof Runtime): Promise<[string, string, string][]> {
+  const module = (name: string, svc: string, comp: string) => loadGenerated(loadFiles(svc, comp), dir, name), out: [string, string, string][] = [];
+  const proved = (svc: string, comp: string) => String(plain(svc, comp, {}).result), host = (body: string) => `component X for Host per m: MsgKey {\n${body}}\n`;
+  {
+    const svc = HOST(true, "time { timer lag 100ms }  property soon: after c?Go respond out!Put within 2s"), comp = host("  timer t\n  on c?Go(_) { start t after 1s }\n  on t { send out[m]!Put  send c!Ok }\n");
+    for (const room of [1000, 9000]) {
+      let now = 0; const told: string[] = [], due: { timer: string; generation: number }[] = [];
+      const rt = new Run(await module(`room${room}`, svc, comp) as never, { clock: () => now, schedule: (t) => { due.push(t as never); }, onViolation: (_e, v) => { told.push(`${v.kind} ${v.property ?? ""}`); }, onBreach: (_e, b) => { told.push(...b.map((x) => (/past its deadline/.test(x) ? "a timer past its deadline" : x))); } });
+      rt.receive("#k", "c", "Go", ["#z"], { id: "1", key: "#k" }); now = room; rt.fire("#k", due[0].timer, due[0].generation);
+      out.push([`a \`within\` that is proved, and a log with room after ${room / 1000} s`, `${proved(svc, comp)}, ${told.sort().join(" and ") || "nothing told"}`, `proved, ${room === 1000 ? "nothing told" : "a timer past its deadline and property soon"}`]);
+    }
+  }
+  for (const own of [false, true]) {
+    const svc = HOST(true, "property pairs: out!Head precedes each out!End"), at = own ? "m" : "x", comp = host(`  var x: MsgKey\n  on c?Go(to) { if x == none { x = to  send out[${at}]!Head } else { send out[${at}]!End  x = none }  send c!Ok }\n`), log = new Map<string, string[]>();
+    const sent: Sent[] = [], rt = new Run(await module(`writers${own}`, svc, comp) as never, { output: (o) => { sent.push(o as Sent); } });
+    for (const [i, e] of ["#a", "#b", "#a", "#b"].entries()) { rt.receive(e, "c", "Go", ["#z"], { id: `${i}`, key: e }); for (const o of sent.splice(0)) if (o.port === "c") rt.settle(e, "c", o.ref ?? o.id); else log.set(o.key!, [...(log.get(o.key!) ?? []), o.msg]); }
+    out.push([`two instances that append under ${own ? "their own key" : "one key"}`, `${proved(svc, comp)}, ${[...log].map(([k, l]) => `${k}: ${l.join(" ")}`).join("; ")}`, own ? "proved, #a: Head End; #b: Head End" : "proved, #z: Head Head End End"]);
+  }
+  {
+    let out0 = "no message"; const svc = HOST(true), comp = host("  on c?Go(_) { send out[m]!Put  send out[m]!Put  send c!Ok }\n"), seen: string[] = [], lines: string[] = [], rt = new Run(await module("throws", svc, comp) as never, { output: (o) => { seen.push(o.msg); if (o.port === "out") { out0 = o.id; throw new Error("the log is full"); } } });
+    const told = console.error; let threw: unknown;
+    console.error = (...x: unknown[]) => { lines.push(x.join(" ")); };
+    try { rt.receive("#k", "c", "Go", ["#z"], { id: "1", key: "#k" }); } catch (e) { threw = e; } finally { console.error = told; }
+    out.push(["an output that throws on each append", `the call throws '${(threw as Error | undefined)?.message}', ${rt.takenDespite("#k", threw)?.outcome}; output had ${seen.join(" ")}; standard error names ${lines.length}${lines[0]?.includes(`'${out0}'`) ? ", the second one" : `: ${lines.join()}`}`, "the call throws 'the log is full', received; output had Put Put Ok; standard error names 1, the second one"]);
+  }
+  {
+    const comp = `component X for Host {\n  on c[k]?Go(to) { if to == none { send out[k]!Put } else { send out[k]!Head }  send c[k]!Ok }\n}\n`, old = await module("before", HOST(false, "", 2, " max 2"), comp), now = await module("after", HOST(true, "", 2, " max 2"), comp);
+    const from = (g: unknown, settle: boolean) => { const sent: Sent[] = [], rt = new Run(g as never, { output: (o) => { sent.push(o as Sent); } }); rt.receive("e", "c", "Go", ["#z"], { id: "1", key: "#a" }); for (const o of sent) if (o.port === "c" || settle) rt.settle("e", o.port, o.ref ?? o.id); return JSON.parse(JSON.stringify(rt.exportInstance("e"))) as never; };
+    const take = (g: unknown, d: never) => { const rt = new Run(g as never, { output: () => {} }); try { rt.importInstance("e", d); } catch (e) { const x = e as RuntimeError; return `${x.code} ${JSON.stringify(x.coded?.values)}, ${rt.exportInstance("e") === null || rt.exportInstance("e") === undefined ? "and nothing is kept" : "and it is kept"}`; } return `taken, and then ${rt.receive("e", "c", "Go", ["#z"], { id: "2", key: "#b" }).outcome}`; };
+    const no = 'runtime.log_unsettled {"entity":"e","port":"out"}, and nothing is kept';
+    out.push(["an instance of a program without the word, with a message on its way", take(now, from(old, false)), no], ["the same once it is settled", take(now, from(old, true)), "taken, and then received"], ["the same, in a program without the word", take(old, from(old, false)), "taken, and then received"], ["an instance of a program with the word, with a conversation open at the log", take(now, from(now, false)), "taken, and then received"]);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ the run
-const T = "lang/typecheck.ts", S = "run/step.ts", X = "check/explore.ts", B = "check/bound.ts", R = "runtime/index.ts";
+const T = "lang/typecheck.ts", S = "run/step.ts", X = "check/explore.ts", A = "check/brokers.ts", B = "check/bound.ts", R = "runtime/index.ts";
 /** Each with the gate that finds it, and the programs of that gate by name or number. A mutant of a rule takes the program, so nothing else refuses it; but for `told`: a later rule
  *  does, and the mutated one is there to say what is wrong */
-const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads" | "appends" | "copy" | "rows" | "aside" | "model" | "loops" | "plays" | "refusals", on: (string | number)[]] })[] = [
+const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads" | "appends" | "copy" | "rows" | "aside" | "model" | "loops" | "plays" | "refusals" | "later" | "host", on: (string | number)[]] })[] = [
   { name: "redeliver beside log is taken", file: T, from: "    if (broker![o.name].log) {", to: '    if (broker![o.name].log && b.kind === "dead_letter") {', by: ["rules", ["redeliver beside it", "redeliver before it"]] },
   { name: "G3: dead_letter beside log is taken", file: T, from: "    if (broker![o.name].log) {", to: '    if (broker![o.name].log && b.kind === "redeliver") {', by: ["rules", ["G3: dead_letter"]] },
   { name: "G3: order none is taken where it reads", file: T, from: "    if (p.contract.orderNone) err(\"type.log_excludes\", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log hands", to: "    if (p.append) err(\"type.log_excludes\", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log hands", by: ["rules", ["G3: order none, where it reads"]] },
@@ -548,6 +642,23 @@ const MUTATIONS: (Mutation & { told?: true; by: [gate: "rules" | "fine" | "reads
   { name: "every port that the component requires appends", file: X, from: "service.ports.filter((p) => p.append));", to: "service.ports.filter((p) => !p.provided));", by: ["rows", [2, 4]] },
   { name: "every broker is a log", file: X, from: "Object.hasOwn(service.broker, p.name) && service.broker[p.name].log), names", to: "Object.hasOwn(service.broker, p.name)), names", by: ["rows", [4]] },
   { name: "the gap is told where the contract has no Truncated", file: X, from: "names(read.filter((p) => p.contract.messages.has(TRUNCATED)))", to: "names(read)", by: ["rows", [3]] },
+  { name: "no property rests on an append, with a clock too", file: X, from: '${service.time ? "Only', to: '${service.time && !out.length ? "Only', by: ["rows", [5]] },
+  { name: "what is proved of a time rests on an append, without a clock too", file: X, from: '${service.time ? "Only', to: '${out.length ? "Only', by: ["rows", [0]] },
+  { name: "an Ack in a later step is not warned of", file: X, from: ", ...lateAckWarnings(service, impl)", to: "", by: ["later", ["a timer sends it"]] },
+  { name: "with redeliver an Ack in a later step is warned of", file: X, from: " || !service.broker[name].log) return [];\n    const all = passing(ct, true)", to: ") return [];\n    const all = passing(ct, true)", by: ["later", ["redeliver in its place"]] },
+  { name: "a window that reaches back does not end", file: X, from: "passing(ct, true)", to: "passing(ct, false)", by: ["later", ["a date whose window reaches back"]] },
+  { name: "a host's component is warned of without a window", file: X, from: "if (!all.length || !acksLater(", to: "if (!acksLater(", by: ["later", ["hosted"]] },
+  { name: "a host's component sends its Ack in the step", file: A, from: "  if (!component) return true;\n  const own", to: "  if (!component) return false;\n  const own", by: ["later", ["hosted"]] },
+  { name: "a message without a window counts", file: A, from: "h.port === p && msgs.includes(h.msg) && ", to: "h.port === p && ", by: ["later", ["only Truncated has it later, which has no window"]] },
+  { name: "the Ack in one branch is enough", file: A, from: "always(h, s.then) && always(h, s.else)", to: "(always(h, s.then) || always(h, s.else))", by: ["later", ["one branch of the handler starts a timer"]] },
+  { name: "the Ack in each branch is not enough", file: A, from: ' : s.k === "if" && always(h, s.then) && always(h, s.else)', to: " : false", by: ["later", ["each branch has it"]] },
+  { name: "the Ack of another key is one of this", file: A, from: 'key.k === "id" && key.name === h.key), all', to: 'key.k === "id"), all', by: ["later", ["another key"]] },
+  { name: "the Ack from a handler of another port is in the step", file: A, from: "!h.timer && h.port === p && (key === undefined", to: "!h.timer && (key === undefined", by: ["later", ["a handler of another port sends it"]] },
+  { name: "the Ack from a timer is in the step", file: A, from: "!h.timer && h.port === p && (key === undefined", to: "(h.timer || h.port === p) && (key === undefined", by: ["later", ["a timer sends it"]] },
+  { name: "an Ack that never comes is a later one", file: A, from: ' && all.some((h) => sendsOn(h, p).some((s) => s.msg === "Ack" && !own(h, s.key)));', to: ";", by: ["later", ["it never comes"]] },
+  { name: "an Ack in the step is a later one", file: A, from: 's.msg === "Ack" && !own(h, s.key)', to: 's.msg === "Ack"', by: ["later", ["it never comes"]] },
+  { name: "an instance of a program without the word is taken", file: R, from: "const at = settling ? undefined", to: "const at = d ? undefined", by: ["host", ["an instance of a program without the word, with a message on its way"]] },
+  { name: "a message on any queue keeps the instance out", file: R, from: ".find((p) => p.append)?.name;", to: ".find((p) => p)?.name;", by: ["host", ["the same, in a program without the word"]] },
   { name: "most: the shorter of two branches", file: B, from: "return n + (t > f ? t : f);", to: "return n + (t > f ? f : t);", by: ["loops", [1]] },
   { name: "most: both branches", file: B, from: "return n + (t > f ? t : f);", to: "return n + t + f;", by: ["loops", [1]] },
   { name: "most: a loop is one round", file: B, from: "return n + cap.get(s.coll)! * most(s.body);", to: "return n + most(s.body);", by: ["loops", [3]] },
@@ -587,6 +698,9 @@ if (mutations) {
     else if (gate === "loops") { const { buildModel: build } = (await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }; bad = on.map((x) => loopBad(build, Semantics)(Number(x))).find((x) => x !== null) ?? null; }
     else if (gate === "plays") bad = await inTemp(async (dir) => on[0] === -1 ? twoBad(((await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }).buildModel) : playBad(DIRECTED[Number(on[0])][1].svc, DIRECTED[Number(on[0])][1].comp, dir, "m", ((await imports("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime).catch((e: unknown) => String(e)));
     else if (gate === "refusals") bad = await inTemp(async (dir) => { const l = await refusals(dir, { serve: ((await imports("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp, Durable: ((await imports("runtime/durable/index.ts")) as { DurableRuntime: typeof DurableRuntime }).DurableRuntime, describe: ((await imports("openapi/index.ts")) as { describe: typeof describe }).describe }); const [what, got, want] = l[Number(on[0])]; return got === want ? null : `${what}: ${got}`; });
+    else if (gate === "later" && on[0] === "hosted") { const got = hosted(((await imports("check/explore.ts")) as { lateAckWarnings: typeof lateAckWarnings }).lateAckWarnings, ((await imports("check/impl.ts")) as { DslComponent: typeof DslComponent }).DslComponent, ((await imports("lang/typecheck.ts")) as { buildModel: typeof buildModel }).buildModel); bad = got === HOSTED ? null : got; }
+    else if (gate === "later") bad = on.map((x) => lateBad(c)(LATE.findIndex(([y]) => y === x))).find((x) => x !== null) ?? null;
+    else if (gate === "host") bad = await inTemp(async (dir) => (await hosts(dir, ((await imports("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime)).filter(([what, got, want]) => what === on[0] && got !== want).map(([, got]) => got)[0] ?? null);
     else if (gate === "fine") bad = fineBad(c)(fine.findIndex(([x]) => x === on[0]));
     else if (gate === "copy") bad = copyBad(c)(Number(on[0]));
     else if (gate === "rows") bad = on.map((x) => rowsBad(c)(Number(x))).find((x) => x !== null) ?? null;
@@ -646,6 +760,13 @@ if (mutations) {
     const v = plain(BELL, PAY, {}); line(v.result === "proved", `nothing of a key comes between a message that was refused and the same again: ${v.result}`);
     await inTemp(async (dir) => { for (const [i, [name, say, sent, told]] of readers.entries()) { const r = await read(dir, `r${i}`, say, [false, true]); line(r.sent === sent && r.told === told, `a reader: ${name}: it sends ${r.sent}; told: ${r.told || "nothing"}`); } });
   }
+}
+if (!mutations) {
+  console.log("later");
+  LATE.forEach(([name, , , want], i) => { const bad = lateBad(plain)(i); line(bad === null, `${name}: ${bad ?? (want ? `warned of ${want.join(", ")}` : "no warning")}`); });
+  { const got = hosted(lateAckWarnings, DslComponent, buildModel); line(got === HOSTED, `a component of the language and a host's: ${got}`); }
+  console.log("host");
+  await inTemp(async (dir) => { for (const [what, got, want] of await hosts(dir, Runtime)) line(got === want, `${what}: ${got}${got === want ? "" : `, and not ${want}`}`); });
 }
 disposeWorkers();
 console.log(`log-port: ${passes} passed, ${failures} failed`);

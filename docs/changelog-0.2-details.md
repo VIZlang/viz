@@ -55,6 +55,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   (`gen.openapi_not_served`). No verdict of a program without `log` changes. What is claimed of a log of somebody else (section 9 of
   docs/design/log-proof.md) is argued and searched, and not proved: `test/broker-log-reader.ts` has one reader, runs it on small logs against the
   rules of the model and by chance against the runtime, and finds a run that is not in the model when one of its rules is taken out.
+  - `viz check` warns where the `Ack` of a message with a window can come in a later step than the message (`warning.window_ack_later`): with a log
+    of somebody else, whose reader sends the message again after a time, the key could stop for ever, with nobody told. What helps is a rule
+    of the reader, which the spec now has: a delivery that was rejected is none. VIZ's own log does not send such a message again.
+  - `importInstance` refuses an instance with messages on the queue of a port that appends (`runtime.log_unsettled`): a program without the
+    word exported it, and nothing would settle them.
+  - What "Logs" says now too: a `within` rests on the room of the log; two writers of one key of a log mix their messages; and an append is missing
+    where `output` throws on it, while the `Ack` of the step goes out.
 - **`viz check` warns of a message that its broker sends again without end** (`warning.window_redelivered`; J13 of
   docs/design/f9-redelivery-proof.md, solution (a)). A message keeps its instant, date or timeline value when it comes
   again. Once that has passed its window, the runtime rejects each delivery, and the later messages of its key wait. The
