@@ -141,6 +141,14 @@ if (args.includes("--broken")) {
     if (!ok) bad++;
     console.log(`  ${ok ? "ok  " : "FAIL"} the search of ${what} adds no state after a violation (${r.result}, ${n} states)`);
   }
+  // and where a run of the same level has more external results than are listed
+  for (const ms of [["Bad", "Long"], ["Long", "Bad"]]) {
+    const g = prog("K", `contract C { key k: K  ${ms.map((m) => `message ${m}`).join("  ")}  queue 1  protocol { initial I  ${ms.map((m) => `I ? ${m} -> I`).join("  ")} } }\nservice S { provides cli: C  external f(n: int[0..12]): bool  property p: never cli?Bad }`,
+      `var b: bool  on cli?Bad { }  on cli?Long { if ${Array.from({ length: 13 }, (_x, i) => `f(${i})`).join(" or ")} { b = true } }`);
+    const r = against(g, check(g.service, g.component), 1), ok = r.why === "";
+    if (!ok) bad++;
+    console.log(`  ${ok ? "ok  " : "FAIL"} a violation beside a run that is cut (${ms.join(" before ")}): ${r.why === null ? "nothing was compared" : r.why || "the checker's"}`);
+  }
   console.log(`instances differential test ${bad ? `FAILED: ${bad}` : `PASSED: each of the ${BROKEN.length} broken systems is found, and each of the ${CHECKERS.length} broken checkers`} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   process.exit(bad ? 1 : 0);
 }
