@@ -557,7 +557,7 @@ ${time}}
     { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && r.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(ran.steps[i])) && (ran.steps.length", to: " && (ran.steps.length" },
     { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "(s.fg ?? []).slice(k).filter((x) => x[0] === \"#\");", to: "[];" },
     { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
-    { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
+    { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw Object.assign(new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw Object.assign(new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
     { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return checked(); }", to: "try { if (forgets) throw new NotReproduced(); return checked(); }" },
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample

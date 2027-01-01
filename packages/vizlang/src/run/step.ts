@@ -291,6 +291,9 @@ export interface LineSym extends HandlerClock {
 export class NeedTest extends Asked { constructor() { super("need-test"); } }
 /** Thrown by a clock when the action is not enabled at this instant. */
 export class Disabled extends Error {}
+/** Thrown by a symbolic clock that cannot go on (its numbers: `BeyondExact` in check/dbm.ts): it ends the search, and is never
+ *  an error of the program, wherever in a step the clock was asked. */
+export class ClockStop extends Error {}
 
 /** `ms` in ticks, `scale` per ms, or null when it is between two. A number of ms stands for the decimal it is written as,
  *  the shortest that reads back as it: with a power of 10 ticks per ms, its digits are shifted, which is exact at any
@@ -2044,7 +2047,7 @@ export class Semantics {
         throw new NeedChoice();
       }, ctx);
     } catch (e) {
-      if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled || e instanceof AnswerStop) throw e;
+      if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled || e instanceof ClockStop || e instanceof AnswerStop) throw e;
       if (e instanceof NeedChoice && need) return cut ? { k: "cut", name: need.name, args: need.args, calls } : { k: "need_external", name: need.name, args: need.args };
       return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}), ...errorCode(codedOf(e)) };
     }

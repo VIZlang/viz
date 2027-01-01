@@ -5,12 +5,13 @@
 //
 // A bound is one number: 2c + 1 for "<= c", 2c for "< c", Infinity for no bound. Bounds compare as numbers, and
 // constants are whole milliseconds, at most 2^47. A bound is a sum of constants along a path of clocks, so with constants
-// near the largest a zone of some ten clocks has bounds beyond 2^53, where the last bit, which says whether a bound is
+// near the largest a zone of eight clocks can have one beyond 2^53, where the last bit, which says whether a bound is
 // strict, is lost. No zone holds such a number: a sum that is kept is `exact`, or the search stops with `BeyondExact`
 // (docs/design/at14-proof.md, 4.2).
 //
 // Each clock carries a handle: the number by which the step function's state refers to it (see src/run/step.ts,
 // StepClock). Handles are kept apart from positions, so that removing or reordering clocks never touches the state.
+import { ClockStop } from "../run/step.js";
 
 export const INF = Infinity;
 export const le = (c: number) => 2 * c + 1;
@@ -27,7 +28,7 @@ function add(a: number, b: number): number {
 /** The whole numbers below this in size are all exact, and a sum that is not comes out at least this large. */
 export const EXACT = 2 ** 53;
 /** A bound of a zone, or an instant of a counterexample, is beyond the exact integers: the search stops, `inconclusive`. */
-export class BeyondExact extends Error {
+export class BeyondExact extends ClockStop {
   constructor() { super("a number of the zones or of the instants is beyond the exact integers (2^53)"); }
 }
 /** `v`, a sum of exact numbers or no bound; throws when the sum may have lost a bit. */
@@ -96,10 +97,19 @@ export class Zone {
     return this;
   }
 
-  /** Whether x_i - x_j can satisfy bound `b` somewhere in the zone. */
+  /** Whether x_i - x_j can satisfy bound `b` somewhere in the zone (closed, not empty). The sum is only compared, never kept,
+   *  and its sign is right at any size, so nothing stops here (at14-proof.md, Lemma H). */
   allows(i: number, j: number, b: number): boolean {
     // x_i - x_j <= b is possible iff not (x_j - x_i <= -b … ) : the cycle through (i, j) with b stays non-negative
     return add(b, this.at(j, i)) >= LE0;
+  }
+
+  /** Whether the zone has a point that satisfies every bound of `piece`: bounds that are all on one difference x_i - x_j, and
+   *  hold together for some value of it. The values of a difference in a zone are an interval, and intervals of which each two
+   *  meet have a common point, so each bound alone decides. A piece without a point, however far it is, is so never made. */
+  meets(piece: readonly (readonly [number, number, number])[]): boolean {
+    for (const [i, j, b] of piece) if (!this.allows(i, j, b)) return false;
+    return true;
   }
 
   /** A new clock with handle `h` and value in [lo, hi] (whole ms): x_h = lo..hi. */

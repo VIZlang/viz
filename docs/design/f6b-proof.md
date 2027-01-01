@@ -372,6 +372,12 @@ differential tests when the code lands.
   interval resets, and guards up to K. **0 failures.**
 - **The scaling counterexample:** unreachable at scale 1, reachable at scale 2.
 
+**What the split is given** has a test in the repository, `test/timeline-zones.ts`: a program in 15 forms, one for each operator
+and each place that the offset of a comparison of two values may come from. In each form, the search without the split says
+`proved` of a goal that no run reaches, and a concrete search agrees that none does. 13 mutations of the constants of G\* and of
+the split give the same wrong `proved`. The intersection of step 3 has no mutation, for it is redundant while M ≥ D, as the checker
+has it: a decided constraint has a constant in [−D − 1, D], and Extra_C keeps what a bound says within [−(C + 1), C].
+
 ## What remains open
 
 - The citations behind D2 (Bouyer 2004 and others) are not needed here. Lemmas 3 and 4 are proved directly for

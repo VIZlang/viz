@@ -52,11 +52,6 @@ export class ZoneClock implements StepClock {
     }
     throw new Error(`operator ${op}`);
   }
-  private allows(piece: [number, number, number][]): boolean {
-    const z = this.zone.copy();
-    for (const [i, j, b] of piece) { z.constrain(i, j, b); if (z.empty()) return false; }
-    return true;
-  }
   private apply(piece: [number, number, number][]) {
     for (const [i, j, b] of piece) {
       this.zone.constrain(i, j, b);
@@ -70,7 +65,7 @@ export class ZoneClock implements StepClock {
 
   test(a: TimeRef, op: string, b: TimeRef): boolean {
     const { holds, fails } = this.pieces(a, op, b);
-    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.allows(o.p));
+    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.zone.meets(o.p));
     // the pieces the zone allows, in a fixed order: chosen one bit at a time, true before false
     let lo = 0, hi = opts.length;
     while (hi - lo > 1) {
@@ -83,7 +78,7 @@ export class ZoneClock implements StepClock {
   }
   require(a: TimeRef, op: string, b: TimeRef): boolean {
     const { holds } = this.pieces(a, op, b);
-    if (holds.length !== 1 || !this.allows(holds[0])) return false;
+    if (holds.length !== 1 || !this.zone.meets(holds[0])) return false;
     this.apply(holds[0]);
     return true;
   }
@@ -207,10 +202,11 @@ export function* splitDiagonal(z: Zone, hs: number[], K: number[]): Generator<{ 
   function* go(p: number, zone: Zone, atoms: Atom[]): Generator<{ zone: Zone; atoms: Atom[] }> {
     if (p === pairs.length) { yield { zone, atoms }; return; }
     for (const iv of intervals(...pairs[p])) {
+      const piece = iv.map(([a, b, bd]) => [zone.pos(a), zone.pos(b), bd] as const);
+      if (!zone.meets(piece)) continue;
       const q = zone.copy();
-      let ok = true;
-      for (const [a, b, bd] of iv) { q.constrain(q.pos(a), q.pos(b), bd); if (q.empty()) { ok = false; break; } }
-      if (ok) yield* go(p + 1, q, [...atoms, ...iv]);
+      for (const [i, j, bd] of piece) q.constrain(i, j, bd);
+      yield* go(p + 1, q, [...atoms, ...iv]);
     }
   }
   yield* go(0, z, []);

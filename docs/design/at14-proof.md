@@ -218,10 +218,11 @@ operations of the step give from those of the zone before it.
 
 In the code a bound (c, ≤) is the number 2c + 1, and (c, <) is 2c. The sum of two is 2(c + c′), plus 1 if both have ≤. A
 double holds every whole number up to 2^53. Durations are at most 2^47 ms, and a bound of a zone is a sum of them along a
-path of clocks. So with durations near the largest, some ten clocks are enough for a bound beyond 2^53. There the last
+path of clocks. So with durations near the largest, a few clocks are enough for a bound beyond 2^53. There the last
 bit, which says whether the bound is strict, is lost: a zone can come out empty that is not, and a violation is missed.
 Before the check below, the search said `proved` of a program with 11 instants of 2^47 ms, or 22 of 2^46 ms, and a
-violation that `viz run` reaches (`test/exact-zones.ts` has them).
+violation that `viz run` reaches. `test/exact-zones.ts` has them, and one with seven instants and a timer, the fewest that we
+know: the extrapolation keeps each instant up to M = 4·B + lag from the one before, here 5·2^47 ms.
 
 So H4 is not assumed: it is checked where a sum is made. `exact` (src/check/dbm.ts) lets ∞ and the numbers below 2^53 in
 size pass. For another it stops the search, which is then `inconclusive`, with the code `limit.beyond_exact`.
@@ -238,7 +239,13 @@ induction on the operations:
   m_ki + b passes it before m_jl is added. If the exact v is 2^53 or more and the entry is finite, v is not less, exact or
   computed, and is not stored. If the entry is ∞, or v is −2^53 or less, the search stops.
 - `addClock` passes all its sums. `restrict` and `up` make none.
-- `allows` compares a sum with (0, ≤): right by (*). The split, `within` and the store compare entries.
+- `allows` compares a sum with (0, ≤) and keeps nothing: right by (*), whatever the size of the sum. `within` and the store
+  compare entries.
+- `meets` says whether a zone has a point of a piece: a guard that holds or fails, a piece of the split, an atom. The bounds
+  of a piece are on one difference x_i − x_j, and hold together for some value of it. The values of x_i − x_j in the zone are
+  an interval, as it is convex (of whole numbers, for a timeline); so are those that a bound leaves; and intervals of which
+  each two meet have a common point. So the zone has a point of the piece iff it has one of each bound, which `allows` says
+  (Lemma C). A piece without a point is not made: it stops nothing, by however much it fails.
 - `extrapolate` adds 2S or −2S to an entry and compares the sum with (M_i, ≤) and (−M_j, <), which are far below 2^53 in
   size: right, since rounding keeps the order. A sum between these two is exact, and taking the shift away gives the entry
   back. `close` comes after it, and `constrain` for the intersection.
@@ -247,7 +254,16 @@ induction on the operations:
 So a search that ends with a result satisfies H4 in all its zones. The same `exact` guards the integer zones of the
 timelines (docs/design/f6b-proof.md), beside their own limit of 2^50. It also guards the instants of a counterexample, which
 are sums of durations too: a violation whose counterexample needs an instant beyond 2^53 ticks is `inconclusive` with the
-same code, and the reason names the violation. So is one whose counterexample takes a timeline's counter there.
+same code, and the reason names the violation. So is one whose counterexample takes a timeline's counter there. The counters
+and the values of a timeline are found as distances from a source (`solveLines`), and each distance passes `exact`. They are the
+greatest solution at or below the source. So any solution, moved until its largest number is at the source, is at or below
+them, and they span the least that a solution spans. That can be twice the size of the largest number of a run, so the source is
+at 2^53 − 1 and not at 0. If every number of some run is below 2^53 in size, they span at most 2^54 − 2, and no distance is
+below −2^53 + 1: nothing stops.
+
+A stop is never taken for a result. `BeyondExact` is a `ClockStop` (src/run/step.ts), which a step lets through also where it is
+thrown inside a handler, whose other errors are errors of the program; the search says `inconclusive`, or, with acceleration,
+starts again without it.
 
 **Lemma H′ (when nothing is stopped).** Let N be the most clocks that a zone has within a step, those made in it included.
 If (3N + 5)(M + S) < 2^52, `exact` stops no sum of the zones.
@@ -411,10 +427,13 @@ A violation is also replayed: the checker solves its trace for the instants, and
   - Lemmas F, G and 2 on 18,000 random zones of three, four and five clocks.
   - Lemma E: each operation, against the bounds written in the test. Lemma 1: on a grid of two clocks with M = R + D,
     equivalent points lead to the same classes; with M = R + D − 1 they do not.
-  - 16 mutations, of the extrapolation, the closure, a guard, a new clock, the split, the intersection, and of M. A program
-    gets a wrong verdict with M = 3·B + lag: the checker needs H3c, and not only the proof.
-- `test/exact-zones.ts` checks 4.2: the zones against the same operations on integers of any size, programs at the two
-  sides of the limit, and 12 mutations.
+  - 36 mutations: of the extrapolation, the closure, a guard, a piece, a new clock, the split, the intersection, of M, and of
+    what the split is given (below). A program gets a wrong verdict with M = 3·B + lag: the checker needs H3c, and not only the
+    proof.
+- `test/exact-zones.ts` checks 4.2: the zones, and the counters of a timeline, against the same operations on integers of any
+  size; programs at the two sides of the limit; 250 random programs of up to 12 instants, each with all its durations multiplied by
+  one factor, up to 2^47 ms, which give the result, the counts and the steps of the program itself, or stop; and 18 mutations.
+- `test/solve-trace.ts` checks the solver of the instants against a direct one on integers of any size, also near 2^53.
 - `test/differential/run-timed.ts`: on 3,000 random timed programs with constants up to 3 ms, about half of them
   comparing two stored instants after each kind of update (a constant reset, a copy, an instant from a message
   window), the checker and the region-graph reference (regions.ts) give the same verdict, and on every proved
@@ -442,6 +461,19 @@ drops that difference, and with it what ties t2 − t1 to the time that is left 
 
 So it takes a loop that is longer than M. Random programs did not show it: 74,657 of them had the same verdict without the
 split.
+
+**What the split is given** has to be complete too: the instants held in variables and in the entries of maps
+(`storedInstants`), and the constants of every comparison of two of them, c and −c (`diagonalConstants`). The test has the same
+program in 16 forms, and each needs the split: the six operators, and `t1 + 1ms > t2`; a duration on each side; the duration in a
+variable, in the field of a map or in a message, and the second value of its type; the instants in three fields of an entry, in
+three entries, and read through `exists` and `for`. Without any one of these the search says `proved`, which is wrong, and each
+has a mutation. There are no other places:
+- The key of a map and the element of a set are opaque, enum, int or ordered values. So a set holds neither an instant nor a
+  duration, and a loop variable is neither.
+- A property cannot bind an instant. The instants that it keeps, and the deadlines of timers and timeouts, are compared with now
+  alone. With `per`, a state is that of one instance.
+- An instant in a message, compared before it is stored, needs no split, only its constant in C. Its clock z was just made, and
+  is at most R. For a clock x up to M, the region decides x − z. For one beyond, x − z > M − R ≥ D (H3c): above every constant.
 
 ## 7. For the reviewer, and an open item
 

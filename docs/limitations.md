@@ -134,10 +134,10 @@ suggests. The language reference is [spec.md](spec.md).
     A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them
     take more than 100,000,000 characters, is not given: the result is `inconclusive` (`limit.accelerated_trace`), and
     its reason names the violation found.
-  - Durations near the largest (2^47 ms) with some ten instants and timers at once, or a violation that comes after 2^53
-    ms, can take the numbers of the checker beyond the exact integers: the result is then `inconclusive`
-    (`limit.beyond_exact`), never a verdict. Dividing all durations by a common factor gives the same result. That the
-    checker does this itself is an open item: docs/design/at14-proof.md, A1.
+  - Durations near the largest (2^47 ms) with a few instants and timers at once (seven and one are enough in a program
+    of the tests), or a violation that comes after 2^53 ms, can take the numbers of the checker beyond the exact
+    integers: the result is then `inconclusive` (`limit.beyond_exact`), never a verdict. Dividing all durations by a
+    common factor gives the same result. That the checker does this itself is an open item: docs/design/at14-proof.md, A1.
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**

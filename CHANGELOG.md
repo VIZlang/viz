@@ -30,11 +30,12 @@ breaking changes.
 ### Fixed
 
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
-  durations. With durations near the largest that the language takes, 2^47 ms, and some ten instants and timers at once, it could be beyond 2^53, where a double
+  durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of
   2^47 ms, or 22 of 2^46 ms, a violation that `viz run` reaches was not found. Now each sum is checked before it is kept, and the search stops there: `inconclusive`, exit
   code 3, with the new code `limit.beyond_exact`, and a reason that says what to do. A violation whose counterexample has an instant beyond 2^53 ms was an
-  internal error (exit code 4), and has that code too. No other program changes: neither result nor count.
+  internal error (exit code 4), and has that code too. On a timeline, a violation whose values span more than 2^53, with a counter that stays below it, was an internal error,
+  and is now given with its counterexample. No other program changes: neither result nor count.
 - **An instance kept a record of every conversation that it ever had, so each step got slower.** On a keyed port, the stored state of an instance grew with each conversation that ended, and
   so did the memory of `serveDurable`. Now the queues and timers of a conversation go with it when it ends, and `serveDurable` keeps nothing of its messages once
   no request of them is under way, also where a peer deferred one for an hour and then went on. A store written before is cleaned by the next step that each instance takes. A

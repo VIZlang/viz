@@ -1767,8 +1767,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
       };
       let d: string | null = null;
-      // (a step past the limit of runs: this state is not compared, and the search meets the limit in it below)
-      try { d = orbit!.selfCheck(s, list); } catch (e) { if (!(e instanceof StepRuns)) throw e; }
+      // (a step past the limit of runs, or a number beyond the exact ones: this state is not compared, and the search meets the
+      // limit in it below)
+      try { d = orbit!.selfCheck(s, list); } catch (e) { if (!(e instanceof StepRuns || e instanceof BeyondExact)) throw e; }
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;

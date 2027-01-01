@@ -816,12 +816,13 @@ component C for S {
   The counts do not depend on the size of the constants: scaling every constant by the same factor gives the
   same states and transitions.
 - The bounds of the zones are exact numbers. A bound between two instants is a sum of durations of the program, and with
-  durations near the largest, 2^47 ms (4,460 years), some ten instants and timers at once can have one beyond 2^53, where
-  a number of the checker is not exact any more. The search stops before it: `inconclusive` (exit code 3) with the code
-  `limit.beyond_exact`. A violation whose counterexample needs an instant beyond 2^53 ms (or, with decimals, beyond 2^53 of
-  their units) has the same code, and the reason names the violation. All durations divided by a common factor, the timer
-  lag included, give the same result; or have fewer instants and timers at once. With durations of up to a year, it takes
-  thousands of them.
+  durations near the largest, 2^47 ms (4,460 years), a few instants and timers at once can have one beyond 2^53, where
+  a number of the checker is not exact any more: seven instants and a timer do, when each instant is five such periods after
+  the one before, the lag is as long, and two of them are compared. The search stops before it: `inconclusive` (exit code
+  3) with the code `limit.beyond_exact`. A violation whose counterexample needs an instant beyond 2^53 ms (or, with
+  decimals, beyond 2^53 of their units) has the same code, and the reason names the violation. All durations divided by a
+  common factor, the timer lag included, give the same result; or have fewer instants and timers at once. With durations of
+  up to a year, it takes thousands of them.
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.

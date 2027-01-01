@@ -10,7 +10,7 @@ import { Expr, Handler, Stmt } from "../lang/ast.js";
 import { RComponent, RService, RType, Value } from "../lang/typecheck.js";
 import { HandlerClock, TimeRef } from "./impl.js";
 import { NeedTest, State } from "../run/step.js";
-import { INF, Zone, bc, exact, le } from "./dbm.js";
+import { EXACT, INF, Zone, bc, exact, le } from "./dbm.js";
 
 /** The constants of one timeline (docs/design/f6b-proof.md, "Constants used below"). */
 export interface LineConsts {
@@ -184,14 +184,9 @@ export class LineZoneClock implements HandlerClock {
     }
     throw new Error(`operator ${op}`);
   }
-  private allows(piece: [number, number, number][]): boolean {
-    const z = this.zone.copy();
-    for (const [i, j, b] of piece) { z.constrain(i, j, b); if (z.empty()) return false; }
-    return true;
-  }
   test(a: TimeRef, op: string, b: TimeRef): boolean {
     const { holds, fails } = this.pieces(a, op, b);
-    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.allows(o.p));
+    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.zone.meets(o.p));
     // the pieces the zone allows, in a fixed order: chosen one bit at a time, true before false
     let lo = 0, hi = opts.length;
     while (hi - lo > 1) {
@@ -207,14 +202,15 @@ export class LineZoneClock implements HandlerClock {
   }
   /** a move forward by any whole amount (Lemma 3: `up` is exact on integer points) */
   forward() { this.zone.up(); this.log.push({ k: "forward" }); }
-  /** a move back by 1 to R: every upper bound down by 1, every lower bound down by R (Lemma 3) */
+  /** a move back by 1 to R: every upper bound down by 1, every lower bound down by R (Lemma 3). It comes first in its step, on a
+   *  stored zone: its bounds are at most `MAX_BOUND` in size, and R less than that, so these sums are exact */
   back(R: number) {
     this.log.push({ k: "back", R });
     const n = this.zone.n;
     const m = this.zone.m;
     for (let i = 1; i < n; i++) {
-      m[i * n] = exact(m[i * n] - 2); // x_i - x_0 <= c becomes <= c - 1
-      m[i] = exact(m[i] + 2 * R); // x_0 - x_i <= c becomes <= c + R
+      m[i * n] -= 2; // x_i - x_0 <= c becomes <= c - 1
+      m[i] += 2 * R; // x_0 - x_i <= c becomes <= c + R
     }
     this.zone.close();
   }
@@ -295,10 +291,8 @@ export function* canonical(s: State, comp: RComponent, lines: { name: string }[]
       }
       const [p, q, d] = atoms[f.at];
       // pushed false first, so that true comes out first
-      const no = f.z.copy().constrain(q, p, le(-d - 1));
-      if (!no.empty()) stack.push({ z: no, at: f.at + 1, pick: [q, p, le(-d - 1)] });
-      const yes = f.z.copy().constrain(p, q, le(d));
-      if (!yes.empty()) stack.push({ z: yes, at: f.at + 1, pick: [p, q, le(d)] });
+      if (f.z.allows(q, p, le(-d - 1))) stack.push({ z: f.z.copy().constrain(q, p, le(-d - 1)), at: f.at + 1, pick: [q, p, le(-d - 1)] });
+      if (f.z.allows(p, q, le(d))) stack.push({ z: f.z.copy().constrain(p, q, le(d)), at: f.at + 1, pick: [p, q, le(d)] });
     }
   }
   yield* line({ state: s, ren: [], atoms: [] }, 0);
@@ -317,7 +311,8 @@ export interface PathStep { ops: LineOp[][]; ren?: Map<number, number>[]; atoms?
  *  solutions are the concrete runs along the same steps and the same sides of each comparison; Bellman-Ford finds one
  *  (difference constraints with integer constants have integer solutions). The extrapolation adds no constraint:
  *  it only joins classes of ≈, which take the same steps. Returns, per step, the amount of each move and the offsets
- *  of the window fields; null if the constraints have no solution. */
+ *  of the window fields; null if the constraints have no solution. Throws `BeyondExact` when every such run has a counter
+ *  or a value beyond the exact integers, or a move that is. */
 export function solveLines(path: PathStep[], nLines: number): { delta: (number | null)[]; lines: number[] }[] | null {
   const res = path.map(() => ({ delta: [] as (number | null)[], lines: [] as { at: number; v: number }[] }));
   for (let li = 0; li < nLines; li++) {
@@ -352,17 +347,19 @@ export function solveLines(path: PathStep[], nLines: number): { delta: (number |
       for (const a of p.atoms?.[li] ?? []) le(gp(a.b), gp(a.a), a.c);
       cur = next;
     });
-    // Bellman-Ford from a virtual source at distance 0 to every variable
-    const d = new Array<number>(nv).fill(0);
+    // Bellman-Ford from a virtual source to every variable. The distances go down from the source, and span the least that
+    // the counters and the values of a run span: up to twice the size of the largest. So the source is at the largest exact
+    // integer, not at 0, and a distance below -2^53 is one of no run whose numbers are exact
+    const d = new Array<number>(nv).fill(EXACT - 1);
     let changed = true;
     for (let it = 0; it <= nv && changed; it++) {
       changed = false;
-      for (const [v, u, c] of edges) if (d[v] + c < d[u]) { d[u] = d[v] + c; changed = true; }
+      for (const [v, u, c] of edges) if (d[v] + c < d[u]) { d[u] = exact(d[v] + c); changed = true; }
     }
     if (changed) return null;
     path.forEach((p, j) => {
       const moved = (p.ops[li] ?? []).some((o) => o.k === "forward" || o.k === "back");
-      res[j].delta[li] = moved ? d[j + 1] - d[j] : null;
+      res[j].delta[li] = moved ? exact(d[j + 1] - d[j]) : null;
     });
     for (const m of made) res[m.j].lines.push({ at: m.at, v: d[m.g] - d[m.j] });
   }

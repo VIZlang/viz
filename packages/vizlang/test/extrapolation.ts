@@ -363,6 +363,14 @@ function operations(code: Code, n: number, C: number, every = 1): string {
       if (got.empty() !== (want === null) || z().allows(i, j, b) !== (want !== null)) bad ||= `the guard x${i} - x${j} ${text([1, b, INF, 1], 2)} of ${text(p, N)}: whether it can hold`;
       else if (want) bad ||= wrong(`a guard on x${i} - x${j}`, got.m, want);
     }
+    // a piece: two bounds on one difference, one from each side, that hold together
+    for (let i = 0; i < N; i++) for (let j = 0; j < i; j++) for (let b = -2 * C; b <= 2 * C + 1; b++) for (let d = -2 * C; d <= 2 * C + 1; d++) {
+      if (plus(b, d) < 1) continue;
+      const m = [...p];
+      m[i * N + j] = Math.min(m[i * N + j], b);
+      m[j * N + i] = Math.min(m[j * N + i], d);
+      if (z().meets([[i, j, b], [j, i, d]]) !== (closure(m, N) !== null)) bad ||= `the piece of x${i} - x${j} ${text([1, b, d, 1], 2)} of ${text(p, N)}: whether the zone has a point of it`;
+    }
     for (const [lo, hi] of [[0, 0], [1, 1], [0, 2], [1, 3]]) {
       const m: number[] = [];
       for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) m.push(i < N && j < N ? p[i * N + j] : i === j ? 1 : i === N && j === 0 ? 2 * hi + 1 : i === 0 && j === N ? -2 * lo + 1 : INF);
@@ -445,39 +453,66 @@ console.log("[the relation through a step: Lemma 1]");
 
 // ---- programs
 
+/** How the program below holds its three instants and the duration it compares them with. */
+interface Drift {
+  /** what it does at the end, Bad or Good; with `last`, when this field of a message comes, `w`, at the instant of the last period */
+  end: string; last?: string;
+  types?: string; vars?: string; first?: string; second?: string; third?: string;
+  /** the period of the timers, in ms */
+  P?: number;
+}
+const T3 = ["t1", "t2", "t3"].map((t) => `  var ${t}: time`).join("\n"), IN_MAP = "  var m: map K -> { t1: time, t2: time, t3: time } max 1", ONE = "type K = int[0..0]\n";
+const when = (bad: string, among = "t3 != none") => `if ${among} and ${bad} { send cli!Bad } else { send cli!Good }`;
+/** the forms of a comparison of two stored instants: each place that the instants and the duration may come from, and each operator */
+const forms: Record<string, Drift> = {
+  "t2 < t1 + 1ms": { end: when("t2 < t1 + 1ms and now > t3 + 1ms") },
+  "t1 + 1ms > t2": { end: when("t1 + 1ms > t2 and now > t3 + 1ms") },
+  "t2 > t1 + 1ms": { end: when("t2 > t1 + 1ms and now < t3 + 1ms") },
+  "t2 <= t1 + 1ms": { end: when("t2 <= t1 + 1ms and now > t3 + 1ms") },
+  "t2 >= t1 + 1ms": { end: when("t2 >= t1 + 1ms and now < t3 + 1ms") },
+  "t2 == t1 + 1ms": { end: when("t2 == t1 + 1ms and now > t3 + 1ms") },
+  "t2 != t1 + 1ms": { end: when("t2 != t1 + 1ms and now == t3 + 1ms") },
+  "a duration on each side": { P: 3, end: when("t2 - 1ms < t1 + 1ms and now > t3 + 2ms") },
+  "the duration in a variable": { types: "type W = duration { 1ms }", vars: `${T3}\n  var w: W`, end: when("t2 < t1 + w and now > t3 + 1ms") },
+  "the second value of a duration type": { P: 3, types: "type W = duration { 1ms, 2ms }", vars: `${T3}\n  var w: W`, first: "t1 = now  w = 2ms", end: when("t2 < t1 + w and now > t3 + 2ms") },
+  "the duration in a map": { types: `${ONE}type W = duration { 1ms }`, vars: `${T3}\n  var d: map K -> { w: W } max 1`, first: "t1 = now  d[0] = { w: 1ms }", end: `if 0 in d { ${when("t2 < t1 + d[0].w and now > t3 + 1ms")} }` },
+  "the duration in a message": { types: "type W = duration { 1ms }", vars: `${T3}\n  var t4: time`, last: "W", end: when("t2 < t1 + w and now > t3 + 1ms", "t3 != none and t4 != none and now <= t4") },
+  "the instants in a map": { types: ONE, vars: IN_MAP, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now", end: when("m[0].t2 < m[0].t1 + 1ms and now > m[0].t3 + 1ms", "m[0].t3 != none") },
+  "an instant in each entry": { types: "type K = int[0..2]", vars: "  var m: map K -> { t: time } max 3", first: "m[0] = { t: now }", second: "m[1] = { t: now }", third: "m[2] = { t: now }", end: `if 2 in m { ${when("m[1].t < m[0].t + 1ms", "now > m[2].t + 1ms")} } else { send cli!Good }` },
+  "the entry of an 'exists'": { types: ONE, vars: IN_MAP, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now", end: when("m[x].t2 < m[x].t1 + 1ms and now > m[x].t3 + 1ms)", "exists x in m: (m[x].t3 != none") },
+  "the entry of a 'for'": { types: ONE, vars: `${IN_MAP}\n  var hit: bool`, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now",
+    end: "for x in m { if m[x].t3 != none and m[x].t2 < m[x].t1 + 1ms and now > m[x].t3 + 1ms { hit = true } }  if hit { send cli!Bad } else { send cli!Good }" },
+};
+const FORMS = Object.keys(forms);
 /** Two timers of the same period, the second started `t2 - t1` after the first; each counts N of its periods. At the last one of each the
- *  difference is `now - t3`: Bad says that it was below 1 ms and is above. */
-const drift = (N: number, bad: string): [string, string] => [`
+ *  difference is `now - t3`: Bad says that it was below 1 ms and is above (or another two that do not agree). */
+const drift = (N: number, claim: string, f: Drift = forms[FORMS[0]]): [string, string] => [`
+${f.types ?? ""}
 contract C {
   message First
   message Second
+  ${f.last ? `message Last(w: ${f.last})` : ""}
   message Good
   message Bad
-  protocol { initial S0  S0 ? First -> S1  S1 ? Second -> S2  S2 ! Good -> F  S2 ! Bad -> F }
+  protocol { initial S0  S0 ? First -> S1  S1 ? Second -> S2  ${f.last ? "S2 ? Last -> S3  S3 ! Good -> F  S3 ! Bad -> F" : "S2 ! Good -> F  S2 ! Bad -> F"} }
 }
 service S {
   provides cli: C
   time { timer lag 0ms }
-  ${bad}
+  ${claim}
 }
 `, `
 component W for S {
   timer a
   timer b
-  var t1: time
-  var t2: time
-  var t3: time
+${f.vars ?? T3}
   var n: int[0..${N}]
   var k: int[0..${N}]
-  on cli?First { t1 = now  start a after 2ms }
-  on cli?Second { t2 = now  start b after 2ms }
-  on a { n = n + 1  if n == ${N} { t3 = now } else { start a after 2ms } }
-  on b {
-    k = k + 1
-    if k < ${N} { start b after 2ms }
-    else if t3 != none and t2 < t1 + 1ms and now > t3 + 1ms { send cli!Bad }
-    else { send cli!Good }
-  }
+  on cli?First { ${f.first ?? "t1 = now"}  start a after ${f.P ?? 2}ms }
+  on cli?Second { ${f.second ?? "t2 = now"}  start b after ${f.P ?? 2}ms }
+  on a { n = n + 1  if n == ${N} { ${f.third ?? "t3 = now"} } else { start a after ${f.P ?? 2}ms } }
+  on b { k = k + 1  if k < ${N} { start b after ${f.P ?? 2}ms } else { ${f.last ? "t4 = now" : f.end} } }
+  ${f.last ? `on cli?Last(w) { ${f.end} }` : ""}
 }
 `];
 /** `u` is 6 ms old when `y` is made as `now + 2ms`. A Tick is answered No or Bad only while `y` is 2 ms ahead, so at that same instant:
@@ -522,13 +557,19 @@ console.log("[a program that needs the split]");
   line(got[0] === none && got[2] === "unreachable_goal" && got[3] === "proved" && got[5] === "proved", `two timers of 2 ms, five periods each (10 ms, M = 8): the checker and the region graph find that Bad has no run (${got[0]}, ${got[3]})`);
   line(got[1] === "proved" && /no concrete instants/.test(got[4]), `without the split the search says that the goal is reached (${got[1]}), and finds a violation that no instants realize (${got[4]})`);
   line(show(() => check(...drift(4, goal), plain)) === none, "with four periods, 8 ms, the search without the split is right too");
+  const wrong = FORMS.map((x) => {
+    const p = drift(5, goal, forms[x]), got = [show(() => check(...p)), show(() => check(...p, plain)), referenceTimed(...p).result, show(() => check(...drift(5, never, forms[x])))];
+    return got.join() === [none, "proved", "unreachable_goal", "proved"].join() ? "" : `${x}: ${got.join(", ")}`;
+  }).filter((x) => x);
+  line(wrong.length === 0, `each of the ${FORMS.length} forms of the comparison needs the split, and has it: with it Bad has no run, and without it the goal is reached${wrong.length ? `; not so: ${wrong.join("; ")}` : ""}`);
   const l = largest(goal);
   line(show(() => check(...l)) === none && referenceTimed(...l).result === "unreachable_goal", "a reset beside a clock at R + D, compared with D: right, in the checker and in the region graph (a mutation below takes M = 3 B)");
 }
 
 console.log("[mutations]");
-type Gate = "Lemma F" | "Lemma F, three clocks" | "Lemma G" | "Lemma 2" | "random" | "operations" | "drift" | "largest";
+type Gate = "Lemma F" | "Lemma F, three clocks" | "Lemma G" | "Lemma 2" | "random" | "operations" | "forms" | "largest";
 const DBM = "check/dbm.ts", TIMED = "check/timed.ts";
+const SPLIT_MAPS = "  for (const m of slots.maps) for (const [, rec] of s.v[m.name] as MapValue) for (const f of m.fields) see(rec[f]);\n", OPERATORS = '["==", "!=", "<", "<=", ">", ">="].includes(o.op as string)';
 const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "an upper bound equal to M is forgotten too", file: DBM, from: "b > le(Mi)) b = INF", to: "b > lt(Mi)) b = INF", by: { "Lemma F": [], random: [] } },
   { name: "an upper bound above M becomes M", file: DBM, from: "b > le(Mi)) b = INF", to: "b > le(Mi)) b = le(Mi)", by: { "Lemma F": [], "Lemma 2": [], random: [] } },
@@ -542,10 +583,25 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "the closure leaves out the last clock", file: DBM, from: "    for (let k = 0; k < n; k++) {\n      for (let i = 0; i < n; i++) {\n        const ik", to: "    for (let k = 0; k < n - 1; k++) {\n      for (let i = 0; i < n; i++) {\n        const ik", by: { "Lemma F": [], "Lemma 2": [], random: [] } },
   { name: "a guard keeps the bounds between the other clocks", file: DBM, from: "        if (v < this.at(k, l)) this.set(k, l, exact(v));", to: "        if (v < this.at(k, l) && (k === i || l === j)) this.set(k, l, exact(v));", by: { random: [], operations: [] } },
   { name: "a new clock is beside the zero clock alone", file: DBM, from: "exact(add(le(hi), this.at(0, j)))", to: "j === 0 ? le(hi) : INF", by: { operations: [] } },
-  { name: "the zone is not split", file: TIMED, from: "  if (!K.length) { yield { zone: z, atoms: [] }; return; }", to: "  { yield { zone: z, atoms: [] }; return; }", by: { "Lemma 2": [], drift: [] } },
+  { name: "the zone is not split", file: TIMED, from: "  if (!K.length) { yield { zone: z, atoms: [] }; return; }", to: "  { yield { zone: z, atoms: [] }; return; }", by: { "Lemma 2": [], forms: ["t2 < t1 + 1ms"] } },
   { name: "the piece is not intersected again", file: TIMED, from: "  for (const [a, b, bd] of atoms) if (live.includes(a)", to: "  for (const [a, b, bd] of [] as Atom[]) if (live.includes(a)", by: { "Lemma 2": [], random: [] } },
   { name: "the pieces where a difference is a constant are left out", file: TIMED, from: "      if (up !== null) out.push([[hi, hj, le(up)], [hj, hi, le(-up)]]);\n", to: "", by: { "Lemma 2": [] } },
   { name: "the constant of the extrapolation is 3 B with comparisons of two instants", file: TIMED, from: "M: (K.length ? 4 : 3) * big + lag", to: "M: 3 * big + lag", by: { largest: [] } },
+  { name: "a piece is decided by its first bound", file: DBM, from: "    for (const [i, j, b] of piece) if (!this.allows(i, j, b)) return false;\n    return true;", to: "    return !piece.length || this.allows(...(piece[0] as [number, number, number]));", by: { operations: [] } },
+  // what the split is given: the instants, and the constants of the comparisons
+  { name: "the instants of map entries are not split", file: TIMED, from: SPLIT_MAPS, to: "", by: { forms: ["the instants in a map"] } },
+  { name: "those of the first entry only are", file: TIMED, from: SPLIT_MAPS, to: SPLIT_MAPS.replace("s.v[m.name] as MapValue", "(s.v[m.name] as MapValue).slice(0, 1)"), by: { forms: ["an instant in each entry"] } },
+  { name: "a comparison gives a constant and not its opposite", file: TIMED, from: "{ out.add(x2 - x1); out.add(x1 - x2); }", to: "out.add(x2 - x1);", by: { forms: ["t1 + 1ms > t2"] } },
+  { name: "it gives the opposite only", file: TIMED, from: "{ out.add(x2 - x1); out.add(x1 - x2); }", to: "out.add(x1 - x2);", by: { forms: ["t2 < t1 + 1ms"] } },
+  { name: "an offset is added where it is taken away", file: TIMED, from: 'b + (e.op === "+" ? x : -x)', to: "b + x", by: { forms: ["a duration on each side"] } },
+  { name: "the values of a duration type give no constant", file: TIMED, from: 'dt?.k === "duration" ? dt.values : []', to: "[]", by: { forms: ["the duration in a map"] } },
+  { name: "the first value only does", file: TIMED, from: 'dt?.k === "duration" ? dt.values : []', to: 'dt?.k === "duration" ? dt.values.slice(0, 1) : []', by: { forms: ["the second value of a duration type"] } },
+  { name: "a duration in a variable gives none", file: TIMED, from: 'e.r.k === "id" ? typeOf(e.r.name) : fieldType(e.r)', to: "fieldType(e.r)", by: { forms: ["the duration in a variable"] } },
+  { name: "a duration in a map gives none", file: TIMED, from: 'e.r.k === "id" ? typeOf(e.r.name) : fieldType(e.r)', to: 'e.r.k === "id" ? typeOf(e.r.name) : undefined', by: { forms: ["the duration in a map"] } },
+  { name: "a duration in a message gives none", file: TIMED, from: "params.get(name) ?? varType.get(name)", to: "varType.get(name)", by: { forms: ["the duration in a message"] } },
+  { name: "a comparison of instants of a map gives none", file: TIMED, from: 'return t?.k === "map" && t.fields.find((f) => f.name === e.field)?.type.k === "time" ? [0] : null;', to: "return null;", by: { forms: ["the instants in a map"] } },
+  ...[["agg", "the entry of an 'exists'"], ["for", "the entry of a 'for'"]].map(([k, form]): (typeof mutations)[number] => ({ name: `one inside '${k}' gives none`, file: TIMED, from: '      if (o.k === "bin" && ["==", "!=",', to: `      if (o.k === "${k}") return;\n      if (o.k === "bin" && ["==", "!=",`, by: { forms: [form] } })),
+  ...["==", "!=", "<", "<=", ">", ">="].map((op): (typeof mutations)[number] => ({ name: `'${op}' gives none`, file: TIMED, from: OPERATORS, to: OPERATORS.replace(`"${op}"`, '"?"'), by: { forms: [`t2 ${op} t1 + 1ms`] } })),
 ];
 {
   const run = (name: string, code: Code, mutated: typeof check, by: FoundBy<Gate>) => {
@@ -557,13 +613,13 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
       "Lemma 2": guard(() => split(code, 2, 2, 1, [-1, 1], [1, 2], 0) || split(code, 2, 3, 0, [-1, 1], [1, 2], 1)),
       random: guard(() => randomZones(code, 7, 1500, 4)),
       operations: guard(() => operations(code, 2, 1) || operations(code, 3, 1, 401)),
-      drift: guard(() => { const r = show(() => mutated(...drift(5, goal))); return r === "violation/unreachable_goal" ? "" : `the goal that no run reaches: ${r}`; }),
+      forms: { programs: () => FORMS, bad: (x) => { const r = show(() => mutated(...drift(5, goal, forms[x]))); return r === "violation/unreachable_goal" ? null : `the goal that no run reaches: ${r}`; } },
       largest: guard(() => { const r = show(() => mutated(...largest(goal))); return r === "violation/unreachable_goal" ? "" : `the goal that no run reaches: ${r}`; }),
     };
     return foundBy(name, by, gates, find);
   };
   // the code as it is passes every gate that a mutation must fail
-  const all: FoundBy<Gate> = { "Lemma F": [], "Lemma F, three clocks": [], "Lemma G": [], "Lemma 2": [], random: [], operations: [], drift: [], largest: [] };
+  const all: FoundBy<Gate> = { "Lemma F": [], "Lemma F, three clocks": [], "Lemma G": [], "Lemma 2": [], random: [], operations: [], forms: [...FORMS], largest: [] };
   const clean = (Object.keys(all) as Gate[]).filter((g) => run("none", own, check, { [g]: [] }).ok);
   line(clean.length === 0, `the code as it is passes the ${Object.keys(all).length} gates${clean.length ? `; not so: ${clean.join(", ")}` : ""}`);
   await eachMutant(mutations, async (m, mutated, load) => {
