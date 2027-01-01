@@ -2047,9 +2047,11 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   together and also after a restart, and **is none that a peer sent before**, nor the key of an instance. That the values never
   repeat is not enough. With a count (`#id-1`, `#id-2`, …), a peer that sends `#id-1` in a field before the count comes to it makes
   `new` equal to what the handler holds: a program whose proof rests on the two being different then does what the proof
-  excludes. So the runtime looks for each value of `fresh` in the instance, and refuses a step that gets one that the instance holds
+  excludes. So the runtime looks for each value of `fresh` in what it holds of the instance, and refuses a step that gets one that is there
   already (`runtime_error`, `runtime.new_not_fresh`): nothing of it stays, the sender gets what it gets for any violation, and the
-  message can come again, with the next value of `fresh`. That is all that the proofs need. What the runtime does not see is a
+  message can come again, with the next value of `fresh`. It holds the state, the jobs that a broker is to send again, and those
+  that it may still report as given up. The proofs need no more, but in one case, which the host answers for: with `redeliver`
+  and `dup` on a port, a copy of a job that is over can bring a value that the runtime no longer holds. What the runtime does not see either is a
   value that the instance had once and lost, or that another instance has: a peer that remembers it takes two things for one.
   So let the values be random (122 bits, as in a UUID,
   make a clash as unlikely as it is by default), or of a form that no peer can send before they are given. The default keeps

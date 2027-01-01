@@ -399,9 +399,9 @@ export interface RuntimeOptions {
   /** the values of `new`: a function of the opaque type's name (default: "#" and a random UUID). Its duty: each value
    *  starts with "#", is given once (by all the instances, also after a restart), and is *none that a peer sent before*,
    *  nor an instance's key. So let it be random, or of a form that no peer can send before it is given: a count alone
-   *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. What the proofs rest on (NV,
-   *  docs/design/item5-proof.md, 4.3) is checked: a value that the instance holds already refuses the step, with the
-   *  code `runtime.new_not_fresh`, and the message can come again.
+   *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. Of what the proofs rest on (NV,
+   *  docs/design/item5-proof.md, 4.3) all that the runtime can see is checked: a value that it holds of the instance already
+   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again. The rest is the host's to keep.
    *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
@@ -1012,8 +1012,8 @@ export class Runtime {
   private made: Value[] = [];
   /** what the host's `fresh` threw last, and the values made of the step that asked: the step's violation has no more than its `message` */
   private freshThrew: { made: Value[]; e: unknown } | undefined;
-  /** the state the current step starts from */
-  private current: State | null = null;
+  /** the state the current step starts from, and the ledger of its instance, which holds a part of what the model's state has (`beside`) */
+  private current: { state: State; ledger: Ledger | undefined } | null = null;
   /** What `fresh` threw in the step whose values are `made`, or undefined; it is kept no longer. (Each step takes its own, so none of another is left here; `made` holds it to that.) */
   private threwIn(made: Value[]): { e: unknown } | undefined {
     const x = this.freshThrew;
@@ -1053,12 +1053,20 @@ export class Runtime {
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
       : typeof f === "function" ? (type) => f.call(opts, type) : () => `#${crypto.randomUUID()}`;
-    // whether the state before the step has `v`, or the step made it: the state is walked for each of the first values of a step, and its values
-    // are kept in a set for the ones after them (a loop over a large map may make one for each entry). `all` is of the step whose values are `of`
+    // whether the state before the step has `v`, or the step made it: the state, and what is beside it, is walked for each of the first values of a step, and its
+    // values are kept in a set for the ones after them (a loop over a large map may make one for each entry). `all` is of the step whose values are `of`
     let all: Set<string> = new Set(), of: Value[] | null = null;
-    const held = (v: string, made: Value[], current: State): boolean => {
-      if (made.length < 4) return made.includes(v) || holdsOpaque(current, v);
-      if (of !== made) { of = made; all = opaqueIn(made, opaqueIn(current)); } else all.add(made[made.length - 1] as string);
+    const held = (v: string, made: Value[], { state, ledger }: { state: State; ledger: Ledger | undefined }): boolean => {
+      if (made.length < 4) {
+        if (made.includes(v) || holdsOpaque(state, v)) return true;
+        if (ledger) for (const x of this.beside(ledger)) if (holdsOpaque(x, v)) return true;
+        return false;
+      }
+      if (of !== made) {
+        of = made;
+        all = opaqueIn(made, opaqueIn(state));
+        if (ledger) for (const x of this.beside(ledger)) opaqueIn(x, all);
+      } else all.add(made[made.length - 1] as string);
       return all.has(v);
     };
     checkModuleVersion(generated);
@@ -1082,7 +1090,7 @@ export class Runtime {
         const made = this.made, current = this.current;
         if (made[n] !== undefined) return made[n];
         let v: Value;
-        try { v = gen(type, made, current!); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
+        try { v = gen(type, made, current!.state); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
         // NV (docs/design/item5-proof.md, 4.3): the host's own source is asked for a value that the state before the step has not, nor the step
         // made. (The default is random, and the model's rule keeps it. One that is no opaque value is refused where it is used.)
         if (typeof f === "function" && typeof v === "string" && v.startsWith("#") && held(v, made, current!))
@@ -2302,9 +2310,9 @@ export class Runtime {
     // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
     // step has its own fresh values and state, and this step's are restored after each answer. A delivery to this
     // entity is refused (`exclusive`)
-    const made: Value[] = [];
+    const made: Value[] = [], current = { state: s, ledger: inst.broker };
     this.made = made;
-    this.current = s;
+    this.current = current;
     // PO9, Q2: each call is answered by the adapter where the handler makes it, so the handler runs once, whatever
     // its number of calls. An adapter's error, or a refusal of its answer, ends the step as before: the step returns
     // it untouched (AnswerStop), and it is handled here
@@ -2324,7 +2332,7 @@ export class Runtime {
         throw new AnswerStop(e);
       } finally {
         this.made = made;
-        this.current = s;
+        this.current = current;
       }
     };
     const passed = (j: number, k: Value | null | undefined) => (act.type === "timeout" && this.qkey(j, k!) === this.qkey(i, key) ? 0 : this.peerPassed(inst, j, k!, peer, j === i && this.qkey(j, k!) === this.qkey(i, key) ? att?.arrival?.past : undefined));
@@ -2937,6 +2945,8 @@ export class Runtime {
     saved(x).now = [...new Set(x.now.map((e) => this.peerTakes(i, e, m)))];
     if (ack || x.after) x.after = [...new Set([...(x.after ?? []), ...x.now])];
   }
+  /** Where its broker can be is not known any more. (The `body` of a message that is `presumed` stays: `beside`) */
+  private unplaced(x: Placed): void { saved(x); delete x.now; delete x.after; }
   /** The delivery `a` on the state that its step starts from: the message `head` waits in the conversation `c` */
   private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {
     const N = this.brokerOf(i)!.deadLetter;
@@ -3241,7 +3251,7 @@ export class Runtime {
       c.nk = N! + 1;
       return "last";
     }
-    if (kept!.id !== undefined) isOver(L, i, kept!.id, kept!.enq, { ...endOf(kept!, is, kept!.d ?? 0), ...(is === "ack" ? this.nacksLeft(inst, i, qk, kept!, key, id, a, fresh) : { q: qk, ...(kept!.after && a.ack && how === "unknown" ? { now: kept!.now, after: kept!.after, body: { m: c.rd.m, a: c.rd.a } } : {}) }) });
+    if (kept!.id !== undefined) isOver(L, i, kept!.id, kept!.enq, { ...endOf(kept!, is, kept!.d ?? 0), ...(is === "ack" ? this.nacksLeft(inst, i, qk, kept!, key, id, a, fresh) : { q: qk, ...(N !== undefined ? { body: { m: c.rd.m, a: c.rd.a } } : {}), ...(kept!.after && a.ack && how === "unknown" ? { now: kept!.now, after: kept!.after } : {}) }) });
     goneOf(c);
     L.kept.delete(qk);
     return "over";
@@ -3373,7 +3383,7 @@ export class Runtime {
     }
     for (const [id, a] of L.ans) if (a.off !== undefined && (!this.isHeld(L.kept.get(a.off), a) || this.gaveUp(Number(a.off.slice(0, a.off.indexOf("|"))), L.rest.get(a.off) ?? live.get(a.off)))) L.ans.delete(id);
     // (a conversation that ended is at its start again for the broker too)
-    for (const x of L.dead.values()) if (x.after && live.get(x.q!)?.o !== 1) { saved(x); delete x.now; delete x.after; delete x.body; }
+    for (const x of L.dead.values()) if (x.after && live.get(x.q!)?.o !== 1) this.unplaced(x);
   }
   /** 9.3: a conversation that only the broker is in goes out of the state, where each step would copy it; the next input of its key brings
    *  it back (`wake`). It holds no place and no timer, and no handler reads it, so a step of another key has the same result. Not where a
@@ -3395,6 +3405,15 @@ export class Runtime {
     if (!c) return;
     inst.broker!.rest.delete(qk);
     inst.state = { ...inst.state, cv: inst.state.cv!.map((cs, j) => (j === i ? [...cs, c] : cs)) };
+  }
+  /** What the model's state has of an instance beside `inst.state`, for `new` to differ from (item5-proof.md, 4.3): the conversations at rest, and each
+   *  message that is `presumed`, with its key, while its broker may still say that it gave it up (`reportIn`): in that run the broker holds it until then */
+  private *beside(L: Ledger): Generator<unknown> {
+    yield* L.rest.values();
+    for (const x of L.dead.values()) if (x.how === "presumed" && x.q !== undefined) {
+      const at = x.q.indexOf("|");
+      if (this.brokerOf(Number(x.q.slice(0, at)))?.deadLetter !== undefined) yield [JSON.parse(x.q.slice(at + 1)), x.body?.a];
+    }
   }
   /** The state with the conversations at rest */
   private whole(inst: Instance): State {
@@ -4303,7 +4322,7 @@ export class Runtime {
     // (it has had its settlement)
     if (off?.h) return;
     // (9.4, L3: a message that the broker did not take, or did not know, moved it nowhere)
-    if (inst.broker && how !== "taken" && !(how === "unknown" && off?.ack)) for (const [qk, x] of [...inst.broker.kept, ...[...inst.broker.dead.values()].map((x) => [x.q, x] as const)]) if (x.now && (off?.off === qk || inst.inflight.get(qk!)?.includes(id))) { saved(x); delete x.now; delete x.after; delete (x as Over).body; }
+    if (inst.broker && how !== "taken" && !(how === "unknown" && off?.ack)) for (const [qk, x] of [...inst.broker.kept, ...[...inst.broker.dead.values()].map((x) => [x.q, x] as const)]) if (x.now && (off?.off === qk || inst.inflight.get(qk!)?.includes(id))) this.unplaced(x);
     if (inst.broker && this.redelivers(j)) this.nackAfter(inst, j, id, how, fresh);
     if (off?.off !== undefined) { this.settledOff(entity, inst, j, off.off, id, off, how, fresh); return; }
     for (const [qk, had] of inst.inflight) {

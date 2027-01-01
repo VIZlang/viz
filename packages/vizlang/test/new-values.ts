@@ -18,7 +18,9 @@ import { compare, inProcess, load, loadGenerated, semantics, traces } from "../.
 import type { CheckOptions } from "../src/check/explore.js";
 import { check, disposeWorkers, runComponent } from "../src/check/oracle.js";
 import { Semantics, opaqueIn, type Action } from "../src/run/step.js";
-import { Runtime, type Generated } from "../src/runtime/index.js";
+import { DurableRuntime } from "../src/runtime/durable/index.js";
+import { Runtime, type Delivery, type Generated } from "../src/runtime/index.js";
+import { MemoryStore } from "../src/runtime/store/memory.js";
 import { playNew } from "./differential/play-new.js";
 import { referenceKeyed } from "./differential/reference.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -69,14 +71,74 @@ function sources(R: typeof Runtime, own: Generated, keyed: Generated): Record<st
     "a value of another instance is taken": run([["e", "Put", ["#x"], []], ["f", "A", ["#y"], ["#x"]]], true),
   };
 }
-const CHECK = "made.includes(v) || holdsOpaque(current, v)", KEPT = "all = opaqueIn(made, opaqueIn(current));";
+/** one that is given jobs by a broker: a job with `now` has its Nack at once, and another one its Ack at the next Go. The Go after that makes a value, and Six makes six */
+const JOBBED = (letters: string) => [`type T = opaque
+contract Deliver { key m: T  message Job(b: T, now: bool)  message Ack  message Nack  queue 1  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready } }
+contract Ask { message Go  message Six  message Ok  protocol { initial I  I ? Go -> B  I ? Six -> B  B ! Ok -> I } }
+service S { provides jobs: Deliver max 2  provides cli: Ask  faults { redeliver on jobs${letters} } }`, `component C for S { var mine: T  var job: T  var a: T  var b: T  var c: T  var d: T  var e: T  var f: T
+  on jobs[m]?Job(x, now) { if now { send jobs[m]!Nack } else { job = m } }
+  on cli?Go { if job != none { send jobs[job]!Ack  job = none } else { mine = new }  send cli!Ok }
+  on cli?Six { a = new  b = new  c = new  d = new  e = new  f = new  send cli!Ok } }`] as const;
+type Code = { Runtime: typeof Runtime; DurableRuntime: typeof DurableRuntime };
+/** The same of what the instance holds of a broker's jobs, where no step reads it and the model's state has it. `host`: the runtime in process, the same stored and read again after
+ *  each move, the durable one, and that one started again. In each case a job comes (`now`: see above), its answer settles as `how`, `after` comes, and the next step gets `gives`. It is refused or, with
+ *  `taken`, it is not */
+function waiting({ Runtime: R, DurableRuntime: D }: Code, lettered: Generated, plain: Generated): Record<string, string | null> {
+  type Host = "in process" | "stored" | "durable" | "durable, started again";
+  const run = (host: Host, now: boolean, how: "taken" | "unknown", gives: string[], o: { msg?: string; taken?: true; unit?: true; after?: [b: string, now: boolean]; g?: Generated } = {}): string | null => {
+    const g = o.g ?? lettered, store = new MemoryStore(), handed: { done(how: "taken"): void }[] = [], durable = host.startsWith("durable");
+    let its: string[] = [], n = 0, k = 0, generation = 0;
+    const opts = { fresh: () => its.shift() ?? `#own-${++n}`, output: () => {}, onViolation: () => {}, onNotice: () => {} };
+    const start = (): Runtime => { if (!durable) return new R(g, opts); const d = new D(g, { ...opts, store, generation: ++generation, transport: (h) => { handed.push(h); }, onUnknown: () => {}, onOwed: () => {} }); d.start(); return d as unknown as Runtime; };
+    let rt = start();
+    const send = (port: string, msg: string, values: unknown[] = [], at: { key?: string; delivery?: number } = {}): Delivery => {
+      const d = o.unit ? rt.receiveUnit("e", port, [{ msg, values, id: `m${++k}`, ...at }], at) as unknown as Delivery & { deliveries: Delivery[] } : rt.receive("e", port, msg, values, { id: `m${++k}`, ...at, ...(durable ? { ack: () => {} } : {}) } as never);
+      const sent = "deliveries" in d ? (d as { deliveries: Delivery[] }).deliveries.flatMap((x) => x.sent) : d.sent;
+      if (durable) for (const h of handed.splice(0)) h.done("taken"); else for (const x of sent) rt.settle("e", x.port, x.ref ?? x.id, x.port === "jobs" ? how : "taken");
+      if (host === "stored") { const data = JSON.parse(JSON.stringify(rt.exportInstance("e"))); rt = start(); rt.importInstance("e", data); }
+      if (host === "durable, started again") rt = start();
+      return d;
+    };
+    const job = (b: string, now: boolean): Delivery => send("jobs", "Job", [b, now], { key: "#key", delivery: 1 });
+    for (const d of [job("#body", now), ...(now ? [] : [send("cli", "Go")]), ...(o.after ? [job(...o.after)] : [])]) if (!["received", "taken"].includes(d.outcome)) return `before it, a message is ${d.outcome}`;
+    its = gives;
+    const d = send("cli", o.msg ?? "Go"), v = ("deliveries" in d ? (d as unknown as { deliveries: Delivery[] }).deliveries[0]! : d).violation as { kind: string; code?: string } | undefined, got = v ? `${v.kind} ${v.code}` : d.outcome;
+    its = [];
+    if (got !== (o.taken ? "received" : "runtime_error runtime.new_not_fresh")) return `${o.msg ?? "Go"} is ${got}`;
+    const next = send("cli", "Go");
+    return ["received", "taken"].includes(next.outcome) ? null : `the message again is ${next.outcome}`;
+  };
+  const hosts: Host[] = ["in process", "stored", "durable", "durable, started again"], on = (f: (h: Host) => string | null, those = hosts): string | null => those.map((h) => { const went = f(h); return went && `${h}: ${went}`; }).filter((x) => x !== null).join("; ") || null, two = hosts.slice(0, 2);
+  return {
+    "a field of a job that waits at its broker": on((h) => run(h, true, "taken", ["#body"])),
+    "the key of a job that waits at its broker": on((h) => run(h, true, "taken", ["#key"])),
+    "the sixth value of a step is a field of a job that waits at its broker": on((h) => run(h, true, "taken", ["#1", "#2", "#3", "#4", "#5", "#body"], { msg: "Six" })),
+    "a field of a job that waits at its broker, in a unit": run("in process", true, "taken", ["#body"], { unit: true }),
+    "a field of a job whose Ack the broker does not know": on((h) => run(h, false, "unknown", ["#body"]), two),
+    "the key of a job whose Ack the broker does not know": on((h) => run(h, false, "unknown", ["#key"]), two),
+    // what the model's state has no longer
+    "a field of a job whose Ack the broker took is taken": on((h) => run(h, false, "taken", ["#body"], { taken: true })),
+    "a field of a job whose Ack the broker does not know is taken, once another of its key came": on((h) => run(h, false, "unknown", ["#body"], { after: ["#other", true], taken: true }), two),
+    "the key of a job whose Ack the broker does not know is taken, where it never gives a job up": on((h) => run(h, false, "unknown", ["#key"], { g: plain, taken: true }), two),
+  };
+}
+const CHECK = "made.includes(v) || holdsOpaque(state, v)", KEPT = "all = opaqueIn(made, opaqueIn(state));", WAITS = "a field of a job that waits at its broker", ASKED = "a field of a job whose Ack the broker does not know";
 const CHECKS: (Mutation & { finds: string[] })[] = [
   { name: "the host's value is not looked for", file: "runtime/index.ts", from: 'v.startsWith("#") && held(v, made, current!)', to: "false", finds: ["a field of the message", "a value of the same step", "the sixth value of a step is the fifth"] },
   { name: "it is not looked for in the state", file: "runtime/index.ts", from: CHECK, to: "made.includes(v)", finds: ["a field of the message", "a value of an earlier message, in a set", "a value made before", "the key of the instance, in its first step", "the key of the instance, in a later step"] },
-  { name: "it is not looked for among the first values of the step", file: "runtime/index.ts", from: CHECK, to: "holdsOpaque(current, v)", finds: ["a value of the same step"] },
+  { name: "it is not looked for among the first values of the step", file: "runtime/index.ts", from: CHECK, to: "holdsOpaque(state, v)", finds: ["a value of the same step"] },
   { name: "the set has not the values of the state", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(made);", finds: ["the sixth value of a step is in the set"] },
-  { name: "the set has not the values of the step before it was made", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(current);", finds: ["the fifth value of a step is the second"] },
+  { name: "the set has not the values of the step before it was made", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(state);", finds: ["the fifth value of a step is the second"] },
   { name: "the set gets no later value of the step", file: "runtime/index.ts", from: " else all.add(made[made.length - 1] as string);", to: "", finds: ["the sixth value of a step is the fifth"] },
+  { name: "what waits at a broker is not looked for", file: "runtime/index.ts", from: "if (ledger) for (const x of this.beside(ledger)) if (holdsOpaque(x, v)) return true;", to: "", finds: [WAITS, `${WAITS}, in a unit`, ASKED] },
+  { name: "the set has not what waits at a broker", file: "runtime/index.ts", from: "if (ledger) for (const x of this.beside(ledger)) opaqueIn(x, all);", to: "", finds: ["the sixth value of a step is a field of a job that waits at its broker"] },
+  { name: "the conversations at rest are left out", file: "runtime/index.ts", from: "    yield* L.rest.values();\n", to: "", finds: [WAITS, "the key of a job that waits at its broker"] },
+  { name: "the messages whose Ack the broker does not know are left out", file: "runtime/index.ts", from: 'if (x.how === "presumed" && x.q !== undefined) {', to: "if (false as boolean && x.q !== undefined) {", finds: [ASKED, "the key of a job whose Ack the broker does not know"] },
+  { name: "of such a message the fields alone count", file: "runtime/index.ts", from: "yield [JSON.parse(x.q.slice(at + 1)), x.body?.a];", to: "yield x.body?.a;", finds: ["the key of a job whose Ack the broker does not know"] },
+  { name: "its fields are not kept", file: "runtime/index.ts", from: "...(N !== undefined ? { body: { m: c.rd.m, a: c.rd.a } } : {}), ", to: "", finds: [ASKED] },
+  { name: "its fields go when it is not known where the broker can be", file: "runtime/index.ts", from: "void { saved(x); delete x.now; delete x.after; }", to: "void { saved(x); delete x.now; delete x.after; delete (x as { body?: unknown }).body; }", finds: [ASKED] },
+  { name: "such a message counts where the broker never gives one up", file: "runtime/index.ts", from: "if (this.brokerOf(Number(x.q.slice(0, at)))?.deadLetter !== undefined) yield", to: "yield", finds: ["the key of a job whose Ack the broker does not know is taken, where it never gives a job up"] },
+  { name: "a step of a unit has a state of its own, which the source of values does not see", file: "runtime/index.ts", from: '"made", "current"', to: '"made"', finds: [`${WAITS}, in a unit`] },
 ];
 
 let failures = 0;
@@ -223,9 +285,11 @@ try {
 
   // ---- the host's own source of values
   const own = await loadGenerated(load(OWN[0], OWN[1]), tmp, "own"), keyed = await loadGenerated(load(KEYED[0], KEYED[1]), tmp, "keyed");
-  for (const [name, went] of Object.entries(sources(Runtime, own, keyed))) line(went === null, `the host's own source of values: ${name}${went === null ? "" : `: ${went}`}`);
+  const lettered = await loadGenerated(load(...JOBBED(", dead_letter 3 on jobs")), tmp, "lettered"), plain = await loadGenerated(load(...JOBBED("")), tmp, "plain");
+  const all = (code: Code): Record<string, string | null> => ({ ...sources(code.Runtime, own, keyed), ...waiting(code, lettered, plain) });
+  for (const [name, went] of Object.entries(all({ Runtime, DurableRuntime }))) line(went === null, `the host's own source of values: ${name}${went === null ? "" : `: ${went}`}`);
   await eachMutant(CHECKS, async (m, _check, from) => {
-    const went = sources(((await from("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime, own, keyed), missed = (m as (typeof CHECKS)[number]).finds.filter((name) => went[name] === null);
+    const went = all({ ...((await from("runtime/index.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Code), missed = (m as (typeof CHECKS)[number]).finds.filter((name) => went[name] === null);
     line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
   }, false, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); disposeWorkers(); }

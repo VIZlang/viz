@@ -416,18 +416,37 @@ In a step from s, each `new` gives a value that is not in H(s) and that no `new`
 the state *before* the step that counts.
 
 *The premise NV: new values are new.* In a step of the runtime from s, each `new` gives a value that is not in H(s)
-and that no `new` before it in the step gave. The step function keeps this by its rule. Of the runtime it is a
+and that no `new` before it in the step gave. Here s is the state of the *model* before the step, in the run that the
+proof gives for the runtime's (durable-l0.md, section 3). The step function keeps this by its rule. Of the runtime it is a
 premise, and it asks more than that the values of `new` never repeat: no value of `new` may be one that *a peer sent*
 and the state holds. Take `mine = new  if mine == v { send cli!Bad } else { send cli!Ok }` in the handler of a
 message A(v), and a source that counts: `#id-1`, `#id-2` and so on never repeat. When a peer sends A(`#id-1`) first,
-the handler would send `Bad`, which is proved never to happen. What is enough is a value that the instance never had:
-none that `new` gave it, none that a peer sent it, and not its key. Who answers for that depends on the source:
+the handler would send `Bad`, which is proved never to happen.
+
+*What the proofs need, what the runtime refuses, and what the host answers for* are three things.
+
+- *The proofs need NV,* and no more: nothing about a value that left s (Lemma 12). A value that the instance never had
+  is enough for it: none that `new` gave it, none that a peer sent it, and not its key.
+- *The runtime refuses* a value of the host's own source that it holds of the instance, or that the step made. It holds
+  s in three places: the state of the instance; the conversations that only a broker is in, which are stored apart
+  (f9-redelivery-proof.md, 9.3); and the jobs whose `Ack` the broker does not know, each with its key, on a port with
+  `dead_letter`, until another message of the key comes: the broker may still report that it gave the job up, and in
+  that run the `Ack` was lost and the broker has the job until then. It can refuse a little more than NV asks: it keeps
+  records of `dedup` that the model has forgotten, and messages that the peer took and has not settled.
+- *The host answers for the rest.* One case of the rest is in s: on a port with `redeliver` and `dup`, a copy of a job
+  that is over and that is still to come. The model's network has it, and the runtime keeps of such a job its id and a
+  hash, so it cannot see that a new value is one of its fields. If it is, the copy brings the handler a value that it
+  takes for its own new one, and a proved property can fail (B19 in f9-redelivery-proof.md, 9.12). All else is not in s,
+  and is the host's duty to its peers: no value twice, in another instance or after it left this one, and none that a
+  peer sent before.
+
+So each source keeps NV in its own way:
 
 | Source | NV |
 |---|---|
 | the default, `#` and a random UUID | assumed, with a probability. Its 122 random bits are drawn by `node:crypto`, whatever the run had and a peer sent before. Of the N values that an instance ever had, made or sent, the chance that one of `new` met an earlier one is below N²/2^123 |
-| `fresh`, a function of the host | by construction: the runtime looks for the value in s and among those that the step made, and refuses the step that gets one of them (`runtime.new_not_fresh`). That the host gives none twice, in another instance or after the value left this one, is its duty to the peers (docs/spec.md, "Generating code and running it"), and no proof about the instance rests on it (Lemma 12) |
-| `fresh: "model"` and `fresh: { avoid }` | by construction: the rule above, on the state that the runtime holds (a message on its way to the component is one that its peer sends later: durable-l0.md, section 3). They give a name again once it left the state, and two instances get the same names, so they are for tests |
+| `fresh`, a function of the host | by construction for what the runtime holds: it looks for the value there and among those that the step made, and refuses the step that gets one of them (`runtime.new_not_fresh`). Assumed for the copy of a job that is over: the host keeps its duty (docs/spec.md, "Generating code and running it"). No other part of that duty is a premise of a proof about one instance (Lemma 12); cutoff-proof.md asks it for all of them (H2) |
+| `fresh: "model"` and `fresh: { avoid }` | the rule above, on the state of the instance alone (a message on its way to the component is one that its peer sends later: durable-l0.md, section 3). What a broker holds beside it is for `avoid` to give. They give a name again once it left the state, and two instances get the same names, so they are for tests |
 
 NV is a row of the ledger of assumptions (durable-proof.md, 1.3).
 

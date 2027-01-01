@@ -755,7 +755,7 @@ instance key and the clock: lemma R).
 The runtime's state is the model's up to four renamings. τ and η are fixed along the execution; π and σ are maps at
 each point of it, and change only for a value or an id that no part of the state holds any more:
 
-- **π, opaque values.** The runtime's `new` gives a value that the run never had (`#` and a UUID, or the host's: the
+- **π, opaque values.** The runtime's `new` gives a value that is not in `α` before the step (`#` and a UUID, or the host's: the
   premise NV of item5-proof.md, 4.3), the model's the smallest `#n` absent from the state before the step and from the
   step's earlier values (`freshValue`; item5-proof.md, Lemma 11, has why it is the state before the step); the
   runtime's instance key is `Runtime.instanceKey(entity)`, the model's `#1`. π maps each value present in `I.state` to
