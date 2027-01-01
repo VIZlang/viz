@@ -1243,6 +1243,8 @@ whose contracts declare a read of one name and the same types share its definiti
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
   on a state. The checker explores only the reads that a property or a goal names.
+  The runtime evaluates a read only when it is asked for one, and runs no monitor at it: `rt.read` and a read over HTTP give the value and
+  record nothing. So a property that a read breaks is told by `viz check` and by `viz run`, and not at run time.
 
 ### Senders
 

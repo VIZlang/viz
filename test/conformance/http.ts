@@ -10,6 +10,9 @@ import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js
 import { serveHttp } from "../../packages/vizlang/src/runtime/http.js";
 import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals, watchSends } from "./harness.js";
 
+/** A trace that has no run over HTTP: its peer takes, or the network loses, a message whose queue has an earlier one that the peer has not answered (`order none`, or a
+ *  `reorder`), and the adapter sends the next one after that answer alone */
+export class OutOfTurn extends Error {}
 /** What the traces of a pair run over; `session(entity)` gives the transport of one trace, on its own entity. */
 export interface OverHttp { session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }
 
@@ -57,12 +60,12 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
     // (a request is held for as long as the trace says nothing of it: a try that ended without an answer would be sent on)
     timeout: 3_600_000,
   });
-  // every message the runtime hands to its adapter, by id: a message queued behind one the peer holds has not reached
-  // the peer yet (L0-F2), and the harness reads it here
-  const handed = new Map<string, Outbound>();
+  // every message the runtime hands to its adapter, by what settles it: its id, or the `ref` of a reply given again, whose id is the first one's. A message
+  // queued behind one the peer holds has not reached the peer yet (L0-F2), and the harness reads it here (`news`: those that it has not read)
+  const handed = new Map<string, Outbound>(), news: Outbound[] = [];
   const opts = rt.runtime.opts;
   const output = opts.output!;
-  opts.output = (o) => { handed.set(o.id, o); output(o); };
+  opts.output = (o) => { handed.set(o.ref ?? o.id, o); news.push(o); output(o); };
 
   const session = (entity: string): Transport => {
   let sent: string[] = [];
@@ -120,37 +123,43 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
     },
     async settle(port, by, how) {
       // (the wire has the message's id: a reply given again is settled by its `ref`, which the peer does not see)
-      const id = [...handed.values()].find((o) => o.port === port && o.ref === by)?.id ?? by;
+      const id = handed.get(by)?.id ?? by, flight = () => Object.values(rt.runtime.snapshot(entity).in_flight).flat().filter((x) => x === id).length;
       // a message queued behind another of its queue arrives once that one was answered (L0-F2)
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 10_000, its = Object.values(rt.runtime.snapshot(entity).in_flight).find((q) => q.includes(id)) ?? [];
+      if (!arrived.has(id) && its.slice(0, its.indexOf(id)).some((x) => arrived.has(x))) throw new OutOfTurn(`the message ${id} on '${port}' waits for the answer to one before it`);
       while (!arrived.has(id) && Date.now() <= deadline) {
         // (one before it that a contract timeout discarded: the trace says no more of it, so its request is answered here)
         const flying = Object.values(rt.runtime.snapshot(entity).in_flight).flat();
-        for (const [i, b] of arrived) if (b.o.port === port && b.o.entity === entity && !flying.includes(i)) { arrived.delete(i); handed.delete(i); b.res.writeHead(200).end(); }
+        for (const [i, b] of arrived) if (b.o.port === port && b.o.entity === entity && !flying.includes(i)) { arrived.delete(i); for (const [k, o] of handed) if (o.id === i) handed.delete(k); b.res.writeHead(200).end(); }
         await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
       }
       const a = arrived.get(id);
       if (!a) throw new Error(`the message ${id} on '${port}' never reached the peer`);
       // what the peer parsed off the wire is what the runtime handed to its adapter (and `drain` gave the comparison
       // with viz run)
-      const h = handed.get(id);
+      const h = handed.get(by);
       // (the conversation key crosses as a header, a string)
       const wire = (o: Outbound) => JSON.stringify({ entity: o.entity, port: o.port, msg: o.msg, values: o.values, id: o.id, key: o.key === undefined || o.key === null ? null : String(o.key) });
       if (!h) throw new Error(`the message ${id} on '${port}' reached the peer but was never handed to the adapter`);
       if (wire(a.o) !== wire(h)) throw new Error(`the message ${id} on '${port}' reached the peer as ${wire(a.o)}, not as handed to the adapter ${wire(h)}`);
-      handed.delete(id);
+      handed.delete(by);
       arrived.delete(id);
+      const had = flight();
       a.res.writeHead(how === "taken" ? 200 : 404).end();
-      await rt.settled(id);
+      // (`settled` waits for every copy of the message, and the peer holds the next one of them)
+      if (had < 2) await rt.settled(id);
+      else while (flight() >= had) { if (Date.now() > deadline) throw new Error(`the message ${id} on '${port}' stays in flight`); await new Promise<void>((r) => { setTimeout(r, 1); }); }
     },
     async snapshot() { return rt.runtime.snapshot(entity); },
     async calls() { return ext.calls.splice(0); },
     async drain() {
       // the messages of the last delivery, in the runtime's order, as it handed them to its adapter; each reaches the
       // peer server once the messages before it on its queue are answered (`settle` waits for it)
-      const missing = sent.filter((id) => !handed.has(id));
-      if (missing.length) throw new Error(`messages ${missing.join(", ")} were never handed to the adapter`);
-      const out = sent.map((id) => handed.get(id)!);
+      const out = sent.map((id) => {
+        const k = news.findIndex((o) => o.id === id);
+        if (k < 0) throw new Error(`the message ${id} was never handed to the adapter`);
+        return news.splice(k, 1)[0];
+      });
       sent = [];
       return out;
     },

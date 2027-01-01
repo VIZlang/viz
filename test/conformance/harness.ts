@@ -203,8 +203,20 @@ function queueOf(sem: Semantics, s: State, i: number, a: Action, which: "ci" | "
   return c ? c[which] : [];
 }
 
+/** L4 of docs/design/f9-redelivery-proof.md (9.4): whether `a` delivers a send of a message that is over, since the broker took its `Ack`. The model runs it once more; the runtime makes no step
+ *  of it on a port without `dup`, which is the run of the model with that send still on its way. So a trace ends there, and `compare` holds the runtime to it. (A message that the broker gave up at
+ *  a `Nack`, with its last send on the way, is another thing: to the runtime that `Nack` was of the send before, and it makes the step) */
+function crossed(sem: Semantics, s: State, a: Action): boolean {
+  if (a.type !== "deliver") return false;
+  const i = sem.ports.findIndex((p) => p.name === a.port), N = sem.service.broker?.[a.port]?.deadLetter;
+  if (!queueOf(sem, s, i, a, "ci")[a.index ?? 0]?.g || sem.faults.some((x) => x.kind === "dup" && x.ports.includes(i))) return false;
+  const c = s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : a.key)];
+  return !(c.rd && N !== undefined && c.nk! > N);
+}
+
 /** The coverage targets of one step from `s`. */
 function targets(sem: Semantics, s: State, a: Action, ext: boolean[], r: StepResult): string[] {
+  if (crossed(sem, s, a) && "port" in a) return [`deliver ${a.port}: crossed by the Ack`];
   const out = targetsOf(sem, s, a, ext, r);
   // a step of the component while the clock of a zone shows a stretch again
   if (out.length && r.k === "ok" && r.events.length && (a.type === "deliver" || a.type === "timer" || a.type === "timeout"))
@@ -225,7 +237,9 @@ function targetsOf(sem: Semantics, s: State, a: Action, ext: boolean[], r: StepR
   if (a.type === "lose" || a.type === "dup") out.push(`fault ${a.type} ${port} ${a.queue}`);
   if (a.type === "resend") out.push(`fault resend ${port}`);
   if (a.type === "redeliver") out.push(`broker redeliver ${port}`);
-  if (a.type === "deliver" || a.type === "env_receive") {
+  if (a.type === "env_receive" && a.late_ack) out.push(`broker late Ack ${a.late_ack} ${port}`);
+  // (one that the broker takes after the time of its delivery ended is in no queue)
+  if (a.type === "deliver" || (a.type === "env_receive" && a.late_ack !== "taken")) {
     const i = sem.ports.findIndex((p) => p.name === port);
     const m = queueOf(sem, s, i, a, a.type === "deliver" ? "ci" : "co")[a.index ?? 0];
     if (a.index) out.push(`out of order ${a.type} ${port}`);
@@ -276,12 +290,15 @@ export function allTransitions(service: RService): string[] {
     [...m].map(([dm, to]) => `transition ${p.name}: ${from} ${dm} -> ${to}`)));
 }
 
+const AFTER = ", after a late Ack";
+
 /** The states that the search of `traces` keeps, by service, where 20,000 are not enough. examples/htlc-deadline: the late deliveries of a timeline
  *  value take the place of some states of the last level, and 42 targets that the search had before them (a handler with a value of its
  *  message and of the variables) are beyond the bound; at 20,400 it has them all */
 const MORE_STATES: Record<string, number> = { Htlcs: 20_400 };
 
-/** Breadth-first search over the step function; the shortest trace to each target. */
+/** Breadth-first search over the step function; the shortest trace to each target. What the runtime makes of a late `Ack` that came after all shows in the steps
+ *  after it alone, so the states behind one are searched apart, and their targets are others. */
 export function traces(pair: Pair, maxStates = Object.hasOwn(MORE_STATES, pair.service.name) ? MORE_STATES[pair.service.name] : 20_000): { traces: Trace[]; states: number; complete: boolean } {
   // without `fork`, the `for each` monitors watch no key: the runtime does not monitor `for each` properties
   // the values are a fixed few, which come again, so a used key and an answer of a pure external are kept: the checker
@@ -299,31 +316,36 @@ export function traces(pair: Pair, maxStates = Object.hasOwn(MORE_STATES, pair.s
   };
   const found = new Map<string, Trace>();
   const hit = (t: string, steps: () => TraceStep[]) => { if (!found.has(t)) found.set(t, { target: t, steps: steps() }); };
-  let level: State[] = [start.state];
+  let level: { s: State; came: boolean }[] = [{ s: start.state, came: false }];
   let complete = true;
   while (level.length) {
-    const next: State[] = [];
-    for (const s of level) {
-      const ks = key(s);
+    const next: typeof level = [];
+    for (const { s, came } of level) {
+      const ks = key(s) + (came ? AFTER : "");
       const c = sem.checkState(s);
       if (c) { hit(`state ${c.kind}`, () => path(ks)); continue; }
       for (const a of [...sem.enabled(s, values).flatMap((a) => windowEnds(sem, s, a)), ...delays(sem, s)]) {
         const stack: boolean[][] = [[]];
+        let asked = 0;
         while (stack.length) {
           const ext = stack.pop()!;
           let r: StepResult;
-          try { r = sem.step(s, a, ext); } catch (e) { if (a.type === "advance") continue; throw e; } // past a deadline
-          if (r.k === "need_external") { stack.push([...ext, true], [...ext, false]); continue; }
-          if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
+          // (each run to its end, also past the 12 results of one run that a check lists)
+          try { r = sem.step(s, a, ext, { uncut: true }); } catch (e) { if (a.type === "advance") continue; throw e; } // past a deadline
+          if (r.k === "need_external") {
+            if (++asked > 20_000) throw new Error(`${JSON.stringify(a)}: more than 20,000 ways to answer the externals of one step`);
+            stack.push([...ext, true], [...ext, false]);
+            continue;
+          }
           if (r.k === "need_watch" || r.k === "disabled") continue;
           const step: TraceStep = { act: a, externals: ext };
-          for (const t of targets(sem, s, a, ext, r)) hit(t, () => [...path(ks), step]);
-          if (r.k !== "ok") continue;
-          const kn = key(r.state);
+          for (const t of targets(sem, s, a, ext, r)) if (!came) hit(t, () => [...path(ks), step]); else if (!t.includes(" variables ")) hit(`${t}${AFTER}`, () => [...path(ks), step]);
+          if (r.k !== "ok" || crossed(sem, s, a)) continue;
+          const comes = came || (a.type === "env_receive" && a.late_ack === "taken"), kn = key(r.state) + (comes ? AFTER : "");
           if (parent.has(kn)) continue;
           if (parent.size >= maxStates) { complete = false; continue; }
           parent.set(kn, { from: ks, step });
-          next.push(r.state);
+          next.push({ s: r.state, came: comes });
         }
       }
     }
@@ -552,8 +574,9 @@ export function inProcess(generated: Generated, service: RService, entity: strin
   };
 }
 
-/** `ref`: what the transport settles a message from the component by, where its id is another's too (F1); `nth`, F9': the broker's count of its sends of it */
-interface Flying { m: string; a: Value[]; id: string; ref?: string; d?: 1; key?: Value; nth?: number }
+/** `ref`: what the transport settles a message from the component by, where its id is another's too (F1); `nth`, F9': the broker's count of its sends of it;
+ *  `at`: the place of a message from the component in the order of all its sends */
+interface Flying { m: string; a: Value[]; id: string; at?: number; ref?: string; d?: 1; key?: Value; nth?: number }
 
 /** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
 const show = (port: RService["ports"][number], f: Flying) => {
@@ -616,6 +639,32 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   // F9: the message that the broker holds for each slot, which it may deliver again (redeliver), with the count of its sends
   const holds = new Map<string, Flying>(), brokers = new Set(Object.keys(pair.service.broker ?? {}));
   const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
+  /** rules 9 and 10 of the broker: by slot, each late `Ack` whose delivery's time ended, and that the broker takes later in the trace. The runtime is told
+   *  nothing in between, and holds it: an answer settles as lost only where no try of it was taken, or will be (docs/spec.md, the adapter of a broker) */
+  const ended = new Map<string, Flying[]>();
+  /** with a broker, with reads, or with exchanges of the component's own: the model's state before each step of the trace, and after the last */
+  const before: State[] = [];
+  if (brokers.size || ports.some((p) => p.contract.reads?.length || (p.contract.exchange && !p.provided))) {
+    let r: { k: string; state?: State } = sem.initial();
+    for (const t of trace.steps) { if (r.k !== "ok") break; before.push(r.state!); r = sem.step(r.state!, t.act, t.externals, { uncut: true }); }
+    if (r.k === "ok") before.push(r.state!);
+  }
+  /** item 9: what the read `r` of `p` gives for `args` in the runtime, and by the interpreter on the variables `v`, each its value or the message of its error */
+  const readBoth = async (p: RService["ports"][number], r: NonNullable<RService["ports"][number]["contract"]["reads"]>[number], args: Value[], v: Record<string, Value>): Promise<[mine: unknown, theirs: unknown]> => {
+    const allow = p.from?.allow.find((x) => x.ev === `@${r.name}`)?.by, by = !p.from ? undefined : allow !== "any" ? allow![0] : p.from.type.k === "enum" ? p.from.type.values[0] : "#1";
+    const or = async (f: () => unknown) => { try { return await f(); } catch (e) { return { error: (e as Error).message }; } };
+    return [await or(() => net.read!(p.name, r.name, datesOf(r.params, args, "out"), by)), await or(() => datesOf([{ name: "value", type: r.type }], [impl.read(v, r.name, args, pair.component.per ? "#1" : undefined)], "out")[0])];
+  };
+  const timeEnds = (k: number): boolean => {
+    const a = trace.steps[k].act;
+    return a.type === "lose" && a.queue === "from_component" && !!before[k] && !!queueOf(sem, before[k], ports.findIndex((p) => p.name === a.port), a, "co")[a.index]?.l;
+  };
+  const comesLate = (k: number): boolean => {
+    const on = (x: Action) => slot(ports.findIndex((p) => p.name === x.port), x.key), sl = on(trace.steps[k].act);
+    const next = trace.steps.findIndex(({ act: x }, j) => j > k && on(x) === sl && (timeEnds(j) || (x.type === "env_receive" && x.late_ack === "taken")));
+    return next >= 0 && trace.steps[next].act.type === "env_receive";
+  };
+  let sent = 0;
   /** the conversation of a keyed port by its key; every other port has one queue each way */
   const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
   const label = (k: string) => {
@@ -672,7 +721,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       if (sem.kind[i] === "exchange" && !ports[i].provided) exch[i] = o.key;
       // a date comes off the wire as the model's unit index (F5b)
       const a = datesOf(ports[i].contract.messages.get(o.msg)!.fields, o.values, "in") as Value[];
-      q(fromComp, slot(i, o.key)).push({ m: o.msg, a, id: o.id, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.key !== undefined ? { key: o.key } : {}) });
+      q(fromComp, slot(i, o.key)).push({ m: o.msg, a, id: o.id, at: sent++, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.key !== undefined ? { key: o.key } : {}) });
     }
   };
   // with time: the runtime's instants, from the start of the trace, as viz run shows them
@@ -706,6 +755,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         // the conversation closes on the component's side: what is in flight on it is discarded
         toComp.delete(sl);
         fromComp.delete(sl);
+        ended.delete(sl);
         got = await net.timeout(act.port, act.msg, trace.steps[k].externals, sem.kind[i] === "keyed" ? act.key : undefined);
         await take();
         break;
@@ -736,13 +786,19 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         });
         // item 9: the sender is not one of the message's fields
         const from = ports[i].from ? values.pop() as Value : undefined;
-        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, trace.steps[k].externals, key, from, f.nth);
+        const over = before[k] && crossed(sem, before[k], act) ? strictText(await net.snapshot()) : undefined;
+        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, over === undefined ? trace.steps[k].externals : [], key, from, f.nth);
+        if (over !== undefined) {
+          const said = got.outcome !== "ignored" || got.events.length || (await net.calls()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)}` : strictText(await net.snapshot()) !== over ? "ignored, and the instance changed" : null;
+          if (said === null && k < trace.steps.length - 1) return `step ${k + 1} (${JSON.stringify(act)}): the runtime makes no step of a send that the Ack crossed, and the trace goes on`;
+          return said && `step ${k + 1} (${JSON.stringify(act)}): a send that the Ack crossed is ${said}`;
+        }
         request = f.id;
         await take();
         break;
       }
       case "env_receive": {
-        const f = q(fromComp, sl).splice(act.index ?? 0, 1)[0];
+        const f = act.late_ack === "taken" ? q(ended, sl).pop() : q(fromComp, sl).splice(act.index ?? 0, 1)[0];
         if (!f) return `step ${k + 1} (${JSON.stringify(act)}): nothing from the component on that slot; held: ${JSON.stringify([...fromComp])}`;
         if (!f.d) await net.settle(act.port, f.ref ?? f.id, "taken");
         break;
@@ -750,7 +806,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "lose": {
         const qu = act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl);
         const [f] = qu.splice(act.index, 1);
-        if (act.queue === "from_component" && !f.d) await net.settle(act.port, f.ref ?? f.id, "lost");
+        if (timeEnds(k) && comesLate(k)) q(ended, sl).push(f);
+        else if (act.queue === "from_component" && !f.d) await net.settle(act.port, f.ref ?? f.id, "lost");
         break;
       }
       case "dup": {
@@ -784,8 +841,13 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const callDiff = callsDiffer(wantCalls[k], await net.calls(), pure);
     if (callDiff) return `step ${k + 1} (${JSON.stringify(act)}): ${callDiff}`;
     const isLast = k === trace.steps.length - 1;
-    if (isLast && ir.result === "violation" && got.violation === undefined && (ir.kind === "obligation" || ir.kind === "deadlock")) {
-      // a check on the state after the last step: the runtime does not check it; compare the step itself below
+    const no = isLast && ir.result === "violation" && ir.kind === "runtime_error" && got.violation === undefined && before[k + 1] ? sem.checkState(before[k + 1]) : null;
+    if (isLast && ir.result === "violation" && got.violation === undefined && (ir.kind === "obligation" || ir.kind === "deadlock" || (ir.kind === "property" && act.type === "read"))) {
+      // a check on the state after the last step, or (item 9) a monitor that a read moves: the runtime has neither; compare the step itself below
+    } else if (no?.kind === "runtime_error") {
+      // item 9: viz run evaluates every read in each state. The runtime evaluates the one that it is asked, and it fails there
+      const p = ports.find((x) => x.contract.reads?.some((y) => y.name === no.read))!, [mine] = await readBoth(p, p.contract.reads!.find((x) => x.name === no.read)!, no.args, before[k + 1].v as Record<string, Value>);
+      if (typeof mine !== "object" || mine === null || !("error" in mine) || !no.message.endsWith(`: ${String(mine.error)}`)) return `step ${k + 1} (${JSON.stringify(act)}): viz run says that ${no.message}, and the runtime gives ${strictText(mine)}`;
     } else if (isLast && ir.result === "violation") {
       const w = `${ir.kind}${ir.property ? " " + ir.property : ""}`;
       if (got.violation !== w) return `step ${k + 1} (${JSON.stringify(act)}): viz run gives the violation ${w}, the runtime ${got.violation ?? "none"}`;
@@ -802,8 +864,9 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     }
     if (act.type === "deliver") {
       // what happened to the message, as viz run words it
-      const a = want.action;
-      const w = a.startsWith("runtime discards") ? "discarded" : a.startsWith("runtime rejects") ? "rejected"
+      // (a reply of an exchange that is over has the id of that one in the runtime, which discards it: the model has no such id, and rejects it. Neither takes it)
+      const a = want.action, over = sem.kind[i] === "exchange" && !ports[i].provided && exch[i] !== undefined && !before[k].cv![i].some((c) => c.o === 1);
+      const w = a.startsWith("runtime discards") || (over && a.startsWith("runtime rejects")) ? "discarded" : a.startsWith("runtime rejects") ? "rejected"
         : a.startsWith("runtime refuses") ? "refused" : a.startsWith("runtime answers the copy") ? "replayed" : "received";
       const did = got.copy ? "replayed" : got.outcome;
       if (did !== w) return `step ${k + 1} (${JSON.stringify(act)}): the runtime says ${got.outcome}, viz run ${w} (${a})`;
@@ -815,11 +878,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const snap = await net.snapshot();
     // item 9: every read with every choice of its parameters, against the interpreter's on the same variables
     for (const p of ports) for (const r of p.provided ? p.contract.reads ?? [] : []) {
-      const ev = `@${r.name}`, allow = p.from?.allow.find((x) => x.ev === ev)?.by;
-      const by = !p.from ? undefined : allow !== "any" ? allow![0] : p.from.type.k === "enum" ? p.from.type.values[0] : "#1";
       for (const args of r.params.reduce<Value[][]>((xs, x) => xs.flatMap((y) => domain(x.type).map((v) => [...y, v])), [[]])) {
-        const mine = await net.read!(p.name, r.name, datesOf(r.params, args, "out"), by);
-        const theirs = datesOf([{ name: "value", type: r.type }], [impl.read(snap.variables as Record<string, Value>, r.name, args, pair.component.per ? "#1" : undefined)], "out")[0];
+        const [mine, theirs] = await readBoth(p, r, args, snap.variables as Record<string, Value>);
         if (!strictEqual(mine, theirs)) return `step ${k + 1}: the read ${p.name}@${r.name}(${strictText(args)}) gives ${strictText(mine)}, the interpreter ${strictText(theirs)}`;
       }
     }
@@ -850,7 +910,10 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     if (sorted(snap.protocol as Record<string, unknown>) !== sorted(want.protocol)) return `step ${k + 1}: protocol ${JSON.stringify(snap.protocol)}, viz run ${JSON.stringify(want.protocol)}`;
     // in flight from the component: the runtime holds the messages that are not copies, in the harness's order
     const mine: Record<string, string[]> = {};
-    for (const [sk, fl] of fromComp) { const ids = fl.filter((x) => !x.d).map((x) => x.id); if (ids.length) mine[label(sk)] = ids; }
+    for (const sk of new Set([...fromComp.keys(), ...ended.keys()])) {
+      const ids = [...ended.get(sk) ?? [], ...fromComp.get(sk) ?? []].filter((x) => !x.d).sort((x, y) => x.at! - y.at!).map((x) => x.id);
+      if (ids.length) mine[label(sk)] = ids;
+    }
     const theirs: Record<string, string[]> = {};
     for (const [lb, ids] of Object.entries(snap.in_flight)) if (ids.length) theirs[lb] = ids;
     if (sorted(mine) !== sorted(theirs)) return `step ${k + 1}: in flight the runtime holds ${JSON.stringify(snap.in_flight)}, the network ${JSON.stringify(mine)}`;
