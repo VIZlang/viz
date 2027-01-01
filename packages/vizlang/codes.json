@@ -336,6 +336,28 @@
       ]
     },
     {
+      "code": "runtime.log_place",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A read from a place that the log has not ('why'): it is none by its 'form'; it is of another 'life' of the log, before its folder was put back from a copy, or of another log; or it is after the 'end', which an older copy of the folder has when nobody said that it is one.",
+      "values": [
+        "log",
+        "place",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.log_record",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "The log does not take a message that a program outside the components appends ('why'): it has no such message, a field is missing or is not of its type, or a text is too long. Nothing is appended.",
+      "values": [
+        "log",
+        "message",
+        "why"
+      ]
+    },
+    {
       "code": "runtime.log_too_small",
       "area": "runtime",
       "rule": "spec.md#components-and-logs-in-one-folder",

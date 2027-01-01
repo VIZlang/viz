@@ -1,5 +1,6 @@
 // The binding of components to the logs of a folder (src/runtime/log/bind.ts; docs/design/0.4-log.md 2.6, 3.4, 4.1, 4.4 and 9.2), on the reference store.
 //   refusals  each refusal by its code and its values, by a host that gets it and leaves the folder as it was; beside one that differs in that alone and is bound;
+//   closed    contracts by chance: one is refused just when `viz check` proves nothing on a port with it, in the same words;
 //   types     every pair of types of a field, of each kind: a reader is bound just when it takes each value that the log can have of it, and one that appends just when the log
 //             takes each value that it can send; what is appended by a component and by a client is the same record;
 //   sizes     the longest text through a component: bound just when what it appends of it is a record of the next log; and the room for a step: just when the rule of the log
@@ -17,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { clientGoesOn } from "../src/check/explore.js";
 import * as real from "../src/runtime/log/bind.js";
 import { done, remove, retain, step } from "../src/runtime/log/rules.js";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
@@ -59,7 +61,7 @@ function refusals(B: Binding): string | null {
     if (no) return `${r.what}: and the one that is to be bound is refused: ${no.message}`;
     seen.add(r.code);
   }
-  const all = Object.keys(CODES).filter((c) => /^runtime\.(log_|component_missing)/.test(c)), none = all.find((c) => !seen.has(c));
+  const all = Object.entries(CODES as Record<string, CodeInfo>).filter(([c, { rule }]) => rule === "spec.md#components-and-logs-in-one-folder" && !/log_(record|place)$/.test(c)).map(([c]) => c), none = all.find((c) => !seen.has(c));
   return none ? `no host gets ${none}` : wrong(B);
 }
 /** what is no host's configuration at all: a TypeError that names the option */
@@ -68,12 +70,40 @@ function wrong(B: Binding): string | null {
   const CALLS: [Asks, RegExp][] = [
     [L({ age: 0 }), /logs\.orders\.age/], [L({ age: 1.5 }), /logs\.orders\.age/], [L({ largest: "1" }), /largest/], [L({ loses: -1 }), /loses/], [L({ lag: NaN }), /lag/], [L({ ages: 7 }), /no option 'ages'/], [L(null), /an object/],
     [L({ room: 5 }), /room is \{/], [L({ room: { policy: "oldest" } }), /room\.bytes/], [L({ room: { bytes: 1e9 } }), /no default/], [L({ room: { bytes: 1e9, policy: "drop" } }), /policy/], [L({ room: { bytes: 1e9, policy: "oldest", most: 1 } }), /no option 'most'/], [L({ takes: [] }), /takes/], [L({ takes: ["Entry", "Entry"] }), /twice/],
-    [P(7), /name of a log/], [P({ from: "end" }), /name of a log/], [P({ log: "orders", from: "start" }), /from/], [P({ log: "orders", at: 1 }), /no option 'at'/], [P({ log: "or ders" }), /a name is/], [P(""), /a name is/],
+    [P(7), /name of a log/], [P({ from: "end" }), /name of a log/], [P({ log: "orders", from: "start" }), /from/], [P({ log: "orders", at: 1 }), /no option 'at'/], [P({ log: "orders", retryDelay: 0 }), /retryDelay/], [P({ log: "orders", stalledAfter: 1.5 }), /stalledAfter/], [P({ log: "or ders" }), /a name is/], [P(""), /a name is/],
     [{ create, components: { shop: { service: shop, logs: { out: { log: "orders", from: "end" } } } } }, /no option 'from'/], [{ ...ok, logs: { "a.b": {} } }, /a name is/], [{ create, components: { "a.b": ok.components.mail! } }, /a name is/],
     [{ create, components: { mail: { service: mail, logs: { jobs: "orders", job: "orders" } } } }, /no port 'job'/], [{ create, components: { mail: { service: mail, logs: 5 as never } } }, /logs is an object/],
   ];
+  const numbersOf = (b: PortBinding, o: LogOptions) => JSON.stringify(new Folder(B).start({ create, components: { mail: { service: told, logs: { jobs: b } } }, logs: { orders: o } }).bound.get("mail")!.reads.get("jobs"), (k, v: unknown) => (k === "group" ? undefined : v));
+  const NUMBERS: [PortBinding, LogOptions, number, number, number][] = [["orders", {}, 1000, 3, 3_600_000], [{ log: "orders", retryDelay: 50, stalledAfter: 9 }, { lag: 7 }, 50, 9, 7], ["orders", { age: 1000 }, 1000, 3, 800], ["orders", { age: 1 }, 1000, 3, 1], ["orders", { age: 1e9 }, 1000, 3, 3_600_000]];
+  for (const [b, o, again, times, ms] of NUMBERS) { const want = JSON.stringify({ log: "orders", again, stall: { times, ms } }); if (numbersOf(b, o) !== want) return `${JSON.stringify([b, o])}: a port that reads has ${numbersOf(b, o)}, and not ${want}`; }
   for (const [asks, want] of CALLS) { const e = refusedBy(() => new Folder(B).start(asks)); if (!(e instanceof TypeError) || !want.test(e.message)) return `${JSON.stringify(asks.logs)} ${JSON.stringify(asks.components.mail?.logs)}: ${e ? e.message : "bound"}, and not a TypeError with ${String(want)}`; }
   return null;
+}
+
+// ---------------------------------------------------------------- closed contracts
+
+/** the service of a contract with these transitions; none, if it is no contract */
+function serviceOf(lines: readonly string[]): RService | undefined {
+  const has = (m: string) => lines.some((l) => l.includes(` ${m} `));
+  try { return service({ jobs: { msgs: ["Entry(b: Body)", ...(has("Late") ? ["Late(b: Body)"] : [])], more: has("Seen") ? "  message Seen\n" : "", protocol: lines.map((l) => `    ${l}`).join("\n") } }); } catch { return undefined; }
+}
+/** Contracts by chance, of three states: one is refused just when `viz check` proves nothing on a port with it, in its words */
+function closed(B: Binding): string | null {
+  const pick = numbers(7), states = ["Ready", "Mid", "End"], to = (): string => states[pick(3)]!, f = new Folder(B), kinds = new Map<string, number>();
+  f.start({ create, components: { shop: { service: shop, logs: { out: "orders" } } } });
+  for (let i = 0; i < 1500; i++) {
+    // (the log speaks mostly at the start, and seldom twice: else it is no contract of a port with a log)
+    const lines = [`Ready ? Entry -> ${states[1 + pick(2)]}`, ...states.flatMap((s) => ["? Late", "! Ack", "! Nack", "! Seen", "? Entry"].flatMap((e, k) => (pick(e.startsWith("?") !== (s === "Ready") ? 6 : 2) || (s === "Ready" && k === 4) ? [] : [`${s} ${e} -> ${e.startsWith("?") ? states[1 + pick(2)] : to()}`])))];
+    if (!pick(4)) lines.push(`Mid after 5s ! Seen -> ${to()}`);
+    const s = serviceOf(lines), port = s?.portByName.get("jobs");
+    if (!s || !port) continue;
+    const why = clientGoesOn(port), e = refusedBy(() => B.bind({ create, components: { mail: { service: s, logs: { jobs: "orders" } } } }, f.has(), f.draw)), is = e === null ? null : e.coded?.values?.why, kind = why?.slice(0, 20) ?? "closed";
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    if (is !== why) return `${lines.join("; ")}: ${why ? `'viz check' proves nothing (${why})` : "it is closed"}, and the binding says ${JSON.stringify(is)}`;
+    if (e && !/Write '|End the conversation there: '|Take it out/.test(e.message)) return `${lines.join("; ")}: the refusal does not say what to change: ${e.message}`;
+  }
+  return kinds.size === 4 && Math.min(...kinds.values()) > 9 ? null : `too few contracts: ${[...kinds].map(([k, x]) => `${x} of "${k}"`).join(", ")}`;
 }
 
 // ---------------------------------------------------------------- types
@@ -100,7 +130,7 @@ const ONCE = new Map<string, RService>();
 function fieldOf(type: string, way: "reads" | "appends"): RService {
   const k = `${way} ${type}`, had = ONCE.get(k), more = { contracts: "", ports: "  tz 2026f\n  time { timer lag 50ms }" };
   if (had) return had;
-  const s = way === "reads" ? service({ jobs: { msgs: [`Entry(f: ${type})`], gaps: true } }, {}, DECLS, more) : service({}, { out: { msgs: [`Entry(f: ${type})`] } }, DECLS, more);
+  const s = way === "reads" ? service({ jobs: { msgs: [`Entry(f: ${type})`], gaps: true, ...(type.includes("[") && !type.startsWith("int") && { protocol: "    Ready ? Entry -> Working\n    Ready ? Truncated -> Working\n    Working ! Ack -> Done" }) } }, {}, DECLS, more) : service({}, { out: { msgs: [`Entry(f: ${type})`] } }, DECLS, more);
   ONCE.set(k, s);
   return s;
 }
@@ -391,7 +421,7 @@ function cut(B: Binding): string | null {
 
 // ---------------------------------------------------------------- the gates, and the binding with one check less
 
-const GATES: Record<string, (B: Binding) => string | null> = { refusals, types, sizes, circles, limits, restore, groups, cut };
+const GATES: Record<string, (B: Binding) => string | null> = { refusals, closed, types, sizes, circles, limits, restore, groups, cut };
 /** `what`: what is wrong with it */
 interface Mutation { name: string; gate: string; what: string; from: string; to: string }
 const MUTATIONS: Mutation[] = [
@@ -405,10 +435,14 @@ const MUTATIONS: Mutation[] = [
   { name: "truncated-age-alone", gate: "refusals", what: "a log that removes the oldest is taken for one that removes nothing", from: "l.age !== undefined || l.room?.policy === \"oldest\"", to: "l.age !== undefined" },
   { name: "append-name-any", gate: "refusals", what: "a message that the log does not have is appended", from: "t ? apart(m, t) : \"the log does not take it\"", to: "t ? apart(m, t) : null" },
   { name: "read-name-any", gate: "refusals", what: "a message of the log that the contract does not have", from: "m ? apart(t, m) : \"it has no such message\"", to: "m ? apart(t, m) : null" },
-  { name: "stop-after-ack", gate: "refusals", what: "after an Ack the contract is taken to be at its start", from: "todo.push(ev === \"!Ack\" ? { state: to, by: state } : {", to: "if (ev !== \"!Ack\") todo.push({" },
-  { name: "stop-after-nack", gate: "refusals", what: "what comes again after a Nack is not looked at", from: "...(ev === \"!Nack\" && { again: true, by: state }) });", to: "});" },
-  { name: "stop-again-any", gate: "refusals", what: "after a Nack any message of the log is taken to come", from: "of again ? [open!] : messages", to: "of messages" },
-  { name: "stop-of-gap", gate: "refusals", what: "Truncated is not looked for where the log goes on", from: "...(tells(u.port) ? [TRUNCATED] : [])]);", to: "]);" },
+  { name: "closed-unasked", gate: "refusals", what: "a contract that goes on is let pass", from: "if (open) throw misfit(", to: "if (false) throw misfit(" },
+  { name: "closed-client", gate: "closed", what: "the client speaks in the middle", from: "if (ev[0] === \"?\" && from !== start) {", to: "if (false) {" },
+  { name: "closed-first", gate: "closed", what: "the component speaks first", from: "if (ev[0] === \"!\" && from === start) return", to: "if (false) return" },
+  { name: "closed-ack", gate: "closed", what: "a conversation goes on after its Ack", from: "if (ev === \"!Ack\" && to !== start && !isFinal(c, to)) {", to: "if (false) {" },
+  { name: "closed-end", gate: "closed", what: "an end is taken for a state in which it goes on", from: " && !isFinal(c, to)) {", to: ") {" },
+  { name: "retry-unheard", gate: "refusals", what: "the host's own retryDelay is not heard", from: "again: b.retryDelay ?? RETRY", to: "again: RETRY" },
+  { name: "stalled-unheard", gate: "refusals", what: "the host's own stalledAfter is not heard", from: "times: b.stalledAfter ?? STALLED", to: "times: STALLED" },
+  { name: "lag-of-age", gate: "refusals", what: "the lag of a log with a short age is an hour", from: "age === undefined ? LAG : Math.max(1, Math.min(LAG, Math.floor(age * 0.8)))", to: "LAG" },
   { name: "new-nobody", gate: "refusals", what: "a new log that nobody is at", from: "if (!its.reads.length && !its.appends.length) throw", to: "if (false) throw" },
   { name: "new-truncated", gate: "refusals", what: "a log takes Truncated from others", from: "if (n === TRUNCATED) throw", to: "if (false) throw" },
   { name: "new-wide", gate: "types", what: "of two that append, the first one says what the log takes", from: "wide ? apart(y, x) : apart(x, y)", to: "wide ? null : apart(x, y)" },

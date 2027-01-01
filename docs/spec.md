@@ -2663,8 +2663,10 @@ A log that is not in `logs` is as it is on record. What it takes does not change
 
 **The binding.** Each port with `log on` has the name of its log in `logs` of its component; one without is `runtime.log_unbound`. Before the folder is changed, and before anything is served, these are asked:
 
-- *What a reader is given is of its contract* (`runtime.log_type`). Each message that the log takes is one that the contract takes wherever the log goes on, with the same fields, and each value of a field there is one of the field here. The contract may have more. And each message that a component appends is one of the log, in the same way. The names of types do not count, but for a timeline; a window does not count, since it is counted from the delivery; two dates are compared by
+- *What a reader is given is of its contract* (`runtime.log_type`). Each message that the log takes is one of the contract, with the same fields, and each value of a field there is one of the field here. The contract may have more. And each message that a component appends is one of the log, in the same way. The names of types do not count, but for a timeline; a window does not count, since it is counted from the delivery; two dates are compared by
   their clock, their range and their unit.
+- *The conversation is over with its `Ack`* (`runtime.log_type`). A log hands over each message at the start of the conversation, also one that comes again, and goes on with the next one of the key after an `Ack`. So a contract that reads a log has the three properties with which `viz check` can answer `proved` for a port with `redeliver` ("Brokers"): the client sends in the initial state alone, the component never sends there, and each `Ack` leads back to it or to an end.
+  Under any other contract a key could stop for ever. The text names the transition, as `viz check` does, and says what to write in its place.
 - *Nobody misses a message without a word* (`runtime.log_needs_truncated`). A log with an `age`, or with `"oldest"`, is read by contracts with `Truncated` alone.
 - *What was read can be appended* (`runtime.log_too_small`). A text (an opaque or an ordered value) that a component gets from a log is never longer than the log to which it appends values of that type takes it, or than a key, which has at most 259 bytes. So a component that copies from one log to another needs the same `largest` in both, or a larger one in the second. A text that comes in by another way, a request say, is refused there if it is longer.
   And `room` has a place for all that one step can append.
@@ -2672,12 +2674,49 @@ A log that is not in `logs` is as it is on record. What it takes does not change
 - *Each instance goes on where it was* (`runtime.log_group`). A port that reads is a *group* of its log, by the name `component.port`, and what it has done is on record there. The group stays with the log, with the port and with the component. A port that is to read another log, a component that read a log once and was removed from it, and two ports of one component on one log are refused: an
   instance would get a message again, or miss one. Under another name the component begins with new instances.
 
+**A port that reads** has the name of its log, or `{ log: "orders", ... }` with any of these:
+
+- `retryDelay`: how long a message waits that was ended without an `Ack`, in ms, before it is handed over again (1000, if it is not said). Only its key waits.
+- `stalledAfter`: after how many times without an `Ack` the host is told that the message does not go on (3).
+- `from`: where a new group begins.
+
 **A reader that comes late.** In a log that has had messages, the host says where a new group begins, `logs: { jobs: { log: "orders", from: "left" } }`: at the `"end"`, with what comes from now on; with what is `"left"`; or at the `"beginning"`, which is refused once a message has left. It may stay in the file, and says nothing later.
 
 **Other limits.** A start with another `age`, `room` or `largest` changes them, and the host is told the old ones, the new ones, and how many messages leave by it. `largest` does not become less. If more than half of the messages that are not done would leave, the start is refused (`runtime.log_limits`), since a limit that was mistyped takes away what nobody can bring back: `7 * 86_400` is ten minutes, and not a week.
 If it is meant, `loses: N` in the options of the log allows that N messages leave that are not done, and no more. In a log that nobody reads each message counts as not done.
 
 **A folder that was copied back** lacks what was appended after the copy, and would give the same places to other messages. Say so with `restored: true`, for one start: each log gets a new identity, and a place from before is refused to readers outside. A start that is killed meanwhile is completed by the next one, with the option or without.
+
+**From outside the components** a program has each log in `service.logs`:
+
+```ts
+const { orders } = service.logs;
+await orders.append("Entry", "#cart-7", { b: "#two lamps" }); // { outcome: "appended", at }, or { outcome: "full", free, group, key }
+let { records, next, end } = await orders.read();             // from the first message that is there: { at, key, message, fields, time } of each
+({ records, next, end } = await orders.read(next));           // and on from there
+orders.report();                                              // what is in it, and for each group what it has not done, and what does not go on
+```
+
+- `append` puts one message at the end. With `outcome: "full"` nothing was appended: `group` and `key` say who is in the way. An append that got no answer, since the process was killed, may be there, and made again it is there twice. What has to be there once comes in by a port of a component, whose request has an id.
+- `read` gives whole messages, `most` bytes of them together (1 MiB, if it is not said), and one at least. With `end: true` there is nothing more for now. It is no group: nothing waits for it, and no place of it is kept but by the caller. If messages after the place have left, it gives none, `gone: true`, and in `next` the place to go on from: nothing is passed over without a word.
+- A *place* (`at`, `next`) is a text with the identity of the log in it. One from before a restore is `runtime.log_place`, and is never read as another one.
+- `await service.remove("mail")` ends the groups of a component that is not served any more: what they have not done waits for nobody then. It does not come back: under its old name the component is `runtime.log_group`.
+
+**What the host is told** by `onNotice`, with the name first. A message is named by its place. Its key is not told, since it may be personal data; a report has it.
+
+| notice | when |
+|---|---|
+| `made`, `restored`, `log_limits` | a start made something; gave the logs another identity; changed limits |
+| `log_unserved` | at a start: a group is on record, and its component is not served. The log keeps what it has not done, or loses it |
+| `log_lag` | the first message that a group has not done is older than `lag`, an option of the log in ms (an hour, or 80% of an `age` that is shorter); or what it has not done takes 80% of the `room`. Told again at twice as much |
+| `log_full` | an append was refused for want of room, or a step waits for it, with who is in the way. Told again after a minute, and then each time that it has lasted twice as long |
+| `log_removed` | messages left that a group had not done: how many, and by what. At most once a minute for a group, with the sum |
+| `log_stalled` | a message does not go on, once for each in a run: it was ended `stalledAfter` times without an `Ack`; or its step broke a property, or threw; or it waits for its window longer than `lag`. What is behind it of its key waits, and nothing else |
+| `log_clock` | the clock of the machine is behind the last time on record; or it went ahead at once; or the process stood still |
+
+**The clock.** Time in a log never goes back. A time in which the service was closed, or in which the process stood still, counts for an age. But a message that had time left when it began has some after it too: 15 minutes, or what it had if that was less. So the component gets its turn before the message leaves. A clock that is set ahead by mistake cannot be told from a machine that slept: both are `log_clock`, before anything leaves. If it was a mistake, close the service within that time and start it without an `age`, and nothing is lost. To set the clock right is
+not enough, since the time of the log stays where it was.
+
 
 | code | when |
 |---|---|
@@ -2689,6 +2728,8 @@ If it is meant, `loses: N` in the options of the log allows that N messages leav
 | `runtime.log_circle` | components and logs wait for each other (`path`: the names on the way, a log as `log NAME`) |
 | `runtime.log_group` | a group does not go on so, or does not begin so (`component`, `port`, `log`; `why`: `removed`, `port`, `log`, `terms`, `place`, `unread`, `from` or `gone`) |
 | `runtime.log_limits` | other limits that do not fit (`log`, `why`; `loses`: how many messages would leave that are not done) |
+| `runtime.log_record` | the log does not take a message that `append` was given (`log`, `message`, `why`) |
+| `runtime.log_place` | `read` was given no place of this log (`log`, `place`; `why`: `form`, `life`, or `end`, which is after the end of the log) |
 | `runtime.log_form` | a form of a log that this version has not yet (`form`: `by_piece`, `layouts`, `share`, `lag_drop`, `compaction`, `type_growth`, `made_again`, `other_store`) |
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against

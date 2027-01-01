@@ -20,7 +20,8 @@ import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
 import * as binding from "../src/runtime/log/bind.js";
-import { Folder, REFUSALS } from "./log-services.js";
+import { Host } from "../src/runtime/log/host.js";
+import { Folder, REFUSALS, shop } from "./log-services.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -669,6 +670,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { f.start(bad); } catch (e) { got = e; }
     expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and what a program outside the components asks of a log (test/log-host.ts)
+  {
+    const f = new Folder(binding), host = new Host({ folder: "data", store: f.store, generation: f.gen, had: [], onNotice: () => {}, asks: { create: true, components: { shop: { service: shop, logs: { out: "orders" } } } } });
+    const of = async (code: string, what: string, ask: Promise<unknown>) => { const e: unknown = await ask.then(() => "no error", (x: unknown) => x); expect(code, what, e instanceof RuntimeError ? { code: e.code, values: e.coded?.values } : { code: String(e) }); };
+    await of("runtime.log_record", "a message that the log does not have", host.logs.orders!.append("Put", "#k", {}));
+    await of("runtime.log_place", "a place that is none", host.logs.orders!.read("0"));
+    host.close();
   }
   // and, under 'key fresh', an opening with a used key
   {

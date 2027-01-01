@@ -1,0 +1,600 @@
+// The host side of the logs of a folder (src/runtime/log/host.ts; docs/design/0.4-log.md 2.2, 4.4, 6.1 and 9.1), on the reference store and with the run of the package
+// (src/runtime/log/reader.ts). The components are small ones of this file, which make their steps as the durable runtime does.
+//   start     what a start makes and says; a start that is refused leaves the folder as it was, its clock too; one that is killed before each of its frames is brought to its end by the
+//             next one; and the time in which the store was closed counts before any age is looked at;
+//   outside   appends and reads by chance: page by page a reader gets each message once, in its order, and is told where some have left; what is no message and what is no place;
+//   room      a log without room: the answer names who is in the way, and the host is told once, and again when it lasts;
+//   left      runs by chance in which messages leave: the numbers that the host is told are those of a book of what each group was given;
+//   lag       a group that is behind, by time and by room: told at the limit, at twice as much, and anew after it was done;
+//   remove    a group ends in every log, also when that is cut in the middle;
+//   turns     the host makes the turns by itself: messages that are refused come again, an error and a later run end it, and it is killed at a commit by chance: nothing is lost or doubled;
+//   clock     a clock that is behind, that goes ahead, and a process that stood still; and what helps against a wrong one.
+// Each check of the host is taken out by a mutation, which the gate that its row names has to find.
+//   npx tsx test/log-host.ts [--gate NAME] [--find]
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import * as real from "../src/runtime/log/host.js";
+import * as binding from "../src/runtime/log/bind.js";
+import { done } from "../src/runtime/log/rules.js";
+import type { Hand, Reader } from "../src/runtime/log/reader.js";
+import type { Asks } from "../src/runtime/log/bind.js";
+import { prepare } from "../src/runtime/store/rule.js";
+import { canonical, newNonce, sizeOf, type Json, type Log, type MemoryStore, type Store } from "../src/runtime/store/index.js";
+import { checkNames } from "./names.js";
+import { Folder, mail, pass, REFUSALS, service, shop, told } from "./log-services.js";
+
+type Hosting = typeof real;
+type Host = InstanceType<Hosting["Host"]>;
+const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+const only = argOf("gate"), FIND = process.argv.includes("--find");
+let failures = 0;
+const say = (ok: boolean, text: string): void => { if (!ok) failures++; console.log(`${ok ? "ok  " : "FAIL"} ${text}`); };
+const J = (v: unknown): string => JSON.stringify(v);
+const numbers = (seed: number) => { let x = (seed * 2654435761 + 12345) >>> 0; return (n: number): number => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n; }; };
+const HOUR = 3_600_000, MIN = 60_000, create = true;
+type Coded = { coded?: { code?: string; values?: Record<string, unknown> }; message: string };
+const caught = async (f: () => unknown): Promise<Coded | null> => { try { await f(); return null; } catch (e) { return e as Coded; } };
+const codeOf = (e: Coded | null): string => (e === null ? "no error" : e.coded?.code ?? e.message);
+
+// ---------------------------------------------------------------- a run of a host
+
+class Killed extends Error {}
+/** the store of a process that is killed before its commit number `n` */
+function killedAt(store: MemoryStore, n: number): MemoryStore {
+  let k = 0;
+  const own: Partial<Store> = {};
+  for (const name of ["commit", "change"] as const) own[name] = ((...a: unknown[]) => { if (++k > n) throw new Killed(`before commit ${n + 1}`); return (store[name] as (...b: unknown[]) => unknown)(...a); }) as never;
+  return new Proxy(store, { get: (_, p) => (Object.hasOwn(own, p) ? own[p as "commit"] : typeof store[p as "id"] === "function" ? (store[p as "id"] as () => unknown).bind(store) : store[p as "id"]) });
+}
+interface Run { h: Host; notices: string[]; over: { why: string; error?: unknown }[]; store: MemoryStore }
+/** a start on the folder. `kill`: before which commit; `own`: the clocks of the machine, and not that of the folder */
+function start(H: Hosting, f: Folder, asks: Asks, { kill = Infinity, own = false }: { kill?: number; own?: boolean } = {}): Run {
+  const notices: string[] = [], over: Run["over"] = [], store = kill === Infinity ? f.store : killedAt(f.store, kill);
+  f.store.fence(++f.gen);
+  const h = new H.Host({ folder: "data", store, generation: f.gen, had: [...f.components], asks, onNotice: (n) => notices.push(n), over: (e) => over.push(e), ...(!own && { now: () => f.now }) });
+  for (const c of Object.keys(asks.components)) if (!f.components.includes(c)) f.components.push(c);
+  return { h, notices, over, store };
+}
+/** all turns that there are to make now */
+const drain = (h: Host): void => { for (let i = 0; i < 10_000; i++) if (!h.run.turn().did) return; throw new Error("the turns do not end"); };
+/** time goes by while the process runs (a jump of it is a time in which it stood still) */
+const passes = (f: Folder, h: Host, ms: number): void => { for (let left = ms; left > 0; left -= MIN / 2) { f.now += Math.min(left, MIN / 2); drain(h); } };
+const look = (h: Host): void => { (h as unknown as { look(): void }).look(); };
+const named = (notices: readonly string[], name: string): string[] => notices.filter((n) => n.startsWith(`${name}: `));
+const until = async (what: string, f: () => boolean): Promise<void> => { for (const t = Date.now(); Date.now() - t < 5000; ) { if (f()) return; await new Promise((ok) => setTimeout(ok, 5)); } throw new Error(`it did not come: ${what}`); };
+
+/** what a component does with a message: it is done with it; it refuses it; it goes on working; its step breaks a property; a function of its host throws; the store is broken. `sends`: what it appends in that step */
+type Act = "ack" | "nack" | "open" | "breaks" | "throws" | "error" | { sends: [port: string, body: string][] };
+/** A component with one instance for each key, that makes its steps as the durable runtime does around one: the instance is read, the log names the message, the log's part is asked, and all is one commit. `got`: what it was done with */
+class Worker {
+  readonly reader: Reader;
+  readonly got: { log: string; key: string; at: number; mark: boolean }[] = [];
+  private n = 0;
+  private readonly nonce = newNonce();
+  private readonly met = new Set<string>();
+  constructor(readonly h: Host, readonly name: string, readonly gen: number, readonly act: (m: Hand) => Act) {
+    this.reader = h.run.serve({ ...h.served(name), instance: (_port, key) => String(key).slice(1), step: (x, port, key) => this.step(x, port, key) as never });
+  }
+  private step(x: string, port: string, key: unknown): unknown {
+    const { h, reader } = this, hand = reader.hand(port, key as never);
+    if (!hand) return "none";
+    const act = this.act(hand), k = canonical(hand.key as Json), appends = h.served(this.name);
+    if (act === "throws") return "refused";
+    if (act === "breaks") return { outcome: "violation", events: [], sent: [] };
+    if (act === "error") throw new Error("the store is broken");
+    const sends = typeof act === "object" ? act.sends : [], store = h.store.view ? h.store.view(this.name) : h.store, D = store.read(x), v = (D.state?.v ?? 0) + 1, c = `${this.nonce}.${++this.n}`;
+    const did = {
+      ends: [{ port, key: k, as: act === "nack" ? "again" as const : act === "open" ? "open" as const : "ack" as const, read: hand.read }], rest: [], places: new Map([[port, 1]]),
+      appends: sends.map(([p, b]) => { const body = appends.body(p, "Entry", [b]); return { log: appends.appends.get(p)!, key: k, size: sizeOf(k, body), body }; }),
+    };
+    const part = reader.part(x, v, c, did, reader.who(x, port, key as never));
+    if (part === "full") return "room";
+    if ("stale" in part) throw new Error(part.stale.join("; "));
+    const T = prepare({ read: D, c, g: this.gen, payload: [x, v], step: "receive", index: new Set(), acked: new Set(), firstOfRun: !this.met.has(x), ...(part.logs && { logs: part.logs }), clock: part.clock });
+    this.met.add(x);
+    const r = store.commit(x, v - 1, this.gen, T), bad = reader.after(x, r, part, did, store.read(x));
+    if (r !== "ok" || bad.length) throw new Error(`a step was answered ${r}: ${bad.join("; ")}`);
+    if (did.ends[0]!.as === "ack") this.got.push({ log: hand.log, key: k, at: hand.read.at[3], mark: !!hand.read.mark });
+    return { outcome: "delivered", events: [], sent: [] };
+  }
+}
+
+const A = (out: string) => ({ service: shop, logs: { out } }), R = (jobs: string) => ({ service: mail, logs: { jobs } }), T = (jobs: string) => ({ service: told, logs: { jobs } }), P = (jobs: string, out: string) => ({ service: pass, logs: { jobs, out } });
+const entries = (log: Log) => [...log.pieces[0]!.records];
+/** what there is to see of the logs, without what is drawn anew for each folder */
+const shown = (f: Folder): string => f.store.logs().map((n) => { const l = f.log(n); return J([n, l.limits, l.past.length, l.pieces.map((p) => [p.start, p.end, [...p.records].map(({ at, key, size, time }) => [at, key, size, time])]), l.groups.map((g) => [g.name, g.began, g.floors, [...g.rows]])]); }).join("\n");
+
+// ---------------------------------------------------------------- the start
+
+async function starts(H: Hosting): Promise<string | null> {
+  // each refusal of the binding, by a host
+  for (const r of REFUSALS) {
+    const f = new Folder(binding);
+    r.before?.(f);
+    const was = f.text(), clock = J(f.store.times()), e = await caught(() => start(H, f, r.bad));
+    if (codeOf(e) !== r.code) return `${r.what}: ${codeOf(e)}, and not ${r.code}`;
+    if (f.text() !== was || J(f.store.times()) !== clock) return `${r.what}: the folder is not as it was`;
+  }
+  const asks: Asks = { create, components: { shop: A("orders"), pass: P("orders", "sent") }, logs: { orders: { age: HOUR }, sent: {} } };
+  {
+    const f = new Folder(binding), { h, notices } = start(H, f, asks);
+    if (Object.keys(h.logs).join() !== "orders,sent" || [...h.bound.keys()].join() !== "shop,pass") return `a first start has ${Object.keys(h.logs).join()} and ${[...h.bound.keys()].join()}`;
+    const want = 'made: the folder "data", the log orders, the log sent, the component shop and the component pass.';
+    if (notices.length !== 1 || !notices[0]!.startsWith(want)) return `a first start tells ${J(notices)}, and not ${want}`;
+    if (f.store.times().clock?.now !== f.now || f.store.times().clock!.next !== f.now + MIN) return `after a start the clock on record is ${J(f.store.times().clock)}`;
+    h.close();
+    f.now += HOUR;
+    const second = start(H, f, { ...asks, create: false });
+    if (second.notices.length) return `a start that changes nothing tells ${J(second.notices)}`;
+    if (f.store.times().clock!.now !== f.now || J(f.store.times().closings) !== J([{ shut: f.now - HOUR, open: f.now }])) return `a start that changes nothing has put on record ${J(f.store.times())}`;
+    second.h.close();
+  }
+  // killed before each frame, and made again
+  const later: Asks = { create, restored: true, components: { shop: A("orders"), pass: P("orders", "sent"), audit: { service: told, logs: { jobs: { log: "orders", from: "left" } } } }, logs: { orders: { age: 2 * HOUR }, sent: { age: HOUR }, more: { takes: ["Entry"] } } };
+  later.components = { ...later.components, last: { service: shop, logs: { out: "more" } } } as Asks["components"];
+  const made = async (kill: number, kill2: number): Promise<{ f: Folder; cuts: number }> => {
+    const f = new Folder(binding);
+    let cuts = 0;
+    for (const [asks, k] of [[{ ...later, restored: false, components: { shop: A("orders"), pass: P("orders", "sent") }, logs: { orders: { age: HOUR }, sent: {} } }, kill], [later, kill2]] as [Asks, number][]) {
+      const e = await caught(() => { const { h } = start(H, f, asks, { kill: k }); h.close(); });
+      if (e && !(e instanceof Killed)) throw e;
+      if (e) { cuts++; start(H, f, { ...asks, restored: false }).h.close(); }
+      if (asks !== later) for (let i = 0; i < 3; i++) f.append("orders", "Entry", "#k", { b: `#${i}` });
+    }
+    return { f, cuts };
+  };
+  const whole = shown((await made(Infinity, Infinity)).f);
+  let cuts = 0;
+  for (let k = 0; k < 7; k++) for (const [a, b] of [[k, Infinity], [Infinity, k], [k, k]] as const) { const r = await made(a, b); cuts += r.cuts; if (shown(r.f) !== whole) return `a start that is killed before its frames ${a} and ${b} and made again gives\n${shown(r.f)}\nand not\n${whole}`; }
+  if (cuts < 15) return `only ${cuts} starts were killed`;
+  // the time in which the store was closed: what had time left has some
+  for (const how of ["the same age", "an age that is new"] as const) {
+    const f = new Folder(binding), of = (age?: number): Asks => ({ create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: age === undefined ? {} : { age } } });
+    const one = start(H, f, of(how === "the same age" ? HOUR : undefined));
+    for (let i = 0; i < 4; i++) await one.h.logs.orders!.append("Entry", "#k", { b: `#${i}` });
+    f.now += HOUR / 2;
+    one.h.close();
+    f.now += 10 * HOUR;
+    const e = await caught(() => { const { h } = start(H, f, of(HOUR)); drain(h); if (entries(f.log("orders")).length !== 4) throw new Error("all left at the opening"); passes(f, h, 14 * MIN); if (entries(f.log("orders")).length !== 4) throw new Error("all left before 15 minutes"); passes(f, h, 2 * MIN); if (entries(f.log("orders")).length) throw new Error("nothing left after 15 minutes"); h.close(); });
+    if (e) return `${how}, and a store that was closed for 10 hours with 30 minutes left: ${codeOf(e)}`;
+  }
+  // (the disk is full, and no log at all)
+  const g = new Folder(binding), full = new Proxy(g.store, { get: (s, p) => (p === "change" ? () => "full" : typeof s[p as "id"] === "function" ? s[p as "id"].bind(s) : s[p as "id"]) }), no = await caught(() => new H.Host({ folder: "data", store: full, generation: g.gen, had: [], asks, now: () => g.now }));
+  if (codeOf(no) !== "runtime.store_unusable") return `a start on a full disk: ${codeOf(no)}`;
+  const none = start(H, new Folder(binding), { create, components: { free: { service: service({}, {}, "", { contracts: "contract Ping {\n  message Hi\n  protocol {\n    initial I\n    I ? Hi -> I\n  }\n}", ports: "  provides cli: Ping" }) } } });
+  none.h.close();
+  return null;
+}
+
+// ---------------------------------------------------------------- from outside
+
+async function outside(H: Hosting): Promise<string | null> {
+  const pick = numbers(3);
+  let gone = 0;
+  for (let run = 0; run < 25; run++) {
+    const f = new Folder(binding), { h } = start(H, f, { create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: { age: HOUR } } }), log = h.logs.orders!, book: { at: string; key: Json; message: string; fields: Record<string, Json>; time: number }[] = [];
+    let place: string | undefined, seen = 0;
+    for (let i = 0; i < 60; i++) {
+      const k = pick(10);
+      if (k < 5) {
+        const key = `#k${pick(3)}`, b = `#${"b".repeat(pick(60))}`, r = await log.append("Entry", key, { b });
+        if (r.outcome !== "appended") return `an append to a log with an age was answered ${J(r)}`;
+        book.push({ at: r.at, key, message: "Entry", fields: { b }, time: f.now });
+      } else if (k < 6) passes(f, h, pick(90) * MIN); else {
+        if (pick(6) === 0) place = undefined;
+        const most = pick(2) ? undefined : 1 + pick(1500), r = await log.read(place, most === undefined ? {} : { most }), start = f.log("orders").pieces[0]!.start;
+        if (r.gone) {
+          if (r.records.length || place === undefined || start <= seen) return `a read from ${place}: ${J(r)}, and the log has all from ${start} on`;
+          gone++;
+          seen = start;
+        } else {
+          if (place !== undefined && start > seen) return `a read from ${place} says nothing of the messages before ${start}, which have left`;
+          if (place === undefined) seen = start;
+          const want = book.slice(seen, seen + r.records.length), size = entries(f.log("orders")).filter((e) => e.at[3] >= seen).slice(0, r.records.length + 1).map((e) => e.size), took = size.slice(0, r.records.length).reduce((a, b) => a + b, 0);
+          if (J(r.records) !== J(want)) return `a read from ${place} gives ${J(r.records)}, and not ${J(want)}`;
+          if (most !== undefined && r.records.length > 1 && took > most) return `a read of at most ${most} bytes gives ${took}`;
+          if (!r.end && (most === undefined || !r.records.length || took + size.at(-1)! <= most)) return `a read from ${place} ends before it is full`;
+          seen += r.records.length;
+        }
+        place = r.next;
+        if (r.end !== (seen === book.length)) return `a read says ${r.end ? "that there is nothing more" : "that there is more"}, and it has ${seen} of ${book.length}`;
+      }
+    }
+    h.close();
+  }
+  if (gone < 10) return `only ${gone} times a reader was told that messages have left`;
+  // what is no message, and no place
+  const f = new Folder(binding), { h } = start(H, f, { create, components: { shop: A("orders"), mail: R("orders"), post: A("other") }, logs: { orders: { largest: 20 } } }), { orders, other } = h.logs as Record<string, NonNullable<Host["logs"][string]>>;
+  const NO: [string, unknown, unknown, RegExp][] = [["Put", "#k", { b: "#" }, /takes Entry\(b: Body\), and no Put/], ["Truncated", "#k", {}, /only the log itself/], ["Entry", "#k", {}, /field 'b' of Entry is missing/], ["Entry", "#k", { b: 5 }, /'b'/], ["Entry", "#k", { b: `#${"b".repeat(20)}` }, /text of 23 bytes/], ["Entry", "k", { b: "#" }, /key/], ["Entry", "#k", undefined, /field 'b' of Entry is missing/]];
+  for (const [m, k, fields, want] of NO) { const e = await caught(() => orders!.append(m, k as Json, fields as never)); if (codeOf(e) !== "runtime.log_record" || !want.test(e!.message) || e!.coded!.values!.message !== m || e!.coded!.values!.log !== "orders") return `an append of ${m} ${J(k)} ${J(fields)}: ${codeOf(e)} ${e?.message ?? ""}`; }
+  if (f.log("orders").pieces[0]!.end !== 0) return "an append that was refused is in the log";
+  const odd = "a\u001b[2J\u202e", raw = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/;
+  for (const [what, ask, value] of [["a message", () => orders!.append(odd, "#k", {}), "message"], ["a field", () => orders!.append("Entry", "#k", { b: "#", [odd]: 1 }), ""], ["a place", () => orders!.read(odd), "place"], ["a size", () => orders!.read(undefined, { most: odd as never }), ""], ["a component", () => h.remove(odd), ""]] as const) {
+    const e = await caught(ask);
+    if (!e || raw.test(e.message) || !e.message.includes("\\u001b") || (value && e.coded!.values![value] !== odd)) return `${what} with a character that acts on a terminal: ${J(e?.message)}, ${J(e?.coded?.values)}`;
+  }
+  const at = ((await orders!.append("Entry", "#k", { b: "#1" })) as { at: string }).at, id = f.log("orders").id;
+  if (at !== `${id}:0`) return `the first message is at ${at}`;
+  const placed = async (l: typeof orders, p: unknown): Promise<string> => { const e = await caught(() => l!.read(p as string)); return e?.coded ? `${e.coded.code} ${String(e.coded.values!.why)}` : codeOf(e); };
+  for (const [l, p, want] of [[orders, at, "no error"], [orders, `${id}:1`, "no error"], [orders, `${id}:2`, "runtime.log_place end"], [other, at, "runtime.log_place life"], [orders, "0", "runtime.log_place form"], [orders, 5, "runtime.log_place form"], [orders, `${id}:-1`, "runtime.log_place form"], [orders, `${id}:01`, "runtime.log_place form"], [orders, `${id}:1 `, "runtime.log_place form"]] as const) { const is = await placed(l, p); if (is !== want) return `a read from ${J(p)}: ${is}, and not ${want}`; }
+  for (const most of [0, -1, 1.5, "9"]) if (!((await caught(() => orders!.read(at, { most: most as number }))) as unknown instanceof TypeError)) return `a read of at most ${J(most)} bytes is taken`;
+  h.close();
+  for (const what of [() => orders!.append("Entry", "#k", { b: "#" }), () => orders!.read(), () => orders!.report(), () => h.remove("mail")]) { const e = await caught(what); if (!/not served any more: the service was closed/.test(e?.message ?? "")) return `after the end: ${codeOf(e)}`; }
+  const again = start(H, f, { restored: true, components: { shop: A("orders"), mail: R("orders"), post: A("other") } });
+  if (await placed(again.h.logs.orders, at) !== "runtime.log_place life") return `a place from before a restore: ${await placed(again.h.logs.orders, at)}`;
+  again.h.close();
+  return null;
+}
+
+// ---------------------------------------------------------------- no room, and the report
+
+async function room(H: Hosting): Promise<string | null> {
+  const f = new Folder(binding), size = sizeOf('"#k0"', ["Entry", "#0"]), { h, notices } = start(H, f, { create, components: { shop: A("orders"), mail: R("orders") }, logs: { orders: { room: { bytes: 3 * size + 500, policy: "refuse" }, largest: 20 } } }), log = h.logs.orders!, limit = f.log("orders").limits.room!.bytes;
+  const put = (k: number) => log.append("Entry", `#k${k}`, { b: "#0" });
+  let n = 0;
+  while ((await put(n)).outcome === "appended") n++;
+  const r = await put(n), id = f.log("orders").id;
+  if (J(r) !== J({ outcome: "full", free: limit - n * size, group: "mail.jobs", key: "#k0" })) return `an append to a log without room is answered ${J(r)}`;
+  const full = (): string[] => named(notices, "log_full");
+  if (full().length !== 1 || !full()[0]!.includes(`of ${size} bytes, and of its ${limit} there can be ${limit - n * size} free. In the way is mail.jobs, which has not done the message ${id}:0`)) return `the host is told ${J(full())}`;
+  f.now += MIN - 1; await put(n); if (full().length !== 1) return "the host is told again before a minute";
+  f.now += 1; await put(n); if (full().length !== 2 || !full()[1]!.includes("has no room for 60 seconds now")) return `after a minute without room the host has ${J(full())}`;
+  f.now += MIN; await put(n); if (full().length !== 2) return "the host is told again before it has lasted twice as long";
+  const w = new Worker(h, "mail", f.gen, () => "ack");
+  drain(h);
+  if (w.got.length !== n || (await put(n)).outcome !== "appended") return `after all was done an append is ${J(await put(n))}`;
+  const held: Worker["act"] = (m) => (m.key === "#k0" ? "nack" : "open");
+  (w as { act: Worker["act"] }).act = held;
+  drain(h);
+  while ((await put(0)).outcome === "appended");
+  if (full().length !== 3 || full()[2]!.includes(" now:")) return `where there is no room anew the host is told ${J(full().slice(2))}`;
+  // the report: what is in the log, what is open, in whose hand, and what does not go on
+  drain(h);
+  const l = f.log("orders"), at = entries(l).find((e) => e.key === '"#k0"')!, rep = log.report(), left = entries(l).filter((e) => !done(l.groups[0]!, e)), sum = (es: readonly { size: number }[]) => ({ count: es.length, bytes: es.reduce((a, e) => a + e.size, 0) });
+  const want = {
+    name: "orders", id, limits: { room: { bytes: limit, policy: "refuse" }, largest: 20 }, takes: ["Entry"], start: l.pieces[0]!.start, end: l.pieces[0]!.end, records: sum(entries(l)), kept: { count: 0, bytes: 0 },
+    groups: [{ name: "mail.jobs", component: "mail", began: { place: "beginning", gone: 0 }, left: sum(left), first: { at: `${id}:${left[0]!.at[3]}`, key: JSON.parse(left[0]!.key) as Json, time: left[0]!.time }, marks: 0, held: [`k${n}`, "k0"], kept: { count: 0, bytes: 0 }, stalled: [{ at: `${id}:${at.at[3]}`, key: "#k0", why: "again", times: 1, since: f.now }] }],
+  };
+  if (J(rep) !== J(want)) return `the report is\n${J(rep)}\nand not\n${J(want)}`;
+  h.close();
+  // nobody reads the log: nothing leaves it
+  const g = new Folder(binding), alone = start(H, g, { create, components: { shop: A("orders") }, logs: { orders: { room: { bytes: 600, policy: "refuse" }, largest: 20 } } });
+  let out = await alone.h.logs.orders!.append("Entry", "#k", { b: "#0" });
+  while (out.outcome === "appended") out = await alone.h.logs.orders!.append("Entry", "#k", { b: "#0" });
+  if (Object.keys(out).join() !== "outcome,free" || !/No group reads it/.test(named(alone.notices, "log_full")[0] ?? "")) return `a log that nobody reads is full: ${J(out)}, ${J(alone.notices)}`;
+  alone.h.close();
+  // a step of a component waits, and what comes after it waits behind it
+  const e = new Folder(binding), small = sizeOf('"#k"', ["Entry", "#"]), two = start(H, e, { create, components: { pass: P("orders", "sent"), mail: R("sent") }, logs: { orders: { largest: 200 }, sent: { largest: 200, room: { bytes: 4 * small, policy: "refuse" } } } });
+  new Worker(two.h, "pass", e.gen, (m) => ({ sends: [["out", m.values[0] as string]] }));
+  await two.h.logs.orders!.append("Entry", "#a", { b: "#" });
+  await two.h.logs.orders!.append("Entry", "#b", { b: `#${"b".repeat(190)}` });
+  await two.h.logs.orders!.append("Entry", "#c", { b: `#${"c".repeat(190)}` });
+  drain(two.h);
+  const told2 = named(two.notices, "log_full"), behind = await two.h.logs.sent!.append("Entry", "#d", { b: "#" });
+  if (told2.length !== 1 || !/: a step of pass waits for 4\d\d bytes, .* In the way is mail\.jobs/.test(told2[0]!)) return `a step that waits for room is told so: ${J(told2)}`;
+  if (behind.outcome !== "full" || behind.free < small || behind.group !== undefined) return `an append behind a step that waits is answered ${J(behind)}`;
+  two.h.close();
+  return null;
+}
+
+// ---------------------------------------------------------------- what left
+
+async function left(H: Hosting): Promise<string | null> {
+  const pick = numbers(11), parse = (n: string) => /^log_removed: (\d+) messages? of the log orders left (by age|to make room|by age and to make room|to make room and by age), and (\w+\.jobs) had not done (it|them)\. /.exec(n);
+  let all = 0, why = new Set<string>();
+  for (let run = 0; run < 20; run++) {
+    const f = new Folder(binding), { h, notices } = start(H, f, { create, components: { shop: A("orders"), one: T("orders"), two: T("orders"), loop: P("orders", "orders") }, logs: { orders: { age: HOUR, largest: 1000, room: { bytes: run % 2 ? 3000 : 90_000, policy: "oldest" } } } }), lazy = pick(3);
+    let k = 0;
+    const acts = (n: number): Act => (["ack", "ack", "nack", "open"] as const)[pick(n)]!, workers = ["one", "two"].map((c, i) => new Worker(h, c, f.gen, () => { if (pick(10) === 0) f.now += pick(45) * 1000; return acts(i ? 2 + lazy : 4); })), lost = new Map<string, number>();
+    // (what it does with a message, and what has to leave for what it appends then, are one frame)
+    workers.push(new Worker(h, "loop", f.gen, () => (pick(3) ? "ack" : { sends: [["out", `#${k++}${"x".repeat(pick(2) * 900)}`]] })));
+    let was = entries(f.log("orders"));
+    /** what is gone since the last look, by the book of each component */
+    const book = (): void => {
+      const log = f.log("orders"), is = new Set(entries(log).map((e) => e.at[3]));
+      for (const e of was) if (!is.has(e.at[3])) for (const w of workers) {
+        const name = `${w.name}.jobs`, h = log.groups.find((g) => g.name === name)!.rows.get(e.key)?.h;
+        if (w.got.some((x) => !x.mark && x.at === e.at[3]) || h?.at[3] === e.at[3]) continue;
+        lost.set(name, (lost.get(name) ?? 0) + 1);
+        all++;
+        // (the first time it is told at once)
+        if (lost.get(name) === 1 && !named(notices, "log_removed").some((n) => parse(n)?.[3] === name)) throw new Error(`a message that ${name} has not done left, and the host is not told at once`);
+      }
+      was = entries(log);
+    };
+    for (let i = 0; i < 60; i++) {
+      const r = pick(10);
+      if (r < 6) for (let n = r, key = `#k${pick(4)}`; n >= 0; n--) { await h.logs.orders!.append("Entry", pick(3) ? key : `#k${pick(4)}`, { b: `#${k++}` }); book(); } else if (r < 7) for (let t = pick(60); t > 0; t--) { f.now += MIN / 2; while (h.run.turn().did) book(); }
+      for (let t = pick(4); t > 0; t--) { h.run.turn(); book(); }
+    }
+    h.close();
+    book();
+    const is = new Map<string, number>();
+    for (const n of named(notices, "log_removed")) { const m = parse(n); if (!m) return `the host is told ${n}`; is.set(m[3]!, (is.get(m[3]!) ?? 0) + Number(m[1])); m[2]!.split(" and ").forEach((w) => why.add(w)); }
+    if (J([...is].sort()) !== J([...lost].sort())) return `in run ${run} the host is told that ${J([...is])} left that were not done, and by the book it was ${J([...lost])}`;
+  }
+  return all > 200 && why.size === 2 ? null : `only ${all} messages left that were not done, ${[...why].join(", ")}`;
+}
+
+// ---------------------------------------------------------------- behind
+
+async function lag(H: Hosting): Promise<string | null> {
+  for (const [o, ms, more] of [[{}, HOUR, ""], [{ lag: 10 * MIN }, 10 * MIN, ""], [{ age: HOUR }, 48 * MIN, "; done or not, a message leaves after 60 minutes"], [{ age: 100 * HOUR }, HOUR, "; done or not, a message leaves after 4 days"]] as const) {
+    const f = new Folder(binding), { h, notices } = start(H, f, { create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: o } }), is = (): number => named(notices, "log_lag").length, put = () => h.logs.orders!.append("Entry", "#k", { b: "#" });
+    await put();
+    for (const [wait, n] of [[ms - 1, 0], [1, 1], [0, 1], [ms - 1, 1], ...(ms * 2 < ("age" in o ? o.age : Infinity) ? [[1, 2], [2 * ms - 1, 2], [1, 3]] : [])] as const) { f.now += wait; look(h); if (is() !== n) return `a log of ${J(o)}: ${f.now} after the append, in steps of its lag, the host is told ${is()} times, and not ${n}`; }
+    const first = named(notices, "log_lag")[0]!, want = `log_lag: mail.jobs is ${ms === HOUR ? "60" : ms / MIN} minutes behind in the log orders. The first message that it has not done is ${f.log("orders").id}:0${more}`;
+    if (first !== want) return `the host is told ${first}, and not ${want}`;
+    const had = is();
+    new Worker(h, "mail", f.gen, () => "ack");
+    drain(h); look(h);
+    await put();
+    f.now += ms; look(h);
+    if (is() !== had + 1) return `the message was done, and the next one is as old: the host was told ${had} times, and then ${is()}`;
+    h.close();
+  }
+  // by room: with its first message not done for long, and room taken by what is done, and by what is not
+  const f = new Folder(binding), size = sizeOf('"#k"', ["Entry", "#00"]), { h, notices } = start(H, f, { create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: { largest: 20, room: { bytes: 10 * size, policy: "oldest" } } } }), put = async (n: number) => { for (let i = 0; i < n; i++) await h.logs.orders!.append("Entry", "#k", { b: "#00" }); look(h); }, is = () => named(notices, "log_lag");
+  let acks = 0;
+  const w = new Worker(h, "mail", f.gen, () => (acks-- > 0 ? "ack" : "open"));
+  await put(1); drain(h);
+  acks = 5; for (let i = 0; i < 5; i++) await h.logs.orders!.append("Entry", "#j", { b: "#00" });
+  drain(h);
+  await put(3); if (is().length) return `9 of 10 places are taken, 5 by what is done, and the host is told ${J(is())}`;
+  await put(5); if (is().length !== 1 || !is()[0]!.includes("what mail.jobs has not done takes 80% of the room of the log orders. Where there is none left, the first messages leave, done or not")) return `8 of 10 places are taken by what is not done: ${J(is())}`;
+  await put(1); if (is().length !== 1) return "the host is told again with one more";
+  void w;
+  h.close();
+  return null;
+}
+
+// ---------------------------------------------------------------- a group ends
+
+async function removes(H: Hosting): Promise<string | null> {
+  const both = service({ jobs: { msgs: ["Entry(b: Body)"] }, other: { msgs: ["Entry(b: Body)"] } }), logs: Asks["logs"] = { orders: { largest: 20, room: { bytes: 800, policy: "refuse" } } };
+  const first: Asks = { create, logs, components: { shop: A("orders"), post: A("parcels"), mail: { service: both, logs: { jobs: "orders", other: "parcels" } }, stay: R("orders") } }, without: Asks = { logs, components: { shop: A("orders"), post: A("parcels"), stay: R("orders") } };
+  const groups = (f: Folder): string => f.store.logs().map((n) => `${n}: ${f.log(n).groups.map((g) => g.name).join()}`).join("; ");
+  for (let kill = 0; kill <= 2; kill++) {
+    const f = new Folder(binding), one = start(H, f, first);
+    while ((await one.h.logs.orders!.append("Entry", "#k", { b: "#" })).outcome === "appended");
+    for (const [c, want] of [["mail", /mail is served. Start without it/], ["male", /no log has a group of male$/]] as const) { const e = await caught(() => one.h.remove(c)); if (!want.test(e?.message ?? "")) return `remove(${c}): ${codeOf(e)}`; }
+    one.h.close();
+    const two = start(H, f, without, { kill: 1 + kill });
+    if (named(two.notices, "log_unserved").length !== 2) return `a start without a component that has two groups tells ${J(two.notices)}`;
+    const no = await caught(() => two.h.remove("male"));
+    if (!/group of male. Not served, and with a group: mail$/.test(no?.message ?? "")) return `remove(male): ${codeOf(no)}`;
+    const e = await caught(async () => { const r = await two.h.remove("mail"); if (J(r) !== J([{ log: "orders", group: "mail.jobs" }, { log: "parcels", group: "mail.other" }])) throw new Error(`it has removed ${J(r)}`); });
+    if (kill < 2 ? !(e instanceof Killed) : e) return `a removal, killed before its frame ${kill + 1}: ${codeOf(e)}`;
+    await caught(() => { two.h.close(); });
+    const is = groups(f), want = ["orders: mail.jobs,stay.jobs; parcels: mail.other", "orders: stay.jobs; parcels: mail.other", "orders: stay.jobs; parcels: "][kill]!;
+    if (is !== want) return `after a removal that was killed before its frame ${kill + 1}: ${is}`;
+    const three = start(H, f, without), end = kill === 0 ? want : "orders: stay.jobs; parcels: ";
+    if (groups(f) !== end) return `the start after it gives ${groups(f)}, and not ${end}`;
+    three.h.close();
+    const back = await caught(() => start(H, f, first));
+    if (codeOf(back) !== (kill === 0 ? "no error" : "runtime.log_group")) return `the component that was removed comes back: ${codeOf(back)}`;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- the turns
+
+async function turns(H: Hosting): Promise<string | null> {
+  const asks = (more: object = {}): Asks => ({ create, components: { shop: A("orders"), pass: { service: pass, logs: { jobs: { log: "orders", retryDelay: 15, ...more }, out: "sent" } } }, logs: { orders: { age: 24 * HOUR } } }); // (with an age there is always a turn that waits for its time: the clock is put on record)
+  const sent = (f: Folder): [string, string][] => entries(f.log("sent")).map((e) => [e.key, (f.store.body("sent", e.at) as string[])[1]!]);
+  const inOrder = (f: Folder, n: number): string | null => { const by = new Map<string, string[]>(); for (const [k, b] of sent(f)) by.set(k, [...(by.get(k) ?? []), b]); for (let k = 0; k < 3; k++) { const want = [...Array(n).keys()].filter((i) => i % 3 === k).map((i) => `#${i}`); if (J(by.get(`"#k${k}"`) ?? []) !== J(want)) return `of the key k${k} the log has ${J(by.get(`"#k${k}"`))}, and not ${J(want)}`; } return null; };
+  {
+    // by itself: each message in a step, those that are refused again after their wait, and the host is told of one that does not go on
+    const f = new Folder(binding), { h, notices, over } = start(H, f, asks(), { own: true }), tries = new Map<string, number>(), pick = numbers(5);
+    let free = false;
+    new Worker(h, "pass", f.gen, (m) => { const b = m.values[0] as string, n = (tries.get(b) ?? 0) + 1; tries.set(b, n); return b === "#4" && !free ? "nack" : pick(4) ? { sends: [["out", b]] } : "nack"; });
+    for (let i = 0; i < 30; i++) await h.logs.orders!.append("Entry", `#k${i % 3}`, { b: `#${i}` });
+    await until("the messages of two keys", () => sent(f).length >= 21 && (tries.get("#4") ?? 0) >= 5);
+    const at = f.log("orders").pieces[0]!.records.get(4)!, told = named(notices, "log_stalled").filter((n) => n.includes(`${f.log("orders").id}:4 `)), is = h.logs.orders!.report().groups[0]!.stalled.find((s) => s.at.endsWith(":4"));
+    if (told.length !== 1 || !/pass\.jobs does not go on with the message .* of the log orders: it was ended without an Ack each time\. It was given 3 times so far/.test(told[0]!) || told[0]!.includes("k1")) return `a message that is refused each time: the host is told ${J(told)}`;
+    if (!is || is.why !== "again" || is.times < 5 || is.key !== JSON.parse(at.key) || sent(f).length > 22) return `and the report has ${J(is)}`;
+    free = true;
+    await until("all messages", () => sent(f).length === 30);
+    const bad = inOrder(f, 30);
+    if (bad || over.length) return bad ?? `the run has ended: ${J(over)}`;
+    await new Promise((ok) => setTimeout(ok, 50));
+    await h.logs.orders!.append("Entry", "#late", { b: "#late" });
+    await until("a message that is appended while the run has nothing to do", () => sent(f).length === 31);
+    h.close();
+    await new Promise((ok) => setTimeout(ok, 30));
+  }
+  for (const [act, why] of [["breaks", /its step broke a property, or a function of the host threw/], ["throws", /its step broke a property, or a function of the host threw/]] as const) {
+    const f = new Folder(binding), { h, notices } = start(H, f, asks({ stalledAfter: 9 }), { own: true });
+    new Worker(h, "pass", f.gen, () => act);
+    await h.logs.orders!.append("Entry", "#k", { b: "#" });
+    await until(`a step that ${act}`, () => named(notices, "log_stalled").length > 0);
+    await new Promise((ok) => setTimeout(ok, 60));
+    if (named(notices, "log_stalled").length !== 1 || !why.test(named(notices, "log_stalled")[0]!) || h.logs.orders!.report().groups[0]!.stalled[0]!.times < 2) return `a step that ${act}: ${J(notices)}, ${J(h.logs.orders!.report().groups)}`;
+    h.close();
+  }
+  {
+    // an error of a turn ends the run, and the next one goes on
+    const f = new Folder(binding), { h, over } = start(H, f, asks(), { own: true });
+    new Worker(h, "pass", f.gen, () => "error");
+    await h.logs.orders!.append("Entry", "#k0", { b: "#0" });
+    await until("the end of a run with an error", () => over.length > 0);
+    const e = await caught(() => h.logs.orders!.read());
+    if (over[0]!.why !== "failed" || !/the store is broken/.test(String(over[0]!.error)) || !/not served any more: an error ended it/.test(e?.message ?? "")) return `an error of a turn: ${J(over)}, and then ${codeOf(e)}`;
+    const next = start(H, f, asks(), { own: true });
+    new Worker(next.h, "pass", f.gen, (m) => ({ sends: [["out", m.values[0] as string]] }));
+    await until("the message after the error", () => sent(f).length === 1);
+    // a later run has the folder
+    f.store.fence(++f.gen);
+    const lost = await caught(() => next.h.logs.orders!.append("Entry", "#k", { b: "#1" })), then = await caught(() => next.h.logs.orders!.append("Entry", "#k", { b: "#1" }));
+    if (!/whether the message is there is not known: another run has the folder now/.test(lost?.message ?? "") || !/not served any more: another run has the folder now/.test(then?.message ?? "") || J(next.over) !== J([{ why: "fenced" }])) return `a later run has the folder: ${codeOf(lost)}; ${codeOf(then)}; ${J(next.over)}`;
+    next.h.close();
+  }
+  // killed at a commit by chance, again and again: each message is in the next log once, in the order of its key
+  const pick = numbers(17);
+  let kills = 0;
+  for (let run = 0; run < 30; run++) {
+    const f = new Folder(binding);
+    for (let n = 0, going = true; going; ) {
+      const e = await caught(async () => {
+        const { h, over, store } = start(H, f, asks(), { kill: n < 12 ? 2 + pick(14) : Infinity }), nack = numbers(run * 31 + f.gen);
+        void store;
+        try {
+          new Worker(h, "pass", f.gen, (m) => (nack(5) ? { sends: [["out", m.values[0] as string]] } : "nack"));
+          const end = (): void => { if (over.length) throw (over[0] as { error: unknown }).error; };
+          for (; n < 12; n++) { await h.logs.orders!.append("Entry", `#k${n % 3}`, { b: `#${n}` }); end(); if (pick(2)) { await new Promise((ok) => setImmediate(ok)); end(); } }
+          for (let i = 0; i < 200 && sent(f).length < 12; i++) { f.now += 20; drain(h); end(); }
+          h.close();
+          going = false;
+        } finally { await caught(() => { h.close(); }); }
+      });
+      if (e && !(e instanceof Killed)) return `run ${run}: ${String((e as unknown as Error).stack)}`;
+      if (e) kills++;
+    }
+    const bad = inOrder(f, 12);
+    if (bad) return `run ${run}, killed at commits by chance: ${bad}`;
+  }
+  return kills > 30 ? null : `only ${kills} kills`;
+}
+
+// ---------------------------------------------------------------- the clock
+
+async function clock(H: Hosting): Promise<string | null> {
+  const of = (age?: number): Asks => ({ create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: age === undefined ? {} : { age } } }), put = (h: Host) => h.logs.orders!.append("Entry", "#k", { b: "#" });
+  // behind at a start
+  for (const [back, n] of [[MIN, 0], [3 * HOUR, 1]] as const) {
+    const f = new Folder(binding), one = start(H, f, of());
+    await put(one.h); one.h.close();
+    f.now -= back;
+    const two = start(H, f, of()), is = named(two.notices, "log_clock"), r = await put(two.h);
+    if (is.length !== n || (n && !is[0]!.includes("is 3 hours behind the last time that is on record"))) return `a clock that is ${back} ms behind: ${J(is)}`;
+    if (r.outcome !== "appended" || entries(f.log("orders"))[1]!.time < entries(f.log("orders"))[0]!.time) return "the time of a log goes back";
+    two.h.close();
+  }
+  // the process stood still: a closing
+  const f = new Folder(binding), one = start(H, f, of(HOUR));
+  await put(one.h);
+  f.now += 10 * HOUR;
+  drain(one.h);
+  const still = named(one.notices, "log_clock");
+  if (still.length !== 1 || !/this process stood still for 10 hours\. .* up to 15 minutes more, and then it leaves$/.test(still[0]!) || entries(f.log("orders")).length !== 1) return `a process that stood still: ${J(still)}, and ${entries(f.log("orders")).length} messages`;
+  one.h.close();
+  // the clock of the machine goes ahead. Set right again, and with a new start: that alone does not help, since no time of the store goes back; a start without the age does
+  const now = Date.now;
+  let ahead = 0;
+  Date.now = () => now() + ahead;
+  try {
+    for (const age of [HOUR, undefined]) {
+      ahead = 0;
+      const g = new Folder(binding), run = start(H, g, of(HOUR), { own: true });
+      await put(run.h);
+      ahead = 10 * HOUR;
+      drain(run.h);
+      const is = named(run.notices, "log_clock");
+      if (is.length !== 1 || !/the clock of this machine went 10 hours ahead/.test(is[0]!) || !/without an age/.test(is[0]!)) return `a clock that goes ahead: ${J(is)}`;
+      if (entries(g.log("orders")).length !== 1) return "the clock goes ahead, and a message leaves before the host can act";
+      run.h.close();
+      ahead = 0;
+      g.now = now();
+      const next = start(H, g, of(age));
+      passes(g, next.h, 20 * MIN);
+      const left = entries(g.log("orders")).length;
+      if (left !== (age === undefined ? 1 : 0)) return `the clock was set right, and the next start has ${age === undefined ? "no age" : "the same age"}: ${left} messages are there after 20 minutes`;
+      next.h.close();
+    }
+  } finally { Date.now = now; }
+  return null;
+}
+
+// ---------------------------------------------------------------- the gates, and the mutations
+
+const GATES: Record<string, (H: Hosting) => Promise<string | null>> = { start: starts, outside, room, left, lag, remove: removes, turns, clock };
+interface Mutation { name: string; gate: string; what: string; from: string; to: string }
+const MUTATIONS: Mutation[] = [
+  { name: "start-clock", gate: "start", what: "a start that changes nothing does not put the clock on record", from: "if (!plan.frames.length && names().length) this.frame(now);", to: "" },
+  { name: "start-closing", gate: "start", what: "the binding does not know of the time in which the store was closed", from: "closings: clock ? opened(closings, clock, now) : []", to: "closings" },
+  { name: "start-untold", gate: "start", what: "what a start made is not told", from: "for (const text of plan.notices) this.tell(text);", to: "" },
+  { name: "start-one-frame", gate: "start", what: "the changes of a start are of its first log alone", from: "for (const f of plan.frames) this.frame(", to: "for (const f of plan.frames.slice(0, 1)) this.frame(" },
+  { name: "start-beat", gate: "start", what: "the clock is on record for a minute, whatever ages there are", from: "next: now + beat(ages)", to: "next: now + 2 * MINUTE" },
+  { name: "start-full", gate: "start", what: "a full disk at a start is another run", from: "if (r === \"full\") throw refused(", to: "if (false) throw refused(" },
+  { name: "place-life", gate: "outside", what: "a place of another life of the log is read", from: "if (id !== log.id) throw no(", to: "if (false) throw no(" },
+  { name: "place-form", gate: "outside", what: "a place with a zero in front is one", from: "(0|[1-9][0-9]{0,14})$/", to: "([0-9]{1,15})$/" },
+  { name: "place-end", gate: "outside", what: "a place after the end is the end", from: "if (\"end\" in r) throw refused(", to: "if (\"end\" in r) return { records: [], next: placeAt(log, end), end: true }; if (false) throw refused(" },
+  { name: "read-gone", gate: "outside", what: "a reader is not told that messages have left", from: "end: start === end, gone: true };", to: "end: start === end };" },
+  { name: "read-gone-end", gate: "outside", what: "where all has left there is more to come", from: "end: start === end, gone", to: "end: false, gone" },
+  { name: "read-start", gate: "outside", what: "a first read begins where messages have left", from: "from === undefined ? start : ", to: "from === undefined ? 0 : " },
+  { name: "read-more", gate: "outside", what: "a read says that there is nothing more", from: "next: placeAt(log, r.to), end: r.to === end };", to: "next: placeAt(log, r.to), end: true };" },
+  { name: "read-most", gate: "outside", what: "a read of no bytes", from: "if (!(Number.isSafeInteger(most) && most > 0)) throw", to: "if (false) throw" },
+  { name: "most-plain", gate: "outside", what: "a text that the caller gave is in an error as it is", from: "throw new TypeError(plain(`read: most is a whole number of bytes above 0, not ${String(most)}`));", to: "throw new TypeError(`read: most is a whole number of bytes above 0, not ${String(most)}`);" },
+  { name: "append-any", gate: "outside", what: "what is refused has another code", from: "throw refused(\"runtime.log_record\"", to: "throw refused(\"runtime.log_type\"" },
+  { name: "ended-used", gate: "outside", what: "the logs are used after the end", from: "private live(): void { if (this.ended !== undefined) throw", to: "private live(): void { if (false) throw" },
+  { name: "full-way", gate: "room", what: "the key in the way is not said", from: "...(way !== undefined && { key: valueOf(way) })", to: "" },
+  { name: "full-again", gate: "room", what: "the host is told of each append that is refused", from: "if (!this.news(`full ${f.log}`, MINUTE + now - since, MINUTE)) return;", to: "" },
+  { name: "full-once", gate: "room", what: "a log that has room again is not told of anew", from: "if (appended) { this.full.delete(log); this.told.delete(`full ${log}`); }", to: "" },
+  { name: "full-since", gate: "room", what: "how long there was no room is counted from the last time", from: "since = this.full.get(f.log) ?? now", to: "since = now" },
+  { name: "full-who", gate: "room", what: "a step that waits is taken for an append from outside", from: "who.startsWith(\"[\")", to: "false" },
+  { name: "full-open", gate: "room", what: "where an older step waits nothing is free", from: "log.limits.room.bytes - log.pieces[0]!.records.bytes : Infinity", to: "0 : Infinity" },
+  { name: "report-held", gate: "room", what: "the report does not say who has a message in hand", from: "flatMap(({ h }) => (h ? [h.by] : []))", to: "flatMap(() => [])" },
+  { name: "report-stalled", gate: "room", what: "the report has what stands still in every group", from: ".filter((s) => groupName(s.component ?? \"\", s.port) === name)", to: ".filter(() => false)" },
+  { name: "lost-done", gate: "left", what: "a message that was done counts as lost", from: " && !done(g, e) && r.h", to: " && r.h" },
+  { name: "lost-held", gate: "left", what: "a message that is in hand counts as lost", from: " && r.h?.at[3] !== at[3]; }).length;", to: "; }).length;" },
+  { name: "lost-acked", gate: "left", what: "a message that the frame itself ends, and lets leave, counts as lost", from: " && !(r.c && !before(r.c, at))", to: "" },
+  { name: "lost-unmarked", gate: "left", what: "what leaves and has no marker counts as lost", from: "!!r?.m && !before(r.m, at) && !(r.c", to: "!(r?.c" },
+  { name: "lost-last", gate: "left", what: "what left in the last minute is not told at the end", from: "    clearInterval(this.watch);\n    this.flush(true);", to: "    clearInterval(this.watch);" },
+  { name: "lost-late", gate: "left", what: "the first message that is lost is told after a minute", from: "if (lost.length) this.flush(false);", to: "" },
+  { name: "lost-often", gate: "left", what: "what is told is counted again", from: "Object.assign(its, { n: 0, why: new Set<string>(), told: now });", to: "Object.assign(its, { told: now });" },
+  { name: "lag-often", gate: "lag", what: "a group that is behind is told of at each look", from: "if (had !== undefined && is < 2 * had) return false;", to: "" },
+  { name: "lag-forever", gate: "lag", what: "once told, never again", from: "if (is < limit) { this.told.delete(what); return false; }", to: "if (is < limit) return false;" },
+  { name: "lag-room-done", gate: "lag", what: "what is done takes the room of a group", from: "if (!done(g, x)) open += x.size;", to: "open += x.size;" },
+  { name: "lag-option", gate: "lag", what: "the lag of the host is not heard", from: "lagOf(this.o.asks.logs?.[name], limits)", to: "lagOf(undefined, limits)" },
+  { name: "remove-served", gate: "remove", what: "a component that is served is removed", from: "if (this.bound.has(component)) throw", to: "if (false) throw" },
+  { name: "remove-none", gate: "remove", what: "a removal of nobody is done", from: "if (!its.length) throw", to: "if (false) throw" },
+  { name: "remove-one", gate: "remove", what: "a group ends in one log", from: "for (const { log, id } of its) {", to: "for (const { log, id } of its.slice(0, 1)) {" },
+  { name: "turn-wake", gate: "turns", what: "nobody says that there is something to do", from: "wake: () => { this.go(0); }", to: "wake: () => { /* nothing */ }" },
+  { name: "turn-time", gate: "turns", what: "what has a time is not waited for", from: "else if (r.at !== undefined) this.go(r.at);", to: "" },
+  { name: "turn-sooner", gate: "turns", what: "a turn that is due keeps to the time of a later one", from: "(this.turn && this.turn.at <= at)", to: "this.turn" },
+  { name: "turn-error", gate: "turns", what: "after an error the turns go on", from: "catch (error) { this.end(\"an error ended it\"); this.o.over?.({ why: \"failed\", error }); return; }", to: "catch (error) { this.go(this.run.time() + 1); return; }" },
+  { name: "turn-untold", gate: "turns", what: "an error of a turn is not told to the host", from: " this.o.over?.({ why: \"failed\", error }); return; }", to: " void error; return; }" },
+  { name: "turn-lost", gate: "turns", what: "a later run is not told to the host", from: " o.over?.({ why: \"fenced\" }); }", to: " }" },
+  { name: "append-lost", gate: "turns", what: "an append that a later run cut off is a log without room", from: "if (is !== undefined) throw new Error(", to: "if (false) throw new Error(" },
+  { name: "stalled-untold", gate: "turns", what: "a message that does not go on is not told of", from: "stalled: (s) => { this.stalls(s); }", to: "stalled: () => { /* nothing */ }" },
+  { name: "served-order", gate: "turns", what: "the values of a message are not given", from: "values: fields(port, m.message).map((f) => m.fields[f])", to: "values: []" },
+  { name: "clock-behind", gate: "clock", what: "a clock that is behind is not told of", from: "if (least - own > MINUTE) this.tell(", to: "if (false) this.tell(" },
+  { name: "clock-any", gate: "clock", what: "a clock that is a little behind is told of", from: "if (least - own > MINUTE) this.tell(", to: "if (least > own) this.tell(" },
+  { name: "clock-untold", gate: "clock", what: "a clock that goes ahead is not told of", from: "shut: (s) => { this.shut(s); }", to: "shut: () => { /* nothing */ }" },
+  { name: "clock-stood", gate: "clock", what: "a process that stood still is a clock that was set", from: "set = lasted * 2 < gap", to: "set = true" },
+];
+
+const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime", "log", "host.ts"), text = fs.readFileSync(src, "utf8").replace(/\r\n/g, "\n");
+/** the host with this text, beside the other files of src as they are */
+async function mutated(dir: string, name: string, its: string): Promise<Hosting> {
+  const file = path.join(dir, `${name}.mts`);
+  fs.writeFileSync(file, its.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${JSON.stringify(pathToFileURL(path.resolve(path.dirname(src), `${p}.ts`)).href)}`));
+  return await import(pathToFileURL(file).href) as Hosting;
+}
+const t0 = Date.now();
+for (const [name, gate] of Object.entries(GATES)) {
+  if (only && name !== only) continue;
+  const t = Date.now(), bad = await gate(real);
+  say(!bad, `${name}${bad ? `: ${bad}` : ""} (${Date.now() - t} ms)`);
+}
+if (!failures) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-host-")), t = Date.now(), mine = MUTATIONS.filter((m) => !only || m.gate === only);
+  let found = 0;
+  try {
+    for (const m of mine) {
+      const n = text.split(m.from).length - 1;
+      if (n !== 1) { say(false, `mutation ${m.name}: the text to replace occurs ${n} times`); continue; }
+      const its = text.replace(m.from, () => m.to);
+      checkNames(m.name, "host.ts", text, its);
+      const H = await mutated(dir, m.name, its), by: [string, string][] = [];
+      for (const g of FIND ? Object.keys(GATES) : [m.gate]) { try { const bad = await GATES[g]!(H); if (bad) by.push([g, bad]); } catch (e) { by.push([g, `it throws: ${String(e)}`]); } }
+      if (FIND) console.log(`${m.name}: ${by.map(([g, bad]) => `${g} (${bad.slice(0, 140)})`).join("; ") || "NOT FOUND"}`);
+      if (by.some(([g]) => g === m.gate)) found++; else say(false, `mutation ${m.name}: the gate ${m.gate} does not find it`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  say(found === mine.length, `${found} of ${mine.length} mutations are found, ${Date.now() - t} ms`);
+}
+console.log(`${failures ? `${failures} failures` : "all as they should"}, ${Date.now() - t0} ms`);
+process.exit(failures ? 1 : 0);

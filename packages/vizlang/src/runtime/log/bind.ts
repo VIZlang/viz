@@ -41,8 +41,15 @@ export interface LogOptions {
   /** ms: the host is told of a group whose first message that is not done is older */
   lag?: number;
 }
-/** a port with `log`: the name of its log; and for one that reads, where its group begins when it is not on record yet */
-export type PortBinding = string | { log: string; from?: Place };
+/** A port with `log`: the name of its log. And for one that reads: where its group begins when it is not on record yet; `retryDelay`, in ms, how long a message waits that did not get its `Ack`, before it is handed over again (a
+ *  `Nack`, a step that was refused, or no place for it at the port; default `RETRY`); `stalledAfter`, how many times it is ended without an `Ack` before the host is told (default `STALLED`) */
+export type PortBinding = string | { log: string; from?: Place; retryDelay?: number; stalledAfter?: number };
+export const RETRY = 1000, STALLED = 3;
+/** ms: a group is told of when its first message that is not done is older, unless the log has another `lag`, or an age of which 80% is less */
+const LAG = 3_600_000;
+export const lagOf = (o: LogOptions | undefined, { age }: Limits): number => o?.lag ?? (age === undefined ? LAG : Math.max(1, Math.min(LAG, Math.floor(age * 0.8))));
+/** What a port that reads has for the one who runs it: `again` is its `retryDelay`; `stall`: the host is told of a message that was ended so many `times` without an `Ack`, or that waits longer than `ms` for its window */
+export interface ReadsAt { log: string; group: Id; again: number; stall: { times: number; ms: number } }
 /** A component to bind. `service`: as its module has it. `calls`: for a port that it requires, the component of the same host that answers there, where the host knows that */
 export interface Bindable { service: RService; logs?: Readonly<Record<string, PortBinding>>; calls?: Readonly<Record<string, string>> }
 export interface Asks {
@@ -61,7 +68,7 @@ export interface Bound {
   component: string;
   /** the identity of its set of instances */
   set: Id;
-  reads: ReadonlyMap<string, { log: string; group: Id }>;
+  reads: ReadonlyMap<string, ReadsAt>;
   appends: ReadonlyMap<string, string>;
   /** For each opaque and ordered type of which the component can append a value: the longest text of it, in bytes as JSON has it. A value of it that comes in by any other way than a log (a
    *  message of another port, its key, the name of the instance) is refused there when it is longer, or is no Unicode text */
@@ -145,26 +152,21 @@ const messageOf = (p: RPort, name: string): Message => ({ name, fields: p.contra
 const appended = (p: RPort): Message[] => [...p.contract.messages.keys()].filter((m) => compDir(p, m) === "!").map((m) => messageOf(p, m));
 /** what a log can give a port that reads, but for `Truncated`, which the log itself says */
 const given = (p: RPort): Message[] => [...p.contract.messages.keys()].filter((m) => m !== TRUNCATED && compDir(p, m) === "?").map((m) => messageOf(p, m));
-/** Where the contract stops a key: a state in which the log hands over a message that is not allowed there. At the start of a conversation, and after the `Ack` in one that goes on, the log can hand over any of its
- *  messages; after a `Nack` in one that goes on, the same message again. (A contract that `viz check` proves ends with each `Ack`, and takes messages at its start alone: docs/spec.md, "Brokers") */
-function stops({ contract: c }: RPort, messages: readonly string[]): { message: string; why: string; mend: string } | undefined {
-  const seen = new Set<string>(), todo: { state: string; open?: string; again?: true; by?: string }[] = [{ state: c.initial }];
-  for (let at = todo.pop(); at; at = todo.pop()) {
-    const { state, open, again, by } = at, l = c.trans.get(state)!, k = canonical([state, open ?? null, !!again]);
-    if (seen.has(k)) continue;
-    seen.add(k);
-    if (open === undefined || again) for (const message of again ? [open!] : messages) {
-      const to = l.get(`?${message}`);
-      if (to === undefined) {
-        const why = `it is not allowed in the state ${state}`, back = (ev: string) => `'${by} ! ${ev} -> ${c.initial}' in place of '${by} ! ${ev} -> ${state}'`;
-        if (state === c.initial) return { message, why, mend: `A log can begin each conversation with any of its messages: add a transition '${state} ? ${message} -> …'` };
-        return again ? { message, why: `${why}, after a Nack`, mend: `After a Nack the log hands over the same message again. Let it lead back to the start: ${back("Nack")}` }
-          : { message, why: `${why}, after an Ack`, mend: `After an Ack the log goes on with its next message, whichever it is, and the contract goes on with the conversation. End it there: ${back("Ack")}, and what was to follow is a message at the start too` };
-      }
-      todo.push({ state: to, open: message });
-    } else for (const [ev, to] of [...l, ...(c.timeouts?.get(state) ?? []).map((x): [string, string] => ["!", x.to])]) {
-      // (one that is over begins again, where each of them is allowed)
-      if (ev.startsWith("!") && !isFinal(c, to)) todo.push(ev === "!Ack" ? { state: to, by: state } : { state: to, open, ...(ev === "!Nack" && { again: true, by: state }) });
+/** What keeps a contract from being closed, and what to write in its place. In one that is closed the log speaks at the start alone, the component never does there, and each `Ack` leads to the start or to an end. Only of such a
+ *  one is what comes from the log what was proved (Theorem 1 of 0.4-log.md), and no message comes where nothing takes it. The question and the words are those of `viz check` (`clientGoesOn` of ../../check/explore.ts);
+ *  test/log-bind.ts holds the two together */
+function notClosed({ contract: c }: RPort): { message: string; why: string; mend: string } | undefined {
+  const start = c.initial, line = (from: string, ev: string, to: string) => `'${from} ${ev[0]} ${ev.slice(1)} -> ${to}'`;
+  for (const [from, l] of c.trans) for (const [ev, to] of l) {
+    const its = line(from, ev, to), message = ev.slice(1);
+    if (ev[0] === "?" && from !== start) {
+      const [by, was] = [...c.trans].flatMap(([s, m]) => [...m].flatMap(([e, x]) => (x === from && e[0] === "!" ? [[s, e] as const] : [])))[0] ?? [];
+      return { message, why: `the client can send in the state '${from}' (${its})`, mend: `A log hands over each message at the start, also one that comes again. Write ${by !== undefined ? `${line(by, was!, start)} in place of ${line(by, was!, from)}, and ` : ""}${line(start, ev, to)} in place of ${its}` };
+    }
+    if (ev[0] === "!" && from === start) return { message, why: `the component can send first (${its})`, mend: "Nobody waits for it there. Take it out, and send it with the answer to a message" };
+    if (ev === "!Ack" && to !== start && !isFinal(c, to)) {
+      const x = c.trans.get(to)!.size ? undefined : c.timeouts!.get(to)![0];
+      return { message, why: `the conversation goes on after the Ack (${its})${x ? `, until a timeout ends it ('${to} after ${x.d}ms ${x.dm[0]} ${x.dm.slice(1)} -> ${x.to}')` : ""}`, mend: `After an Ack the log goes on with its next message. End the conversation there: ${line(from, ev, start)} in place of ${its}` };
     }
   }
   return undefined;
@@ -196,7 +198,7 @@ function valueOf(t: Shape, v: unknown, name: string, most: number): Json {
   const why = refusalOf(t, v, name);
   if (why) throw new Error(why);
   const out = kept(t, v), long = isText(t) ? textRefused(out as string, most) : null;
-  if (long) throw new Error(`field '${name}' has ${long}`);
+  if (long) throw new Error(plain(`field '${name}' has ${long}`));
   return out;
 }
 /** What a log appends for a message from outside, or why it takes none such. `key`, `fields`: as on the wire */
@@ -262,7 +264,7 @@ function checkOptions(name: string, o: LogOptions): void {
 }
 
 /** a port with `log` of a component, and its log */
-interface Use { component: string; port: RPort; at: string; log: string; from?: Place }
+interface Use { component: string; port: RPort; at: string; log: string; from?: Place; again: number; times: number }
 
 const removes = (l: Limits): boolean => l.age !== undefined || l.room?.policy === "oldest";
 const typeOf = (log: Log): LogType => log.layouts.at(-1)!.type as unknown as LogType;
@@ -325,14 +327,14 @@ export function bind(asks: Asks, has: Has, draw: () => Id = newNonce): Plan {
   for (const log of has.logs) for (const g of log.groups) if (!names.includes(g.component) && !past.has(g.set)) notices.push(`log_unserved: the group ${g.name} of the log ${log.name} is on record, and nothing here serves ${g.component}. What it has not done stays for it${log.limits.room?.policy === "refuse" ? ", and takes the room of the log" : ""}. If it is not to come back, remove it: service.remove(${JSON.stringify(g.component)})`);
   const bound = new Map(names.map((component): [string, Bound] => [component, {
     component, set: sets.get(component)!, texts: texts.get(component)!,
-    reads: new Map(reads.filter((u) => u.component === component).map((u) => [u.port.name, { log: u.log, group: groups.get(u)! }])),
+    reads: new Map(reads.filter((u) => u.component === component).map((u) => [u.port.name, { log: u.log, group: groups.get(u)!, again: u.again, stall: { times: u.times, ms: lagOf(options[u.log], plans.get(u.log)!.limits) } }])),
     appends: new Map(appends.filter((u) => u.component === component).map((u) => [u.port.name, u.log])),
   }]));
   return { bound, frames, notices };
 }
 
 /** a list of changes of a rule that was asked what it cannot refuse */
-function done0(r: { changes: Change[] } | { refused: string }): Change[] { if ("refused" in r) throw new Error(`internal error: ${r.refused}`); return r.changes; }
+function done0(r: { changes: Change[] } | { refused: string }): Change[] { if ("refused" in r) throw new Error(plain(`internal error: ${r.refused}`)); return r.changes; }
 const empty = (name: string): Log => ({ name, id: "", life: 0, layouts: [{ pieces: 1, type: null }], pieces: [{ layout: 0, piece: 0, end: 0, start: 0, records: recordsOf([]) }], limits: { largest: 1 }, groups: [], past: [], seen: 0 });
 
 /** the ports with `log` of a component, each with its log */
@@ -348,10 +350,11 @@ function uses(component: string, c: Bindable, reads: Use[], appends: Use[]): voi
     if (!r && !a) throw refused("runtime.log_unbound", `${where}.${port.name} names a log, and the service does not say that the port is at one: write 'log on ${port.name}' in its faults`, { component, port: port.name });
     const b = typeof its === "string" ? { log: its } : its;
     if (typeof b !== "object" || b === null || typeof b.log !== "string") throw bad(`${where}.${port.name} is the name of a log, or { log, from }`);
-    known(`${where}.${port.name}`, b, r ? ["log", "from"] : ["log"]);
+    known(`${where}.${port.name}`, b, r ? ["log", "from", "retryDelay", "stalledAfter"] : ["log"]);
+    for (const k of ["retryDelay", "stalledAfter"] as const) whole(`${where}.${port.name}.${k}`, b[k], 1);
     named("the log", b.log);
     if (b.from !== undefined && !["end", "left", "beginning"].includes(b.from)) throw bad(`${where}.${port.name}.from is "end", "left" or "beginning"`);
-    (r ? reads : appends).push({ component, port, at, log: b.log, ...(b.from && { from: b.from }) });
+    (r ? reads : appends).push({ component, port, at, log: b.log, ...(b.from && { from: b.from }), again: b.retryDelay ?? RETRY, times: b.stalledAfter ?? STALLED });
   }
   const none = Object.keys(given).find((p) => !c.service.ports.some((q) => q.name === p));
   if (none !== undefined) throw bad(`${where}.${none}: the component has no port '${none}'`);
@@ -402,14 +405,15 @@ function fitsRead(u: Use, type: LogType): void {
     const m = given(u.port).find((x) => x.name === t.name), why = m ? apart(t, m) : "it has no such message";
     if (why) throw misfit(u, t.name, why, `the log ${u.log} takes ${written(t)}, and ${its} cannot be given each of them: ${why}. Its key would stop at the first one`);
   }
-  const s = stops(u.port, [...type.messages.map((m) => m.name), ...(tells(u.port) ? [TRUNCATED] : [])]);
-  if (s) throw misfit(u, s.message, s.why, `the log ${u.log} can hand over ${s.message} to ${its} where ${s.why}: the key would stop there. ${s.mend}`);
+  // (each message that a closed contract has of the log is one that its start takes: it has to be somewhere in the protocol, and the log speaks nowhere else)
+  const open = notClosed(u.port);
+  if (open) throw misfit(u, open.message, open.why, `${its} reads the log ${u.log}, and ${open.why}: a message of the log would come where nothing takes it, or never again, and its key would stop. ${open.mend}`);
 }
 
 /** the most bytes that one step of the component appends by this port */
 function stepOf(u: Use, type: LogType): number {
   const most = (u.port as Marked).most;
-  if (most === undefined) throw new Error(`internal error: the module of ${u.component} does not say how many messages a step sends on ${u.port.name}`);
+  if (most === undefined) throw new Error(plain(`internal error: the module of ${u.component} does not say how many messages a step sends on ${u.port.name}`));
   return most * Math.max(...appended(u.port).map((m) => largestOf(m, type.text)));
 }
 /** the most bytes that one step of each component appends to a log */
