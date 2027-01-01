@@ -4263,9 +4263,10 @@ export class Runtime {
    *  in flight. `id` is the message's id, or for a replay's copy its `ref` (F1): a copy shares its id with the reply it
    *  repeats. A message the runtime settled already (the peer took it before it sent a message the runtime took:
    *  L0-F1) is not in flight: settling it again changes nothing. On a queue the network keeps in order (no `order
-   *  none`, no `reorder` budget), a message taken settles every earlier one of its queue first: the peer took them. */
-  settle(entity: string, port: string, id: string, how: "taken" | "lost" | "unknown" = "taken"): void {
-    this.exclusive(entity, "settle", (hold) => {
+   *  none`, no `reorder` budget), a message taken settles every earlier one of its queue first: the peer took them.
+   *  Returns the breaches that it found, which no answer of a step has. */
+  settle(entity: string, port: string, id: string, how: "taken" | "lost" | "unknown" = "taken"): { breach?: string[] } {
+    return this.exclusive(entity, "settle", (hold) => {
       // (no function of the host is called before it is done)
       hold.half = true;
       const its = (fresh: string[]): void => {
@@ -4274,8 +4275,9 @@ export class Runtime {
         hold.half = false;
         if (gone?.length) this.left?.off(entity, gone, true);
       };
-      if (this.redelivers(this.port(port))) this.attempt<{ breach?: string[] }>(entity, hold, (fresh) => { its(fresh); this.askAgain(entity, hold); return {}; });
-      else its([]);
+      if (this.redelivers(this.port(port))) return this.attempt<{ breach?: string[] }>(entity, hold, (fresh) => { its(fresh); this.askAgain(entity, hold); return {}; });
+      its([]);
+      return {};
     });
   }
   /** what it took off, for the adapter to hear of once it is done */

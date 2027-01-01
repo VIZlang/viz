@@ -2064,7 +2064,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   that disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
   call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
   `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value leaves
-  unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
+  unchanged. What a settlement finds (`ack_refused`, say: "Brokers") is in the result of no step. `onBreach` has it, without a `delivery`, or else standard error, under both adapters, and `runtime.settle` returns it, as `breach`. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
   list in its response (`breach`), also with the status of a step that threw; for a timer or a timeout it fires itself,
   the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
   durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
