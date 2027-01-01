@@ -228,19 +228,38 @@ export function step(logs: ReadonlyMap<string, Log>, s: { rows: readonly Took[];
  *  has done, from any place, and none while there is no group. It is not asked whether an older one of the key stays, since none can: what a
  *  group has done of a key is the first of it that the log has (Lemma 2 (a)), and so is what every group has done. */
 function makeRoom(draft: Draft, room: { bytes: number; policy: "refuse" | "oldest" }, asked: number): Full | undefined {
-  const { log, piece: { records } } = draft;
-  let stay = records.bytes, way: { group: string; key: Key } | undefined;
-  for (const e of records) {
-    if (stay + asked <= room.bytes) break;
-    if (room.policy === "refuse") {
-      const g = log.groups.find((x) => !draft.done(x, e));
-      if (g) way ??= { group: g.name, key: e.key };
-      if (g || !log.groups.length) continue;
-    }
+  const { log, piece: { records } } = draft, refuse = room.policy === "refuse";
+  let stay = records.bytes;
+  if (stay + asked > room.bytes) for (const e of refuse ? spent(draft) : records) {
     draft.leave(e);
     stay -= e.size;
+    if (stay + asked <= room.bytes) break;
   }
-  return stay + asked <= room.bytes ? undefined : { log: log.name, asked, free: Math.max(0, room.bytes - stay), ...way };
+  return stay + asked <= room.bytes ? undefined : { log: log.name, asked, free: Math.max(0, room.bytes - stay), ...(refuse && waitsFor(draft)) };
+}
+
+/** How many records the walk below looks at for each row of a group, before it goes by the rows: one by its key costs about three times as much. */
+const LOOK = 4;
+/** The records that every group has done, in the order of the log. A log that has no room is full of what some group has not done, and asks this
+ *  at each frame while a step waits: so the walk from the start ends soon after the lowest floor, and goes on by the rows of the group of that
+ *  floor. None is left out: what this group has done at or above its floor is of a key of which it has a row, with what the step itself ends; and
+ *  from any place on it is the first of that key (Lemma 2 (a)), so the first one that some group has not done ends the key. */
+function* spent(draft: Draft): Iterable<Entry> {
+  const { log: { groups }, piece: { records } } = draft, last = lowest(groups);
+  if (!last) return;
+  const floor = last.floors[0]!, own = draft.rows.get(last) ?? new Map<Key, Row>(), all = (e: Entry): boolean => groups.every((g) => draft.done(g, e)), more: Entry[] = [];
+  let look = LOOK * (last.rows.size + own.size), from = Infinity;
+  for (const e of records) { if (e.at[3] >= floor && look-- === 0) { from = e.at[3]; break; } if (all(e)) yield e; }
+  if (from < Infinity) for (const key of new Set([...last.rows.keys(), ...own.keys()])) for (const e of records.of(key, from)) { if (!all(e)) break; more.push(e); }
+  yield* more.sort((e, f) => e.at[3] - f.at[3]);
+}
+const lowest = (groups: readonly Group[]): Group | undefined => groups.reduce<Group | undefined>((l, g) => (l && l.floors[0]! <= g.floors[0]! ? l : g), undefined);
+
+/** The first record that some group has not done, and the first of these groups: below the lowest floor there is none. */
+function waitsFor(draft: Draft): { group: string; key: Key } | undefined {
+  const { log: { groups }, piece: { records } } = draft;
+  for (const e of records.from(lowest(groups)?.floors[0] ?? Infinity)) { const g = groups.find((x) => !draft.done(x, e)); if (g) return { group: g.name, key: e.key }; }
+  return undefined;
 }
 
 // ---------------------------------------------------------------- what leaves by age, and the floor

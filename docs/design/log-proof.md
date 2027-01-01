@@ -626,6 +626,14 @@ step that holds it (points 5 and 6 of 1.4). A kept body goes only with the `Ack`
 
 So room with `refuse` takes nothing that somebody still has to read; and with no group on the log it takes nothing.
 
+*How these are found.* Not by a walk through the whole log, but the answer is that of such a walk (point 4 of 1.4). Let
+G be the group with the lowest floor f. Below f every group has done every record, by (b) of Lemma 2: each one there
+can leave, and none is in the way. At f or after it, what every group has done is done by G, so its key has a cursor in
+G, on record or from this step. From any offset on, what every group has done of a key is the first of what is there,
+by (a) of Lemma 2: the first one that somebody has not done ends the key. So the walk may end anywhere at or after f
+and go on by these keys, in the order of the offsets. What leaves changes no row, since every group has done it; so the
+first record that is in the way is found from f on, before or after.
+
 **Lemma 3a (an age is not cut short).** Let the reader keep RD7. Call the store *open* at a moment if the `next` of the
 last time on record is not past, or if a later clock, for which the disk had no room, would still say so (1.4). Then (a)
 the time of a store never goes back. (b) A closing never makes `due` less, and makes it more by its own length at most;

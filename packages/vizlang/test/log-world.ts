@@ -562,7 +562,8 @@ export function search(R: Rules, w: World, most = 400_000, stuck = true): Result
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 /** numbers in [0, 1) from a seed */
-const numbers = (seed: number) => (): number => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 2 ** 32; };
+/** numbers from 0 to 1 by chance, the same ones for the same seed */
+export const numbers = (seed: number) => (): number => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 2 ** 32; };
 
 /** A run of a world drawn by `seed`: up to 9 keys and 4 groups, limits that change, a second log, a clock that jumps, a store that closes, and `n` moves;
  *  then nothing new is sent, and all has to be done in the end. What is wrong with it, or null. */
