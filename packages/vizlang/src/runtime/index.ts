@@ -2655,9 +2655,10 @@ export class Runtime {
   /** The send `d` of the message `x`, which the ledger has, came, whether it made a step or not */
   private cameToo(i: number, x: Kept | Over, d: number): void {
     const last = Math.max(x.d ?? 0, x.came ?? 0), passes = this.sendsPass(i) && this.brokerOf(i)!.deadLetter !== undefined;
-    if (!passes && d <= last) return;
+    // (an earlier version of the program can have left gaps, where its sends could pass each other: one that comes late fills its own)
+    if (!passes && d <= last && !x.gaps) return;
     saved(x);
-    if (passes) { x.gaps = gapsPast(x.gaps, last, d); if (!x.gaps.length) delete x.gaps; }
+    if (passes || d <= last) { x.gaps = gapsPast(x.gaps, last, d); if (!x.gaps.length) delete x.gaps; }
     if (d > last) x.came = d;
   }
   /** `n` sends of a message reached no step: each spends the first `loss` budget of the port that is not spent. The number of those that
@@ -2887,7 +2888,7 @@ export class Runtime {
         this.tellLate(entity, inst, fresh, i, key, kept?.id, kept, true);
         this.givesUp(entity, inst, i, key, s, hold, {
           of: { id: kept?.id, e: kept?.e },
-          then: () => { const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq, kept.c); if (gone) gone.inferred = 1; },
+          then: () => { const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq, kept.c); if (gone) gone.inferred = passes ? 2 : 1; },
         });
         ended = hold.ended;
       }
@@ -3045,8 +3046,8 @@ export class Runtime {
     } else if (a.is === "copy") this.cameToo(i, was!, name.d);
     else if (name.id !== undefined) {
       const x = overOf(L.dead, i, name.id, name.enq, a.c);
-      // (one whose dead letter was inferred has a report to come, which counts the sends where they pass each other)
-      if (x?.how === "presumed" || (x?.inferred && this.sendsPass(i))) this.cameToo(i, x, name.d);
+      // (one whose dead letter was inferred has a report to come, which counts the sends where the next message did not)
+      if (x?.how === "presumed" || x?.inferred === 2) this.cameToo(i, x, name.d);
     }
     if (a.past) this.nowPast(L, qk, a.past);
     if (a.holes) this.holes(L, i, a.holes, true);
@@ -3193,8 +3194,9 @@ export class Runtime {
     if (was && (was.how === "dead" || was.how === "dropped" || reason !== "limit")) {
       // (9.6: an enqueue of which no send made a step, or the report of before once more. The first one after an event that was inferred is the report of that)
       if (was.inferred) {
-        // (the sends that were not there when the next message showed it: each has come by now, or is lost)
-        const n = this.sendsPass(i) ? notCome(was, N!) : 0;
+        // (the sends that were not there when the next message showed it: each has come by now, or is lost. Not where that message counted them, also under an earlier version of the program or of the runtime; and a broker that
+        //  ended the message for another reason made no more of them)
+        const n = was.inferred === 2 && reason === "limit" ? notCome(was, N!) : 0;
         this.tellHoles(inst, fresh, i, key, { id }, n);
         this.holes(L, i, n, true);
         delete saved(was).inferred;

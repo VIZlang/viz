@@ -1234,7 +1234,9 @@ Without an id (allowed with `redeliver` alone): the same name and fields. An ins
   **With a `dup` and no order** (`order none`, or a `reorder`) **a delivery does not show one.** For a `dup` the broker sends a message again, and gives it up, past a send that is on its way (rules 2 and 7), and the later send can come first. So one that has not come is not lost yet.
   The ledger keeps the counts that have not come. One that comes late is taken off them and runs as a copy, also where the record of a later send would answer its request. The adapter makes the report only once each send has its answer or is given up for good (A7), so those that are left then are the holes, and are told there. At the next message of the key (L3)
   as many sends may be missing as the `dup` budget has, beside the `loss`: the report says which of them were lost. With no `dead_letter` there is no report, and nothing is counted: a send can be on its way for ever.
-  (A sound broker was told `broker_sends_lost` at a delivery, and `message_replaced` at a next message: shown, on each host. The model has both runs.)
+  Only a report with the reason `limit` counts them there. A broker that purged the message, or let it expire, made no more sends, and the model's run has them still on their way.
+  The ledger keeps which of the two counted the sends of a message that a next one showed, that next message or the report. So none is counted twice, and none is left out, when the next version of the program has another order or other faults, or an earlier version of the runtime wrote the ledger.
+  (A sound broker was told `broker_sends_lost` at a delivery, and `message_replaced` at a next message: shown, on each host. The model has both runs. A first form of this rule counted at each report after a next message, and a sound broker that had purged the message was told `broker_sends_lost`: shown too.)
 
 **Shown on the trial:**
 

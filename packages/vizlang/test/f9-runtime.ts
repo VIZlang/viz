@@ -85,6 +85,8 @@ interface Host {
   /** in process only: the stored instance, and one put in its place */
   data?(): InstanceData;
   put?(d: InstanceData): void;
+  /** the run ends, and the next one on what it stored has another version of the program */
+  becomes?(p: Program): Promise<void>;
   /** in process only: the contract timeout of the component, which waits (`late`) */
   expire?(): Promise<void>;
   close(): Promise<void>;
@@ -102,8 +104,8 @@ const OURS: Under = { Runtime, DurableRuntime, MemoryStore, Engine, serveHttp, s
 const ABOUT = /: (message_not_run|message_run_as_copy|dead_letter_after_ack|dead_letter_again|dead_letter_out_of_order|dead_letter_inferred|acknowledged_dead|answer_in_time|broker_sends_lost|broker_sends|broker_places|message_id_reused|message_replaced|message_dropped|acknowledged_again|ack_refused|nack_refused|report_before_upgrade): |broke the property/;
 async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Promise<Host> {
   const notices: string[] = [], onNotice = (text: string) => { if (ABOUT.test(text)) notices.push(text); };
-  const gen = await generated(p), breaches: string[] = [], violations: string[] = [], answers: Answer[] = [];
-  let clock = 1000;
+  const breaches: string[] = [], violations: string[] = [], answers: Answer[] = [];
+  let gen = await generated(p), clock = 1000;
   const opts = {
     ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onNotice, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); } }),
     output: (o: Outbound) => {
@@ -122,10 +124,10 @@ async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Pr
       if (JSON.stringify(text) !== JSON.stringify(c.co.map((m) => m.m))) throw new Error(`the state's queue is ${c.co.map((m) => m.m).join() || "empty"}, and in flight is ${text.join() || "nothing"}`);
     }
   };
-  const again = () => {
+  const again = (now = stored) => {
     for (const id of done.splice(0)) rt.settle("e", "ctl", id);
     alike();
-    if (!stored) return;
+    if (!now) return;
     const d = JSON.parse(JSON.stringify(rt.exportInstance("e")));
     rt = new R(gen, opts as never);
     rt.importInstance("e", d);
@@ -145,6 +147,7 @@ async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Pr
     async places() { const x = rt.places("e", "jobs"); return `${x.places}; at=${x.at}`; },
     data: () => JSON.parse(JSON.stringify(rt.exportInstance("e"))),
     put(d) { rt = new R(gen, opts as never); rt.importInstance("e", d); },
+    async becomes(other) { gen = await generated(other); again(true); },
     async expire() {
       clock += 1000;
       const t = rt.exportInstance("e")!.due.map(([, x]) => x).find((x) => "msg" in x && x.msg === "Late") as { port: string; msg: string; generation: number; key?: string }, got = rt.timeout("e", t.port, t.msg, t.generation, t.key).outcome;
@@ -164,7 +167,8 @@ const watched = ({ Runtime: R }: Under): void => {
 watched(OURS);
 
 async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restarted", asks = false): Promise<Host> {
-  const gen = await generated(p), breaches: string[] = [], violations: string[] = [], notices: string[] = [];
+  const breaches: string[] = [], violations: string[] = [], notices: string[] = [];
+  let gen = await generated(p);
   /** `res`: the request that waits for the broker's word; undefined, the runtime that made it is gone */
   const answers: (Answer & { res?: http.ServerResponse })[] = [];
   /** how many answers of each key the runtime owes the broker: of a queue it sends the first, and the next one once that has settled */
@@ -203,8 +207,8 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
   let rt = await open();
   /** gives up after 5 s and 500 turns: a machine that stood still for the 5 s has given its answers few turns to come in */
   async function wait(f: () => boolean | Promise<boolean>, what: string): Promise<void> { for (let t = Date.now(), turns = 0; !(await f()); turns++, await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000 && turns > 500) throw new Error(`waited 5 s for ${what}`); }
-  const again = async () => {
-    if (kind !== "restarted") return;
+  const again = async (now = kind === "restarted") => {
+    if (!now) return;
     await rt.close({ stop: false });
     for (const a of answers) delete a.res;
     rt = await open();
@@ -271,7 +275,7 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
       was.destroy();
       await arrived();
     },
-    ...(kind !== "http" ? { unit: async () => (await fetch(`${rt.url}/v0/e/jobs`, { method: "POST", headers: { "content-type": "application/json", "conversation-key": "#k" }, body: '{"messages":[{"message":"Job","id":"u","fields":{"b":"#b"}}]}' })).status } : {}),
+    ...(kind !== "http" ? { becomes: async (other: Program) => { gen = await generated(other); await again(true); }, unit: async () => (await fetch(`${rt.url}/v0/e/jobs`, { method: "POST", headers: { "content-type": "application/json", "conversation-key": "#k" }, body: '{"messages":[{"message":"Job","id":"u","fields":{"b":"#b"}}]}' })).status } : {}),
     async close() {
       await rt.close({ stop: false }).catch(() => {});
       peer.closeAllConnections();
@@ -311,6 +315,13 @@ const scene = (name: string, p: Program, all: string, waits = all): Script => ({
     is([...h.breaches.slice(b).map(kind), ...h.notices.slice(n).map(kind)].join(), want, `the move ${k + 1} of ${moves}`);
     b = h.breaches.length; n = h.notices.length;
   }
+} });
+/** the moves `all`, at which nothing is told, and then `rest` on the next version of the program. (`serveHttp` keeps nothing that a later run could have) */
+const swap = (name: string, p: Program, all: string, then: Program, rest: string): Script => ({ name, p, async run(h, is) {
+  if (!h.becomes) return;
+  await scene("", p, all).run(h, is);
+  await h.becomes(then);
+  await scene("", then, rest).run(h, is);
 } });
 const N5 = "redeliver on jobs, dead_letter 5 on jobs";
 const scripts: Script[] = [
@@ -1103,6 +1114,14 @@ const scripts: Script[] = [
       is([say(await h.report("j")), kinds(h)], ["dead_letter", ""], "no send is missing");
     } },
     scene(`holes: \`dup\` and \`${what}\`: more sends are missing at a next message than the \`dup\` lets be on their way`, p, "j#1:nack taken j2#1:later>message_replaced"),
+    // (a broker that ended the message for another reason made no more sends)
+    ...["expired", "purged", "rejected"].map((r) => scene(`holes: \`dup\` and \`${what}\`: a next message shows the dead letter, and the report says ${r}: the last send was never made, and is not lost`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, `j#1:nack taken j2#1:later !j/${r}`)),
+    scene(`holes: \`dup\` and \`${what}\`: a next message shows the dead letter, and the report says purged: that spends no \`loss\``, { ...p, faults: `${p.faults.replace("dead_letter 3", "dead_letter 2")}, loss 1 on jobs` }, "j#1:nack taken j2#1:nack taken !j/purged !j2"),
+    // (the next version of the program has other faults, or another order. What it stored says whether the sends were counted at the next message)
+    swap(`holes: \`dup\`, and \`${what}\` from the next version on: the \`loss\` that the next message spent is not spent again at the report`, { faults: `${N2}, dup 1 on jobs, loss 1 on jobs` }, "j#1:nack taken j2#1:later", { ...p, faults: `${p.faults.replace("dead_letter 3 on jobs, dup 1 on jobs", "dead_letter 2 on jobs, dup 1 on jobs, loss 1 on jobs")}` }, "!j"),
+    swap(`holes: \`dup\` and \`${what}\`, and in order from the next version on: a send that never came is told at the report all the same`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, "j#1:nack taken j2#1:later", { faults: `${N2}, dup 1 on jobs` }, "!j>broker_sends_lost"),
+    swap(`holes: \`dup\` and \`${what}\`, and in order from the next version on: a send that comes late is not lost`, p, "j#1:nack taken j#3:nack taken", { faults: `${N3}, dup 1 on jobs` }, "j#2:nack taken !j"),
+    swap(`holes: \`dup\` and \`${what}\`, and in order from the next version on: a send that comes late, after the next message, is not lost`, p, "j#1:nack taken j#3:nack taken j2#1:later", { faults: `${N3}, dup 1 on jobs` }, "j#2:nack>message_run_as_copy !j"),
   ]),
   // (the copy makes no step, and its send came all the same)
   ...([["the report", N2, false], ["a later send that runs", N3, true]] as const).map(([what, faults, more]): Script => ({ name: `9.5: with \`dup\` a copy of a message that is \`presumed\` finds no place, and its send is not lost: ${what}`, p: { faults: `${faults}, dup 1 on jobs`, max: 1 }, async run(h, is) {
@@ -2339,7 +2358,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a refused Nack of a delivery before the last is told, the Ack first", "    if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};\n", "", I, "L5: the Nack of a delivery before the last"),
   m("9.4: answer_in_time: a Nack before the last excuses the Ack of its step", "(last && [...L.ans.values()]", "([...L.ans.values()]", I, "9.4: answer_in_time: the Ack followed a Nack"),
   m("9.5: a send that came and did not run counts as lost", "saved(dead!).came = Math.max(d, dead!.came ?? 0);", "", I, "9.5: the sends that came after the end"),
-  m("9.5: with `dup` a send that ran as a copy counts as lost", "if (x?.how === \"presumed\" || (x?.inferred && this.sendsPass(i))) this.cameToo(i, x, name.d);", "void x;", I, "9.5: with `dup` a send that runs as a copy"),
+  m("9.5: with `dup` a send that ran as a copy counts as lost", "if (x?.how === \"presumed\" || x?.inferred === 2) this.cameToo(i, x, name.d);", "void x;", I, "9.5: with `dup` a send that runs as a copy"),
   m("with `dup` and no order a send that has not come is a lost one at the next", "if (arrival.holes && this.sendsPass(i)) {", "if (arrival.holes && i < 0) {", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is `presumed`"),
   m("with `dup` and no order the sends that never came are told to no one", "gaps: gapsPast(was!.gaps, was!.d!, name.d)", "gaps: was!.gaps", I, "holes: `dup` and `reorder`: a send that never came is told at the report, of a message that is held"),
   m("with `dup` and no order the sends before the first that came are told to no one", "gaps: gapsPast(undefined, 0, name.d)", "gaps: []", I, "holes: `dup` and `reorder`: the sends before the first that came are told at the report"),
@@ -2349,8 +2368,12 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3: with `dup` and no order any number of sends may still come at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);", "passes ? 0 : notCome({ ...kept, d: kept?.d ?? c.nk! }, N));", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
   m("L3: with `dup` and no order a lost send is taken off twice", "        if (!passes) this.holes(L, i, lost, true);", "        this.holes(L, i, lost, true);", I, "holes: `dup` and `reorder`: the `loss` is spent at the report, and not at the next message too"),
   m("L3: with `dup` and no order the next message does not wait for an `Ack`", " || this.sendsPass(i))) return", ")) return", I, "holes: `dup` and `reorder`: the next message waits for the `Ack`"),
-  m("9.5: with `dup` and no order the report says nothing of the sends that never came, once the next message told the dead letter", "const n = this.sendsPass(i) ? notCome(was, N!) : 0;", "const n = 0;", I, "holes: `dup` and `reorder`: a next message comes, and the last send never does"),
-  m("9.5: with `dup` and no order a send that comes after the next message is lost all the same", " || (x?.inferred && this.sendsPass(i))", "", I, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
+  m("9.5: with `dup` and no order the report says nothing of the sends that never came, once the next message told the dead letter", "const n = was.inferred === 2 && reason === \"limit\" ? notCome(was, N!) : 0;", "const n = 0;", I, "holes: `dup` and `reorder`: a next message comes, and the last send never does"),
+  m("9.5: with `dup` and no order a send that comes after the next message is lost all the same", " || x?.inferred === 2", "", I, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
+  m("9.5: with `dup` and no order the sends of a message that the broker ended for another reason are lost", "was.inferred === 2 && reason === \"limit\" ?", "was.inferred === 2 ?", I, "holes: `dup` and `reorder`: a next message shows the dead letter, and the report says"),
+  m("9.5: the sends that the next message counted are counted again at the report, where the next version of the program has a `dup` and no order", "was.inferred === 2 && reason === \"limit\" ?", "was.inferred && this.sendsPass(i) && reason === \"limit\" ?", I, "holes: `dup`, and `reorder` from the next version on"),
+  m("9.5: the sends that are left to the report are told to no one, where the next version of the program keeps the order", "was.inferred === 2 && reason === \"limit\" ?", "was.inferred === 2 && this.sendsPass(i) && reason === \"limit\" ?", I, "holes: `dup` and `reorder`, and in order from the next version on: a send that never came"),
+  m("9.5: a send that comes late is lost all the same, where the next version of the program keeps the order", "if (!passes && d <= last && !x.gaps) return;", "if (!passes && d <= last) return;", I, "holes: `dup` and `reorder`, and in order from the next version on: a send that comes late"),
   m("with `dup` and no order the sends that have not come are forgotten at the end of the message", ", ...(k.gaps ? { gaps: k.gaps } : {})", "", "runtime/broker.ts", "holes: `dup` and `reorder`: a send that never came is told at the report, past a next message"),
   m("9.5: with `dup` a copy that finds no place counts as lost", "this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }", "this.holes(L, i, arrival.holes, true); }", I, "9.5: with `dup` a copy of a message that is `presumed` finds no place"),
   m("9.5: with `dup` the sends before a copy that finds no place are lost with no word", "{ this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }", "this.cameToo(i, over, d);", I, "9.5: with `dup` a send that is missing before a copy that finds no place"),
@@ -2389,7 +2412,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("a second report of a dead message is not told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (enq === null) this.note("),
   m("a second report is not told where the sends of a new enqueue cannot have been lost, though their steps can have failed", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (!sameEnqueue(L.dead, i, id, enq, what) && !this.holes(L, i, N!, false)) this.note(", I, "9.6: a second report of a dead message is told where no send"),
   m("a report that names its enqueue is told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else this.note("),
-  m("the first report after an inferred dead letter is told", " if (gone) gone.inferred = 1;", ""),
+  m("the first report after an inferred dead letter is told", " if (gone) gone.inferred = passes ? 2 : 1;", ""),
   m("no smaller count is new work after an Ack", "    if (d < x.d && !this.hasFault(i, \"dup\")) return \"new\";\n", "", I, "9.6: a smaller count than that of the last Ack"),
   m("what crossed the Ack is new work", "    if (d < x.d && !this.hasFault(i, \"dup\")) return", "    if (!this.hasFault(i, \"dup\")) return"),
   m("9.8: the answer that has a dead letter is not given again, once the Ack of its message settled as unknown", "n !== undefined && n === dead.d) return false;", "n !== undefined && n === dead.d && n < 0) return false;", I, "9.8: the answer that has the dead letter of the message before"),
