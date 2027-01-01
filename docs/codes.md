@@ -373,6 +373,8 @@ In `"warning_codes"`, one for each text of `"warnings"`, in the same order.
 | `warning.durable_no_dedup` | A 'provides' port of a durable service has no 'dedup'. | `port` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.durable_no_dup` | A port of a durable service has no 'dup' budget. | `port` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.durable_no_idempotent` | The contract of a 'requires' port of a durable service declares no 'idempotent' message. | `port`, `contract` | [durable-services-01](spec.md#durable-services-01) |
+| `warning.for_each_in_one_instance` | A property 'for each' value of a key is checked in one instance of a 'per' component at a time: two instances that each keep it can break it together, with the same value. | `property`, `variable`, `type`, `component`, `instance` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
+| `warning.time_stands_still` | With a lag of 0, timers can fire for ever at one instant, each time due at once: while they do, no time passes, and what would come later in such a run is not checked. | `timers` | [time-01](spec.md#time-01) |
 | `warning.two_loops` | Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it. | `port`, `contract`, `timeout`, `at`, `provides`, `requires`, `add_timeouts` | [time-01](spec.md#time-01) |
 | `warning.window_redelivered` | A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'. | `port`, `fields` | [brokers-01](spec.md#brokers-01) |
 

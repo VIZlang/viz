@@ -285,14 +285,24 @@ function start(key, uri) {
 
 function publish(uri, text, svc, result, header, maxStates) {
   const W = vscode.DiagnosticSeverity;
+  const link = (related) => related.map(
+    (r) => new vscode.DiagnosticRelatedInformation(new vscode.Location(r.file === "service" ? svc.uri : uri, toRange(r.range)), r.message),
+  );
+  // a warning changes no verdict, and comes with any
+  const warned = analysis.warningsOf(result, svc.text).map((w) => {
+    const d = diag(header, w.message, W.Warning, w.code);
+    d.relatedInformation = link(w.related);
+    return d;
+  });
   if (result.result === "proved") {
-    checkDiags.set(uri, []);
-    setVerdict(uri, "$(pass) VIZ: proved", `Proved: ${result.states} states, ${(result.properties || []).length} properties, ${(result.goals || []).length} goals.`);
+    checkDiags.set(uri, warned);
+    const rests = analysis.assumed(result);
+    setVerdict(uri, "$(pass) VIZ: proved", [`Proved: ${result.states} states, ${(result.properties || []).length} properties, ${(result.goals || []).length} goals.`, ...rests.map((a) => `Assuming: ${a}`)].join("\n"));
     return;
   }
   if (result.result === "inconclusive") {
     const msg = `No verdict: ${result.reason} In the editor, the budget is the setting viz.maxStates (now ${maxStates}).`;
-    checkDiags.set(uri, [diag(header, msg, W.Warning, "inconclusive")]);
+    checkDiags.set(uri, [diag(header, msg, W.Warning, "inconclusive"), ...warned]);
     setVerdict(uri, "$(warning) VIZ: inconclusive", msg);
     return;
   }
@@ -306,10 +316,8 @@ function publish(uri, text, svc, result, header, maxStates) {
   }
   const loc = analysis.locateViolation(result, text, svc.text);
   const d = diag(loc.range, result.detail, W.Error, result.kind);
-  d.relatedInformation = loc.related.map(
-    (r) => new vscode.DiagnosticRelatedInformation(new vscode.Location(r.file === "service" ? svc.uri : uri, toRange(r.range)), r.message),
-  );
-  checkDiags.set(uri, [d]);
+  d.relatedInformation = link(loc.related);
+  checkDiags.set(uri, [d, ...warned]);
   setVerdict(uri, "$(error) VIZ: violation", `${result.kind}: ${result.detail}`);
 }
 
