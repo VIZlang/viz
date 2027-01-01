@@ -1,0 +1,10 @@
+component ZonesImpl for Zones {
+  var h: Hour
+  timer T
+  on cli?Go(k) {
+    if k >= 2 { h = now(Hour) + k } else { h = now(Hour) + (k + 1) }
+    start T at h
+    send cli!Now(now(Day), now(Hour), now(Half))
+  }
+  on T { send cli!Due(now(Hour)) }
+}

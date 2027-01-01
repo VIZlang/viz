@@ -1,0 +1,21 @@
+// G3 of item 4: an offset with seconds (Paris, 11 March 1911, from +00:09:21 to +00:00), before 1970.
+type Day  = date 1d in @1911-03-10 .. @1911-03-12 zone Europe/Paris
+type Hour = date 1h in @1911-03-10T22:00 .. @1911-03-11T02:00 zone Europe/Paris
+type Half = date 30min in @1911-03-10T22:00 .. @1911-03-11T02:30 zone Europe/Paris
+contract Clock {
+  message Go(k: int[0..5])
+  message Now(day: Day, hour: Hour, half: Half)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

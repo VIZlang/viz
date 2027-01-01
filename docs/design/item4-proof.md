@@ -3,8 +3,9 @@
 The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Named zones with daylight saving
 (D16)", obligation PO6). It defines what a date type with a named zone means, including the instants where the
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
-runtime computes the same clock, and lists what the proof rests on. **Status: draft for review.** No code lands
-before the owner has reviewed it and decided section 12.
+runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
+decided (2026-12-19); M1 to M5 are built (section 10;
+what was decided while building them is in 5.5 to 5.8); O1, O3, O5 (b), O8 and O9 of section 11 are open.**
 
 ## 1. Goal
 
@@ -15,7 +16,7 @@ type name a zone of the IANA time zone database:
 
 ```
 service S {
-  tz 2026c                                                  // the pinned release (Q3)
+  tz 2026f                                                  // the pinned release (Q3)
   ...
 }
 type Hour = date 1h in @2027-01-01 .. @2027-12-31 zone Europe/Paris
@@ -257,6 +258,13 @@ stretch between two boundaries of any clock. `timeConstants` (`check/timed.ts`) 
    clock reaches the instant first. No unit beyond e is ever made current. A timer at a date d > e has f(L_d) =
    f(L_n), the end of the span: it is armed and never fires, since no step of the span reaches that instant, and the
    runtime refuses every step at it (`outside_date_range`); with a fixed offset e = n − 1, so this is 0.1's guard.
+   The verdict follows 0.1's rule for the horizon, which does not change: the span is [f(L_0), f(L_n)), its end is not
+   an instant of the run, so a timer due at f(L_n) is due when no step exists, as one started with a duration that
+   reaches the end of the range is in 0.1. So a property without a bound that only this timer would satisfy holds inside
+   the range (it is owed at the horizon, not missed), a bound that ends inside the range is reported, and there is no
+   deadlock, since a timer is armed. What is new is that such a date can be written inside the declared range: with a
+   fixed offset every date of the range starts before its end. It does not make the verdict wrong, because the `range`
+   of the proof states where it holds, and no instant of that range is left out of the search.
 2. `Clocks` lists the boundaries f(L_i) of each clock (Lemma 2), not a + k·g; its segments, its `at`, `text`,
    `startText` and `parseStart` follow. `startText` writes the instant with its explicit offset when a clock names a
    zone (`@2027-10-31T02:30:00.000+01:00`), and `parseStart` refuses a start without an offset that falls in a gap or
@@ -324,8 +332,326 @@ and for a program whose date types all have fixed offsets, it is 0.1's search by
 - **Z5.** The runtime reads its clock once per step (0.1) and computes `now(D)`, a timer's first instant and the
   range check with the shared functions on the same table, so at every instant they equal the model's, which uses the
   same functions in the checker and in `viz run`.
-- **The cache.** The verdict cache of item 10 (PO16) keys on everything a verdict depends on; the release and the
-  tables' hashes join the key.
+- **The cache.** VIZ has no verdict cache yet. The one of item 10 (PO16) will key on everything a verdict depends on;
+  the release and the tables' hashes join the key (O8).
+
+### 5.5 As built (M2 and M3)
+
+What the code needs beyond the text above, each with its argument.
+
+- **The release and the names (Q3, Q8).** `tz 2026f` is a clause of the service. A release other than the package's is
+  refused whether or not a type names a zone; a stated release that no type needs is accepted, since it changes
+  nothing. The names are those of the release's list of canonical zones, compared with their case: a name that links to
+  another zone is refused, so one zone has one name in programs and proofs. A name is looked up in the list, never
+  opened as a path, so a host whose file names ignore case takes the same names.
+- **e, the last non-empty unit**, is the greatest i ≤ n − 1 with f(L_i) < f(L_n), one binary search over i. It is the e
+  of 5.2 (1): f(L_i) is non-decreasing, so for the greatest such i, f(L_{i+1}) = f(L_n) and unit i is not empty, and
+  every later unit starts at f(L_n) and is empty.
+- **max ℓ_i without listing the units.** `longestUnit` measures, for each transition u in [f(L_0), f(L_n)], the unit of
+  u − 1 (when u > f(L_0)) and the unit of u (when u < f(L_n)), and takes G too when a unit lies before, between or after
+  the measured ones. Every unit it does not measure is empty or lasts exactly G. By Lemma 2, f(L) = max(u_k, L − o_k),
+  with k the stretch that holds f(L): it is L − o_k, unless the clock jumped over L at u_k, and then it is u_k. Let unit i
+  be neither empty nor measured.
+  - It begins after the start of a stretch: if f(L_i) were a transition u, unit i, not empty, would be the unit of u,
+    which is measured. So f(L_i) = L_i − o_k.
+  - It ends in the same stretch, and not at a transition: with a transition u in (f(L_i), f(L_{i+1})], unit i would hold
+    u − 1 (every first instant is a whole ms), and the unit of u − 1 is measured. So f(L_{i+1}) is in stretch k and is
+    not u_k, and f(L_{i+1}) = L_{i+1} − o_k.
+
+  So ℓ_i = L_{i+1} − L_i = G. A unit whose label the clock jumps over begins at the transition: it is the unit of u,
+  which is measured (it lasts less than G when it ends in the same stretch), or an empty one before it, of length 0.
+  The units between the one of u − 1 and the one of u are empty: they begin after u − 1 and no later than u, so all at
+  u. The units between the one of u and the one of u′ − 1, for the next transition u′, begin after u and end before
+  u′, so they are not empty (a unit is empty only at a transition, Lemma 3) and last G; the same holds before the first
+  transition of the span and after the last. So G is counted exactly when some unit lasts it or a measured one is at
+  least as long, every other value is the length of a unit, and the result is the maximum, never more and never less.
+  `test/zones.ts` compares it with the longest of the units listed one by one, over random programs.
+- **The units that `advance` passes at once** (5.2 (4), `Clocks.pass`). `ms` whole ms after the end b of the current
+  unit, the clock is in the unit of b + ms, or in e when b + ms ≥ f(L_n). A timer waiting for date d must see its
+  boundary f(L_d) as a step, so the clock stops at the unit of f(L_d) − 1, the last one that begins before f(L_d): with
+  an empty unit before d, that is not d − 1. A run with decimals of ms is covered since every boundary is a whole
+  number of ms: the whole ms at or before an instant is in the same unit.
+- **The start (Q6).** `readings` lists every instant that shows a wall time. None means a gap, and the jump over it is
+  the first stretch whose peak is above it (Lemma 2); the message gives both offsets. Several means an overlap (a table
+  may give more than two), and the message lists each. A start with an offset is one instant and is always read. Its
+  offset may have seconds (`+00:09:21`) when a clock names a zone, since the zone's own offset may have them and the
+  start a trace writes must be read back.
+- **The record of a proof.** The checker has no ledger object yet (item 10). As section 8 says, a proof of a program
+  with a named zone names the release and the zones: in `range`, when a clock of the program is in one, and as data in
+  the key `tz`, always, a zone that no clock reads included, since its rules decided that its range is not empty.
+- **What is refused.** Nothing for the zone alone: engine E4 refused these programs until item 5 took dates and their
+  clock (docs/design/item5-proof.md, 3.2 and 3.4). `viz gen` and the runtime refused a named zone
+  until M4 (5.6).
+- **The reference of G5** (`test/differential/reference.ts`, `refUnits`, and `regions.ts`) shares nothing with
+  `Clocks`, f or the peaks: it walks the instants of the span on a grid and keeps the greatest label shown so far, the
+  definition of M and of now(D). It has its own start, boundary steps and constants. Its clocks count units of q, the
+  greatest common divisor of every constant of the program and of the differences between boundaries: an instant x is
+  at x/q, a guard x ◇ c with q | c holds iff x/q ◇ c/q, and the map is a bijection of the reals that keeps the order,
+  so the two region graphs are the same. A search that runs out of its budget compares nothing: the written programs
+  must all be compared, and `--zones` fails when fewer than one program in twenty has an empty unit, or fewer than one
+  in ten a unit longer than G. Its random programs (`generate-zones.ts`) use transitions whose instants and
+  offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
+  `Clocks` with `refUnits` alone (`test/zones.ts`).
+- **The record of G7** (`test/differential/dates-golden.json`) holds the texts of its programs and three digests of
+  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes). Those of the checks and
+  the modules are of the checker of before M2; O4 and then O6 wrote runs again, 299 of the 305 as of now, each compared
+  with the output before and reviewed. The record depends on neither the
+  vendored release nor the package's version, so a new one leaves it valid; a reviewed change of one output rewrites
+  that digest and no other.
+- **G4 on named zones.** `test/tz-host.ts` runs the language, run and G5 parts of `test/zones.ts` under the three host
+  zones in every `npm test`, and a checker that writes the host's offset into a start fails it.
+- **The mutations of `timeConstants` and `maxSegments`.** The first needs the program of section 9: two waits of
+  24 h 30 min that begin in the 25-hour day, whose second end is never in the same day; with G as the largest constant
+  the extrapolation forgets the end of the day, and the search finds a run that no instants realize. The second is
+  shown on section 5.2 (2)'s table, given to `Clocks`.
+
+### 5.6 As built (M4)
+
+What the design left open for the generated code and the runtime, each with its argument.
+
+- **The module's form of a zone.** Wherever a date type is written in a module (the types `Ti`, the service's data, the
+  variables, the clocks), its zone is `{ name, release, sha256 }`, in place of the table (`gen/model.ts`, `inModule`).
+  The validator computes the same form from the source's types and compares it like the rest of the data (rules R64,
+  R65 and R66 of docs/design/po17-proof.md), so a module that names another zone, release or hash is not an image of its
+  source. The types of the code keep the two forms apart: no clock function takes a type without its table.
+- **The hash.** Let a and b be the stretches that hold f(L_0) and f(L_n). The hash is the SHA-256 of the JSON text of
+  [f(L_0), [u_{a+1}, …, u_b], [o_a, …, o_b]] (`spanRules`), all whole ms.
+
+  **Lemma 7.** These rules determine f(L_i) for every i ≤ n, and W(t) for every t of the span. So two tables that give a
+  type the same hash (SHA-256 without a collision) give it the same units, unit lengths, timers' instants and range.
+
+  *Proof.* Let W′ be the clock of the rules alone, from f(L_0) on, with o_b kept for ever after u_b. It is W on
+  [f(L_0), f(L_n)], whose instants are all in the stretches a to b. For i ≤ n, f is non-decreasing, so f(L_i) is in that
+  interval, and it is the least t ≥ f(L_0) with W(t) ≥ L_i; W′ is W up to there, so it is also the least t ≥ f(L_0)
+  with W′(t) ≥ L_i, which the rules determine. ∎
+
+  In closed form, f(L) is the greater of f(L_0) and Lemma 2 on the table of the rules alone; the test rebuilds that
+  table for random types around the transitions of every zone and compares every label. f(L_0) is needed: when the clock
+  jumps over L_0, it is u_a, which is not among the transitions kept. What the zone does before or after the span is not
+  in the hash, since the type's clock does not read it.
+- **The load.** The runtime checks the module's version, then each date type of the service's data, the variables, the
+  `per` key and the clocks: the release is the package's, the zone exists in it, and the hash of the rules computed from
+  the package's own data is the module's. Then the release of the service's record of its zones, which also covers a
+  zone that only an unused type names. Any difference is `runtime.tz_mismatch`, thrown by the constructor, so no step
+  runs. The types `Ti` of the module are used for the bounds of a value alone, which are labels, so nothing reads their
+  zone. The HTTP adapters and the durable runtime are given a `Runtime` or make one, so the same check covers them.
+- **A timer at a date** (5.2 (5)) is armed at f(L_d) − now with the shared `unitStart`. A date whose units up to the
+  end of the range are all empty has f(L_d) = f(L_n): it is armed there, and a firing there is refused
+  (`outside_date_range`), as every step at that instant is. The stored state keeps the timer's deadline as every other
+  timer's, so rule O of docs/design/durable-proof.md (3.9) holds for it unchanged: an entry cut by an error of the store
+  or the clock leaves it owed, and the payment arms it from the committed state at the same instant (gate `owes` plays
+  a program whose timers are at dates of a named zone). M4 adds no entry of the runtime.
+- **The monitor (Q7, A-TZ1a).** At every observation of the clock inside the ranges (a message, a timer, a timeout, a
+  tick), the runtime compares, for each named zone of the component's clocks, W(now) − now on the pinned table with the
+  offset that the host's `Intl` gives (`runtime/host-zone.ts`, the one file that reads it). *It changes no step:* its
+  result reaches only the list of breaches and its own ledger, and an error of the host's data is "no data", never an
+  exception. *Outside the ranges* it does not look: the table answers for no instant there, and the step is refused with
+  its own breach. *A type that no clock reads* needs no monitor: a step reads of it labels alone, and the rules of its
+  zone decided only that its range is not empty, which is a fact of the pinned table.
+- **Reported once.** The monitor is A5 of docs/design/po11-proof.md, whose theorem gives "exactly once": an occurrence
+  is a clock and an episode, which starts at the first observation that differs or finds no data and ends at the next
+  one that agrees; the clocks of a zone whose episodes start together are told by one report, which names the zone (5.8,
+  Lemma 9). The ledger is in the instance, and the durable runtime stores it. "Reported at the start" for a host without
+  the zone (section 8) is the first observation of each instance, made before its first step: PO11's reports are per
+  instance, and the constructor has no instance to report to. The report itself is made when that entry ends, as every
+  report of PO11 (its section 3): the step the entry took, and the messages it sent, come before the call of `onBreach`,
+  so a host cannot use the report to hold the first step back.
+- **The conformance cases (G3)** are `test/conformance/cases/zone-*`: every trace of the coverage of each, in process and
+  over HTTP. The instants of the timers are also written by hand in `test/zones-runtime.ts`, so an error that `viz run`
+  and the runtime shared would be seen. The gates and mutations of M4 are there, and the durable runtime's in
+  `test/durable-runtime.ts` (gates `f3` and `owes`).
+- **The end of the range (O4).** The rule is O4's (a): at the end of the first range that ends, every clock shows the
+  unit that ends. The module and the runtime never show another one: a clock's `now(D)` is computed by a step or a tick
+  inside the ranges alone, and at that instant a step is refused and a tick keeps the state. No trace of the G3 cases
+  reaches that instant, so `test/zones-runtime.ts` plays it: the range that ends first declared second
+  (`zone-end-in-gap-later`), a message at its last millisecond and one at its end, refused with its violation and its
+  breach.
+
+### 5.7 The start of a run is the one written (O7)
+
+A start x is s + d: s the whole ms from `Clocks.from` to it, and 0 ≤ d < 1 its decimals of ms, at most 9. As one binary
+number it loses decimals when s is large (one day less 1 ms in, 0.9 is held as 0.90000000596), so the two are held apart
+(`RunStart` of `lang/dates.ts`): s as a number, d as the digits written. With k digits in d and 10^K ticks per ms, K ≥ k
+(`viz run` counts the start's decimals in its scale), D = d·10^K is a whole number of ticks.
+
+**Lemma 8.** (i) `parseStart` and `startText` are inverse on the starts of at most 9 decimals, up to the zeros at the
+end and the offset the start is written in. (ii) x is in the unit of s, for every clock. (iii) The end e of a unit,
+counted from the start in ticks as (e − s)·10^K − D in binary floating point, is exact when it is at most 2^53, and
+otherwise the value computed is at least 2^53. (iv) The checker's start, the end e of its segment less a whole number q
+of ticks, is held exactly.
+
+*Proof.* (i) Both move s by whole ms alone (the range's first instant and an offset are whole ms) and copy the digits.
+The last unit of a range may end after the year 9999, the last one a literal writes: a start there is written with its
+year, of 5 digits or 6 (Date's last is 275760), and read so (`parseLocal`); no literal of the language is. (ii) A
+boundary f(L) is a whole ms (Lemma 2), so f(L) ≤ s + d iff f(L) ≤ s; the unit of an instant is the last with f(L_i) at
+or before it (Lemma 1). (iii) P = (e − s)·10^K is a multiple of 2^K, so it is a double, computed without rounding, when
+P ≤ 2^(53+K). If P − D ≤ 2^53, then P < 2^53 + 10^K ≤ 2^(53+K) for K from 1 to 9, and with K = 0 D is 0 and P ≤ 2^53: P
+is exact, and the difference is a whole number of at most 2^53, so exact too. If P − D > 2^53, rounding keeps the order:
+with P exact, the difference is rounded to 2^53 or more; with P > 2^(53+K), its rounded value is at least 2^(53+K), and
+less D it is above 2^53. (iv) q < 2^53 is whole, so its remainder r by 10^K is exact, and so is (q − r)/10^K, a whole
+number of at most q; the start is s = e − (q − r)/10^K, D = 0 when r = 0, and s = e − (q − r)/10^K − 1, D = 10^K − r
+otherwise. ∎
+
+**Theorem 2.** The run from a start of at most 9 decimals of ms is the run from the instant written.
+
+*Proof.* The state after the start holds the units, right by (ii), the ends of the units, and the run's instants, which
+are counted from the start and do not name it. An end is compared with instants below 2^53 (`advance` refuses to pass
+it), so by (iii) each comparison is the one of the exact ends. An end made later adds a whole number of ms to an end the
+run has reached, below 2^53, so it is exact or at least 2^53 by the same argument. The start is shown and read back by
+(i), and the checker's by (iv). ∎
+
+*What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
+what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
+whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
+and count do not change, and its start is now the one solved. A given scale is a power of 10. One below 1 has ticks of
+10, 100, … ms, and is refused when the end of a unit of a clock is on none of them (`Clocks.between`), so that D is a whole
+number of ticks there too. The ends after the first range has ended are not asked for: one between two ticks counts as the
+later one, which is after the end of the span, itself a tick, so the range named as ended is the one that ended.
+
+**Lemma 9 (two instants plus durations).** `viz run` compares a + d with b + e as the program does, where a and b are
+instants of the run in ticks and d and e the durations added to each, in ms.
+
+*Proof.* a and b are integers of at most 2^53 − 1 in size (`exact`, `advance`). The sums may both pass 2^53 and round to one
+number: at 9 decimals of ms one day is 8.64·10^16 ticks. So X = a − b is compared with Y = (e − d)·10^k instead, which gives
+the same answer in the integers. Each is computed with one rounding to the nearest double (for k < 0, Y is the whole number
+nearest to a product that misses it by less than a half), which gives an integer below 2^53 exactly, gives any other as 2^53
+or more in size, with its sign, and never inverts an order. If X or Y is computed below 2^53, it is exact, and the other is
+exact or beyond 2^53 on its true side: the comparison is right. If both are at or above it, two different numbers may have
+rounded to one, and X − Y is computed on big integers; there k ≥ 0, since below that Y is at most a tenth of e − d. ∎
+
+### 5.8 A stored instance across a new release (O5)
+
+A store outlives the version of the package that wrote it. The host writes the new release in the program's `tz` clause,
+checks it again, generates the module and starts it on the same store. What may the new module do with an instance that
+the old one stored?
+
+**What a state holds of the rules.** Of a program with named zones, a stored state holds the current unit of each clock
+and its end, the deadline (not the date) of a timer started at a date, and values that steps chose by reading `now(D)`:
+a date kept, a window taken, a branch. A state with no timer at a date armed holds the other ones all the same.
+
+**The record.** The *rules* of a module are the list, over the clocks of the component with a named zone, in the order
+of the clocks, of their hashes (5.6). An instance carries the rules of the module that made it (`InstanceData.rules`,
+each with the type, the zone and the release, for the message): an initial one gets the module's, and the export of an
+instance writes the ones it carries. A program with no named zone records nothing, so its stored bytes are what they
+were.
+
+**The rule.** `Runtime.importInstance` takes an instance whose list of hashes is the module's, and refuses any other
+before any step (`runtime.tz_stored_mismatch`). An instance with no record counts as an empty list: it was stored by a
+program with no named zone, or by a build from before the record, whose rules are not known. The release, the zone's
+name and the type's name are not compared: by Lemma 7 the hash alone fixes what a clock reads, so a release that changed
+another zone, or a zone that the new release calls by another name, changes no step. No other part of an instance holds
+the name of a zone. The ledger of A5, the episodes of `tz_rules_differ` that are going on, holds places in the record:
+an episode is of the rules of a clock, and equal lists have the same rules at the same place, whatever each release
+calls them. (An instance stored before the ledger was by places has names there: each is read as every place that its
+own record gives that name.)
+
+**Lemma 9.** Over runs of modules whose lists of hashes are equal, each episode of each clock (a longest run of the
+observations of A5 at which the host's data for the clock's zone, by the name that the module of the run gives it,
+differs from the pinned rules) is told once, by a report that names that zone, and nothing else is told.
+
+*Proof.* At an observation, all the clocks of one name are compared alike: they have one zone, whose pinned offset and
+whose host's offset at that instant are one each. The step takes a clock out of the ledger when the two agree. When they
+differ it puts in the clocks of the name that are not there, and tells the name when there is one. So, by induction on
+the observations, after each of them the ledger is the set of the clocks that differ at it, since the step reads no name
+but its own module's, and the import between two runs keeps the places, which name the same clocks in both. A clock's
+episode begins at an observation where it differs and was not in the ledger, and at such an observation its name is
+told; a name is told at no other. ∎
+
+The three ways in which a release may change the names are cases of it.
+- *Renamed*: the clocks of `Europe/Paris` are now of a zone of another name. They stay in the ledger. An episode is told
+  once over the rename, and ends when the host agrees under the new name.
+- *Split*: two clocks of one name are now of two. After an observation under the one name both are in
+  the ledger, or neither, so an episode of the one name is told under neither of the two; and from then on each ends and
+  begins by itself. (With no observation since an earlier merge, one of them alone may be there: the ledger is that of
+  the last observation, made under other names, and the lemma holds of it as it is.)
+- *Merged*: clocks A and B of two names are now of one. When the host differed for B's old name alone, only B is in the
+  ledger. If the host differs for the one name now, A's episode begins there, and is told; B's goes on. A ledger by
+  names would have held the one name for B, and A's episode would never have been told.
+
+**Theorem 3.** Let runs of a module M, and then of a module M′, act on one store, the two generated from programs that
+differ at most in the release and in the names of their zones. (i) *Equal rules.* Every history of an instance over all
+the runs is a history of the durable runtime of M′ (and of M). So Theorem 1 of docs/design/durable-proof.md holds for it
+with the model of M′, and what `viz check` proved of the new program covers it, the steps before the upgrade included.
+(ii) *Different rules.* No run of M′ takes a step on an instance that M stored. Its history is one of M in which, from
+the upgrade on, only messages already committed are handed to their receivers and settled; the record still names the
+rules of M. So a later run of M continues it, and Theorem 1 holds for the whole with the model of M.
+
+*Proof.* (i) The step function reads the rules only through the clocks: the first instants f(L_i), i ≤ n (the unit of an
+instant, the ends and lengths of units, a timer at a date, the range), and W over the span (the monitor A-TZ1a; the
+offset in which an instant is written). By Lemma 7 equal hashes give equal values of all of them, clock by clock. The
+labels, the calendar and the windows read no zone. So the step functions of M and M′ are equal, on every state and
+input, and so are the initial states: a history of one is a history of the other. The ledger of A5 is read by no step,
+and by Lemma 9 its reports are those of one run, but for the names of the zones. (ii) Every step of the runtime (a
+message or a unit, a timer, a timeout, a tick) runs on the instance that `importInstance` gave it, so none runs. What
+the durable runtime does with no step reads no rule: the check of the store, the answer of a retry from its commit
+record, the pending reports, the hand-off of a committed message (its text was fixed by the commit), its settlement
+(`settle` takes the message off its queue and off the peer's side; it reads no clock), and the observation commits (a
+fence, the copies counted, a finding about a request). The commits of these keep the instance, or what `settle` made of
+it, with the rules it carries. In the model of M they are the receiver's take of a message, its loss and a copy by the
+network, or no action; each was open to M's own run. ∎
+
+**Why refuse, and not report.** The theorem that covers a run is of one model. With other rules the state need not be
+one that the model of M′ reaches: if the new release starts the hour 04:00 of tomorrow one hour later than the old one
+did, and an instance stored under the old one was at 04:00, then `now(D)` under the new one is 03:00: it goes back,
+which the corollary of Lemma 1 excludes, and which the window rule and the program itself rely on. A report would leave
+the step taken, and its commit and its messages with it. The refusal takes nothing: it can be undone by the old version.
+(A settlement writes a ledger of A5 stored by names back by clocks. A build that knows names alone does not read those,
+and would tell an episode that goes on once more; it loses none.)
+
+**Each entry, on an instance of other rules.**
+- *The restart* checks it as any other, reports its pending breaches and runs its publishers. Its timers and timeouts
+  are not armed: a firing could only be refused. One notice per instance and run names it (`onNotice`). The restart goes
+  on with the others.
+- *A message or a unit*: a retry of one taken before is answered from its record. Any other is refused before any step,
+  nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A
+  503 says that the message was not taken and may be sent again. What the sender then does is its own rule. A durable
+  VIZ sender keeps it in flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md,
+  11.5): from it no message is lost, and one run of it does not hand the message again sooner. (It holds the instant in
+  memory. A sender that restarts hands its messages in flight at its restart, so it may ask again before the delay is
+  over, and is refused again.) A sender of `serveHttp` reads no `Retry-After` here: it sends the message again after
+  longer and longer waits, and tells its host; if the host set `attempts`, it settles the message lost after them
+  (`onLost`), but only when no earlier try of it may still be taken (durable-l0.md, L0-F19). A client outside VIZ is asked to wait by the header, and nothing here rests on its doing so.
+- *A timer or a timeout* that the host fires all the same, and *a tick*, are refused by the same error. The runtime
+  arms nothing again after one: its timers are not a due of this run (rule O).
+- *A wake* and *a settlement* go on, by (ii). A message committed under the old rules reaches its receiver.
+- *`snapshot`* gives the state as committed, with no time passed to it.
+
+**What the host does.** It runs the version that stored the instance, on that store, until what must end there has
+ended, and gives the new version another store for the new entities (one store has one run at a time, so the two
+versions do not share it). Or it decides itself that the state fits the new rules, which VIZ cannot do for it today:
+item O9 of section 11.
+
+**In process.** `Runtime.exportInstance` and `importInstance` carry the record too, so a host that kept the exported
+instance itself meets the same refusal.
+
+**What the record does not see.** Any other change of the program between the two runs: the durable store does not know
+which program wrote it (OP-12 of docs/design/durable-proof.md). A named-zone range that is made longer over a new
+transition changes its hash and is refused too. So does a first unit that begins at another instant, which the hash
+holds. What the hash does not hold is the labels and the end of the range: a range made longer, or shorter, at its end
+with the same transitions keeps its hash, and so does another size of the unit, or a first label moved inside one gap,
+where the first instant is the same. The instance then goes on under the new program, as under any other change of it.
+
+**The arming again (O5 (b)): design, not built.** Let M′ have other rules, and let t be the last instant of the stored
+state (`now`). Say that the rules *agree up to t* when, for every clock and every label L_i, i ≤ n, f(L_i) = f′(L_i) or
+both are after t, and W = W′ on the part of the span up to t. A government's change is published before its first
+effect, so this is the common case. Let φ(s) be the stored state s in which the end of each current unit, and the
+deadline of each timer started at a date d whose first instant is after t, are computed again with f′; every other field
+is s's.
+
+*Obligation.* If the rules agree up to t and s is reached by M by a history σ whose last instant is t, then φ(s) is
+reached by M′ by σ. The sketch: by induction on σ. The units shown, the windows and the monitor up to t read only f at
+labels reached by t, and W up to t, which agree; so M′ takes the same steps with the same outcomes. A timer at a date
+armed at a step at t₀ ≤ t has the deadline f′(L_d) in M′: the same as in M when f(L_d) ≤ t, and φ's when it is after. A
+firing in σ was at an instant from f(L_d) to its lag after it, all at most t, so it is open to M′ too. What is left to
+prove: that a deadline of M that has not fired by t is not past its lag in one and not in the other; the units that the
+two make empty after t; the end of the range, which may move; and the ledgers of the monitors (an occurrence is named by
+its arming, and φ must keep the generation, or arm with a new one and prove that no firing of the old one is taken).
+
+*What it needs stored.* The clock and the label d of each timer started at a date (a deadline alone does not say whether
+it came from `at d` or `after`), and the rules themselves up to t, or their list [f(L_0), u, o] whole: a hash of the
+whole span cannot say where two rules part. An instance stored before that has neither, and stays with the refusal. A
+gate compares φ(s) with the state that M′ reaches by replaying σ, over random changes of the rules after and before t; a
+change before t must be refused.
 
 ## 6. The tz data and its provenance
 
@@ -334,22 +660,32 @@ The release is the input every proof above takes as given. What VIZ does with it
 - The package vendors, for one pinned release, the compiled data of every canonical zone of that release (the TZif
   format of the release's own compiler, version 2 or later: explicit transitions as 64-bit instants, and a footer
   rule for the instants after them). The build script that produces it records the SHA-256 of the release's source
-  archive and of each vendored file, and CI recompiles it and compares.
+  archive and of each vendored file, and CI recompiles it and compares. (M1: `scripts/tz.ts`, which downloads nothing.
+  The release publishes its code and its data as two archives; `scripts/tz-release.json` pins both by the size and the
+  SHA-512 of the release's announcement, and the script refuses any other. It builds the release's own `zic` and
+  `zdump`, and compiles with `-b slim`: the footer holds the rule instead of its transitions. A canonical zone is a
+  `Zone` of the release's main files, not a name that links to one.)
 - VIZ reads TZif and expands the footer rule with its own code (a few hundred lines in `lang/`), which joins the
-  trusted base of the checker and is tested by G1 to G3.
-- One vizlang release ships one tz release. A program states the release it was written against (`tz 2026c`, Q3);
+  trusted base of the checker and is tested by G1 to G3. A file is refused when its second block of data or its footer
+  is not what the format allows, or when the footer does not give the type of the last transition: its offset, its mark
+  of daylight saving and its name. With no transition the footer gives the local time of every instant (RFC 9636, 3.2 and
+  3.3), and the file's types are compared with nothing. Not looked at: the data of the first block, for readers of version 1, and the
+  characters and length of a name that the footer does not have, which the format only recommends.
+- One vizlang release ships one tz release. A program states the release it was written against (`tz 2026f`, Q3);
   a program that states another one is refused with the release the package has. Updating the tz data is a vizlang
   release, with the regression gate run over the corpus (only programs with named zones can change).
 
 ## 7. Effect on the search and the counts
 
-- **Programs with fixed offsets**: no change, byte for byte (Theorem 1, G7).
+- **Programs with fixed offsets**: no change, byte for byte (Theorem 1, G7), but for the last instant of a run with
+  several clocks (section 11, O4).
 - **Programs with named zones** are new, so nothing regresses. Their cost is 0.1's cost per unit: the start adds one
   choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
   number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
   zone with a one-hour overlap), which can only refine zones where a constant of the program lies between the two.
-- **E4** (item 5) treats the clock of dates by its boundary list (docs/design/item5-proof.md, section 3.4), so named
-  zones need no further change there.
+- **E4** (item 5) takes the values of dates and, in a program without `time`, their clock, those of a named zone
+  included. Its proof treats the clock of dates by its boundary list (docs/design/item5-proof.md, section 3.4), made
+  with the boundaries of this document.
 - **Acceleration of periodic timers** (item 7) does not touch the tickers in 0.2 (docs/design/item7-proof.md, open
   item O3).
 
@@ -357,9 +693,9 @@ The release is the input every proof above takes as given. What VIZ does with it
 
 | Id | Assumption | Side | How it is reported |
 |---|---|---|---|
-| A-TZ1a | The pinned table agrees with the host's tz data for the zone at every step's instant | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
-| A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated, and `viz tz-diff` (O2), narrow it |
-| A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI by recompiling from the archive of pinned SHA-256 | a CI failure, not a runtime breach |
+| A-TZ1a | The pinned table agrees with the host's tz data for the zone at every step's instant | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the first observation of each instance, 5.6) (the verdict, the runtime's clock and every step still use the pinned table) |
+| A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated narrows it, and so would `viz tz-diff` (proposed in O2, not built) |
+| A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI, and by the release workflow on the commit it packs, by recompiling from the archives of pinned SHA-512 (`scripts/tz-check.sh`) | a CI failure, not a runtime breach |
 | A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
 | A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
 | A1, A2, A4, A5 of PO17 | the JavaScript engine, the toolchain, the shared built-ins, the interpreter as the reference | unchanged | as in PO17 |
@@ -368,14 +704,16 @@ A-TZ1, that the pinned release states the rules the zone's authorities apply for
 conjunction of A-TZ1a and A-TZ1b: the monitor watches its first part, the pinned table against the host's data, and
 the second, the host's data against the authorities, stays a named assumption.
 
-The verdict's ledger (item 10) names the release and the zones for every program with a named zone: a `proved` for
-such a program reads "under the rules of tz 2026c for Europe/Paris", which is exactly what was proved.
+A proof of a program with a named zone names the release and the zones, in the key `tz`, and in `range` ("under the
+rules of tz 2026f for Europe/Paris") when a clock of the program is in one (5.5). The verdict's ledger of item 10, once
+it is built, takes them from there.
 
 ## 9. Gates and mutations
 
 - **G1. The table against the release's own tool.** For every canonical zone and every year from 1900 to 2100, the
   transitions and offsets VIZ computes (explicit part and footer) equal the listing of the release's own dump tool,
-  stored as test data produced by the build script of section 6. Run in CI.
+  stored as test data produced by the build script of section 6. Run in CI. (The listing is `zdump -i -c 2101`: from
+  the zone's first offset, so before 1900 too, through 2100.)
 - **G2. Properties of the semantics**, for every zone of the release, and for synthetic tables with a transition
   inside an earlier overlap's repeated stretch (a jump back, a second jump back or a jump forward before the clock
   regains its peak), and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1 h, 1 d, 7 d}, over random spans (spans ending
@@ -392,20 +730,42 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   with a fixed offset, every
   function equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
-  shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
-  midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
+  shift (Australia/Lord_Howe); a zone whose clock went back after it had shown midnight (the later day starting at the
+  first midnight and lasting 25 hours: `zone-midnight-passed`), and one whose clock went back at midnight, not yet shown
+  (the earlier day lasting 25 hours: `zone-midnight`); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
   date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
   02:00 of a spring transition (5.2 (1)), alone and as the later-declared of two clocks, the earlier one with a
-  boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. Each is a
-  trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
+  boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. In every one whose clock goes
+  back, a step of the component a quarter into the stretch shown again; the runner fails when one of these cases has no
+  such step. Read from the wall clock, `now(D)` would there be a unit that has passed in `zone-midnight`,
+  `zone-midnight-passed` and `zone-october`. In `zone-half-hour`, `zone-seconds` and `zone-two` the clock goes back
+  inside the unit it shows, and the two readings give one unit: their steps show that no unit begins and no timer fires
+  in the stretch. The runner holds the list of these cases, each with its zones, and fails when a case's clocks do not
+  go back as the list says, so one whose dates are moved off its transition is found. `test/zones-runtime.ts` steps at
+  each quarter of an hour of the two midnights, with that mutation. Each is a trace `viz run` replays and the runtime
+  reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
-  `TZ=America/St_Johns` with identical output, byte for byte.
+  `TZ=America/St_Johns` with identical output, byte for byte, but for what differs between two runs under one zone (a
+  duration a test measured, which it prints with `~` before it, and a random name: a deadline or an instant must be the
+  same). `npm test`, and so CI, runs the part that dates can reach: the corpus and
+  its generated modules, the reader's tables, and the tests of dates and of the tz data (`test/tz-host.ts`). Every
+  test under the three zones is `npm run test:tz-host:all --workspace vizlang`, which is run by hand.
 - **G5. The search is exact.** `test/differential/run-timed.ts` gains date clocks with named zones (random spans
   around transitions of random zones, constants up to a few ms scaled onto the unit lengths): the checker and the
   region-graph reference give the same verdicts and, on proved programs, the same discrete states.
 - **G6. The runtime refuses another release.** A module generated with one release and a runtime built with another
   (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
 - **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
+- **G8. The start as written** (5.7): starts of 1 to 9 decimals of ms, far into three ranges and in a unit that ends
+  after the year 9999, shown, run to the end of their unit tick by tick and read back; the checker's, solved and
+  replayed (`test/zones.ts`).
+- **G9. A stored instance** (5.8), on the durable stores, over HTTP and in process: the same hashes under another
+  release and other names go on, an episode of A5 with them; others (one, their order, their number, none recorded) are
+  refused at a message, a unit, a timer, a timeout and a tick, with no timer and no timeout armed and one notice, also
+  when the instance is paid again; a stale run's request is fenced and a finding thrown before the refusal; a retry, a
+  snapshot, a hand-off, a pending breach and a settlement, taken or lost, go on; the refusal of another runtime, which a
+  hook passes on, is not taken for this one's; the version that stored the instance continues it
+  (`test/zones-runtime.ts`).
 - **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
@@ -426,11 +786,11 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 | | Milestone | Content |
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
-| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4 |
-| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats |
-| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7 |
-| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
-| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
+| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`; the whole test suite under the three zones is run by hand, `npm run test:tz-host:all --workspace vizlang`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
+| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
+| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2; O4 and O6 wrote runs of it again); the mutations of M2 and M3, each failing a gate |
+| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once). **Built** (5.6): the module's zones and their hash (`lang/zones.ts`, `zoneRef`), the validator, the load check, the timer at a date, the monitor (`runtime/host-zone.ts`), in the durable runtime too; G3 (`test/conformance/cases/zone-*`), G6 and the monitor's gate, with their mutations (`test/zones-runtime.ts`). `gen.named_zones` and `runtime.named_zones` are retired: they stay in the registry, and nothing gives them |
+| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example. **Built:** docs/spec.md, "Named zones"; `examples/daily-cutoff`, whose wrong component is proved with `zone +01:00` and has a counterexample in Paris (`test/examples/check-examples.ts` checks both), in the tour, the conformance tests and every test that walks the examples |
 
 M1 is independent of everything else in 0.2. M3 and M4 need M2.
 
@@ -446,6 +806,72 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   a re-check can be planned before the rules take effect.
 - **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
   them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
+
+- **O4. The last instant of a run with several clocks.** Closed by solution (a), **accepted by the owner
+  (2026-12-22)**. It was present in 0.1 too, with fixed offsets. When `viz run`'s
+  `advance` stopped at the exact end of one clock's range, and another clock had a boundary at that instant, the
+  `today` of that last step showed the other clock's new unit when no timer waited for it, and the unit that ended when
+  one did; the checker's `tick` takes no boundary step there (5.2 (1)). No verdict depends on it: every step at that
+  instant is refused (`outside_date_range`). Solutions: (a) `advance` passes at once only the boundaries before the
+  end of the span, so the unit that ended is shown, as in the checker; (b) it takes every boundary at that instant.
+  As built: `advance` passes at once no boundary at the end of the first range that ends or later, and its loop already
+  took none there, so both cases show the unit that ended. The comparison of G5 with the definition no longer accepts
+  the next unit at that instant, and `test/zones.ts` has both cases, in fixed offsets and in named zones, and the
+  mutation that passes the boundary. The checker writes the steps of a counterexample with the
+  same `advance`, so one whose last step is at that instant shows the unit that ended too. AGENTS.md counts the counterexample
+  as part of the verdict, hence the owner's review: over 5,928 programs compared with the checker of before, 5
+  counterexamples change, each in the dates of its last step only; no result, property, count or step does. In G7's record 25 programs of 305
+  change, all with two clocks, in the digest of their runs only, and each difference was read as the `today` of one
+  clock, one unit back, in the steps at the end instant; where the clock had shown its last unit, the list of enabled
+  steps also gained its `tick`, listed then for every clock with a later unit (O6 has since taken every `tick` out of
+  that list). Those 25 digests were written
+  again, and no other. To undo the change, remove the bound in `advance`, write those digests again (with
+  O6's list), and
+  with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
+
+- **O5. An instance stored under one release and restored by another.** A durable store keeps an instance across an
+  upgrade of the package, and its state is one that the old rules made. **(a) is built** (5.8, Theorem 3): each instance
+  carries the release and the hashes of the rules its clocks read; one of the same hashes goes on under another release,
+  and one of others is refused before any step (`runtime.tz_stored_mismatch`). Open: (b) the date each timer waits for
+  is stored too, with the rules themselves, and a restore arms it again at f(L_d) under the new rules when the two agree
+  up to the state's instant. Its design and its proof obligation are at the end of 5.8; no code.
+
+- **O6. Steps listed that no trace may have.** Closed by solution (a), **accepted by the owner (2026-12-23)**. At the end
+  of a trace, `enabled` of `viz run` listed the checker's boundary step (`tick`) of each clock of dates, which a trace may
+  not name, and at the end of a range the steps that are refused there; so it did before named zones. No verdict reads
+  the list. At the stop of a seeded run neither was listed.
+  Solutions: (a) the same rule at the end of a trace. Compared over the 305 programs of G7's record, 299 change, in that
+  list alone: a `tick` less, or, at the end of the range, no step; the check, the module and the steps of each run are
+  equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
+  says what it holds. As built: one rule for every stop (`listEnabled`), which also leaves out the move of a timeline that
+  would take its counter past the exact integers, refused too. The 299 outputs were compared field by field with those of
+  before: 440 runs list a `tick` less, 433 end at the end of the range and list no step (the peer's send or a delivery
+  before), and nothing else differs. Those 299 digests, all of runs, were written again, and no other.
+
+- **O7. A start finer than its number.** The start of a run was held as a number of ms since the start of the range. Far
+  into the range its last decimals did not fit: a start 21 h 35 min in, written `…:00.000000000008`, ran as
+  `…:00.000000000015`, which was the start the trace showed and replayed. No verdict reads it: `viz check` covers every
+  start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
+  every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
+  **Closed by (a), accepted by the owner (2026-12-23):** 5.7. AGENTS.md counts the counterexample as part of the verdict,
+  hence the review: a counterexample whose start has decimals of ms shows the exact start. None of the 305 programs of
+  G7's record has one, so no digest changes for it; the cases of G8 hold it.
+
+- **O8. The release in the key of a verdict cache.** No cache exists, so no verdict can be reused under other rules.
+  When item 10 builds it, its key must hold the release and, for each date type of a named zone, the hash of its rules
+  (5.6). By Lemma 7 the hash alone keeps the verdict; the release is in the text of the proof. Solutions: (a) both in the
+  key; (b) the version of the package, which fixes the release, and so every table. Proposed: (b) if the key has the
+  version anyway, which a change of the checker needs, else (a).
+
+- **O9. Going on with an instance of other rules.** An instance that 5.8 refuses can only go on under the version that
+  stored it. If it lives long (a subscription) and its rules changed, that version must then be kept as long as the
+  instance. Solutions: (a) O5 (b): the runtime makes the state that the new rules give, where the two agree up to its
+  instant, with no decision to take; (b) a command of the operator, run with the runtime stopped, that names an instance
+  and the rules it has and is to have, writes the new record and, with it, a breach that says which rules made the
+  state: the theorem does not cover what follows, and the report says so for good; (c) a move of single instances to
+  another store, so that one store holds those of the old rules and the new version takes the rest without waiting for
+  them. (a) does not cover a change that reaches back before the instance's instant (a release that corrects the past,
+  or an upgrade made after the change took effect), which leaves (b). Proposed: (a), then (b) for what is left.
 
 ## 12. Decisions for the owner
 
@@ -468,7 +894,7 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   compiler (A-TZ2, checked by recompiling) and adds a small reader; (c) makes verdicts depend on the host, which
   principle 2 forbids. **Recommended: (b)**, with (a) possible later as a second, independent derivation compared in
   CI.
-- **Q3. Where the release is pinned.** (a) The program states it (`tz 2026c` in the service) and VIZ refuses another;
+- **Q3. Where the release is pinned.** (a) The program states it (`tz 2026f` in the service) and VIZ refuses another;
   (b) the vizlang release pins it silently. Impact: (a) makes an update of the rules a visible change to the program
   (a silent default would be an assumption nobody wrote, D1's reasoning); (b) changes verdicts on an upgrade with no
   change to the program. **Recommended: (a)**, required as soon as a named zone is used.

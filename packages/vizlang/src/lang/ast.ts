@@ -14,8 +14,9 @@ export type TypeRef =
   | { k: "time"; lo?: number; hi?: number }
   /** a finite set of durations, in ms: `duration { 3d, 7d }` */
   | { k: "duration"; name: string; values: number[] }
-  /** `date G in A .. B zone O` (F5b): units of `g` ms from A to B, inclusive (local ms in the offset `off`, minutes) */
-  | { k: "date"; name: string; g: number; a: number; b: number; off: number; loc: Loc }
+  /** `date G in A .. B zone O` (F5b): units of `g` ms from A to B, inclusive (local ms in the offset `off`, minutes, or
+   *  in the named zone `zone`, item 4: one of the two) */
+  | { k: "date"; name: string; g: number; a: number; b: number; off?: number; zone?: { name: string; loc: Loc }; loc: Loc }
   /** `timeline [back R max N]` (F6b): an integer counter outside the service; it may move back by at most R, at most
    *  N times per run (R = N = 0 without `back`) */
   | { k: "timeline"; name: string; R: number; N: number; loc: Loc }
@@ -33,8 +34,8 @@ export type Dir = "?" | "!";
 /** The direction of an event: a message received ("?") or sent ("!") by the component, something the runtime did
  *  instead of delivering it ("~": `port~Refused`, an opening beyond the port's `max`), or the outcome of a call to an
  *  external predicate ("is", F7: `p(args) is true`, with the external's name in `port` and "true" or "false" in
- *  `msg`). */
-export type EvDir = Dir | "~" | "is";
+ *  `msg`), or a read the client made ("@", item 9: `cli@Total(v)`, the read's parameters and then its value). */
+export type EvDir = Dir | "~" | "is" | "@";
 /** `after`: a timeout, `S after D ! M -> F` (F5): when the conversation has stayed `after` ms in `from`, the runtime of
  *  the side that receives M delivers it and closes the conversation in `to` */
 export interface Transition { from: string; dir: Dir; msg: string; to: string; loc: Loc; after?: number }
@@ -48,17 +49,34 @@ export interface ContractDecl {
   transitions: Transition[];
   /** messages the provider promises to process once per message: network copies are discarded */
   idempotent: { name: string; loc: Loc }[];
-  /** `key k: K` (a conversation per key value) or `key exchange` (a hidden key, one conversation at a time) */
-  key?: { name: string; type: TypeRef; loc: Loc } | { exchange: true; loc: Loc };
+  /** `key k: K` (a conversation per key value), `key fresh k: K` (and no closed conversation's key opens another) or `key
+   *  exchange` (a hidden key, one conversation at a time) */
+  key?: { name: string; type: TypeRef; loc: Loc; fresh?: true } | { exchange: true; loc: Loc };
   /** `order none`: any message in flight may arrive next (default `order fifo`) */
   order?: { none: boolean; loc: Loc };
+  /** item 9: `request Req -> R1, R2 within D else T`: each `Req` is answered by exactly one of the replies, at most
+   *  `within` ms after the component receives it; `else` is the reply the component sends when it can give no other
+   *  in time. Absent when the contract has no clause */
+  requests?: RequestDecl[];
+  /** item 9: `read Name(p: T, …): R`: what the client may read of the provider's state */
+  reads?: ReadDecl[];
   loc: Loc;
 }
+export interface RequestDecl { msg: string; replies: { name: string; loc: Loc }[]; within: number; else: { name: string; loc: Loc }; loc: Loc }
+export interface ReadDecl { name: string; params: Field[]; type: TypeRef; loc: Loc }
 
 /** Event seen from the component: "!" = component sends, "?" = component receives, "~" = the runtime refused it.
  *  `binds` names message fields by position (null = `_`), to tie values between events. `key` (`port[k]`) is the
  *  variable of a `for each k:` property: the event matches only in the conversation of that key. */
-export interface EventRef { port: string; dir: EvDir; msg: string; loc: Loc; binds?: (string | null)[]; key?: string }
+export interface EventRef {
+  port: string; dir: EvDir; msg: string; loc: Loc; binds?: (string | null)[]; key?: string;
+  /** item 9: `… from X`, the sender of the message or read, as written. The typechecker resolves it: a value of the
+   *  port's sender type sets `sender`, which the event's sender must equal; any other name is bound to the sender, the
+   *  event's last value, and `fromAt` is its place in `binds` */
+  from?: { name: string; loc: Loc };
+  sender?: string;
+  fromAt?: number;
+}
 /** Alternatives written `a or b`; a single event is a set of one. */
 export type EventSet = EventRef[];
 
@@ -105,9 +123,11 @@ export function amountsOf(t: Term): Amount[] {
 
 /** An event as written: `port?Msg(x, _)`, `port[k]!Msg`, or an outcome `p(x, _) is true` (F7) */
 export function eventText(e: EventRef): string {
-  const binds = e.binds ? `(${e.binds.map((b) => b ?? "_").join(", ")})` : "";
+  // the name bound to the sender is written after `from`
+  const own = e.fromAt === undefined ? e.binds : e.fromAt > 0 ? e.binds!.slice(0, e.fromAt) : undefined;
+  const binds = own ? `(${own.map((b) => b ?? "_").join(", ")})` : "";
   if (e.dir === "is") return `${e.port}${binds || "()"} is ${e.msg}`;
-  return `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}${binds}`;
+  return `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}${binds}${e.from ? ` from ${e.from.name}` : ""}`;
 }
 
 /** Every event a property names */
@@ -126,7 +146,13 @@ export interface PortDecl {
   max?: number;
   /** `dedup`: a copy of a message already handled is answered with the replies recorded for it */
   dedup?: boolean;
+  /** item 9: `serve within S`: the most real time, in ms, the server takes to answer a request (request/response ports) */
+  serve?: number;
+  /** item 9: `from T`: every message and read of the port carries a sender of type T */
+  from?: { type: TypeRef; loc: Loc };
 }
+/** item 9: one line of `allow { … }`: `port?Msg by A or B`, `port@Read by any` */
+export interface AllowDecl { event: EventRef; by: { name: string; loc: Loc }[] | "any"; loc: Loc }
 /** `pure` (F7): one fixed function for the whole run; two calls with equal arguments return the same result */
 export interface ExternalDecl { name: string; params: Field[]; loc: Loc; pure?: boolean }
 
@@ -140,12 +166,16 @@ export interface ServiceDecl {
   /** `loss N` and `dup N` as in 0.x (the last one written counts); `faults.list` holds every fault in order, with the
    *  0.1 forms: `loss any`, `reorder N` and `on p, q` */
   faults: { loss: number; dup: number; list: FaultDecl[] };
+  /** `tz 2026f` (item 4, Q3): the release of the tz database the service's named zones are written against */
+  tz?: { release: string; loc: Loc };
   /** `time { timer lag L }` (F5): every timer and timeout fires within `lag` ms of its deadline */
   time?: { lag: number; loc: Loc };
   /** the broker's freedoms (F9), in `faults { … }`: `redeliver on p` and `dead_letter N on p` */
   broker?: { kind: "redeliver" | "dead_letter"; n?: number; on: { name: string; loc: Loc }[]; loc: Loc }[];
   /** `service S durable { … }` (F10): the profile for durable backends, checked by a warning only */
   durable?: boolean;
+  /** item 9: who may send each message and make each read of the ports with `from`, in order */
+  allow?: AllowDecl[];
   loc: Loc;
 }
 
@@ -191,8 +221,9 @@ export type Expr =
   | { k: "in"; e: Expr; coll: string; loc: Loc }
   /** `size(c)` (F3). The parser writes a call; the typechecker turns it into this when `c` is a collection */
   | { k: "size"; coll: string; loc: Loc }
-  /** `exists x in c: e`, `all x in c: e`, `count x in c: e`, `sum x in c: e [where w]` (F3) */
-  | { k: "agg"; op: "exists" | "all" | "count" | "sum"; x: string; coll: string; e: Expr; where?: Expr; loc: Loc };
+  /** `exists x in c: e`, `all x in c: e`, `count x in c: e`, `sum x in c: e [where w]` (F3): every entry, in any order.
+   *  `commutes`, set by the typechecker: the body calls no external that a property names and makes no fresh value, so one order is explored */
+  | { k: "agg"; op: "exists" | "all" | "count" | "sum"; x: string; coll: string; e: Expr; where?: Expr; loc: Loc; commutes?: boolean };
 
 export type Stmt =
   | { k: "assign"; name: string; e: Expr; loc: Loc }
@@ -219,7 +250,13 @@ export interface VarDecl { name: string; type: TypeRef; init: Expr | null; loc: 
 /** `timer`: the handler of a timer, `on T { … }` (`port` is the timer's name, `msg` is empty) */
 /** A handler: of a message (`on port?Msg(…)`, `on port[k]?Msg(…)`), of a timer (`on T`, `timer` set), or of the timer
  *  of a map entry (`on m[k].t`, F3: `port` is the map, `key` names the entry's key, `field` the timer) */
-export interface Handler { port: string; msg: string; params: string[]; body: Stmt[]; loc: Loc; key?: string; timer?: boolean; field?: string }
+export interface Handler { port: string; msg: string; params: string[]; body: Stmt[]; loc: Loc; key?: string; timer?: boolean; field?: string;
+  /** item 9: `on cli?Pay from who`: the name bound to the message's sender. The typechecker adds it to `params` */
+  from?: string;
+  /** set by the typechecker once the sender is in `params`, so that checking the handler again takes it out first */
+  fromAdded?: boolean }
+/** item 9: `read Total = e`, `read Line(i) = e`: the component's definition of a read of its contracts */
+export interface ReadDef { name: string; params: string[]; e: Expr; loc: Loc }
 
 export interface ComponentDecl {
   kind: "component";
@@ -231,6 +268,8 @@ export interface ComponentDecl {
   /** `timer T` (F5) */
   timers: { name: string; loc: Loc }[];
   handlers: Handler[];
+  /** item 9; absent when the component defines no read */
+  reads?: ReadDef[];
   loc: Loc;
 }
 

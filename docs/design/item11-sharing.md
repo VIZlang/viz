@@ -194,7 +194,7 @@ of a reference). It is used by `decode` and by `expand`:
   are unchanged.
 - **A host's own component** keeps its records as canonical's key text, one string token (section 3.7 of the
   encoding note). Such a record is not an object, so it is stored as that token and read as it.
-- **The search with time** keeps its text keys.
+- **The search with time** keeps its text keys (since then: `docs/design/item11-timed.md`).
 
 ## 4. PO18: the argument
 
@@ -412,4 +412,4 @@ chunks of 4 KiB and low escapes runs every page, chunk and escape path, and also
 - **The table of ids** (9.3 bytes per state at 905k) and its stored hashes. Dropping the hash column, re-hashing on
   rebuild and comparing bytes on every probe gave 33.4 bytes per state for about 1% more time, in a single run.
   Not adopted.
-- **The time path** keeps its text keys (3.5 of the encoding note).
+- **The time path** keeps its text keys (3.5 of the encoding note; since then, `docs/design/item11-timed.md`).

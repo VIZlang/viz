@@ -301,7 +301,7 @@ export class Domains {
         const t = s.type;
         if (t.k === "int") { for (let v = t.lo; v <= t.hi; v++) if (take(v, false)) return true; }
         else if (t.k === "bool") return take(false, false) || take(true, false);
-        else if (t.k === "enum") { for (const v of t.values) if (take(v, false)) return true; }
+        else if (t.k === "enum" || t.k === "duration") { for (const v of t.values) if (take(v, false)) return true; }
         else throw new Error("internal error: opaque values are always renamed");
         return false;
       }

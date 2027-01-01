@@ -8,10 +8,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
-import { check, runComponent } from "../src/check/oracle.js";
+import { check, generate, runComponent } from "../src/check/oracle.js";
+import { describe } from "../src/openapi/index.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
+import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
+import { serviceToData } from "../src/gen/model.js";
+import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
 
@@ -38,7 +43,10 @@ const REGISTRY = CODES as Record<string, CodeInfo>;
  *    (runtime.not_opaque), and a bad value received is refused before a handler runs (a BadMessage) or, in a trace,
  *    as trace.invalid.
  *  A new code goes in the registry only with a case here that raises it. */
-const UNREACHABLE: Record<string, string> = {};
+const UNREACHABLE: Record<string, string> = {
+  "gen.named_zones": "retired: viz gen takes a program with named zones (item 4, M4)",
+  "runtime.named_zones": "retired: the runtime takes a program with named zones (item 4, M4)",
+};
 
 const raised = new Set<string>();
 let cases = 0;
@@ -108,9 +116,14 @@ ${ports}
 ${items}
 }
 `;
+/** the keyed service with a read N */
+function KSVC_READ(items: string) { return ksvc(items).replace("  message Done", "  message Done\n  read N: bool"); }
 const KHANDLER = "on cli[k]?Open(n) { send cli[k]!Done }";
 const TIME = "  time { timer lag 10ms }";
 const DAY = "type Day = date 1d in @2026-01-01 .. @2026-12-31 zone +00:00";
+/** a day of a named zone, and the release it needs (item 4) */
+const PARIS = "type Day = date 1d in @2026-01-01 .. @2026-12-31 zone Europe/Paris";
+const TZ = `  tz ${tzRelease()}`;
 const HLINE = "type H = timeline";
 const STD = fs.readFileSync(path.join(pkgDir, "std", "broker.viz"), "utf8");
 const broker = (items: string, ports = "  provides jobs: Deliver max 1") => `${STD}
@@ -126,6 +139,35 @@ const BCOMP = "component C for S {\n  on jobs[m]?Job(b) { send jobs[m]!Ack }\n}\
 type ErrJSON = { phase: string; message: string; line: number; column: number; file?: string; code?: string; values?: Record<string, unknown>; fix?: { text: string; edit?: { line: number; column: number; length: number; text: string } } };
 const E: [string, string, string][] = [];
 const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, c]); };
+
+// ---- item 9: requests, reads and senders (test/frontend.ts has the rules' variants)
+{
+  const rr = (clauses: string, proto = "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I", port = "provides cli: Echo") =>
+    svc(TIME, "", echo({ extra: "  message Busy", proto }).replace(/\n}\s*$/, `\n${clauses}\n}\n`), `  ${port}`);
+  const REQ = "  request Ping -> Pong within 1s else Busy";
+  const rd = (decl: string, def: string) => [svc("", "type Id = opaque", echo({ extra: decl })), comp(`${def}\n  ${HANDLER}`)] as const;
+  const sd = (port: string, allow: string) => svc(`  allow { ${allow} }`, "type R = enum { A, B }\ntype Id = opaque", echo(), `  provides cli: Echo ${port}`);
+  err("syntax.request_clause_form", rr("  request Ping -> Pong else Busy"));
+  err("syntax.allow_form", sd("from R", "cli?Ping A"));
+  err("type.rr_request_clause", rr("  request Pong -> Busy within 1s else Busy"));
+  err("type.rr_state_mixed", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I\n    W ? Ping -> W"));
+  err("type.rr_alternation", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> W\n    W ! Busy -> I"));
+  err("type.rr_timeout_or_idempotent", rr(`${REQ}\n  idempotent Ping`));
+  err("type.rr_port_side", svc("", "", echo(), "  provides cli: Echo serve within 1s"));
+  err("type.key_fresh", svc("", "type Id = opaque", echo({ extra: "  key fresh k: Id" }), "  provides cli: Echo max 1"));
+  err("type.read_impure", svc(TIME, "", echo({ extra: "  read N: bool" })), comp(`read N = t < now\n  ${HANDLER}`, "  var t: time"));
+  err("type.read_type", ...rd("  read N: bool", "read N = 1"));
+  err("type.read_definition", ...rd("  read N: bool", ""));
+  err("type.read_key", KSVC_READ("  property p: for each k: never cli[k]@N"), comp(`read N = true\n  ${KHANDLER}`));
+  err("type.sender_type", sd("from int[0..1]", "cli?Ping by any"));
+  err("type.sender_unlisted", sd("from R", ""));
+  err("type.sender_value", sd("from Id", "cli?Ping by A"));
+  // the component is the client of the contract: viz check takes it and viz gen refuses it, until the runtime runs it
+  const g = generate(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  const o = describe(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  expect("gen.openapi_not_served", "viz openapi of a component that requires a contract with a read", o.result === "error" ? o.errors[0] : { code: o.result });
+  expect("gen.frontend_forms", "viz gen of a component that requires a contract with a read", g.result === "error" ? g.errors[0] : { code: g.result });
+}
 
 // ---- syntax
 err("syntax.expected_token", svc(), "component C S { }");
@@ -156,6 +198,8 @@ err("syntax.timeline_budget_zero", svc("", "type H = timeline back 0 max 1"));
 err("syntax.date_type_form", svc("", "type D = date 1d from @2026-01-01"));
 err("syntax.date_needs_zone", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31"));
 err("syntax.offset_form", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31 zone 00:00"));
+err("syntax.zone_name_form", svc(TZ, PARIS.replace("/Paris", "/")));
+err("syntax.tz_form", svc("  tz 2026", PARIS));
 err("syntax.offset_out_of_range", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31 zone +15:00"));
 err("syntax.empty_window", svc(TIME, "", echo({ ping: "t: time[5s..1s]" })));
 err("syntax.duplicate_clause", svc("", "type K = opaque", echo({ extra: "  key k: K\n  key j: K" })));
@@ -237,6 +281,10 @@ err("type.collection_not_variable", svc("", "type M = set int[0..3] max 2"));
 err("type.window_not_field", svc("", `${HLINE}\ntype W = H[0..5]`));
 err("type.window_needs_date_or_timeline", svc("", "type N = int[0..3]\ntype W = N[1..2]"));
 err("type.unknown_type", svc(), comp(HANDLER, "  var x: Foo"));
+err("type.zone_needs_tz", svc("", PARIS));
+err("type.tz_release", svc("  tz 1999a", PARIS));
+err("type.unknown_zone", svc(TZ, PARIS.replace("Paris", "Lutetia")));
+err("type.date_range_empty", svc(TZ, "type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"));
 err("type.empty_date_range", svc("", "type D = date 1d in @2026-02-01 .. @2026-01-01 zone +00:00"));
 err("type.date_range_not_whole_units", svc("", "type D = date 2d in @2026-01-01 .. @2026-01-02 zone +00:00"));
 err("type.date_first_not_on_boundary", svc("", "type D = date 1h in @2026-01-01T00:30 .. @2026-01-01T05:30 zone +00:00"));
@@ -294,6 +342,7 @@ err("type.bind_timeline", svc("  property p: cli?Ping(a) precedes each cli!Pong"
 err("type.duplicate_bind", svc("  external ok(x: int[0..3], y: int[0..3]): bool\n  property p: ok(a, a) is true precedes each cli!Pong"));
 err("type.binding_not_allowed", svc("  property p: never cli?Ping(x)"));
 err("type.alternatives_bind_differ", svc("  property p: cli?Ping(x) or cli?Ping(_) precedes each cli!Pong"));
+err("type.duplicate_param", svc("  external ok(x: int[0..3], x: int[0..3]): bool"));
 err("type.bind_types_differ", svc("  property p: cli?Ping(x) precedes each cli!Pong(x)", "type Col = enum { Red, Green }", echo({ pong: "c: Col" })));
 err("type.name_not_bound", svc("  property p: cli?Ping(x) precedes each cli!Pong(y)"));
 err("type.duplicate_property", svc("  property p: never cli?Ping\n  property p: never cli?Ping"));
@@ -315,10 +364,13 @@ err("type.for_each_key_types", ksvc("  property p: for each k: never cli[k]?Open
 err("type.for_each_unused", ksvc("  property p: for each k: never cli?Open"));
 err("type.goal_outcome", svc("  external ok(): bool\n  goal g: reach ok() is true"));
 err("type.goal_key", ksvc("  goal g: reach cli[k]!Done"));
+err("type.negative_fault_budget", svc("  faults { loss -1 on cli }"));
 err("type.dead_letter_below_one", broker("  faults { dead_letter 0 on jobs }"));
+err("type.dead_letter_needs_redeliver", broker("  faults { dead_letter 1 on jobs }"));
 err("type.broker_port_not_provided", broker("  faults { redeliver on out }", "  provides jobs: Deliver max 1\n  requires out: Publish max 1"));
 err("type.broker_port_needs_key", svc("  faults { redeliver on cli }"));
 err("type.broker_port_needs_message", ksvc("  faults { redeliver on cli }"));
+err("type.broker_second_message", broker("  faults { dead_letter 2 on jobs }").replace(/Ready +\? Job +-> Working/, "$&\n    Working ? Job -> Working"));
 err("type.duplicate_broker_fault", broker("  faults { redeliver on jobs, redeliver on jobs }"));
 err("type.duplicate_fault_port", svc("  faults { loss 1 on cli, cli }"));
 err("type.reorder_on_order_none", svc("  faults { reorder 1 on cli }", "", echo({ extra: "  order none" })));
@@ -432,7 +484,7 @@ for (const [code, s, c] of E) {
   const t0 = Date.now();
   const r3 = check(svc(), comp(h(`if ${many} { }`)));
   const e3 = (r3.result === "error" ? r3.errors[0] : undefined) as ErrJSON | undefined;
-  line(e3?.fix?.edit?.text === "and" && Date.now() - t0 < 10_000, `5,000 '&&': the first keeps its edit 'and', in ${Date.now() - t0} ms`);
+  line(e3?.fix?.edit?.text === "and" && Date.now() - t0 < 10_000, `5,000 '&&': the first keeps its edit 'and', in ~${Date.now() - t0} ms`);
 }
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
@@ -504,6 +556,132 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
     expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
   }
+  // item 9: a component that is the client of a contract with these forms is refused when the runtime is made, until M3
+  // (viz gen refuses it too, so its service is put in another module's place)
+  {
+    const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
+    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }")).service);
+    let got: unknown;
+    try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
+    expect("runtime.frontend_forms", "new Runtime of a component that requires a contract with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // item 9: a sender that allow does not list, and an id that is another request's
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }\n  allow { cli?Ping by A }", "type R = enum { A, B }", clause, "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    let got: unknown;
+    try { rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "B" }); } catch (e) { got = e; }
+    expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
+    const one = await loadGenerated(load("type Id = opaque\ncontract K { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }\nservice S { provides cli: K }", "component X for S per id: Id { on cli?Hi { } }"), dir, `case${++k}`), two = new Runtime(one, {});
+    two.receive("a", "cli", "Hi", []);
+    try { got = two.receive("#a", "cli", "Hi", []); } catch (e) { got = e; }
+    expect("runtime.instance_key_taken", "a second name of an instance's key", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
+  }
+  // and serveHttp: a program with request clauses at the start, and its answers before the instance
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const rr = await loadGenerated(load(svc("  time { timer lag 0ms }", "", clause), comp()), dir, `case${++k}`);
+    let got: unknown;
+    try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
+    try {
+      for (const [code, headers] of [["runtime.origin_refused", { origin: "https://a.example" }], ["runtime.contract_mismatch", { "viz-contract": "0" }], ["runtime.unauthenticated", {}]] as const) {
+        const res = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", headers, body: JSON.stringify({ n: 1 }) });
+        expect(code, `an answer ${res.status} of serveHttp`, { code: String((await res.json() as { code?: string }).code) });
+      }
+    } finally { await s.close(); }
+  }
+  // and serveDurable: an id on record from before the host gave `authenticate`
+  {
+    const { serveDurable } = await import("../src/runtime/http-store.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`), store = new MemoryStore();
+    for (const generation of [1, 2]) {
+      const s = await serveDurable(g, { store, generation, peers: {}, onBreach: () => {}, onNotice: () => {}, ...(generation === 2 ? { authenticate: () => "a" } : {}) });
+      try {
+        const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m" } });
+        const b = await r.json() as { code?: unknown };
+        if (generation === 2) expect("runtime.received_before", `a retry of a request from before the host gave authenticate (${r.status})`, { code: String(b.code) });
+        // (one that is taken: its id is the first on record by its caller)
+        if (generation === 2 && (await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m2" } })).status !== 200) throw new Error("a request under its caller is refused");
+      } finally { await s.close({ stop: false } as never); }
+    }
+    // the ids are now by caller: a start without `authenticate` is refused
+    let got: unknown;
+    try { await (await serveDurable(g, { store, generation: 4, peers: {}, onBreach: () => {}, onNotice: () => {} })).close(); } catch (e) { got = e; }
+    expect("runtime.callers_unnamed", "a start that does not name its callers", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // a payload that a later version wrote, with a member that this one does not know
+    const S = structuredClone(store.read("e").state!);
+    store.write("e", { ...S, payload: { ...(S.payload as object), needs: ["limits"] } });
+    try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // and with a folder: one that a live process serves, one of another program, one that is damaged, and a file
+    const folder = path.join(dir, "store"), refused = async (code: Parameters<typeof expect>[0], what: string, at: string, of = g, create = false) => {
+      try { await (await serveDurable(of, { folder: at, create, peers: {}, onNotice: () => {} })).close(); got = null; } catch (e) { got = e; }
+      expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    };
+    await refused("runtime.store_missing", "a first start that does not say so", folder);
+    const s = await serveDurable(g, { folder, create: true, peers: {}, onNotice: () => {} });
+    s.runtime.receive("e", "cli", "Ping", [1], { id: "a" });
+    try { await refused("runtime.store_in_use", "a second start on a folder", folder); } finally { await s.close(); }
+    await refused("runtime.store_other_program", "a start of another program on it", folder, { ...g, component: { ...g.component, name: "Other" } });
+    for (const n of fs.readdirSync(folder)) if (n.startsWith("log-")) fs.rmSync(path.join(folder, n));
+    await refused("runtime.store_damaged", "a start on a store without its log", folder);
+    fs.writeFileSync(path.join(folder, "log-000009.viz"), "VIZ2, and what a later version writes");
+    await refused("runtime.store_format", "a start on a store that a later version wrote", folder);
+    fs.writeFileSync(path.join(dir, "file"), "");
+    // (a folder whose identity changes as the start goes on: another one, put in its place)
+    const real = fs.statSync, its = fs as unknown as { statSync: unknown };
+    let turn = 0n;
+    its.statSync = (f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint ? Object.assign(s, { ino: s.ino + (turn += 1n) }) : s; };
+    try { await refused("runtime.store_moved", "a start whose folder is replaced", path.join(dir, "moved"), g, true); } finally { its.statSync = real; }
+    await refused("runtime.store_unusable", "a start on a file", path.join(dir, "file"));
+    // how a service on a folder ended, by a later run or by a disk that does not say
+    for (const code of ["runtime.store_taken", "runtime.store_taken_ended", "runtime.store_taken_unknown"]) {
+      const at = path.join(dir, code), s = await serveDurable(g, { folder: at, create: true, peers: {}, onNotice: () => {} }), o = new Engine(new RealFS(at), { nonce: "e".repeat(32) }), list = fs.readdirSync;
+      s.runtime.receive("e", "cli", "Ping", [1], { id: "a" });
+      o.fence(2);
+      if (code.endsWith("_ended")) { o.stop(2, { reason: "a clean stop" }); o.close(); }
+      if (code.endsWith("_unknown")) (fs as unknown as { readdirSync: unknown }).readdirSync = () => { throw Object.assign(new Error("EIO: i/o error, scandir"), { code: "EIO", syscall: "scandir" }); };
+      try {
+        try { s.runtime.receive("e", "cli", "Ping", [1], { id: "b" }); } catch { /* told by `ended` */ }
+        const { error } = await s.ended;
+        expect(code, "the end of a service on a folder", error instanceof RuntimeError ? { code: error.code, values: error.coded?.values } : { code: String(error) });
+      } finally { fs.readdirSync = list; }
+      if (!code.endsWith("_ended")) o.close();
+    }
+  }
+  // and, under 'key fresh', an opening with a used key
+  {
+    const clause = echo({ extra: "  key fresh k: Id\n  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> E\n    W ! Busy -> E" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }", "type Id = opaque", clause, "  provides cli: Echo max 1"), comp(HANDLER.replaceAll("cli", "cli[c]"))), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", key: "#a" });
+    expect("runtime.key_reuse", "an opening with a used key", { code: String(rt.receive("e", "cli", "Ping", [1], { id: "s", key: "#a" }).code) });
+  }
+  // item 4: a module generated under other rules of a zone is refused when the runtime is made
+  {
+    const g = await loadGenerated(load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")), dir, `case${++k}`);
+    const clocks = g.component.clocks!.map((c) => ({ ...c, zone: { ...c.zone!, sha256: "0" } }));
+    let got: unknown;
+    try { new Runtime({ ...g, component: { ...g.component, clocks } }); } catch (e) { got = e; }
+    expect("runtime.tz_mismatch", "new Runtime of a module with another hash of a zone's rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and an instance stored under other rules, when it is given to the runtime
+  {
+    const g = await loadGenerated(load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")), dir, `case${++k}`);
+    const a = new Runtime(g);
+    a.tick("e");
+    const d = a.exportInstance("e")!;
+    let got: unknown;
+    try { new Runtime(g).importInstance("e", { ...d, rules: d.rules!.map((r) => ({ ...r, sha256: "0" })) }); } catch (e) { got = e; }
+    expect("runtime.tz_stored_mismatch", "importInstance of an instance stored under other rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code
   {
@@ -537,7 +715,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   // peerAuth keys, and one whose signature does not verify, are refused with 403 and the code
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const { generateKeyPairSync } = await import("node:crypto");
     const peer = generateKeyPairSync("ed25519"), own = generateKeyPairSync("ed25519");
@@ -551,11 +729,26 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { await s.close(); }
     }
   }
+  // the durable HTTP adapter with a response horizon of one commit (docs/design/durable-proof.md 3.7, Q10): a retry of a
+  // request whose commit left it is not run, and refused with 500 and the code
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { serveDurable } = await import("../src/runtime/http-store.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const s = await serveDurable(g, { store: new MemoryStore(), generation: 1, peers: {}, horizon: 1, onBreach: () => {}, onNotice: () => {} });
+    try {
+      const ping = (id: string) => fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "content-type": "application/json", "message-id": id } });
+      const first = [(await ping("m1")).status, (await ping("m2")).status];
+      const r = await ping("m1");
+      const b = await r.json() as { code?: unknown; values?: unknown };
+      expect("runtime.recorded_not_run", `serveDurable, a retry whose commit left the response horizon (${first.join(", ")}, ${r.status})`, r.status === 500 ? b : { code: `HTTP ${r.status}` });
+    } finally { await s.close(); }
+  }
   // the durable HTTP adapter with retention by age on a port (docs/design/durable-proof.md 3.7; the option is internal,
   // given through `internalOf`): a unit of two messages, none recorded, on a port of capacity 1 is refused with 422
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
-    const { serveDurable } = await import("../src/runtime/http.js");
+    const { serveDurable } = await import("../src/runtime/http-store.js");
     const { internalOf } = await import("../src/runtime/durable/index.js");
     const { MemoryStore } = await import("../src/runtime/store/index.js");
     const opts = { store: new MemoryStore(), generation: 1, peers: {}, peerAuth: "none" as const, onBreach: () => {}, onNotice: () => {} };
@@ -577,6 +770,10 @@ const limit = (code: string, s: string, c: string, opts: CheckOptions = {}) => {
   expect(code, "check", r.result === "inconclusive" ? r : { code: r.result }, r.reason?.slice(0, 100) ?? (r.result === "error" ? (r as unknown as { errors: ErrJSON[] }).errors[0].message : ""));
 };
 limit("limit.state_budget", svc(), comp(h("x = n"), "  var x: int[0..3]"), { maxStates: 1 });
+limit("limit.broker_client_side", "type K = opaque\ncontract D { key k: K  message Job  message Ack  message Fin  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> V  V ! Fin -> E } }\nservice S { provides jobs: D max 1  faults { redeliver on jobs } }", "component C for S { on jobs[k]?Job { send jobs[k]!Ack  send jobs[k]!Fin } }");
+limit("limit.step_runs", svc(), comp(h("for k in m { remove m[k] }  m[n] = { f: true }"), "  var m: map int[0..3] -> { f: bool } max 4\n  var x: int[0..3]"), { stepRuns: 0 });
+// durations of 2^47 ms, one after another: the violation comes after 2^53 ms (test/exact-zones.ts)
+limit("limit.beyond_exact", "contract C { message Go  message Bad  protocol { initial I  I ? Go -> J  J ! Bad -> F } }\nservice S { provides cli: C  time { timer lag 0ms }  property p: never cli!Bad }", `component W for S { timer a  var n: int[0..64]  on cli?Go { start a after ${2 ** 47}ms }  on a { n = n + 1  if n < 64 { start a after ${2 ** 47}ms } else { send cli!Bad } } }`);
 {
   // D6 (test/d6.ts): more than 12 external results in one run
   const d6svc = `
@@ -623,7 +820,8 @@ component K for S {
 }
 `, { maxStates: 100 });
 }
-// item 7: the accelerated search finds a violation after 40 periods; the search that gives its trace has 20 states
+// item 7: the accelerated search finds a violation after 200,000 periods, more than its counterexample may have; the
+// search without acceleration has 20 states
 limit("limit.accelerated_trace", `
 contract C {
   message Open
@@ -640,8 +838,8 @@ service S {
 component K for S {
   timer poll
   timer end
-  on cli?Open { start poll after 5s  start end after 200s }
-  on poll { start poll after 5s }
+  on cli?Open { start poll after 1ms  start end after 200s }
+  on poll { start poll after 1ms }
   on end { cancel poll  send cli!Done }
 }
 `, { accelerate: true, maxStates: 20 });
@@ -663,6 +861,9 @@ service S {
 `;
   const vars = Array.from({ length: 65 }, (_, i) => `  var v${i}: Big = 0\n`).join("");
   limit("limit.e4_resources", big, `component C for S {\n${vars}  on cli?Set(n) { send cli!Ok }\n}\n`, { engine: "bdd" });
+  // and a calendar table of a billion months (test/e4-dates.ts)
+  limit("limit.e4_calendar_calls", big.replace("contract Front", "type Day = date 1d in @2027-01-01 .. @2027-01-05 zone +00:00\ncontract Front").replace("(n: Big)", "(n: Big, d: Day)"),
+    "component C for S {\n  on cli?Set(n, d) { if add_months(d, n) == d { send cli!Err } else { send cli!Ok } }\n}\n", { engine: "bdd" });
 }
 {
   // six ordered fields: more orders than the budget (test/ordered.ts)
@@ -702,6 +903,8 @@ service S {
   // a year of 1 ms units read by now(Tick): more stretches than the budget (test/date-clock.ts)
   limit("limit.date_stretches", tick(false), "component X for S {\n  var at: Tick\n  on cli?Go { at = now(Tick)  send cli!Ok }\n}\n");
   // a date field of a year of 1 ms units: more units than the budget (test/dates.ts)
+  // item 9: a read is evaluated for every argument in every state
+  limit("limit.read_arguments", svc("", "", echo({ extra: "  read N(a: int[0..999], b: int[0..999]): bool" })), comp("read N(a, b) = a == b\n  on cli?Ping(n) { send cli!Pong(n) }"), { maxStates: 1000 });
   limit("limit.date_units", tick(true), "component X for S {\n  on cli?Go(d) { send cli!Ok }\n}\n");
 }
 // offsets at 2^53 in a comparison of two timeline values (test/timeline-zones.ts)
@@ -761,6 +964,16 @@ component W for Worker {
     const text = (r.warnings ?? [])[i] ?? "";
     line(text.includes(says[w.code] ?? "\u0000") && text.includes(`port '${String(w.values.port)}'`), `warning ${i}: ${w.code} (${String(w.values.port)}) is the code of its text: ${text.slice(0, 70)}`);
   });
+  const two = check(`type K = opaque
+contract Cli { key k: K  message H  message P  message R  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1  T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }
+service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for S per k: K { on cli?R { }  on cli?Late { } }") as typeof r;
+  expect("warning.two_loops", "a contract with two loops that a timeout parts", (two.warning_codes ?? [])[0]);
+  const again = check(`type K = opaque
+contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
+  expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
+  line(two.warnings?.length === 1 && two.warnings[0].includes("port 'cli': two VIZ services on contract 'Cli'"), `its text is the only one, of a service that is not durable: ${(two.warnings ?? []).join(" | ").slice(0, 90)}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -806,6 +1019,7 @@ console.log("[the command line: usage, file and gen]");
   viaCli("file.unreadable", "file_error", ["check", path.join(tmp, "missing.viz"), c]);
   viaCli("file.unwritable", "file_error", ["gen", s, c, "--json", "--out", path.join(tmp, "no-such-dir", "out.ts")]);
   viaCli("gen.generated", "generated", ["gen", s, c, "--json"]);
+  viaCli("gen.described", "described", ["openapi", s, c, "--json"]);
   // PO17 (G5): viz gen refuses a module its validator rejects; a bug of viz gen, so the case loads a mutated generator
   // in its place (a copy of the sources with it, test/po17-mutants.ts), as test/po17-validate.ts does
   {
@@ -831,7 +1045,7 @@ line(missing.length === 0, `every code of the registry is raised or listed UNREA
 console.log(`  unreachable (${Object.keys(UNREACHABLE).length}):`);
 for (const [c, why] of Object.entries(UNREACHABLE)) console.log(`    ${c}: ${why}`);
 console.log(`  fixes applied: ${fixesApplied.join(", ") || "none"}`);
-console.log(`  ${cases} cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`  ${cases} cases in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);

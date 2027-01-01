@@ -39,19 +39,37 @@ export interface EngineFS {
 /** an error of the file system, with its code */
 export const fsError = (code: string, what: string): Error => Object.assign(new Error(`${code}: ${what}`), { code });
 export const codeOf = (e: unknown): string | undefined => (e as { code?: string } | null)?.code;
+/** a deletion that another program holds up: on Windows, one that has the file open and does not share its deletion */
+export const heldUp = (e: unknown): boolean => ["EBUSY", "EACCES"].includes(codeOf(e) ?? "");
+/** no room for a file, or no more files that may be open: what a file of its own may meet, the others being as they were */
+export const noRoom = (e: unknown): boolean => ["ENOSPC", "EDQUOT", "EFBIG", "EMFILE", "ENFILE"].includes(codeOf(e) ?? "");
 
 /** The engine's file system on a real directory (`node:fs`, synchronous). */
 export class RealFS implements EngineFS {
   constructor(readonly dir: string) {}
-  private p(name: string): string { return path.join(this.dir, name); }
+  protected p(name: string): string { return path.join(this.dir, name); }
   list(): string[] { return fs.readdirSync(this.dir); }
-  read(name: string): Uint8Array { return fs.readFileSync(this.p(name)); }
+  // (in parts: `readFileSync` refuses a file of 2 GiB, and a snapshot that no start can read would be a store lost)
+  read(name: string): Uint8Array {
+    const fd = fs.openSync(this.p(name), "r");
+    try {
+      const all = Buffer.allocUnsafe(fs.fstatSync(fd).size);
+      let off = 0;
+      for (let n = 1; n > 0 && off < all.length; off += n) n = fs.readSync(fd, all, off, Math.min(PART, all.length - off), off);
+      return all.subarray(0, off);
+    } finally { fs.closeSync(fd); }
+  }
   exists(name: string): boolean {
     try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; return true; }
   }
   create(name: string, data: Uint8Array): void {
     const fd = fs.openSync(this.p(name), "wx");
-    try { writeAll(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    let made = false;
+    try { writeAll(fd, data); fs.fsyncSync(fd); made = true; } finally {
+      fs.closeSync(fd);
+      // (a part of a file would keep the room that it did not find; the name is this call's own, which made it)
+      if (!made) try { fs.unlinkSync(this.p(name)); } catch { /* the first error is the one to tell */ }
+    }
   }
   link(from: string, to: string): void { fs.linkSync(this.p(from), this.p(to)); }
   unlink(name: string): void { fs.unlinkSync(this.p(name)); }
@@ -69,6 +87,41 @@ export class RealFS implements EngineFS {
   }
 }
 
+/** A copy of a directory, in memory, for a look (durable-op6.md 4.7): what it does not have it reads from the directory,
+ *  and what is written or linked in it is in the copy alone. The directory's files are read when they are
+ *  asked for, so it is as another run's recovery sees it, with the runs that write to it. */
+export class CopyFS implements EngineFS {
+  private own = new Map<string, { data: Uint8Array }>();
+  private fds: ({ data: Uint8Array } | null)[] = [];
+  constructor(private readonly of: EngineFS) {}
+  list(): string[] { return [...new Set([...this.of.list(), ...this.own.keys()])]; }
+  read(name: string): Uint8Array { return this.own.get(name)?.data ?? this.of.read(name); }
+  exists(name: string): boolean { return this.own.has(name) || this.of.exists(name); }
+  create(name: string, data: Uint8Array): void { this.own.set(name, { data }); } // (a temporary file, by the nonce no other's)
+  link(from: string, to: string): void {
+    if (this.exists(to)) throw fsError("EEXIST", to);
+    this.own.set(to, this.own.get(from)!); // (the engine links only what it has just created)
+  }
+  unlink(name: string): void { this.own.delete(name); } // (a file of the directory stays: a fence deletes only what it no longer reads)
+  rename(): void { throw new Error("a copy renames nothing"); }
+  /** (a file of the directory is opened to be made durable, never to be written: a fence appends to its own segment) */
+  openAppend(name: string): number {
+    if (!this.exists(name)) throw fsError("ENOENT", name);
+    return this.fds.push(this.own.get(name) ?? null) - 1;
+  }
+  append(fd: number, data: Uint8Array): void {
+    const f = this.fds[fd];
+    if (!f) throw new Error("a copy appends to no file of the directory");
+    f.data = Buffer.concat([f.data, data]);
+  }
+  fdatasync(): void { /* nothing to make durable */ }
+  fstat(fd: number): { size: number; nlink: number } { return { size: this.fds[fd]?.data.length ?? 0, nlink: 1 }; }
+  close(): void { /* no file is open */ }
+  syncDir(): void { /* nothing to make durable */ }
+}
+
+/** the most bytes of one read or write: Node takes less than 2^31 */
+const PART = 2 ** 30;
 function writeAll(fd: number, data: Uint8Array): void {
-  for (let off = 0; off < data.length;) off += fs.writeSync(fd, data, off, data.length - off);
+  for (let off = 0; off < data.length;) off += fs.writeSync(fd, data, off, Math.min(PART, data.length - off));
 }

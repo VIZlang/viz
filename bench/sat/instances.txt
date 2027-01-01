@@ -1,0 +1,65 @@
+# The published files that scripts/sat uses (docs/design/0.3-m0-solver.md, 6.2). None is in the repository.
+#   npx tsx scripts/sat/instances.ts --download
+# Formulas: from the Global Benchmark Database, by this rule: of the Main tracks of the SAT competitions of 2022 to 2025,
+# with minisat1m=yes, at most 5 MB compressed, the two smallest of each family and answer. The rule favours small files, and
+# formulas that MiniSat solves. The answer is the one that the database gives.
+# Models: the archive of the hardware model checking competition of 2020, from a commit of its organizers' repository.
+# Fields, with tabs: SHA-256 of the file as it is fetched, its bytes, answer, family, name, address
+33ea439c51ae7f8c2ba7552c1f98f2cb26d78ed84d709ede38b3404979701530	404324	sat	hardware-verification	ibm-2004-03-k70.cnf.xz	https://benchmark-database.de/file/00a981f385cd209d41e1efa1f5f29bac?context=cnf
+6dcd98943f3453338c8b59f6ea73680cc01256afff408c114f37440832ebb6f3	90800	unsat	miter	rand_net70-40-10.shuffled.cnf.xz	https://benchmark-database.de/file/00f2eb377986e7decbc863931680a3b2?context=cnf
+8fbf21b2d6a336e0088f47653f7458b3efcaeb96ed1bc809e03e627a02d9a9ce	1404	unsat	tseitin-formulas	urquhart3_25bis.shuffled.cnf.xz	https://benchmark-database.de/file/01d142c43f3ce9a8c5ef7a1ecdbb6cba?context=cnf
+cae7a16e9909be4153c7e4476ab03e87f58dceeacd3aa99f10541b862e823492	143516	sat	prime-factoring	pyhala-braun-sat-35-4-04.shuffled.cnf.xz	https://benchmark-database.de/file/028d0cc7af63e9bba5795f20e24db4f6?context=cnf
+fab38510f37edc6016cfff62bf71802ec6f62abfe501e8ac2ed992714b03f7f2	2596	unsat	tseitin-formulas	Urquhart-s3-b3.shuffled-as.sat03-1556.cnf.xz	https://benchmark-database.de/file/0297c2a35f116ffd5382aea5b421e6df?context=cnf
+87c7fc081449b9f1324de5af36e0fe64f3d82eb0b17e71bdda96f6d2d50e50b9	6196	sat	coloring	3col120_5_2.shuffled.cnf.xz	https://benchmark-database.de/file/037c423f56548082b1935e88c48ffdda?context=cnf
+dc918977a545bed9ede6d2f757c0418189f2994bdfd973806e6d8db02dd3df6c	696100	sat	matrix-multiplication	mm-1x10-10-10-sb.1.shuffled-as.sat03-1489.cnf.xz	https://benchmark-database.de/file/037d21e060a2e3eab8b080aa84ceee75?context=cnf
+8ff42213b4851aeadca215918d69d2b74d3b029da6f87ace2a7c74d369c79a71	9212	sat	subgraph-isomorphism	satsgi-n23himBHm26-p0-q248.cnf.xz	https://benchmark-database.de/file/03de316ba1e90305471a3b8620cb9cd7?context=cnf
+244ee1d6a21b0ebf8c0d261aa4391a0ad039273cfafd23861c168040e645df55	2828	sat	scheduling	Break_triple_04_06.xml.cnf.xz	https://benchmark-database.de/file/081f111af59344b61346367a930e24f6?context=cnf
+3f1de4ee50d120c8250be1bf289ba3d6b17fb162a4ddc48eb39be0e1b331fa52	2584	unsat	scheduling	Break_unsat_04_03.xml.cnf.xz	https://benchmark-database.de/file/09d7add3bf3b75c5d1023a92e752989a?context=cnf
+f80ff525ab9fce9dc04b1aeb70b77ed5c73b448220ed563eb8bd9f108f60174b	2584500	sat	hardware-model-checking	6s299b685_Iter22.cnf.xz	https://benchmark-database.de/file/1576e239e1c17939f24688a12fb10fae?context=cnf
+f3c970f8d9743fa4b6579b37b81a1fc01d1b7f26b5bb10660707f76dc2d1f5d7	69720	unsat	pebbling	pbl-00070.shuffled-as.sat05-1324.shuffled-as.sat05-1324.cnf.xz	https://benchmark-database.de/file/17039a3ed02ea12653ec5389e56dab50?context=cnf
+c1f7de70c0905da33f99cc929c3c9e161094ccd54d3ea406774d8692bad86157	465760	unsat	bitvector	square.2.0.i.smt2-cvc4.cnf.xz	https://benchmark-database.de/file/1a6a635f5b959e191ec705b2f236568a?context=cnf
+7c93284e3bc26279b0ad9dcc97a55d6e8886e3083506cfd8b232f416269c2969	97876	unsat	miter	rand_net50-60-10.shuffled.cnf.xz	https://benchmark-database.de/file/1aa7cd96ab1f7bf58984deccf8362ab4?context=cnf
+a0bfcaacad495bc27887afc6f84f32439c7fea785ead35dc5bc8837394141b89	337156	unsat	reg-n	REGRandom-K3-L3-Seed25.sanitized.cnf.xz	https://benchmark-database.de/file/1f44da3598ccf8bcbe9a90fb1b2f1ebd?context=cnf
+e20d2081de16bc9b9fb04493fdb5e0c639be0e86ba226b07a4a87ecfc4f49561	48580	unsat	quasigroup-completion	iso-icl004.shuffled-as.sat05-3238.cnf.xz	https://benchmark-database.de/file/211938776d92f11870a687abd11d55a4?context=cnf
+66b06b4115e10b33af3250a5a1773092cb4a181c3558215be1283c5902a9ba5d	86528	sat	cryptography	vmpc_24.cnf.xz	https://benchmark-database.de/file/220bb8aa093e502c47afcdac3140d67c?context=cnf
+b636368081255823839e3cd8591a9ef4a4c6e903615c02a7daa5fb74fbce8d05	8740	sat	generic-csp	connm-ue-csp-sat-n600-d-0.02-s1022905465.used-as.sat04-951.cnf.xz	https://benchmark-database.de/file/24b93d0bf941e4b050c9109e4cb7faf4?context=cnf
+ed40ab17c1c37495f524084d88f1ab67b3efea0a2663f1370d380a69a1852c73	39744	sat	prime-factoring	lisa19_99_a.shuffled.cnf.xz	https://benchmark-database.de/file/24bf910d2b9da558fb3e71a4dbe79ba3?context=cnf
+fd95f090c1a0231021125b10fe5a69decf106bbad64f42b1aef286f90206c437	5232	unsat	theorem-proving	grid_10_20.shuffled.cnf.xz	https://benchmark-database.de/file/27b4fe4cb0b4e2fd8327209ca5ff352c?context=cnf
+39d02a42e0070fb80de4e2425213c9de5ea7b6fc6beb348e58c4329b2d184425	33060	unsat	coloring	5col100_15_6.shuffled.cnf.xz	https://benchmark-database.de/file/28f29fe949422ec88892e18073de065c?context=cnf
+38c1eb27eb45d6658e3aa8906e5f6f9f03371443e79f6693377e389d2bc5345c	246012	sat	random-circuits	circuit_48in64out_with_700gates_4in4out_dist128_seed1.sanitized.cnf.xz	https://benchmark-database.de/file/303480ca7e8322d771c94caf4ebd4e95?context=cnf
+142d39e4baf43916cf67b114a797941030638e4190e1d7d211226e1baa933d79	1947724	sat	unknown	patat-08-comp-3.cnf.xz	https://benchmark-database.de/file/358fa8d20aa467c7e9b9bf34f73d1dc9?context=cnf
+a83dd83ae2e5885c4eedb0c4380e5d8c35efefa9e46c5be55e9525183464a687	48056	sat	multiplier-circuits	Carry_Bits_Fast_19.cnf.cnf.xz	https://benchmark-database.de/file/362d153b4162127bc42796180110f483?context=cnf
+b201a2deb7720c429138a8f1a02c9791c90cf9cee260c148eca11c1dac126b4e	5560	sat	planning	rovers1_ks99i.renamed-as.sat05-3971.cnf.xz	https://benchmark-database.de/file/36c342091848d5d6a1a8eeb3a8b49b86?context=cnf
+eeabc72703eb6e37c95026a93cb3809fddda26e7569668178b3efd6b14c69b02	380712	sat	summle	summle_X4044_steps7_I1-2-2-4-4-8-25-100.cnf.xz	https://benchmark-database.de/file/3bf8ba6bb4e4ea9ad08b1b058661ba2e?context=cnf
+fe1ef3a3d5b89d76f3f591e2a30befb987ff7b5e9423d0aae15e3800b7e13f9f	132332	unsat	planning	mrpp_8x8_22_10.cnf.xz	https://benchmark-database.de/file/431bfb466be51ecd86b321b5cbce6d3c?context=cnf
+d25bd204673a6bb32f89cfd0307f81495351c23a851212f6914fd48d5fcf36a6	1488	unsat	pigeon-hole	php-010-009.shuffled-as.sat05-1185.cnf.xz	https://benchmark-database.de/file/44092fcc83a5cba81419e82cfd18602c?context=cnf
+68feadf36d95f54d5077b085f07f9533862e1d08979820efc71d22cfa8e14c62	260832	sat	fpga-routing	c880_gr_rcs_w7.shuffled.cnf.xz	https://benchmark-database.de/file/44b249f51321a2bf38f730534b781bec?context=cnf
+9cb0925feb9f8d9f4e34be206429131db7c50161353e9b733ff0a1d305625337	243000	sat	maximum-constraint-partition	maximum_constrained_partition_14_bits_n200.cnf.xz	https://benchmark-database.de/file/53c21f3e78f060883026b5a12ba691d8?context=cnf
+ce021823849fdecba8751115b7e6c635a28247514129263c1ce201ab8ac9dda0	1498420	sat	hardware-model-checking	intel047_Iter78.cnf.xz	https://benchmark-database.de/file/546f8e069aa450002a30c9c47538fe95?context=cnf
+3f39518c29170759fe33e2f8212af11339ca1bb85d4d6fae210fcea0e605b81d	6344	unsat	coloring	clqcolor-08-06-07.shuffled-as.sat05-1257.cnf.xz	https://benchmark-database.de/file/571a2f223784fb92a53b4cc8cc8b569e?context=cnf
+f339e2a905c0799831211c3e180e3163f10647734a8e39616fe58d768cd59f86	29588	sat	planning	ferry8_ks99i.renamed-as.sat05-4005.cnf.xz	https://benchmark-database.de/file/578f9377bfbfcc6ea3a18eb630667956?context=cnf
+3e90e2234b771e280aea4148b389c1d04b3294d1e42dfa00f3726c7e2224f4a6	91676	sat	quasigroup-completion	iso-ukn004.shuffled-as.sat05-3385.cnf.xz	https://benchmark-database.de/file/587150fb7b12a6b5dd7e4a9446b9713b?context=cnf
+266336275cd44a6b80f53a0a1d144351169a7f99be4ab61629a5fc4a478d385d	48056	sat	multiplier-circuits	Carry_Bits_Fast_18.cnf.cnf.xz	https://benchmark-database.de/file/5ac44f542fd2cd4492067deb7791629a?context=cnf
+eb84d3ebb7d046ecdebc22649b362e782e0793eb8f626c68b5c9bd7fbedaaf1a	94960	unsat	set-covering	SCPC-500-13.cnf.xz	https://benchmark-database.de/file/663bb5659e42c2c75f74354f48895302?context=cnf
+904b57e68ccb583eff16c0860e52bccf3f214aff40374f387a49644055b87264	2652	sat	scheduling	Break_04_04.xml.cnf.xz	https://benchmark-database.de/file/69f6dd335626a9b71bfc6f2332f52b9d?context=cnf
+1e63f0c7be54b2684fbb59773dbeb48dd4906b8b181ccb81fe8c5f1828fa3459	5668	sat	hamiltonian	x9-06068.sat.sanitized.cnf.xz	https://benchmark-database.de/file/6e139783cfbcfeec85b49750ad11a615?context=cnf
+e41a79bc1c0975b7155bc93b3baf78dd33813225934f741518a576e6ed2a9261	2100964	unsat	bitvector	shift1add.28943.cnf.xz	https://benchmark-database.de/file/705f6075b27775e03daf6e8d781cb953?context=cnf
+dfc1c5e66b4ad39213a8db4afa030099c94f117570029a0b70045030b38d265c	98972	unsat	quasigroup-completion	gensys-icl002.shuffled-as.sat05-2714.cnf.xz	https://benchmark-database.de/file/70af2c3bfd44bcf9baa2a9605f4a17fe?context=cnf
+06fc704dcd4f7bcff33373b02f95bf22b8b76ac6ad6b06380919ba20cb313d25	67464	sat	quasigroup-completion	iso-brn100.shuffled-as.sat05-3025.cnf.xz	https://benchmark-database.de/file/71bca76153c6ee65b72a517fd658a42d?context=cnf
+18df6f42e76ab19931a912159fa0749b247966706725eb4af3cbe9861a990bf6	95616	unsat	set-covering	SCPC-500-14.cnf.xz	https://benchmark-database.de/file/75cc1f02ed4b8c06553ef579b163e1be?context=cnf
+6eb50b58f1f52f369c395695bb881ceae43bf260378d512199d0e0e84de51edd	10216	unsat	scheduling	Break_unsat_06_07.xml.cnf.xz	https://benchmark-database.de/file/7f7109dce621ef361a72b3e8cee9a962?context=cnf
+d655e50b325e35989789c35e8d5453a243f3a60becdf5aae39b89a00bfe66bc1	375688	unsat	reg-n	REGRandom-K3-L3-Seed30.sanitized.cnf.xz	https://benchmark-database.de/file/82851650dea77d44864b3fd8ae387691?context=cnf
+86c4918ce062316d06a264e63e02c2edfd196cb440ae92dc8a6f805df7ab3d8a	72376	sat	rbsat	rbsat-v760c43649gyes10.cnf.xz	https://benchmark-database.de/file/909f704d5f4127c1197a086705468624?context=cnf
+212fa3b8a404b21db0d928390f445952e9957f9925004832f99cf7806c14519f	209112	sat	fpga-routing	c499_gr_2pin_w6.shuffled.cnf.xz	https://benchmark-database.de/file/911cbc796d15eb316d36c82c90fd7d11?context=cnf
+6fb4c3bfa60ae69c99a749dec260fc1581774388168fd07efafec20cfc3219cf	72416	sat	rbsat	rbsat-v760c43649gyes5.cnf.xz	https://benchmark-database.de/file/92387c29e87aa857e84feb301f3d6aff?context=cnf
+78367308c56591e9209b8ba88677b177d03101e4aba07e89a6e5b62198ec161b	432132	unsat	pebbling	grid-pbl-0150.shuffled-as.sat05-1347.shuffled-as.sat05-1347.cnf.xz	https://benchmark-database.de/file/92d6795785d35d1dcc42b15dc0e933d0?context=cnf
+972815b2258daa1ca7611c17d167d1c8d0a191edb914a468f011bb6140fec8e0	5716	sat	hamiltonian	x9-06099.sat.sanitized.cnf.xz	https://benchmark-database.de/file/a497d784c61c330f012dcd80d44dcd43?context=cnf
+fad724451640761f992b458fdfddc311e1f594711b44a856c36053f00de22b56	653148	sat	maxsat-optimum	af-synthesis_stb_50_40_2_sat.cnf.xz	https://benchmark-database.de/file/bc16508e3f279bec0a072b939bbe6440?context=cnf
+1156e85912c9e1ec81b1911592f0aa4c196d16ebabf9ff5d5eee325d2e8ed47f	372788	sat	cryptography	mp1-21.7.cnf.xz	https://benchmark-database.de/file/cd72a64e1b857fd30b9ec831cf462bf1?context=cnf
+61a22f1899d4b08199a3ab71cc87d2bd1abb9905131711ebeeabf5a4f648b539	201476	sat	coloring	CNP-5-1100.cnf.xz	https://benchmark-database.de/file/ce49f590c98885f7ac95567f2b1e7dd5?context=cnf
+443ebce4b56e6b301b4a5dc641ef2aea2491379056da43b07deb50109dae4d6c	2170912	sat	profitable-robust-production	PRP_20_40.cnf.xz	https://benchmark-database.de/file/ddd3b43476c18cf483aac233d4dc1c68?context=cnf
+09cb4ed1fa2f9b99af45ddfedba1c57c04b49832d87f859be899b6fa962d3fac	321820	sat	summle	summle_X11112_steps6_I1-2-2-4-4-8-25-100.cnf.xz	https://benchmark-database.de/file/f054205a7cef98e5021016f864c69816?context=cnf
+229c2d7c1e37a02ef9d0a62cfd273039e71cdee26402b8f1733ee18633945124	1099856	unsat	hardware-verification	9vliw_bp_mc.shuffled.cnf.xz	https://benchmark-database.de/file/fd1fbc1b090c14746a883b3a17259743?context=cnf
+9f88364fcaa28efb2a24cf057bcbf6ea916394639271fd88118bb83e88ff8fe9	190532	sat	parity-games	instance_n6_i6_pp_ci_ce.cnf.xz	https://benchmark-database.de/file/fdfcd52a21824b7181d66672f283ba04?context=cnf
+23a6e70b43a0d27569069fb334eccdd9394f522d83ea19a39863be165ca6b963	11844	unsat	product-configuration	C208_FA_UT_3254.cnf.xz	https://benchmark-database.de/file/fe19a31b76cbba5901e16ce36c7578ed?context=cnf
+f748b9634c9e08326b98203af8ab4880869e408f2e42f6e02f31f0c70731272a	11118688	unknown	hwmcc20	hwmcc20benchmarks.tar.xz	https://raw.githubusercontent.com/hwmcc/hwmcc.github.io/e4793b91e545abd21ffd8da65d20ebbe2899663f/2020/hwmcc20benchmarks.tar.xz

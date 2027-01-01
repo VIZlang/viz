@@ -9,7 +9,7 @@ is reviewed, and the changed verdicts go to a human (section 6).
 
 In the semantics (docs/spec.md, "Events", rule 3), each call to an external predicate returns `true` or `false`, and
 every combination of results is a separate successor. A handler run is finite (a handler has no unbounded loop), so
-a run with k calls has at most 2^k successors for one order of its loops; a `for` whose body does not commute
+a run with k calls has at most 2^k successors for one order of its loops; a `for` or an aggregate whose body does not commute
 multiplies that by the orders the checker lists (up to n! for n entries), even with no external call. The checker lists them by trying every sequence of results. It stops
 at 12: a run that needs a 13th result is a violation of kind `runtime_error` ("more than 12 external calls"), with
 a counterexample that ends there. The cap is in two places that the three engines share:
@@ -31,7 +31,9 @@ The cap becomes a bound of the search, not a rule of the semantics:
    goes to the keyed checker. The keyed checker counts only the results it asks for, so a call that the memo of a
    `pure` external answers does not count (`step.ts`); E4 refuses a program with a `pure` external. The count is the one each
    engine has today; a run that 0.1 did not cap is not cut. The search records the cut (the handler, the state,
-   the 12 results so far) and does not follow that run. A cut counts as a successor that the search does not
+   the 12 results so far) and does not follow that run. (E4 lists the runs of an action from a set of states: it cuts
+   the states of the cut run, and no other of the skeleton; docs/design/item5-proof.md, section 5.) A cut counts as a
+   successor that the search does not
    follow (section 3). Every other successor of the state is followed as before, except one: once a run of an
    action at a state is cut, the search lists no more runs of that same action at that state (its remaining
    choices of external results, of order in a `for` that does not commute, of watch). This bounds the work a cut

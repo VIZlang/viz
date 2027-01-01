@@ -3,7 +3,7 @@
 //
 // An ordered pipeline. The calling thread ("main") keeps the one store. Workers (worker_threads) expand chunks of
 // consecutive state ids that are already stored, and send back, per state, the stored forms of its successors in
-// order and what else the expansion found (goals, the F6 limit, a failure, a cut). Main merges the chunks strictly in
+// order and what else the expansion found (goals, the F6 and read limits, a failure, a cut). Main merges the chunks strictly in
 // id order and interns each successor where the serial loop (`stepSerial` in keyed.ts) would have, so ids, parents,
 // successor numbers, the budget's cut, the first violation and the goals are the serial ones.
 //
@@ -32,7 +32,9 @@ import type { State } from "../run/step.js";
 /** What a worker learns from expanding one state, besides its successors. `redo`: the worker's encoding made a
  *  decision that depends on the ids (a conversation of 2 bytes or less kept in place), so main expands the state
  *  again itself. */
-export interface ParOutcome { goals: number[]; limit: string | null; failure: { kind: string; property?: string } | null; cut: string | null; redo: boolean }
+/** a state whose expansion would list more combinations than the state budget (F6, item 9) */
+export interface StateLimit { code: "limit.ordered_combinations" | "limit.read_arguments"; reason: string }
+export interface ParOutcome { goals: number[]; limit: StateLimit | null; failure: { kind: string; property?: string } | null; cut: string | null; redo: boolean }
 /** The worker's side of exploreKeyed: its store (encoder, decoder and replica of the tables), the canonical key of
  *  the initial state and the key of the typechecked program (`programKey`; both to check that the worker built the
  *  program main checks), and the expansion of one state, whose successors it writes (as the store's record written)
@@ -43,9 +45,9 @@ export interface ParMerged extends ParOutcome { nSucc: number; add: (k: number, 
 
 /** The SHA-256 of the typechecked program (the service and the component as `buildModel` gives them, every field,
  *  positions included, maps and sets as their entries in order), computed on main and in each worker: a worker whose
- *  texts build another program refuses them. About 0.1 to 0.4 ms on the programs of the corpus. */
-export function programKey(service: RService, component: RComponent): string {
-  const text = JSON.stringify([service, component], (_k, v: unknown) => {
+ *  texts build another program refuses them, and so does one that searches brokers with other `layers` (item 3). About 0.1 to 0.4 ms on the programs of the corpus. */
+export function programKey(service: RService, component: RComponent, layers: readonly string[] = []): string {
+  const text = JSON.stringify([service, component, ...layers], (_k, v: unknown) => {
     if (v instanceof Map) return { map: [...v] };
     if (v instanceof Set) return { set: [...v] };
     if (typeof v === "bigint") return { bigint: String(v) };
@@ -329,7 +331,7 @@ export function parallelSearch(n: number, sources: { service: string; component:
       const giveProgram = (p: Pool, i: number) => {
         p.ports[i].postMessage({
           t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
-          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit },
+          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, stepRuns: opts.stepRuns, noSplit: opts.noSplit, brokers: opts.brokers },
         });
         p.sent[i] = empty(); // its replica of the tables starts empty
         loaded[i] = true;

@@ -82,6 +82,9 @@ export function gatePrograms(): Program[] {
         r = (x + 1) + neg  r = (x + 1) * z
         send cli!Ok
       } }`),
+    // item 9 (R69): a read of two parameters, whose places a mutation may swap, on a port with senders
+    own("two-parameters", "type R = enum { A, B }  contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read Sub(a: int[0..3], b: int[0..3]): int[-3..3] } service S { provides cli: F from R  allow { cli?Go by A  cli@Sub by any } }",
+      "component C for S { var r: R = A  read Sub(a, b) = a - b  on cli?Go(n) from w { r = w  send cli!Ok } }"),
     // the branches of R38 (an instant field compared with none), R47 and R48 (none stored), R58 and R61 (at now)
     own("none-and-now", `type Height = timeline back 2 max 1 ${F} service S { provides cli: F  time { timer lag 1ms } }`, `component C for S {
       var t: time  var h: Height  var m: map int[0..3] -> { a: time, t: timer } max 2  var r: int[0..1] = 0  timer T

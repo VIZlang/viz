@@ -4,10 +4,10 @@
 //
 // A keyed port shows each conversation as `port[key]`; a port with `key exchange`, and a provides port of a `per`
 // component (keyed by the instance key), have one conversation at a time and show as the port alone.
-import { MapValue, RPort, RType, Value } from "../lang/typecheck.js";
+import { MapValue, RPort, RType, Value, isRR } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { Vars } from "../check/impl.js";
-import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult } from "./step.js";
+import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf, whole } from "./step.js";
 import { format } from "../lang/dates.js";
 import { ordOut } from "../lang/ordered.js";
 
@@ -45,7 +45,14 @@ export class Renderer {
   ms(t: number): string {
     const scale = this.sem.opts.scale ?? 1;
     const digits = Math.round(Math.log10(scale));
-    return digits ? String(Number((t / scale).toFixed(digits))) : String(t);
+    if (!digits) return String(t);
+    // (a tick of 10 ms or more: its zeros are after the digits)
+    if (digits < 0) return t ? `${t}${"0".repeat(-digits)}` : "0";
+    if (10 ** digits !== scale || !Number.isSafeInteger(t)) return String(Number((t / scale).toFixed(digits)));
+    // (a power of 10 ticks per ms: the digits of the ticks, with the point put in, which no division rounds)
+    const d = String(Math.abs(t)).padStart(digits + 1, "0"), part = d.slice(-digits).replace(/0+$/, "");
+    const text = `${t < 0 ? "-" : ""}${d.slice(0, -digits)}${part && `.${part}`}`, short = String(Number(text));
+    return short.includes("e") ? short : text; // (below 1e-6 ms, as a number is written: 1e-7)
   }
 
   showMsg(port: RPort, m: Msg): string {
@@ -53,6 +60,11 @@ export class Renderer {
     // an instant in flight has no value yet: it is chosen at arrival (F5); a delivered one is an instant
     const show = (i: number) => (f[i].type.k === "time" ? (m.a[i] === null ? "?" : this.instant(m.a[i] as number)) : JSON.stringify(shown(f[i].type, m.a[i])));
     return f.length ? `${m.m}(${f.map((x, i) => `${x.name}=${show(i)}`).join(", ")})` : m.m;
+  }
+
+  /** What is outside its window in a delivery of `m` that is `late`: timelines and time are never in one program (F6b) */
+  private outside(port: RPort, m: Msg): string {
+    return port.contract.messages.get(m.m)!.fields.some((f) => f.type.k === "timeline") ? "a timeline value is outside its window at arrival" : "an instant is outside its window after arrival";
   }
 
   /** The port, with the conversation's key on a keyed port. */
@@ -149,10 +161,11 @@ export class Renderer {
 
   /** An action as a trace writes it: the dates of a message as "@2026-01-31" (F5b) */
   private actShown(a: Action): Action {
-    if (a.type !== "env_send") return a;
-    const fs = this.sem.ports.find((p) => p.name === a.port)!.contract.messages.get(a.msg)!.fields;
+    if (a.type !== "env_send" && a.type !== "read" && !("from" in a)) return a;
+    const p = this.sem.ports.find((x) => x.name === a.port)!;
+    const fs = a.type === "read" ? this.sem.readSent(p, a.read) : p.contract.messages.get(a.msg!)!.fields;
     if (!fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) return a;
-    return { ...a, values: a.values.map((v, k) => shown(fs[k].type, v) as Value) };
+    return { ...a, values: a.values!.map((v, k) => shown(fs[k].type, v) as Value) };
   }
 
   /** The conversation an action on port `i` names in `s`, if the port is keyed. */
@@ -175,9 +188,9 @@ export class Renderer {
     }
     if (a.type === "tick") {
       const i = cs.findIndex((c) => c.name === a.date);
-      return `@${format(s.dk!.t[i], cs[i])} ends: now(${cs[i].name}) is @${format(s.dk!.t[i] + 1, cs[i])}`;
+      return `@${format(s.dk!.t[i], cs[i])} ends: now(${cs[i].name}) is @${format(this.sem.clocks!.next(i, s.dk!.t[i]).unit, cs[i])}`;
     }
-    if (a.type === "advance") return `time passes: ${this.ms(Math.round(a.ms * (this.sem.opts.scale ?? 1)))} ms`;
+    if (a.type === "advance") return `time passes: ${this.ms(ticksOf(a.ms, this.sem.opts.scale ?? 1) ?? Math.round(a.ms * (this.sem.opts.scale ?? 1)))} ms`;
     if (a.type === "timer") return a.key !== undefined ? `timer '${a.timer.replace(".", `[${a.key}].`)}' fires` : `timer '${a.timer}' fires`;
     const i = this.sem.ports.findIndex((p) => p.name === a.port);
     const p = this.sem.ports[i];
@@ -190,13 +203,22 @@ export class Renderer {
       const cv = s.cv![i].find((x) => x.te !== undefined && x.te !== null && (this.sem.kind[i] === "exchange" || x.k === k));
       const st = cv ? cv.mv : "?";
       const d = cv ? this.sem.cto[i].get(st)!.find((x) => x.msg === a.msg)!.d : 0;
-      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(d * (this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
+      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(whole(d, this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
     }
     switch (a.type) {
+      case "read": {
+        // item 9: the read with its arguments, and the value the client got
+        const fs = this.sem.readSent(p, a.read);
+        const e = r.k === "ok" || r.k === "violation" ? r.events[0] : undefined;
+        const n = p.contract.reads!.find((x) => x.name === a.read)!;
+        const args = fs.length ? `(${fs.map((f, j) => `${f.name}=${JSON.stringify(shown(f.type, a.values[j]))}`).join(", ")})` : "";
+        return `client of '${p.name}' reads ${a.read}${args}${e ? `: ${JSON.stringify(shown(n.type, e.values[n.params.length]))}` : ""}`;
+      }
       case "env_send": return `${this.envName(i, k)} sends ${this.showMsg(p, { m: a.msg, a: a.values })}`;
       case "env_receive": {
+        if (a.late_ack === "taken") return `the broker of '${lab}' takes the late Ack to ${this.showMsg(p, c!.rd!)} after all: the time of its delivery had ended`;
         const m = (c ? c.co : s.co[i])[a.index ?? 0];
-        const late = this.order(i, a.index);
+        const late = a.late_ack ? " (FAULT: the network reorders: a late Ack still in flight)" : this.order(i, a.index);
         if (outcome === "discarded") return `${this.envName(i, k)} discards the copy of ${this.showMsg(p, m)} (${m.m} is idempotent)${late}`;
         return `${this.envName(i, k)} receives ${this.showMsg(p, m)}${outcome === "ignored" ? " (outside its protocol; ignored)" : ""}${late}`;
       }
@@ -204,13 +226,14 @@ export class Renderer {
         const m = (c ? c.ci : s.ci[i])[a.index ?? 0];
         const late = this.order(i, a.index);
         if (outcome === "discarded") return `runtime discards the copy of ${lab}?${this.showMsg(p, m)}${late}`;
-        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
+        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${this.outside(p, m)} (explicit error to the sender)${late}`;
         const win = outcome === "rejected" ? this.sem.outOfWindow(s, i, m) : null;
         if (win) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${win} (explicit error to the sender)${late}`;
         if (outcome === "rejected") return `runtime rejects ${lab}?${this.showMsg(p, m)}: outside the protocol in state '${c ? c.mv : s.mv[i]}' (explicit error to the sender)${late}`;
         if (outcome === "refused") return `runtime refuses ${lab}?${this.showMsg(p, m)}: '${p.name}' has ${this.sem.max(i)} conversation(s) open, its max (explicit refusal to the sender)${late}`;
+        if (outcome === "replayed" && isRR(p)) return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} from its record, and does not run it again: the reply, once there is one, or the same refusal (dedup)${late}`;
         if (outcome === "replayed") return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} with the replies it recorded for that message (dedup)${late}`;
-        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
+        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${this.outside(p, m)} (explicit error to the sender)${late}`;
         // with instants, the event carries the ones chosen at arrival
         const recv = r.k === "ok" || r.k === "violation" ? r.events.find((e) => e.dir === "?") : undefined;
         return `delivers ${lab}?${this.showMsg(p, recv ? { m: m.m, a: recv.values } : m)} to the component${late}`;
@@ -219,10 +242,16 @@ export class Renderer {
       case "dup": {
         const m = (a.queue === "to_component" ? (c ? c.ci : s.ci[i]) : (c ? c.co : s.co[i]))[a.index];
         const where = a.queue === "to_component" ? "to the component" : "from the component";
+        if (a.type === "lose" && m.l) return `the time of the ${c!.nk !== undefined && c!.nk === this.sem.service.broker?.[p.name]?.deadLetter ? "last " : ""}delivery on '${lab}' ends before the broker takes ${this.showMsg(p, m)}, which a later step sent`;
         return `FAULT: the network ${a.type === "lose" ? "loses" : "duplicates"} ${this.showMsg(p, m)} (${where} on '${lab}')`;
       }
-      case "resend": return `FAULT: the client of '${lab}' resends ${this.showMsg(p, (c ? c.last : s.last[i])!)}`;
-      case "redeliver": return `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
+      case "resend":
+        if (a.from !== undefined) return `FAULT: the client of '${a.port}' resends a message that its broker kept`; // (as for "redeliver")
+        return `FAULT: the client of '${lab}' resends ${this.showMsg(p, (c ? c.last : s.last[i])!)}`;
+      case "redeliver":
+        if (a.from !== undefined) return `the broker of '${a.port}' delivers again a message that it kept`; // (the search's; a counterexample has `viz run`'s words)
+        if ((r.k === "ok" || r.k === "violation") && r.events.some((e) => e.msg === "DeadLetter")) return `the broker of '${lab}' gives up on ${this.showMsg(p, c!.rd!)}: it had its last delivery, and no Ack came (dead_letter)`;
+        return `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
     }
   }
 

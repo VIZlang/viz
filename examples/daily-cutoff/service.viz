@@ -1,0 +1,26 @@
+// A daily cutoff in local time (0.2: named zones). The carrier's van collects at 16:00 in Paris, every day, and the shop
+// promises that an order leaves within 24 hours. The van always comes at 16:00 on the wall clock, but from 16:00 on 30
+// October 2027 to 16:00 on the 31st there are 25 hours: the clocks go back that night. The property gives the promise one
+// minute more, the lag of the timers.
+type Hour = date 1h in @2027-10-30T00:00 .. @2027-11-01T23:00 zone Europe/Paris
+type Carrier = enum { Van, Courier }
+
+contract Shop {
+  message Order
+  message Shipped(by: Carrier)
+  message Closed
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Order     -> Placed
+    Placed ! Shipped -> Idle
+    Placed ! Closed  -> Idle
+  }
+}
+
+service Dispatch {
+  tz 2026f
+  provides cli: Shop
+  time { timer lag 1min }
+  property promise: after cli?Order respond cli!Shipped or cli!Closed within 1441min
+}

@@ -118,7 +118,8 @@ component ShopImpl for Shop {
 `;
 {
   const r = check(shop, perKey);
-  line(r.result === "proved", `refunds capped per order: ${show(r)}`);
+  // the count too: this search stores more states than one page of the store's columns holds (2^16)
+  line(r.result === "proved" && r.states === 317_832, `refunds capped per order: ${show(r)}`);
   const r2 = check(shop, global);
   line(r2.result === "violation" && r2.kind === "property" && r2.property === "cap" && !/bound_exceeded/.test(r2.detail ?? "")
     && /for each k: always sum\(cli\[k\]!Refunded\(a\): a\) bound 3 <= sum\(cli\[k\]!Captured\(c\): c\) bound 3/.test(r2.detail ?? ""),

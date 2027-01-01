@@ -1,0 +1,26 @@
+// Item 9 with dates and ordered values: a request is refused outside its window of days, and
+// the reads take and give back dates and amounts.
+type Day = date 1d in @2026-01-01 .. @2026-01-04 zone +00:00
+type Amount = ordered
+contract Desk {
+  message Put(due: Day[0..1], a: Amount)
+  message Done(due: Day)
+  message Later
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Put -> Busy
+    Busy ! Done -> Idle
+    Busy ! Later -> Idle
+  }
+  request Put -> Done within 1h else Later
+  read Due(d: Day): bool
+  read Day(d: Day): Day
+  read Above(a: Amount): bool
+  read Amount(a: Amount): Amount
+}
+service Dates {
+  provides cli: Desk
+  faults { dup 1 on cli }
+  time { timer lag 0ms }
+}

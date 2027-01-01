@@ -1,0 +1,26 @@
+// Item 9: 'key fresh'. A basket is paid once: its key opens no other conversation once its own closed, so the one that the
+// component keeps never pays again.
+type Basket = opaque
+contract Till {
+  key fresh basket: Basket
+  message Pay(n: int[0..1])
+  message Paid
+  message Again
+  message Late
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Pay -> Paying
+    Paying ! Paid -> Done
+    Paying ! Again -> Done
+    Paying ! Late -> Done
+  }
+  request Pay -> Paid, Again within 2ms else Late
+  read Last(b: Basket): bool
+}
+service Tills {
+  provides till: Till max 1
+  property once: for each b: at_most 1 till[b]?Pay
+  property fresh: never till!Again
+  time { timer lag 0ms }
+}

@@ -1,0 +1,16 @@
+component Keeper for Vaults {
+  var lock: Height
+  var lease: Epoch
+  var height: Height
+  var epoch: Epoch
+  on cli?Hold(k, e) { lock = k  lease = e }
+  on cli?Ask {
+    height = now(Height)
+    epoch = now(Epoch)
+    if lock == none or lease == none { }
+    else if now(Height) < lock and now(Epoch) < lease { send cli!Both }
+    else if height < lock { send cli!Locked }
+    else if epoch < lease { send cli!Leased }
+    else { send cli!Free }
+  }
+}

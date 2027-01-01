@@ -14,10 +14,44 @@
       "summary": "A file that cannot be written (its path is the key `file`)."
     },
     {
+      "code": "gen.described",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi described the service."
+    },
+    {
+      "code": "gen.frontend_forms",
+      "area": "gen",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.",
+      "values": [
+        "port"
+      ]
+    },
+    {
       "code": "gen.generated",
       "area": "gen",
       "rule": "spec.md#generating-code-and-running-it",
       "summary": "viz gen generated the module."
+    },
+    {
+      "code": "gen.named_zones",
+      "area": "gen",
+      "rule": "spec.md#named-zones",
+      "summary": "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.",
+      "values": [
+        "zone"
+      ]
+    },
+    {
+      "code": "gen.openapi_not_served",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.",
+      "values": [
+        "port",
+        "adapter"
+      ]
     },
     {
       "code": "gen.validation_failed",
@@ -29,7 +63,19 @@
       "code": "limit.accelerated_trace",
       "area": "limit",
       "rule": "spec.md#what-the-checker-explores-with-time",
-      "summary": "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first."
+      "summary": "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out."
+    },
+    {
+      "code": "limit.beyond_exact",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-time",
+      "summary": "A bound of the zones, or an instant or a timeline's counter of a counterexample, is a number at or beyond 2^53, where whole numbers are not exact: durations or offsets near the largest (2^47), with several instants and timers at once, or many one after another. Hold fewer at once. In a program with `time`, no clock of dates and no duration added to a date, all durations divided by a common factor give the same result."
+    },
+    {
+      "code": "limit.broker_client_side",
+      "area": "limit",
+      "rule": "spec.md#brokers-01",
+      "summary": "No failure was found, and nothing is proved: on a port with redeliver the contract lets the client send after its first message, lets the component send first, or goes on after the Ack."
     },
     {
       "code": "limit.date_stretches",
@@ -42,6 +88,12 @@
       "area": "limit",
       "rule": "spec.md#dates-01",
       "summary": "The units a message's date fields may take are more than the state budget."
+    },
+    {
+      "code": "limit.e4_calendar_calls",
+      "area": "limit",
+      "rule": "spec.md#engine-e4-wide-integer-ranges-01",
+      "summary": "The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months."
     },
     {
       "code": "limit.e4_resources",
@@ -62,10 +114,22 @@
       "summary": "The orders of a message's ordered fields against the values present are more than the state budget."
     },
     {
+      "code": "limit.read_arguments",
+      "area": "limit",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each."
+    },
+    {
       "code": "limit.state_budget",
       "area": "limit",
       "rule": "spec.md#search",
       "summary": "The search found more states than its budget (--max-states)."
+    },
+    {
+      "code": "limit.step_runs",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-collections",
+      "summary": "One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger."
     },
     {
       "code": "limit.timeline_zones",
@@ -101,6 +165,16 @@
       "summary": "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers."
     },
     {
+      "code": "runtime.callers_unnamed",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same.",
+      "values": [
+        "entity",
+        "instances"
+      ]
+    },
+    {
       "code": "runtime.capacity_exceeded",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -109,6 +183,12 @@
         "collection",
         "max"
       ]
+    },
+    {
+      "code": "runtime.contract_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded."
     },
     {
       "code": "runtime.date_none",
@@ -129,12 +209,37 @@
       "summary": "A division or a remainder by zero."
     },
     {
+      "code": "runtime.frontend_forms",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "runtime.id_reuse",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)."
+    },
+    {
       "code": "runtime.impure_answer",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
       "summary": "A pure external answered two ways for the same arguments (checkPure).",
       "values": [
         "external"
+      ]
+    },
+    {
+      "code": "runtime.instance_key_taken",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP.",
+      "values": [
+        "entity",
+        "key"
       ]
     },
     {
@@ -151,6 +256,12 @@
       "values": [
         "collection"
       ]
+    },
+    {
+      "code": "runtime.key_reuse",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
     },
     {
       "code": "runtime.missing_entry",
@@ -179,6 +290,15 @@
       "summary": "add_months gives a date beyond the years 0001 to 9999."
     },
     {
+      "code": "runtime.named_zones",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one.",
+      "values": [
+        "zone"
+      ]
+    },
+    {
       "code": "runtime.no_adapter",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
@@ -191,7 +311,7 @@
       "code": "runtime.none_sent",
       "area": "runtime",
       "rule": "spec.md#values",
-      "summary": "A value that is none (an opaque, ordered or date value without a value) sent in a message."
+      "summary": "A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read."
     },
     {
       "code": "runtime.not_opaque",
@@ -206,6 +326,12 @@
       "summary": "An operation on an ordered value that is none."
     },
     {
+      "code": "runtime.origin_refused",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded."
+    },
+    {
       "code": "runtime.out_of_range",
       "area": "runtime",
       "rule": "spec.md#values",
@@ -215,7 +341,19 @@
       "code": "runtime.peer_unauthenticated",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded."
+      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded."
+    },
+    {
+      "code": "runtime.received_before",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told."
+    },
+    {
+      "code": "runtime.recorded_not_run",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. Of the adapter in memory, on a 'provides' port without a broker: a unit with a message on record and one before it that is not, which may have been taken before; nothing of it is run."
     },
     {
       "code": "runtime.reentrant_delivery",
@@ -228,10 +366,169 @@
       ]
     },
     {
+      "code": "runtime.rr_needs_durable",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "runtime.sender_refused",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A message or a read from a sender that 'allow' does not list for it.",
+      "values": [
+        "port",
+        "event"
+      ]
+    },
+    {
+      "code": "runtime.store_damaged",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store is damaged ('why' says where): a part of what was acknowledged cannot be read. Nothing is run, and what is there is kept as it is.",
+      "values": [
+        "folder",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.store_format",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and no file of that version is changed: it runs it.",
+      "values": [
+        "folder",
+        "stored",
+        "known"
+      ]
+    },
+    {
+      "code": "runtime.store_in_use",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that a live process serves ('pid', with the 'generation' of its run, when they are known). Nothing is run, and that process goes on.",
+      "values": [
+        "folder",
+        "pid",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_missing",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that does not exist, or that holds no store, without create: true. The path may be wrong, or a volume not mounted; or the service is new, and this is its first start. Nothing is run, and no store is begun.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_moved",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The folder that serveDurable was given was moved, replaced or deleted while the service had it. The service ends, or does not start, and writes nothing to the folder that is there now.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_other_program",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder with the state of another program than the module's, or of another version of it: 'stored' and 'given' are their ids, and 'component' the name of the one on record. Nothing is run, and what is stored is kept as it is; 'replaces', with the id stored, goes on from it when the contracts, the properties and the variables are the same.",
+      "values": [
+        "folder",
+        "stored",
+        "given",
+        "component"
+      ]
+    },
+    {
+      "code": "runtime.store_taken",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, because a later run has its folder, or has taken its lock and is starting ('generation'; not given when a later version of vizlang wrote that run's files). That run serves or is starting, and the service is not to be started again beside it.",
+      "values": [
+        "folder",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_taken_ended",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, because a later run ('generation') had its folder; that run has ended too, and no other was there, so the service may be started again.",
+      "values": [
+        "folder",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_taken_unknown",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, and whether a later run goes on is not known: the files of its folder could not be read whole, asked again for about a second and a half; or a run has taken its lock, and is not known to live; or a peer refused the service as an older run, and no later run is in the folder. Whoever starts it again looks first whether another process serves it; where none does, it may be started.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_unusable",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that cannot hold a store ('why'): it cannot be made, read or written, it holds other files, or its file system is one of a network or lacks what the store needs.",
+      "values": [
+        "folder",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.stored_needs",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The durable runtime was started on a store that a later version of VIZ wrote: the payload of an instance names, in its 'needs', members that this version does not know ('needs' of the values; null when it is no list of names). Nothing is run, and what is stored is kept as it is.",
+      "values": [
+        "entity",
+        "needs"
+      ]
+    },
+    {
       "code": "runtime.timeline_none",
       "area": "runtime",
       "rule": "spec.md#timelines-01",
       "summary": "A timeline value that is none, compared."
+    },
+    {
+      "code": "runtime.tz_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules.",
+      "values": [
+        "zone",
+        "module",
+        "runtime"
+      ]
+    },
+    {
+      "code": "runtime.tz_stored_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.",
+      "values": [
+        "entity",
+        "zone",
+        "stored",
+        "module"
+      ]
+    },
+    {
+      "code": "runtime.unauthenticated",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded."
     },
     {
       "code": "runtime.unit_over_capacity",
@@ -255,7 +552,7 @@
       "code": "stop.no_action",
       "area": "stop",
       "rule": "spec.md#running-a-component",
-      "summary": "No action is enabled."
+      "summary": "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing, and at the end of a range of dates only the moves of a timeline."
     },
     {
       "code": "stop.step_limit",
@@ -268,6 +565,15 @@
       "area": "syntax",
       "rule": "spec.md#maps-sets-and-loops-01",
       "summary": "An 'add' without 'to' and a set."
+    },
+    {
+      "code": "syntax.allow_form",
+      "area": "syntax",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "An entry of 'allow' without 'by' and its senders.",
+      "values": [
+        "found"
+      ]
     },
     {
       "code": "syntax.always_product",
@@ -293,7 +599,7 @@
     {
       "code": "syntax.bare_enum",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum written alone instead of as a type declaration."
     },
     {
@@ -312,7 +618,7 @@
       "code": "syntax.date_needs_zone",
       "area": "syntax",
       "rule": "spec.md#dates-01",
-      "summary": "A date type without its offset from UTC."
+      "summary": "A date type without its offset from UTC, or its zone."
     },
     {
       "code": "syntax.date_type_form",
@@ -341,7 +647,7 @@
     {
       "code": "syntax.empty_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A range whose upper bound is below its lower bound.",
       "values": [
         "lo",
@@ -376,7 +682,7 @@
       "code": "syntax.expected_component_item",
       "area": "syntax",
       "rule": "spec.md#component",
-      "summary": "The parser expected 'var', 'timer' or 'on'.",
+      "summary": "The parser expected 'var', 'timer', 'read' or 'on'.",
       "values": [
         "found"
       ]
@@ -385,7 +691,7 @@
       "code": "syntax.expected_contract_item",
       "area": "syntax",
       "rule": "spec.md#contract-messages-queue-and-protocol",
-      "summary": "The parser expected 'message', 'queue', 'protocol' or 'idempotent'.",
+      "summary": "The parser expected 'message', 'queue', 'protocol', 'idempotent', 'request' or 'read'.",
       "values": [
         "found"
       ]
@@ -517,7 +823,7 @@
     {
       "code": "syntax.int_needs_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An int type without its range int[min..max]."
     },
     {
@@ -587,6 +893,15 @@
       "summary": "A 'remove' written neither 'remove m[k]' nor 'remove e from s'."
     },
     {
+      "code": "syntax.request_clause_form",
+      "area": "syntax",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request clause without 'within D' or without 'else' and the timeout reply.",
+      "values": [
+        "found"
+      ]
+    },
+    {
       "code": "syntax.set_needs_max",
       "area": "syntax",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -609,6 +924,15 @@
       ]
     },
     {
+      "code": "syntax.tz_form",
+      "area": "syntax",
+      "rule": "spec.md#named-zones",
+      "summary": "'tz' in a service without a release of the tz database, such as tz 2026f.",
+      "values": [
+        "found"
+      ]
+    },
+    {
       "code": "syntax.unexpected_character",
       "area": "syntax",
       "rule": "spec.md",
@@ -618,16 +942,25 @@
       ]
     },
     {
+      "code": "syntax.zone_name_form",
+      "area": "syntax",
+      "rule": "spec.md#named-zones",
+      "summary": "What follows 'zone' is not written as the IANA name of a zone, with no spaces, such as Europe/Paris.",
+      "values": [
+        "found"
+      ]
+    },
+    {
       "code": "trace.decimals",
       "area": "trace",
       "rule": "spec.md#time-01",
-      "summary": "An instant of the trace has more decimals of ms than are exact."
+      "summary": "An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers."
     },
     {
       "code": "trace.invalid",
       "area": "trace",
       "rule": "spec.md#running-a-component",
-      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)."
+      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program."
     },
     {
       "code": "trace.start",
@@ -813,6 +1146,19 @@
       "summary": "A broker freedom on a port that the component does not provide.",
       "values": [
         "port"
+      ]
+    },
+    {
+      "code": "type.broker_second_message",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A port with a broker freedom whose contract takes a second message before the component's Ack or Nack of the first.",
+      "values": [
+        "port",
+        "contract",
+        "state",
+        "message",
+        "first"
       ]
     },
     {
@@ -1040,6 +1386,15 @@
       ]
     },
     {
+      "code": "type.date_range_empty",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type of a named zone whose clock jumps over every unit of the range: no instant has a date of the type.",
+      "values": [
+        "zone"
+      ]
+    },
+    {
       "code": "type.date_range_not_whole_units",
       "area": "type",
       "rule": "spec.md#dates-01",
@@ -1077,6 +1432,16 @@
       "summary": "A '~DeadLetter' event on a port without 'dead_letter N' in the faults.",
       "values": [
         "port"
+      ]
+    },
+    {
+      "code": "type.dead_letter_needs_redeliver",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "'dead_letter N' on a port without 'redeliver'.",
+      "values": [
+        "port",
+        "n"
       ]
     },
     {
@@ -1124,7 +1489,7 @@
     {
       "code": "type.duplicate_enum_value",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A value repeated in one enum.",
       "values": [
         "value"
@@ -1201,6 +1566,15 @@
       ]
     },
     {
+      "code": "type.duplicate_param",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A name given to two parameters of one handler or of one external.",
+      "values": [
+        "name"
+      ]
+    },
+    {
       "code": "type.duplicate_port",
       "area": "type",
       "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
@@ -1239,7 +1613,7 @@
     {
       "code": "type.duplicate_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared twice with different definitions.",
       "values": [
         "type"
@@ -1332,7 +1706,7 @@
     {
       "code": "type.enum_value_not_unique",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum value that already belongs to another enum of the file.",
       "values": [
         "value"
@@ -1591,6 +1965,15 @@
       "summary": "Two durations added to one instant."
     },
     {
+      "code": "type.key_fresh",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "'key fresh' in a contract without request clauses (RR6).",
+      "values": [
+        "contract"
+      ]
+    },
+    {
       "code": "type.key_hidden",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -1779,6 +2162,16 @@
       "summary": "A bound of an amount below 0."
     },
     {
+      "code": "type.negative_fault_budget",
+      "area": "type",
+      "rule": "spec.md#faults",
+      "summary": "'loss N' or 'dup N' with N below 0.",
+      "values": [
+        "kind",
+        "n"
+      ]
+    },
+    {
       "code": "type.new_as_key",
       "area": "type",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -1891,6 +2284,45 @@
       ]
     },
     {
+      "code": "type.read_definition",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3).",
+      "values": [
+        "read"
+      ]
+    },
+    {
+      "code": "type.read_impure",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1).",
+      "values": [
+        "read",
+        "construct"
+      ]
+    },
+    {
+      "code": "type.read_key",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A read event written with a conversation's key: a read is of the component's whole state.",
+      "values": [
+        "port",
+        "read"
+      ]
+    },
+    {
+      "code": "type.read_type",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2).",
+      "values": [
+        "read",
+        "type"
+      ]
+    },
+    {
       "code": "type.refused_has_no_fields",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -1936,7 +2368,7 @@
     {
       "code": "type.reserved_type_name",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type named 'ordered' or 'timeline', which are types of their own.",
       "values": [
         "type"
@@ -1947,6 +2379,54 @@
       "area": "type",
       "rule": "spec.md#arithmetic-01",
       "summary": "'round_div' whose third argument is not a rounding mode."
+    },
+    {
+      "code": "type.rr_alternation",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3).",
+      "values": [
+        "state",
+        "message"
+      ]
+    },
+    {
+      "code": "type.rr_port_side",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6).",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.rr_request_clause",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1).",
+      "values": [
+        "message",
+        "rule"
+      ]
+    },
+    {
+      "code": "type.rr_state_mixed",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2).",
+      "values": [
+        "state"
+      ]
+    },
+    {
+      "code": "type.rr_timeout_or_idempotent",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4).",
+      "values": [
+        "contract"
+      ]
     },
     {
       "code": "type.send_arg_count",
@@ -1986,6 +2466,36 @@
       "values": [
         "message",
         "port"
+      ]
+    },
+    {
+      "code": "type.sender_type",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1).",
+      "values": [
+        "port",
+        "type"
+      ]
+    },
+    {
+      "code": "type.sender_unlisted",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2).",
+      "values": [
+        "port",
+        "event"
+      ]
+    },
+    {
+      "code": "type.sender_value",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-02",
+      "summary": "A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends).",
+      "values": [
+        "port",
+        "value"
       ]
     },
     {
@@ -2184,8 +2694,18 @@
     {
       "code": "type.type_alias",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared as an alias of another type."
+    },
+    {
+      "code": "type.tz_release",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "The service states a release of the tz database other than the one this version of viz has.",
+      "values": [
+        "stated",
+        "release"
+      ]
     },
     {
       "code": "type.undeclared_message",
@@ -2255,7 +2775,7 @@
     {
       "code": "type.unknown_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type name that is not declared.",
       "values": [
         "type"
@@ -2268,6 +2788,16 @@
       "summary": "A variable that the component does not declare.",
       "values": [
         "variable"
+      ]
+    },
+    {
+      "code": "type.unknown_zone",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type names a zone that the release does not have, or a name that only links to another zone.",
+      "values": [
+        "zone",
+        "release"
       ]
     },
     {
@@ -2313,6 +2843,16 @@
       "values": [
         "found",
         "service"
+      ]
+    },
+    {
+      "code": "type.zone_needs_tz",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type names a zone, and the service does not state the release of the tz database ('tz 2026f').",
+      "values": [
+        "zone",
+        "release"
       ]
     },
     {
@@ -2371,6 +2911,31 @@
       "values": [
         "port",
         "contract"
+      ]
+    },
+    {
+      "code": "warning.two_loops",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it.",
+      "values": [
+        "port",
+        "contract",
+        "timeout",
+        "at",
+        "provides",
+        "requires",
+        "add_timeouts"
+      ]
+    },
+    {
+      "code": "warning.window_redelivered",
+      "area": "warning",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'.",
+      "values": [
+        "port",
+        "fields"
       ]
     }
   ]

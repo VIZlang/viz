@@ -1,12 +1,13 @@
 import {
   ComponentDecl, ContractDecl, Decl, Dir, EvDir, EventRef, Expr, Field, Handler, LangError, Loc,
-  FaultDecl, MessageDecl, Program, Property, Scope, EventSet, ServiceDecl, Stmt, Term, Transition, TypeRef, VarDecl,
+  FaultDecl, MessageDecl, ReadDecl, ReadDef, RequestDecl, Program, Property, Scope, EventSet, ServiceDecl, Stmt, Term, Transition, TypeRef, VarDecl,
 } from "./ast.js";
 import type { Coded, SyntaxCode } from "../codes/index.js";
 import { parseLocal } from "./dates.js";
 
 type TokKind = "id" | "int" | "dur" | "date" | "sym" | "eof";
-interface Tok { kind: TokKind; v: string; loc: Loc }
+/** `raw`: a duration as written (its `v` is in ms) */
+interface Tok { kind: TokKind; v: string; loc: Loc; raw?: string }
 
 const SYMS = ["->", "..", "==", "!=", "<=", ">=", "{", "}", "(", ")", "[", "]", ":", ",", "=", "?", "!", "<", ">", "+", "-", ";", "~", ".", "*", "/", "%"];
 
@@ -45,7 +46,7 @@ export function lex(src: string, file?: string): Tok[] {
       if (unit) {
         const ms = parseInt(src.slice(i, j), 10) * UNITS[unit[1]];
         if (!(ms <= MAX_MS)) throw new LangError("syntax", `the duration ${src.slice(i, j + unit[1].length)} is above the largest, 2^47 ms`, loc, file, { code: "syntax.duration_too_large", values: { text: src.slice(i, j + unit[1].length) } });
-        toks.push({ kind: "dur", v: String(ms), loc });
+        toks.push({ kind: "dur", v: String(ms), loc, raw: src.slice(i, j + unit[1].length) });
         adv(j + unit[1].length - i);
         continue;
       }
@@ -63,7 +64,8 @@ export function lex(src: string, file?: string): Tok[] {
       adv(m[0].length);
       continue;
     }
-    const sym = SYMS.find((s) => src.startsWith(s, i));
+    // `@` before a name is the event of a read, `cli@Total` (item 9)
+    const sym = c === "@" && /[A-Za-z_]/.test(src[i + 1] ?? "") ? "@" : SYMS.find((s) => src.startsWith(s, i));
     // item 10: '&&' and '||' have one certain fix, 'and' and 'or'; a single '&' or '|' has none
     if (!sym && (c === "&" || c === "|")) {
       const word = c === "&" ? "and" : "or";
@@ -136,6 +138,16 @@ class Parser {
   private dur(what = "a duration"): number {
     if (this.t.kind !== "dur") this.err("syntax.expected_duration", `expected ${what} (an integer and a unit with no space: 250ms, 5s, 30min, 24h, 7d), found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     return parseInt(this.toks[this.p++].v, 10);
+  }
+  /** The tokens from here on written with no space between them, while `take` accepts them, joined as written (item 4: a
+   *  zone's name, a release): the current one is always taken */
+  private joined(take: (t: Tok) => boolean): string {
+    let text = "";
+    for (;;) {
+      const t = this.toks[this.p++], w = t.raw ?? t.v, n = this.t;
+      text += w;
+      if (n.loc.line !== t.loc.line || n.loc.col !== t.loc.col + w.length || !take(n)) return text;
+    }
   }
   /** a date literal, in local ms (F5b) */
   private dateLit(what: string): number {
@@ -249,7 +261,7 @@ class Parser {
       }
       return { k: "timeline", name: nameHint ?? this.anonName("timeline"), R, N, loc };
     }
-    // contextual (F5b): `date G in A .. B zone O`
+    // contextual (F5b): `date G in A .. B zone O`; item 4: `zone Europe/Paris`
     if (this.is("date") && this.ahead(1).kind === "dur") {
       this.p++;
       const g = this.dur("the granularity");
@@ -258,11 +270,18 @@ class Parser {
       const a = this.dateLit("the first unit");
       this.expect("..");
       const b = this.dateLit("the last unit");
-      if (!this.is("zone")) this.err("syntax.date_needs_zone", `a date type needs its offset from UTC: write 'zone +00:00' (named zones are not in 0.1)`);
+      if (!this.is("zone")) this.err("syntax.date_needs_zone", `a date type needs its offset from UTC: write 'zone +00:00', or a zone by its IANA name, 'zone Europe/Paris'`);
       this.p++;
+      const zl = this.t.loc;
+      if (this.t.kind === "id") {
+        // item 4, Q8: a zone's IANA name, letters, digits, '/', '_', '-' and '+', written without spaces
+        const zone = this.joined((x) => x.kind === "id" || x.kind === "int" || x.kind === "dur" || ["/", "-", "+"].includes(x.v));
+        if (!/^[A-Za-z]\w*(?:[/+-]\w+)*$/.test(zone)) this.err("syntax.zone_name_form", `'${zone}' is not the name of a zone: write its IANA name with no spaces, such as Europe/Paris`, zl, { values: { found: zone } });
+        return { k: "date", name: nameHint ?? this.anonName("date"), g, a, b, zone: { name: zone, loc: zl }, loc };
+      }
       let sign = 0;
       if (this.accept("+")) sign = 1; else if (this.accept("-")) sign = -1;
-      else this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00`);
+      else this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00; a zone by its IANA name, such as Europe/Paris`);
       const two = () => {
         const t = this.ahead(0);
         if (t.kind !== "int" || !/^\d\d$/.test(t.v)) this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM with two digits each, such as +00:00 or -03:00`);
@@ -322,6 +341,7 @@ class Parser {
     let queue = 2, initial: string | null = null;
     let key: ContractDecl["key"];
     let order: ContractDecl["order"];
+    const requests: RequestDecl[] = [], reads: ReadDecl[] = [];
     while (!this.accept("}")) {
       const l = this.t.loc;
       // contextual: `key` starts a declaration only when a name follows
@@ -330,15 +350,38 @@ class Parser {
         this.p++;
         if (this.is("exchange") && !(this.ahead(1).kind === "sym" && this.ahead(1).v === ":")) { this.p++; key = { exchange: true, loc: l }; }
         else {
+          // contextual: `fresh` is a word only before the key's name (`key fresh: K` is a key named fresh)
+          const fresh = this.is("fresh") && this.ahead(1).kind === "id";
+          if (fresh) this.p++;
           const kn = this.ident("the key name").v;
           this.expect(":");
-          key = { name: kn, type: this.typeRef(), loc: l };
+          key = { name: kn, type: this.typeRef(), loc: l, ...(fresh ? { fresh: true } : {}) };
         }
       } else if (this.is("order") && (this.ahead(1).v === "fifo" || this.ahead(1).v === "none") && this.ahead(1).kind === "id") {
         // contextual: `order fifo` or `order none`
         if (order) this.err("syntax.duplicate_clause", `contract '${name}' declares 'order' twice`, undefined, { values: { clause: "order" } });
         this.p++;
         order = { none: this.toks[this.p++].v === "none", loc: l };
+      } else if (this.is("request") && this.ahead(1).kind === "id") {
+        // contextual (item 9): `request Req -> R1, R2 within D else T`
+        this.p++;
+        const msg = this.ident("the request's message").v;
+        this.expect("->");
+        const replies: RequestDecl["replies"] = [];
+        do { const t = this.ident("a reply's message"); replies.push({ name: t.v, loc: t.loc }); } while (this.accept(","));
+        if (!this.is("within")) this.err("syntax.request_clause_form", `a request clause gives the bound of its reply: write request ${msg} -> ${replies.map((r) => r.name).join(", ")} within 5s else T, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+        this.p++;
+        const within = this.dur("the bound of the reply");
+        if (!this.accept("else")) this.err("syntax.request_clause_form", `a request clause names the reply the component sends when it can give no other in time: write 'else' and that message, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+        const t = this.ident("the timeout reply's message");
+        requests.push({ msg, replies, within, else: { name: t.v, loc: t.loc }, loc: l });
+      } else if (this.is("read") && this.ahead(1).kind === "id") {
+        // contextual (item 9): `read Name(p: T): R`
+        this.p++;
+        const rn = this.ident("the name of the read").v;
+        const params = this.fields();
+        this.expect(":");
+        reads.push({ name: rn, params, type: this.typeRef(), loc: l });
       } else if (this.accept("idempotent")) {
         do {
           const nt = this.ident("a message name");
@@ -367,11 +410,11 @@ class Parser {
           const to = this.ident("the target state").v;
           transitions.push({ from, dir, msg, to, loc: tl, ...(after !== undefined ? { after } : {}) });
         }
-      } else this.err("syntax.expected_contract_item", `expected 'message', 'queue', 'protocol' or 'idempotent', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+      } else this.err("syntax.expected_contract_item", `expected 'message', 'queue', 'protocol', 'idempotent', 'request' or 'read', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
     if (!initial) this.err("syntax.missing_initial", `the protocol of contract '${name}' does not declare 'initial'`, loc, { values: { contract: name } });
-    return { kind: "contract", name, messages, queue, initial, transitions, idempotent, ...(key ? { key } : {}), ...(order ? { order } : {}), loc };
+    return { kind: "contract", name, messages, queue, initial, transitions, idempotent, ...(key ? { key } : {}), ...(order ? { order } : {}), ...(requests.length ? { requests } : {}), ...(reads.length ? { reads } : {}), loc };
   }
 
   private event(): EventRef {
@@ -394,10 +437,17 @@ class Parser {
     if (this.accept("?")) dir = "?";
     else if (this.accept("!")) dir = "!";
     else if (this.accept("~")) dir = "~";
+    else if (this.accept("@")) dir = "@";
     else this.err("syntax.expected_direction", `expected '?' or '!' after the port '${port}'`);
     const msg = this.ident("the message name").v;
     const e: EventRef = { port, dir, msg, loc, ...(key !== undefined ? { key } : {}) };
     if (this.is("(")) e.binds = this.binds();
+    // contextual (item 9): `… from X`, the sender. `from` cannot follow an event otherwise
+    if (this.is("from") && this.t.kind === "id" && this.ahead(1).kind === "id") {
+      this.p++;
+      const t = this.ident("the sender");
+      e.from = { name: t.v, loc: t.loc };
+    }
     return e;
   }
   /** `(x, _, y)`: names for the fields of an event, by position; `()` only for an external without parameters */
@@ -474,7 +524,7 @@ class Parser {
 
   private property(): Property {
     // contextual: `always` starts the property unless it is a port name (`always?M`, `always[k]!M`)
-    if (this.is("always") && !["?", "!", "~", "["].includes(this.ahead(1).v)) { this.p++; return this.always(); }
+    if (this.is("always") && !["?", "!", "~", "@", "["].includes(this.ahead(1).v)) { this.p++; return this.always(); }
     if (this.accept("never")) return { k: "never", e: this.eventSet() };
     if (this.accept("at_most")) { const n = this.int(); return { k: "at_most", n, e: this.eventSet(), ...this.within() }; }
     // contextual words (per, until, respond, each) stay usable as names elsewhere
@@ -533,9 +583,36 @@ class Parser {
             if (port.dedup) this.err("syntax.duplicate_clause", `port '${pn}' declares 'dedup' twice`, undefined, { values: { clause: "dedup" } });
             this.p++;
             port.dedup = true;
+          } else if (this.is("serve") && this.ahead(1).v === "within" && this.ahead(1).kind === "id") {
+            // contextual (item 9): `serve within S`
+            if (port.serve !== undefined) this.err("syntax.duplicate_clause", `port '${pn}' declares 'serve' twice`, undefined, { values: { clause: "serve" } });
+            this.p += 2;
+            port.serve = this.dur("the service budget");
+          } else if (this.is("from") && this.t.kind === "id" && this.ahead(1).kind === "id") {
+            // contextual (item 9): `from T`
+            if (port.from) this.err("syntax.duplicate_clause", `port '${pn}' declares 'from' twice`, undefined, { values: { clause: "from" } });
+            const fl = this.t.loc;
+            this.p++;
+            port.from = { type: this.typeRef(), loc: fl };
           } else break;
         }
         s.ports.push(port);
+      } else if (this.is("allow") && this.ahead(1).v === "{") {
+        // contextual (item 9): `allow { cli?Add by Customer or Support  cli@Total by any }`
+        this.p += 2;
+        while (!this.accept("}")) {
+          const al = this.t.loc;
+          const event = this.event();
+          if (!(this.is("by") && this.t.kind === "id")) this.err("syntax.allow_form", `an entry of 'allow' is an event and its senders: write ${event.port}${event.dir}${event.msg} by A or B, or by any, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+          this.p++;
+          let by: { name: string; loc: Loc }[] | "any";
+          if (this.is("any")) { this.p++; by = "any"; } else {
+            by = [];
+            do { const t = this.ident("a sender"); by.push({ name: t.v, loc: t.loc }); } while (this.accept("or"));
+          }
+          (s.allow ??= []).push({ event, by, loc: al });
+          this.accept(";");
+        }
       } else if (this.is("time") && this.ahead(1).v === "{") {
         // contextual: `time { timer lag L }`
         if (s.time) this.err("syntax.duplicate_clause", `service '${name}' declares 'time' twice`, undefined, { values: { clause: "time" } });
@@ -544,6 +621,14 @@ class Parser {
         this.p += 2;
         s.time = { lag: this.dur("the lag"), loc: l };
         this.expect("}");
+      } else if (this.is("tz") && this.t.kind === "id") {
+        // contextual (item 4, Q3): `tz 2026f`
+        if (s.tz) this.err("syntax.duplicate_clause", `service '${name}' declares 'tz' twice`, undefined, { values: { clause: "tz" } });
+        this.p++;
+        // the lexer reads 2026f as a number and a name, and 2026d as a duration
+        const r = this.ahead(0), release = r.kind === "int" || r.kind === "dur" ? this.joined((x) => x.kind === "id") : r.v;
+        if (!/^\d{4}[a-z]+$/.test(release)) this.err("syntax.tz_form", `'tz' takes a release of the tz database, a year and a letter such as tz 2026f, found '${release}'`, r.loc, { values: { found: release } });
+        s.tz = { release, loc: r.loc };
       } else if (this.accept("external")) {
         // contextual: `external pure p(…)` (F7); a predicate named pure is `external pure(…)`
         const pure = this.t.kind === "id" && this.t.v === "pure" && this.ahead(1).kind === "id";
@@ -608,7 +693,7 @@ class Parser {
           if (!f.on && typeof n === "number" && kind !== "reorder") s.faults[kind] = n;
           this.accept(",");
         }
-      } else this.err("syntax.expected_service_item", `expected 'provides', 'requires', 'external', 'property', 'goal', 'faults' or 'time', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+      } else this.err("syntax.expected_service_item", `expected 'provides', 'requires', 'external', 'property', 'goal', 'faults', 'time', 'tz' or 'allow', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
     return s;
@@ -630,12 +715,24 @@ class Parser {
     const vars: VarDecl[] = [];
     const handlers: Handler[] = [];
     const timers: { name: string; loc: Loc }[] = [];
+    const reads: ReadDef[] = [];
     while (!this.accept("}")) {
       const l = this.t.loc;
       if (this.is("timer") && this.ahead(1).kind === "id") {
         // contextual: `timer T`
         this.p++;
         timers.push({ name: this.ident("the timer name").v, loc: l });
+      } else if (this.is("read") && this.ahead(1).kind === "id") {
+        // contextual (item 9): `read Total = e`, `read Line(i) = e`
+        this.p++;
+        const rn = this.ident("the name of the read").v;
+        const params: string[] = [];
+        if (this.accept("(")) {
+          if (!this.is(")")) { do { params.push(this.ident("the parameter name").v); } while (this.accept(",")); }
+          this.expect(")");
+        }
+        this.expect("=");
+        reads.push({ name: rn, params, e: this.expr(), loc: l });
       } else if (this.accept("var")) {
         const vn = this.ident("the variable name").v;
         this.expect(":");
@@ -660,13 +757,16 @@ class Parser {
           if (!this.is(")")) { do { params.push(this.ident("the parameter name").v); } while (this.accept(",")); }
           this.expect(")");
         }
-        handlers.push({ port, msg, params, body: this.block(), loc: l, ...(key !== undefined ? { key } : {}) });
+        // contextual (item 9): `from who`, the message's sender
+        let from: string | undefined;
+        if (this.is("from") && this.t.kind === "id") { this.p++; from = this.ident("a name for the sender").v; }
+        handlers.push({ port, msg, params, body: this.block(), loc: l, ...(key !== undefined ? { key } : {}), ...(from !== undefined ? { from } : {}) });
       } else if (["fun", "function", "def", "fn", "func"].includes(this.t.v)) {
         this.err("syntax.no_functions", `there are no functions in the language: a component only has 'var' and 'on' handlers; repeat the logic in the handler or keep the result in a variable`);
-      } else this.err("syntax.expected_component_item", `expected 'var', 'timer' or 'on', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+      } else this.err("syntax.expected_component_item", `expected 'var', 'timer', 'read' or 'on', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
-    return { kind: "component", name, service, ...(per ? { per } : {}), vars, timers, handlers, loc };
+    return { kind: "component", name, service, ...(per ? { per } : {}), vars, timers, handlers, ...(reads.length ? { reads } : {}), loc };
   }
 
   private block(): Stmt[] {

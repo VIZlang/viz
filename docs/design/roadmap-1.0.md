@@ -554,8 +554,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   writes to two stores can be stated and their races found; both are corpus examples. Check: ES (N8). Target 0.4.
   P0. Deps: N8. Status: gap.
 - **D-CON-4, causality.** The trace checker computes happens-before; a property can state causal delivery; a causal
-  delivery mode, if offered, is proved. The spec's "Reordering changes no verdict" is stated as a fact about one queue,
-  not about messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
+  delivery mode, if offered, is proved. The spec's "What reordering changes" is stated of one queue,
+  not of messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
   N8. Status: gap.
 - **D-CON-5, ordering scope declared.** Each native service's contract states its ordering scope (per queue, per group
   key, per partition) and its consistency model as fields; a property that needs an order beyond the scope is refused
@@ -721,7 +721,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   after a timeout, under load) + CT. Target 0.2 (declared and monitored), 0.4 (tied to redelivery). P0. Deps: —.
   Status: designed in part (response horizon `R` in commits, durable-proof.md 3.2, Q10; finding F11); on the ports
   that opt in, a horizon in time with a count as its capacity, a full port deferring a new id (durable-proof.md Q10
-  amended and L9a, decided 2026-12-21 for item 9's rr ports, milestone M4c; designed, not built).
+  amended and L9a, decided 2026-12-21 for item 9's rr ports, milestone M4c; built, as an option
+  internal to the durable runtime until item 9's M3).
 - **D-E2E-5, requests without an id.** On a `dedup` port, a request without an id is refused, or the ledger records
   that deduplication does not cover it (today it "is neither recorded nor recognized", spec "Keys, conversations and
   instances"). Check: CT. Target 0.2. P0. Deps: —. Status: gap.

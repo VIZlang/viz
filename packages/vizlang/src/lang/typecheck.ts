@@ -1,8 +1,9 @@
 import {
-  ComponentDecl, ContractDecl, Dir, EventRef, Expr, Handler, LangError, Loc, Program, Property,
-  ROUND_MODES, RoundMode, ServiceDecl, Stmt, TypeRef, amountsOf, propEvents,
+  AllowDecl, ComponentDecl, ContractDecl, Dir, EventRef, Expr, Handler, LangError, Loc, Program, Property,
+  ROUND_MODES, RoundMode, ServiceDecl, Stmt, Transition, TypeRef, amountsOf, propEvents,
 } from "./ast.js";
-import { DateSpec, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
+import { DateSpec, InModule, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
+import { namedZone, tzRelease, zoneNames } from "./zones.js";
 import type { Coded, TypeCode } from "../codes/index.js";
 
 export type RType =
@@ -20,7 +21,7 @@ export type RType =
   /** a value of a timeline (F6b): an integer on its counter, or none; `back R max N` (R = N = 0 without it). A message
    *  field has a window `lo..hi` from now(H) */
   | { k: "timeline"; name: string; R: number; N: number; win?: { lo: number; hi: number } }
-  /** a date (F5b): a unit index 0..n-1 of `date g in a .. zone off` (see dates.ts), or none */
+  /** a date (F5b): a unit index 0..n-1 of `date g in a .. zone off`, or of a named zone (see dates.ts), or none */
   | ({ k: "date"; name: string; /** a message field's window (F5b): from lo to hi units after now(D) */ win?: { lo: number; hi: number } } & DateSpec)
   /** `map K -> { f: T, … } max N` (F3): a variable only. Its value is a list of entries [key, { field: value }], in
    *  insertion order (a replaced entry keeps its place) */
@@ -35,6 +36,13 @@ export type SetValue = Value[];
 /** A contract timeout `S after D ! M -> F` (F5), by its state S: `dm` is the direction and message, as in `trans` */
 export interface RTimeout { d: number; dm: string; to: string }
 
+/** The broker's freedoms on a port (F9; the rules, F9', are proved in docs/design/f9-redelivery-proof.md): `redeliver`, a
+ *  message may come again until the broker takes its Ack; `dead_letter N`, a message has at most N deliveries. */
+export interface BrokerFreedoms {
+  redeliver?: true;
+  deadLetter?: number;
+}
+
 export interface RMessage { name: string; fields: { name: string; type: RType }[] }
 export interface RContract {
   name: string;
@@ -46,15 +54,26 @@ export interface RContract {
   trans: Map<string, Map<string, string>>;
   /** messages the provider receives and promises to process once: a network copy is discarded */
   idempotent: Set<string>;
-  /** `key k: K`: the protocol runs once per key value, a conversation per key */
-  key?: { name: string; type: RType };
+  /** `key k: K`: the protocol runs once per key value, a conversation per key. `fresh` (item 9, RR-K): the key of a
+   *  conversation that closed opens no other */
+  key?: { name: string; type: RType; fresh?: true };
   /** `key exchange`: a hidden key, fresh at each opening; one conversation at a time */
   exchange?: boolean;
   /** `order none`: any message in flight may arrive next */
   orderNone?: boolean;
   /** the timeouts of each state that has one (F5); they are not in `trans` */
   timeouts?: Map<string, RTimeout[]>;
+  /** item 9: the request clauses, when the contract is a request/response one (an rr contract): every state then
+   *  either waits for a request or owes the reply of one (rules RR1 to RR4) */
+  requests?: RRequest[];
+  /** item 9: the reads the contract declares */
+  reads?: RRead[];
 }
+export interface RRequest { msg: string; replies: string[]; else: string; within: number }
+export interface RRead { name: string; params: { name: string; type: RType }[]; type: RType }
+/** item 9: the senders `allow` gives an event of a port: `ev` is `?Msg` or `@Read`; `by`, the values of the sender
+ *  type, or every one */
+export interface RAllow { ev: string; by: string[] | "any" }
 /** A fault budget: `n` faults of `kind` in a run (`any`: no limit), on the ports named. `named`: written with `on`. */
 export interface RFault { kind: "loss" | "dup" | "reorder"; n: number | "any"; ports: string[]; named?: boolean }
 export interface RPort {
@@ -65,7 +84,26 @@ export interface RPort {
   max?: number;
   /** a copy of a message already handled is not delivered; the replies recorded for it are sent again */
   dedup?: boolean;
+  /** item 9: the service budget of a request/response port, in ms */
+  serve?: number;
+  /** item 9: the port's senders. The messages the component receives on the port, and its reads, then have the sender
+   *  as one more value, the last (`SENDER`): the environment chooses it as it chooses a field, among those allowed */
+  from?: { type: RType; allow: RAllow[] };
 }
+/** The name the sender has as the last field of a message (item 9): `from`, a word no field can be confused with
+ *  in a trace, where it is written `from=…` */
+export const SENDER = "from";
+/** Whether the contract of `port` pairs each request with one reply (item 9) */
+export const isRR = (p: RPort): boolean => !!p.contract.requests;
+/** The values of a read's event (item 9): its parameters, its value, and on a port with `from` its sender */
+export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] {
+  return [...r.params, { name: "value", type: r.type }, ...(p.from ? [{ name: SENDER, type: p.from.type }] : [])];
+}
+/** The first port with a form of item 9 (request clauses, reads, senders), or null. The runtime runs
+ *  their rules on the ports a component provides; until item 9's M3, `viz gen` and the runtime refuse a component that is
+ *  the client of one, and the durable runtime refuses them all, rather than run without the rules (`serveHttp` refuses
+ *  request clauses alone: runtime/http-frontend.ts). */
+export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
 export interface RService {
   name: string;
   ports: RPort[];
@@ -79,10 +117,13 @@ export interface RService {
   /** `loss` and `dup`: the 0.x budgets, which the 0.x checker reads; `list`: every budget, the 0.x ones included
    *  (loss on the `provides` ports, dup on every port), which the step function reads */
   faults: { loss: number; dup: number; list: RFault[] };
+  /** item 4: the release and the names of the zones that the program's date types name, in the order of the types;
+   *  present when one does */
+  tz?: { release: string; zones: string[] };
   /** `time { timer lag L }` (F5), in ms; present when the service or its component uses time */
   time?: { lag: number };
   /** the broker's freedoms (F9), by port: `redeliver` and the `dead_letter` count; present when one is declared */
-  broker?: Record<string, { redeliver?: true; deadLetter?: number }>;
+  broker?: Record<string, BrokerFreedoms>;
   /** `durable` (F10): the profile is checked by a warning */
   durable?: true;
 }
@@ -103,7 +144,10 @@ export interface RComponent {
   /** the timelines the component reads (F6b): of its variables, of the messages of its ports and of its now(H), in
    *  the order of their declarations */
   lines?: { name: string; R: number; N: number }[];
+  /** item 9: the reads the component defines, by name, with their parameters and result as the contract types them */
+  reads?: Map<string, RReadDef>;
 }
+export interface RReadDef { name: string; params: { name: string; type: RType }[]; type: RType; e: Expr; line: number }
 
 export type Value = number | boolean | string | null; // enum literal = string name, opaque = "#n", none = null
 
@@ -118,7 +162,7 @@ export function contractDir(port: RPort, cd: Dir): Dir {
   return port.provided ? cd : cd === "?" ? "!" : "?";
 }
 
-export function typeName(t: RType): string {
+export function typeName(t: RType | InModule<RType>): string {
   switch (t.k) {
     case "bool": return "bool";
     case "int": return `int[${t.lo}..${t.hi}]`;
@@ -128,7 +172,7 @@ export function typeName(t: RType): string {
     case "time": return t.lo !== undefined ? `time[${t.lo}ms..${t.hi}ms]` : "time";
     case "duration": return t.name;
     case "timeline": return `${t.name.startsWith("timeline#") ? "timeline" : t.name}${t.win ? `[${t.win.lo}..${t.win.hi}]` : ""}`;
-    case "date": return t.name.startsWith("date#") ? `date ${dur(t.g)} in @${format(0, t)} .. @${format(t.n - 1, t)} zone ${zoneText(t.off)}` : t.name;
+    case "date": return t.name.startsWith("date#") ? `date ${dur(t.g)} in @${format(0, t)} .. @${format(t.n - 1, t)} zone ${t.zone ? t.zone.name : zoneText(t.off!)}` : t.name;
     case "map": return `map ${typeName(t.key)} -> { ${[...t.fields.map((f) => `${f.name}: ${typeName(f.type)}`), ...(t.timers ?? []).map((x) => `${x}: timer`)].join(", ")} } max ${t.max}`;
     case "set": return `set ${typeName(t.key)} max ${t.max}`;
   }
@@ -212,9 +256,12 @@ function dur(ms: number): string {
 
 /** Whether a service and component use a form that 0.x does not have: keys, `per`, `max`, `dedup`, `new`, `~`
  *  events, `for each`, `first`, `order none`, `loss any`, `reorder` or a fault with `on`. Those programs are checked by the search over the step function (check/keyed.ts);
- *  every other program keeps the 0.x checker, byte for byte. */
-export function newForms(service: RService, component: RComponent | null): boolean {
+ *  every other program keeps the 0.x checker, byte for byte. `dates` false: date values (variables, fields and the
+ *  calendar functions) do not count, only what else the program uses, their clock included. */
+export function newForms(service: RService, component: RComponent | null, dates = true): boolean {
   if (service.time) return true;
+  // item 9: request/response contracts, reads and senders
+  if (service.ports.some((p) => p.from || p.contract.requests || p.contract.reads)) return true;
   if (service.ports.some((p) => p.contract.key || p.contract.exchange || p.max !== undefined || p.dedup || p.contract.orderNone)) return true;
   if (service.faults.list.some((f) => f.named || f.n === "any" || f.kind === "reorder")) return true;
   if (service.properties.some((pr) => pr.forEach || pr.p.k === "always" || (pr.p.k === "precedes" && pr.p.first) || propEvents(pr.p).some((e) => e.dir === "~"))) return true;
@@ -231,7 +278,7 @@ export function newForms(service: RService, component: RComponent | null): boole
   if (component.lines?.length) return true;
   if (component.vars.some((v) => v.type.k === "map" || v.type.k === "set")) return true;
   // dates (F5b), in a variable, an entry or a message
-  const hasDate = (t: RType): boolean => t.k === "date" || (t.k === "map" && (t.key.k === "date" || t.fields.some((f) => f.type.k === "date"))) || (t.k === "set" && t.key.k === "date");
+  const hasDate = (t: RType): boolean => (dates && t.k === "date") || (t.k === "map" && (t.key.k === "date" || t.fields.some((f) => f.type.k === "date"))) || (t.k === "set" && t.key.k === "date");
   if (component.vars.some((v) => hasDate(v.type))) return true;
   // a date clock (F5b): now(D) read, a timer at a date or a window of a received field, also with no date place;
   // the 0.x checker has no date clock
@@ -242,7 +289,7 @@ export function newForms(service: RService, component: RComponent | null): boole
   if (service.ports.some((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => hasOrd(f.type))))) return true;
   if (service.ports.some((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => hasDate(f.type))))) return true;
   const expr = (e: Expr): boolean => e.k === "new" || (e.k === "un" && expr(e.e)) || (e.k === "bin" && (["*", "/", "%"].includes(e.op) || expr(e.l) || expr(e.r))) || (e.k === "call" && e.args.some(expr))
-    || e.k === "field" || e.k === "in" || e.k === "size" || e.k === "agg" || e.k === "fn";
+    || e.k === "field" || e.k === "in" || e.k === "size" || e.k === "agg" || (e.k === "fn" && (dates || !e.spec || e.args.some(expr)));
   const stmt = (x: Stmt): boolean => x.k === "assign" ? expr(x.e)
     : x.k === "send" ? !!x.key || x.args.some(expr)
     : x.k === "if" ? expr(x.cond) || x.then.some(stmt) || x.else.some(stmt)
@@ -298,6 +345,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   // ---- types (shared namespace) ----
   const types = new Map<string, RType>();
   const enumLits = new Map<string, RType>();
+  /** item 4: whether the service states a release, and the zones the date types name */
+  let stated = false;
+  const zones = new Set<string>();
   // `code` null: a guard no program reaches (item 10, test/codes-coverage.ts UNREACHABLE), an error without a code
   const err: (code: TypeCode | null, msg: string, loc: Loc, file?: string, more?: Omit<Coded, "code">) => never = (code, msg, loc, file, more = {}) => { throw new LangError("type", msg, loc, file, code === null ? undefined : { code, ...more }); };
 
@@ -344,7 +394,19 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (t.g % DAY === 0 && tod !== 0) err("type.date_first_not_midnight", `with units of ${dur(t.g)}, the first unit starts at midnight: write ${text(t.a - tod)}`, t.loc, file);
       const n = (t.b - t.a) / t.g + 1;
       if (!Number.isSafeInteger(n)) err(null, `the date range has more units than an exact integer counts`, t.loc, file);
-      return { k: "date", name: t.name, g: t.g, a: t.a, n, off: t.off };
+      if (!t.zone) return { k: "date", name: t.name, g: t.g, a: t.a, n, off: t.off };
+      // item 4: the release is the program's (Q3), then the zone is one of its names, then some unit has an instant
+      const { name: zn, loc: zl } = t.zone;
+      if (!stated) err("type.zone_needs_tz", `'zone ${zn}' needs the release of the tz database it is written against: write 'tz ${tzRelease()}' in the service`, zl, file, { values: { zone: zn, release: tzRelease() } });
+      const zone = namedZone(zn, { g: t.g, a: t.a, n });
+      if (!zone) {
+        const near = zoneNames().find((z) => z.toLowerCase() === zn.toLowerCase());
+        err("type.unknown_zone", `tz ${tzRelease()} has no zone '${zn}'${near ? `: write ${near}` : " (a name that only links to another zone is not taken: write the zone it links to)"}`, zl, file, { values: { zone: zn, release: tzRelease() } });
+      }
+      const r: Extract<RType, { k: "date" }> = { k: "date", name: t.name, g: t.g, a: t.a, n, zone };
+      if (absStart(r) === absEnd(r)) err("type.date_range_empty", `the clock of ${zn} jumps over every unit of ${text(t.a)} .. ${text(t.b)}: no instant has a date of this type`, t.loc, file, { values: { zone: zn } });
+      zones.add(zn);
+      return r;
     }
     if (t.k === "duration") {
       if (new Set(t.values).size !== t.values.length) err("type.duplicate_duration", `a duration repeated in 'duration { … }'`, loc, file);
@@ -374,6 +436,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       }
     }
   }
+  // item 4, Q3: the release the service states is the one this package has, whether or not a type names a zone
+  for (const { d } of allDecls) {
+    if (d.kind !== "service" || !d.tz) continue;
+    if (d.tz.release !== tzRelease()) err("type.tz_release", `the service is written against tz ${d.tz.release}, and this version of viz has tz ${tzRelease()}: use a version of viz with that release, or write 'tz ${tzRelease()}' and check the program again under its rules`, d.tz.loc, undefined, { values: { stated: d.tz.release, release: tzRelease() } });
+    stated = true;
+  }
   for (const { d, file } of allDecls) {
     if (d.kind !== "type") continue;
     if (types.has(d.name)) {
@@ -388,7 +456,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         (t.k === "timeline" && prev.k === "timeline" && t.R === prev.R && t.N === prev.N) ||
         (t.k === "enum" && prev.k === "enum" && t.values.length === prev.values.length && t.values.every((v, i) => v === prev.values[i])) ||
         (t.k === "duration" && prev.k === "duration" && t.values.length === prev.values.length && t.values.every((v, i) => v === prev.values[i])) ||
-        (t.k === "date" && prev.k === "date" && t.g === prev.g && t.a === prev.a && (t.b - t.a) / t.g + 1 === prev.n && t.off === prev.off);
+        (t.k === "date" && prev.k === "date" && t.g === prev.g && t.a === prev.a && (t.b - t.a) / t.g + 1 === prev.n && t.off === prev.off && t.zone?.name === prev.zone?.name);
       if (same) continue;
       err("type.duplicate_type", `type '${d.name}' declared twice, with different definitions${file === componentFile ? "; the service already declares this type, use it without redeclaring it" : ""}`, d.loc, file, { values: { type: d.name } });
     }
@@ -440,7 +508,18 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       const l = m.fields.find((x) => x.type.k === "timeline");
       if (sends && l) err("type.timeline_on_sent_field", `field '${l.name}' of '${m.name}' is a value of timeline ${(l.type as { name: string }).name}; on port '${p.name}' the component sends '${m.name}', and it cannot send a timeline value in 0.1`, p.loc, undefined, { values: { field: l.name, message: m.name, port: p.name } });
     }
-    const rp: RPort = { name: p.name, provided: p.provided, contract: c, ...(p.max !== undefined ? { max: p.max } : {}), ...(p.dedup ? { dedup: true } : {}) };
+    // item 9, RR5: an rr contract on a provides port is `dedup` whether or not it says so
+    const rr = !!c.requests;
+    if (p.serve !== undefined && !(rr && p.provided)) err("type.rr_port_side", `'serve within' is the time the server takes to answer a request, on a 'provides' port whose contract has request clauses; ${p.provided ? `contract '${c.name}' has none` : `'${p.name}' is a 'requires' port`}`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
+    if (c.key?.fresh && !p.provided) err("type.rr_port_side", `contract '${c.name}' has 'key fresh', which binds the client of a 'provides' port; on '${p.name}', a 'requires' port, the component is the client: use a contract with 'key ${c.key.name}'`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
+    const bk = rr && p.provided ? s.broker?.find((b) => b.on.some((o) => o.name === p.name)) : undefined;
+    if (bk) err("type.rr_port_side", `'${bk.kind} on ${p.name}': the peer of a request/response port waits for the reply to its request, and a broker does not; contract '${c.name}' has request clauses`, bk.loc, undefined, { values: { port: p.name, contract: c.name } });
+    const from = p.from ? senderOf(p, c) : undefined;
+    // the sender is one more value of what the component receives on this port, so the port has its own copy of the
+    // contract's messages
+    const own: RContract = from ? { ...c, messages: new Map([...c.messages].map(([n, m]) => [n, c.msgDir.get(n) === "?" ? { name: n, fields: [...m.fields, { name: SENDER, type: from.type }] } : m])) } : c;
+    const rp: RPort = { name: p.name, provided: p.provided, contract: own, ...(p.max !== undefined ? { max: p.max } : {}), ...(p.dedup || (rr && p.provided) ? { dedup: true } : {}),
+      ...(p.serve !== undefined ? { serve: p.serve } : {}), ...(from ? { from } : {}) };
     ports.push(rp);
     portByName.set(p.name, rp);
   }
@@ -453,7 +532,58 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (t.k === "timeline") err("type.external_timeline_param", `external '${e.name}': a timeline value cannot be passed to an external in 0.1; compare it in the handler instead`, e.loc, undefined, { values: { external: e.name } });
       return t;
     }));
+    e.params.forEach((f, i) => {
+      if (e.params.findIndex((g) => g.name === f.name) < i) err("type.duplicate_param", `external '${e.name}' has two parameters named '${f.name}'; give each its own name`, e.loc, undefined, { values: { name: f.name } });
+    });
   }
+  /** item 9, SN1 and SN2: the port's sender type, and who may send each message and make each read of the port */
+  function senderOf(p: ServiceDecl["ports"][number], c: RContract): NonNullable<RPort["from"]> {
+    const type = resolve(p.from!.type, p.from!.loc);
+    if (!p.provided || (type.k !== "enum" && type.k !== "opaque")) {
+      err("type.sender_type", p.provided ? `the sender type of port '${p.name}' is an enum (roles) or an opaque type (an identity); ${typeName(type)} is neither`
+        : `'from' says who sends to the component on a 'provides' port; '${p.name}' is a 'requires' port, whose one peer is its provider`, p.from!.loc, undefined, { values: { port: p.name, type: typeName(type) } });
+    }
+    if (type.k === "enum" && type.values.includes("any")) err("type.sender_type", `${typeName(type)} has a value named 'any', which 'allow' reads as every sender: rename the value`, p.from!.loc, undefined, { values: { port: p.name, type: typeName(type) } });
+    // the sender is one more value of each message and read, named `from`
+    for (const m of [...[...c.messages.values()].filter((m) => c.msgDir.get(m.name) === "?").map((m) => ({ name: m.name, fields: m.fields })), ...(c.reads ?? []).map((r) => ({ name: r.name, fields: r.params }))]) {
+      if (m.fields.some((f) => f.name === SENDER)) err("type.name_hidden", `'${m.name}' of contract '${c.name}' has a field named '${SENDER}', the name of the sender in a trace of port '${p.name}', which has senders: rename the field`, p.from!.loc, undefined, { values: { name: SENDER } });
+    }
+    const allow: RAllow[] = [];
+    for (const a of (s.allow ?? []).filter((x) => x.event.port === p.name)) {
+      const ev = `${a.event.dir}${a.event.msg}`;
+      if (allow.some((x) => x.ev === ev)) err("type.sender_unlisted", `'${p.name}${ev}' appears twice in 'allow': list each message and read once, with all its senders`, a.loc, undefined, { values: { port: p.name, event: ev } });
+      if (a.by === "any") { allow.push({ ev, by: "any" }); continue; }
+      const by: string[] = [];
+      for (const b of a.by) {
+        if (type.k !== "enum" || !type.values.includes(b.name)) {
+          err("type.sender_value", type.k === "enum" ? `'${b.name}' is not a value of ${typeName(type)}, the sender type of port '${p.name}' (${type.values.join(", ")})`
+            : `the senders of port '${p.name}' are identities of the opaque type ${typeName(type)}, which have no names: write 'by any', and decide in the handler with 'from who'`, b.loc, undefined, { values: { port: p.name, value: b.name } });
+        }
+        if (!by.includes(b.name)) by.push(b.name);
+      }
+      allow.push({ ev, by });
+    }
+    for (const ev of [...[...c.messages.keys()].filter((m) => c.msgDir.get(m) === "?").map((m) => `?${m}`), ...(c.reads ?? []).map((r) => `@${r.name}`)]) {
+      if (!allow.some((x) => x.ev === ev)) err("type.sender_unlisted", `port '${p.name}' has senders ('from ${typeName(type)}') and 'allow' does not list '${p.name}${ev}': nobody may send it unless you say who; write allow { ${p.name}${ev} by … }, or by any`, p.loc, undefined, { values: { port: p.name, event: ev } });
+    }
+    return { type, allow };
+  }
+  /** item 9, SN3: the sender an event names. A value of the port's sender type must equal the event's sender; any
+   *  other name is bound to it, as one more field. `n`: the values of the event before the sender. */
+  const resolveFrom = (e: EventRef, port: RPort, n: number) => {
+    // an event read before (the declarations are checked once per component)
+    if (e.fromAt !== undefined) { if (e.fromAt > 0) e.binds = e.binds!.slice(0, e.fromAt); else delete e.binds; delete e.fromAt; }
+    delete e.sender;
+    if (e.binds && e.binds.length > n) err("type.event_bind_count", `'${e.msg}' has ${n} field(s) to bind; the event binds ${e.binds.length}`, e.loc, undefined, { values: { message: e.msg, expected: n, found: e.binds.length } });
+    if (!e.from) return;
+    if (!port.from || e.dir === "!") err("type.sender_value", !port.from ? `port '${e.port}' declares no senders: write 'from T' after its contract, or remove 'from ${e.from.name}'` : `'${e.port}!${e.msg}' is sent by the component; only what it receives has a sender`, e.from.loc, undefined, { values: { port: e.port, value: e.from.name } });
+    const t = port.from.type;
+    if (t.k === "enum" && t.values.includes(e.from.name)) { e.sender = e.from.name; return; }
+    if (enumLits.has(e.from.name)) err("type.sender_value", `'${e.from.name}' is not a value of ${typeName(t)}, the sender type of port '${e.port}'`, e.from.loc, undefined, { values: { port: e.port, value: e.from.name } });
+    if (e.from.name === "_") return;
+    e.fromAt = e.binds?.length ?? 0;
+    e.binds = [...(e.binds ?? []), ...Array.from({ length: n - e.fromAt }, () => null), e.from.name];
+  };
   const checkEvent = (e: EventRef) => {
     if (e.dir === "is") {
       // F7: the outcome of a call to an external predicate
@@ -464,9 +594,16 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     }
     const port = portByName.get(e.port);
     if (!port) err("type.unknown_port", `unknown port '${e.port}'`, e.loc, undefined, { values: { port: e.port } });
+    // item 9, SN3: a runtime event is the broker's or the port's, and nobody sends it
+    if (e.dir === "~" && e.from) err("type.sender_value", `'${e.port}~${e.msg}' is an event of the runtime, which no client sends; only what the component receives has a sender: remove 'from ${e.from.name}'`, e.from.loc, undefined, { values: { port: e.port, value: e.from.name } });
     if (e.dir === "~" && e.msg === "DeadLetter") {
-      // F9: the broker gave up on a message after `dead_letter N` Nacks
+      // F9: the broker gave up on a message after the N deliveries of `dead_letter N`
       if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err("type.dead_letter_event_needs_fault", `'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc, undefined, { values: { port: e.port } });
+      // item 9, SN3: the sender is no field of the message, and is not bound by its position
+      if (port.from && e.binds) {
+        const n = Math.max(0, deadFields(port).length - 1);
+        if (e.binds.length > n) err("type.event_bind_count", `'${e.port}~DeadLetter' has ${n} field(s) to bind; the event binds ${e.binds.length}`, e.loc, undefined, { values: { message: e.msg, expected: n, found: e.binds.length } });
+      }
       return;
     }
     if (e.dir === "~") {
@@ -475,15 +612,26 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (e.binds) err("type.refused_has_no_fields", `'${e.port}~Refused' has no fields to bind`, e.loc, undefined, { values: { port: e.port } });
       return;
     }
+    if (e.dir === "@") {
+      // item 9: a read the client makes of the component's state
+      const r = port.contract.reads?.find((x) => x.name === e.msg);
+      if (!r) err("type.message_not_in_contract", `contract '${port.contract.name}' declares no read '${e.msg}'${port.contract.messages.has(e.msg) ? `; '${e.msg}' is a message: write ${e.port}?${e.msg} or ${e.port}!${e.msg}` : ""}`, e.loc, undefined, { values: { message: e.msg, contract: port.contract.name } });
+      if (!port.provided) err("type.event_direction", `'${e.port}@${e.msg}' is a read of the port's provider; on '${e.port}', a 'requires' port, the component is the client, and its reads are not events`, e.loc, undefined, { values: { port: e.port, message: e.msg } });
+      if (e.key !== undefined) err("type.read_key", `a read is of the component's whole state, not of a conversation: write '${e.port}@${e.msg}' without '[${e.key}]', and give the key as a parameter of the read`, e.loc, undefined, { values: { port: e.port, read: e.msg } });
+      resolveFrom(e, port, r.params.length + 1);
+      return;
+    }
     const cd = compDir(port, e.msg);
     if (!cd) err("type.message_not_in_contract", `message '${e.msg}' does not exist in contract '${port.contract.name}'`, e.loc, undefined, { values: { message: e.msg, contract: port.contract.name } });
     if (cd !== e.dir) {
       err("type.event_direction", `on port '${e.port}' the component ${cd === "!" ? "sends" : "receives"} '${e.msg}'; write '${e.port}${cd}${e.msg}'`, e.loc, undefined, { values: { port: e.port, message: e.msg } });
     }
+    if (port.from || e.from) resolveFrom(e, port, port.contract.messages.get(e.msg)!.fields.length - (port.from && e.dir === "?" ? 1 : 0));
   };
   const fieldsOf = (e: EventRef) => e.dir === "is"
     ? externals.get(e.port)!.map((type, i) => ({ name: `argument ${i + 1}`, type }))
     : e.dir === "~" && e.msg === "DeadLetter" ? deadFields(portByName.get(e.port)!)
+    : e.dir === "@" ? readFields(portByName.get(e.port)!, portByName.get(e.port)!.contract.reads!.find((r) => r.name === e.msg)!)
     : portByName.get(e.port)!.contract.messages.get(e.msg)!.fields;
   /** names bound by an event, with the field type of each */
   const bindsOf = (e: EventRef) => {
@@ -503,7 +651,15 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     });
     return out;
   };
-  const sameType = (a: RType, b: RType) => (a.k === "int" && b.k === "int") || typeName(a) === typeName(b);
+  /** One type, as in a handler: a kind and a name, also the hidden name of a type written in place (two `ordered` fields
+   *  are two types); every integer is one type, whatever its range. The text of `typeName` does not tell them apart. */
+  const sameType = (a: RType, b: RType) => a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name;
+  const inPlace = (a: RType, b: RType) => (typeName(a) === typeName(b) ? "; each type written in place is its own: declare it once with 'type T = …' and give both the type T" : "");
+  /** the names of an event that no rule reads (a `count`, a goal), each once as in every other event */
+  const noRepeat = (e: EventRef) => {
+    const b = e.binds?.find((x, i) => x !== null && e.binds!.indexOf(x) < i);
+    if (typeof b === "string") err("type.duplicate_bind", `the name '${b}' appears twice in the same event`, e.loc, undefined, { values: { name: b } });
+  };
   const checkSet = (set: EventRef[], bindsAllowed: boolean, what: string) => {
     for (const e of set) {
       checkEvent(e);
@@ -511,6 +667,10 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         // the rules on what an outcome event may bind hold in every position (a `count` reads no field)
         bindsOf(e);
         if (!bindsAllowed && e.binds!.some((b) => b !== null)) err("type.binding_not_allowed", `binding values between events only works in 'precedes each', 'respond' and 'only if'; write '_' for each argument of ${e.port} in ${what}`, e.loc);
+      } else if (e.fromAt !== undefined && !bindsAllowed) {
+        // item 9: a name that is no sender's value would be bound, which this form does not take
+        const p = portByName.get(e.port)!, t = p.from!.type;
+        err("type.sender_value", `'${e.from!.name}' is not a sender of port '${p.name}'${t.k === "enum" ? ` (${t.values.join(", ")})` : `, whose identities have no names`}, and ${what} binds no name; ${t.k === "enum" ? "write one of them, or " : ""}remove 'from ${e.from!.name}'`, e.from!.loc, undefined, { values: { port: p.name, value: e.from!.name } });
       } else if (e.binds && !bindsAllowed) err("type.binding_not_allowed", `binding values between events only works in 'precedes each' and 'respond'; remove the '(…)' from ${what}`, e.loc);
     }
   };
@@ -523,13 +683,23 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (ns.length !== names.length || ns.some((n) => !names.includes(n))) {
         err("type.alternatives_bind_differ", `the alternatives of '… or …' must bind the same names (${names.join(", ") || "none"})`, a[i].loc);
       }
-      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types`, a[i].loc, undefined, { values: { name: n } });
+      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types${inPlace(m.get(n)!, per[0].get(n)!)}`, a[i].loc, undefined, { values: { name: n } });
     });
     for (const e of b) {
       for (const [n, t] of bindsOf(e)) {
         if (!names.includes(n)) err("type.name_not_bound", `'${n}' is not bound in the first event; bind it there, for example ${a[0].port}${a[0].dir}${a[0].msg}(${n})`, e.loc, undefined, { values: { name: n } });
-        if (!sameType(t, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
+        if (!sameType(t, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})${inPlace(per[0].get(n)!, t)}`, e.loc, undefined, { values: { name: n } });
       }
+    }
+  };
+  /** Item 9, SN3: a name after `from` that is no value of the sender type is bound to the sender, and a name that no
+   *  other event compares would match every sender: a misspelt sender would pass for any. `others`: the events
+   *  whose names it is compared with. */
+  const senderCompared = (set: EventRef[], others: EventRef[]) => {
+    for (const e of set) {
+      if (e.fromAt === undefined || others.some((o) => o.binds?.includes(e.from!.name))) continue;
+      const p = portByName.get(e.port)!, t = p.from!.type;
+      err("type.sender_value", `'${e.from!.name}' is ${t.k === "enum" ? `not a sender of port '${p.name}' (${t.values.join(", ")})` : `bound to the sender of port '${p.name}'`}, and no event it would be compared with uses the name, so it would match every sender: ${t.k === "enum" ? "write one of them, or " : ""}remove 'from ${e.from!.name}'`, e.from!.loc, undefined, { values: { port: p.name, value: e.from!.name } });
     }
   };
   const setText = (set: EventRef[]) => set.map((e) => `${e.port}${e.dir}${e.msg}`).join(" or ");
@@ -547,9 +717,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       // F4: what each amount takes, and the bounds of count and sum
       for (const a of [...amountsOf(p.l), ...amountsOf(p.r)]) {
         checkSet(a.e, true, "");
+        senderCompared(a.e, []);
         const ev = (e: EventRef) => `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
         if (a.op === "count") {
           if (a.x !== undefined) err("type.count_takes_no_value", `'count' counts events and takes no value: write count(${a.e.map(ev).join(" or ")}) bound N`, a.loc);
+          a.e.forEach(noRepeat);
         } else {
           if (a.x === undefined) err("type.amount_needs_value", `'${a.op}' takes the value of a field: write ${a.op}(${ev(a.e[0])}(x): x)`, a.loc, undefined, { values: { op: a.op } });
           for (const e of a.e) {
@@ -567,17 +739,19 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     } else if (p.k === "only_if") {
       // F7: the names that B and C both bind are compared; the others match anything
       checkSet(p.b, true, ""); checkSet(p.c, true, "");
+      senderCompared(p.b, p.c); senderCompared(p.c, p.b);
       const seen = new Map<string, RType>();
       for (const e of [...p.b, ...p.c]) {
         for (const [n, t] of bindsOf(e)) {
           const was = seen.get(n);
-          if (was && !sameType(was, t)) err("type.bind_types_differ", `'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
+          if (was && !sameType(was, t)) err("type.bind_types_differ", `'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})${inPlace(was, t)}`, e.loc, undefined, { values: { name: n } });
           seen.set(n, t);
         }
       }
     } else if ((p.k === "precedes" && p.each) || p.k === "respond") {
       checkSet(p.a, true, ""); checkSet(p.b, true, "");
       checkBinding(p.a, p.b);
+      senderCompared(p.a, p.b);
     } else {
       checkSet(p.a, false, p.k === "precedes" ? "'precedes' without 'each'" : "'after … never'");
       checkSet(p.b, false, p.k === "precedes" ? "'precedes' without 'each'" : "'after … never'");
@@ -602,14 +776,25 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     for (const e of g.seq) {
       if (e.dir === "is") err("type.goal_outcome", `a goal reaches messages; the outcome of '${e.port}' cannot be a step of a goal in 0.1`, e.loc, undefined, { values: { external: e.port } });
       checkEvent(e);
+      noRepeat(e);
+      senderCompared([e], []);
       if (e.key !== undefined) err("type.goal_key", `a goal is reached in any conversation; write '${e.port}${e.dir}${e.msg}' without '[${e.key}]'`, e.loc, undefined, { values: { port: e.port } });
     }
+  }
+  // ---- item 9: `allow` names events of the ports with senders, each a message the component receives or a read
+  for (const a of s.allow ?? []) {
+    // an outcome names an external, not a port
+    if (a.event.dir === "is") err("type.sender_value", `an entry of 'allow' names a message the component receives or a read, not the outcome of the external '${a.event.port}': write port?Msg by … or port@Read by …`, a.loc, undefined, { values: { port: a.event.port, value: a.by === "any" ? "any" : a.by[0].name } });
+    checkEvent(a.event);
+    const port = portByName.get(a.event.port)!;
+    if (!port.from) err("type.sender_value", `port '${port.name}' declares no senders: write 'from T' after its contract, or remove it from 'allow'`, a.loc, undefined, { values: { port: port.name, value: a.by === "any" ? "any" : a.by[0].name } });
+    if (a.event.binds || a.event.key !== undefined || a.event.from || (a.event.dir !== "?" && a.event.dir !== "@")) err("type.sender_value", `an entry of 'allow' names a message the component receives or a read, alone: write ${port.name}?Msg by … or ${port.name}@Read by …`, a.loc, undefined, { values: { port: port.name, value: a.by === "any" ? "any" : a.by[0].name } });
   }
   // ---- the broker's freedoms (F9): on a keyed provides port whose contract has Ack (and Nack, for dead_letter),
   // sent by the component
   let broker: RService["broker"];
   for (const b of s.broker ?? []) {
-    if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up at the N-th Nack, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
+    if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up after N deliveries, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
     for (const o of b.on) {
       const p = portByName.get(o.name);
       if (!p) err("type.unknown_port", `'${b.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
@@ -618,12 +803,17 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       for (const m of b.kind === "redeliver" ? ["Ack"] : ["Ack", "Nack"]) {
         if (compDir(p, m) !== "!") err("type.broker_port_needs_message", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs the message '${m}', sent by the component`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name, message: m } });
       }
+      const second = secondMessage(allDecls.find((x) => x.d.kind === "contract" && x.d.name === p.contract.name)!.d as ContractDecl);
+      if (second) err("type.broker_second_message", `state '${second.from}' takes '${second.msg}' while '${second.first}' can still have no 'Ack' or 'Nack': with '${b.kind}' on '${o.name}' the broker keeps one message of a conversation at a time. Answer '${second.first}' before this transition, or remove it: a message delivered again needs no transition here. Messages that the component works on together need a key each`, second.loc, undefined, { values: { port: o.name, contract: p.contract.name, state: second.from, message: second.msg, first: second.first } });
       // no prototype: a port may be named __proto__ or constructor
       broker ??= Object.create(null) as NonNullable<RService["broker"]>;
       const x = (Object.hasOwn(broker, o.name) ? broker[o.name] : (broker[o.name] = {}));
       if (b.kind === "redeliver") { if (x.redeliver) err("type.duplicate_broker_fault", `'redeliver' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.redeliver = true; }
       else { if (x.deadLetter !== undefined) err("type.duplicate_broker_fault", `'dead_letter' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.deadLetter = b.n!; }
     }
+  }
+  for (const b of s.broker ?? []) for (const o of b.on) {
+    if (b.kind === "dead_letter" && !broker![o.name].redeliver) err("type.dead_letter_needs_redeliver", `'dead_letter ${b.n} on ${o.name}' without 'redeliver on ${o.name}': a broker counts the deliveries of a message that it delivers again. Add 'redeliver on ${o.name}'`, o.loc, undefined, { values: { port: o.name, n: b.n } });
   }
   // the fields of a message the broker gives up on: those of the one message the component receives on the port
   function deadFields(p: RPort) {
@@ -636,6 +826,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const list: RFault[] = [];
   const owner = new Map<string, Loc>();
   s.faults.list.forEach((f, x) => {
+    // the step function counts a budget down to 0, which one below 0 never meets
+    if (typeof f.n === "number" && f.n < 0) err("type.negative_fault_budget", `'${f.kind} ${f.n}': a budget is the most faults of a run, so at least 0${f.kind === "loss" ? " ('loss any' has no limit)" : ""}`, f.loc, undefined, { values: { kind: f.kind, n: f.n } });
     if (!f.on && f.kind !== "reorder" && s.faults.list.slice(x + 1).some((g) => !g.on && g.kind === f.kind)) return;
     let names: string[];
     if (f.on) {
@@ -660,10 +852,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
 
   // ---- time (F5): the lag is required as soon as the service uses time
   const timedProp = s.properties.find((x) => isTimed(x.p));
+  const rrPort = ports.find((p) => isRR(p) && p.provided);
   const timeoutPort = ports.find((p) => p.contract.timeouts?.size);
   const timeField = ports.find((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => f.type.k === "time")));
   if (!s.time) {
     if (timedProp) err("type.needs_lag", `property '${timedProp.name}' uses time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, timedProp.loc);
+    if (rrPort) err("type.needs_lag", `contract '${rrPort.contract.name}' of port '${rrPort.name}' bounds the time of its replies: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === rrPort.name)!.loc);
     if (timeoutPort) err("type.needs_lag", `contract '${timeoutPort.contract.name}' of port '${timeoutPort.name}' has a timeout: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeoutPort.name)!.loc);
     if (timeField) err("type.needs_lag", `contract '${timeField.contract.name}' of port '${timeField.name}' has a field of type time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeField.name)!.loc);
   }
@@ -671,7 +865,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const service: RService = {
     name: s.name, ports, portByName, externals,
     ...(s.externals.some((e) => e.pure) ? { pure: s.externals.filter((e) => e.pure).map((e) => e.name) } : {}),
-    properties: s.properties.map((x) => ({ name: x.name, p: x.p, ...(forEachTypes.has(x.name) ? { forEach: forEachTypes.get(x.name)! } : {}) })),
+    properties: [...s.properties.map((x) => ({ name: x.name, p: x.p, ...(forEachTypes.has(x.name) ? { forEach: forEachTypes.get(x.name)! } : {}) })), ...answered(ports, !!(componentProgram?.decls.find((d) => d.kind === "component") as ComponentDecl | undefined)?.per)],
     goals: s.goals.map((g) => ({ name: g.name, seq: g.seq })),
     faults: { loss: s.faults.loss, dup: s.faults.dup, list },
     ...(s.time ? { time: { lag: s.time.lag } } : {}),
@@ -681,6 +875,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
 
   // ---- component ----
   const comps = (componentProgram?.decls ?? []).filter((d) => d.kind === "component") as ComponentDecl[];
+  // item 4: with the component's types too, once they are read
+  const noteZones = () => { if (zones.size) service.tz = { release: tzRelease(), zones: [...zones] }; };
+  noteZones();
   if (!componentProgram) return { service, component: null };
   if (comps.length !== 1) err("type.component_count", `the component file must declare exactly one 'component', found ${comps.length}`, { line: 1, col: 1 }, componentFile, { values: { found: comps.length } });
   const c = comps[0];
@@ -787,10 +984,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   }
 
   const handlers = new Map<string, Handler>();
+  const outcomes: ReadonlySet<string> = new Set(service.properties.flatMap((x) => propEvents(x.p)).filter((e) => e.dir === "is").map((e) => e.port));
   const clock = new Map<string, Extract<RType, { k: "date" }>>();
   const lineUse = new Map<string, Extract<RType, { k: "timeline" }>>();
   const block = (h: Handler, scope: Map<string, RType>, params: Set<string>, fixed: Map<string, string>) =>
-    checkBlock(h.body, { scope, params, fixed, inst: instPort, varTypes, enumLits, externals, portByName, timers, timed: !!s.time, types, clock, lines: lineUse, err: cerr });
+    checkBlock(h.body, { scope, params, fixed, inst: instPort, varTypes, enumLits, externals, named: outcomes, portByName, timers, timed: !!s.time, types, clock, lines: lineUse, err: cerr });
   for (const h of c.handlers) {
     if (h.timer && h.field !== undefined) {
       // `on m[k].t { … }` (F3): the timer `t` of the entries of map `m`, `k` the entry's key
@@ -827,8 +1025,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (compDir(port, h.msg) !== "?") cerr("type.handler_on_sent_message", `the component sends '${h.msg}' on port '${h.port}', it does not receive it; a handler is not allowed`, h.loc, { values: { message: h.msg, port: h.port } });
     const key = `${h.port}?${h.msg}`;
     if (handlers.has(key)) cerr("type.duplicate_handler", `handler '${key}' declared twice`, h.loc);
-    if (h.params.length !== msg.fields.length) {
-      cerr("type.handler_param_count", `'${h.msg}' has ${msg.fields.length} field(s) (${msg.fields.map((f) => f.name).join(", ") || "none"}); the handler declares ${h.params.length}`, h.loc, { values: { message: h.msg, expected: msg.fields.length, found: h.params.length } });
+    /** the fields the handler names: not the sender, which `from` names (item 9) */
+    const declared = msg.fields.length - (port.from ? 1 : 0);
+    // a handler checked before: its sender, added below, is then its last parameter
+    if (h.fromAdded) { h.params.pop(); delete h.fromAdded; }
+    if (h.params.length !== declared) {
+      cerr("type.handler_param_count", `'${h.msg}' has ${declared} field(s) (${msg.fields.slice(0, declared).map((f) => f.name).join(", ") || "none"}); the handler declares ${h.params.length}`, h.loc, { values: { message: h.msg, expected: declared, found: h.params.length } });
     }
     const scope = new Map<string, RType>(varTypes);
     const fixed = new Map<string, string>();
@@ -836,6 +1038,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     h.params.forEach((pn, i) => {
       if (varTypes.has(pn)) cerr("type.name_hidden", `the parameter '${pn}' hides the variable of the same name; use another name`, h.loc, { values: { name: pn } });
       if (per && pn === per.name) cerr("type.name_hidden", `the parameter '${pn}' hides the instance key; use another name`, h.loc, { values: { name: pn } });
+      if (h.params.indexOf(pn) < i) cerr("type.duplicate_param", `the handler '${key}' names two parameters '${pn}'; give each its own name`, h.loc, { values: { name: pn } });
       scope.set(pn, msg.fields[i].type);
     });
     if (h.key !== undefined) {
@@ -846,10 +1049,20 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       scope.set(h.key, ck.key.type);
       fixed.set(h.key, "the conversation's key");
     }
+    if (h.from !== undefined) {
+      // item 9, SN3: the sender is the message's last value
+      if (!port.from) cerr("type.sender_value", `port '${h.port}' declares no senders: write 'from T' after its contract in the service, or remove 'from ${h.from}'`, h.loc, { values: { port: h.port, value: h.from } });
+      if (scope.has(h.from) || enumLits.has(h.from)) cerr("type.name_hidden", `the sender's name '${h.from}' hides another name; use another name`, h.loc, { values: { name: h.from } });
+      scope.set(h.from, port.from.type);
+      h.params.push(h.from);
+      h.fromAdded = true;
+    }
     const params = new Set(h.params);
     block(h, scope, params, fixed);
     handlers.set(key, h);
   }
+  // ---- item 9: the reads the component defines (RD1 to RD3)
+  const reads = readDefs(c, ports, { scope: varTypes, params: new Set(), fixed: new Map(), inst: instPort, varTypes, enumLits, externals, named: outcomes, portByName, timers, timed: true, types, clock: new Map(), lines: new Map(), err: cerr }, per);
   for (const t of timers) if (!handlers.has(`${t}?`)) cerr("type.timer_without_handler", `timer '${t}' has no handler: write 'on ${t} { … }'`, c.timers.find((x) => x.name === t)!.loc, { values: { timer: t } });
   for (const v of vars) {
     if (v.type.k !== "map") continue;
@@ -873,8 +1086,94 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const noteLine = (t: RType) => { if (t.k === "timeline" && !lineUse.has(t.name)) lineUse.set(t.name, t); };
   for (const v of vars) noteLine(v.type);
   for (const p of service.ports) for (const m of p.contract.messages.values()) for (const f of m.fields) noteLine(f.type);
+  noteZones();
   const lines = [...lineUse.values()].map((t) => ({ name: t.name, R: t.R, N: t.N }));
-  return { service, component: { name: c.name, vars, handlers, enumLits, timers, ...(per ? { per } : {}), ...(clocks.length ? { clocks } : {}), ...(lines.length ? { lines } : {}) } };
+  return { service, component: { name: c.name, vars, handlers, enumLits, timers, ...(per ? { per } : {}), ...(clocks.length ? { clocks } : {}), ...(lines.length ? { lines } : {}), ...(reads.size ? { reads } : {}) } };
+}
+
+/** item 9: the property each request clause of a provides port states, `p.Req.answered`: every request has one of its
+ *  replies within D. On a keyed port it holds for each conversation; in a `per` component the port's one
+ *  conversation is the instance's. The names have dots, so no declared property has one of them. */
+export const answeredName = (port: string, request: string): string => `${port}.${request}.answered`;
+function answered(ports: RPort[], per: boolean): RService["properties"] {
+  return ports.filter((p) => p.provided).flatMap((p) => (p.contract.requests ?? []).map((q) => {
+    const each = !!p.contract.key && !per;
+    const loc = { line: 1, col: 1 };
+    const ev = (dir: Dir, msg: string): EventRef => ({ port: p.name, dir, msg, loc, ...(each ? { key: "k" } : {}) });
+    return {
+      name: answeredName(p.name, q.msg),
+      p: { k: "respond" as const, a: [ev("?", q.msg)], b: [...q.replies, q.else].map((m) => ev("!", m)), within: q.within },
+      ...(each ? { forEach: { name: "k", type: p.contract.key!.type } } : {}),
+    };
+  }));
+}
+
+/** item 9: the reads a component defines, one for each read its provides ports' contracts declare: each an expression
+ *  of the component's variables and the read's parameters alone (RD1), checked against the contract's types. */
+function readDefs(c: ComponentDecl, ports: RPort[], base: Ctx, per: RComponent["per"]): Map<string, RReadDef> {
+  const err = base.err;
+  const want = new Map<string, { r: RRead; port: string }>();
+  const shape = (r: RRead) => `(${r.params.map((p) => typeName(p.type)).join(", ")}): ${typeName(r.type)}`;
+  for (const p of ports) {
+    if (!p.provided) continue;
+    for (const r of p.contract.reads ?? []) {
+      const was = want.get(r.name);
+      if (was && shape(was.r) !== shape(r)) err("type.read_definition", `the contracts of ports '${was.port}' and '${p.name}' both declare the read '${r.name}', with other types (${shape(was.r)} and ${shape(r)}): the component defines it once, so give one of them another name`, c.loc, { values: { read: r.name } });
+      if (!was) want.set(r.name, { r, port: p.name });
+    }
+  }
+  const out = new Map<string, RReadDef>();
+  for (const d of c.reads ?? []) {
+    const w = want.get(d.name)?.r ?? null;
+    if (!w) return err("type.read_definition", `no contract of a 'provides' port declares a read '${d.name}'`, d.loc, { values: { read: d.name } });
+    if (out.has(d.name)) err("type.read_definition", `the read '${d.name}' is defined twice`, d.loc, { values: { read: d.name } });
+    if (d.params.length !== w.params.length) err("type.read_definition", `the read '${d.name}' has ${w.params.length} parameter(s) (${w.params.map((p) => p.name).join(", ") || "none"}); its definition names ${d.params.length}`, d.loc, { values: { read: d.name } });
+    const scope = new Map(base.varTypes);
+    if (per) scope.set(per.name, per.type);
+    d.params.forEach((n, i) => {
+      if (scope.has(n) || base.enumLits.has(n)) err("type.name_hidden", `the parameter '${n}' of the read '${d.name}' hides another name; use another name`, d.loc, { values: { name: n } });
+      scope.set(n, w.params[i].type);
+    });
+    const cx: Ctx = { ...base, scope, params: new Set(d.params) };
+    const et = exprType(d.e, cx);
+    pure(d.e, d.name, cx);
+    if (!assignable(w.type, et)) err("type.read_type", `the read '${d.name}' returns ${typeName(w.type)}, got ${etName(et)}`, d.e.loc, { values: { read: d.name, type: typeName(w.type) } });
+    annotate(d.e, w.type, cx);
+    out.set(d.name, { name: d.name, params: d.params.map((n, i) => ({ name: n, type: w.params[i].type })), type: w.type, e: d.e, line: d.loc.line });
+  }
+  for (const [n, w] of want) if (!out.has(n)) err("type.read_definition", `the contract of port '${w.port}' declares the read '${n}', and the component does not define it: write read ${n}${w.r.params.length ? `(${w.r.params.map((p) => p.name).join(", ")})` : ""} = …`, c.loc, { values: { read: n } });
+  return out;
+}
+/** RD1: `e`, already typed, reads nothing but variables and parameters. An order of two stored instants, or of two
+ *  timeline values, is refused too: in the checker they are clocks, whose order a state does not fix. */
+function pure(e: Expr, read: string, cx: Ctx): void {
+  const bad = (construct: string, why: string): never => cx.err("type.read_impure", `the read '${read}' uses ${construct}: a read is a function of the component's variables and its parameters alone, so ${why}`, e.loc, { values: { read, construct } });
+  switch (e.k) {
+    case "int": case "bool": case "none": case "dur": case "id": case "size": return;
+    case "datelit": return;
+    case "now": return bad("now", "store the instant in a variable");
+    case "today": return bad(`now(${e.type})`, "store the date in a variable");
+    case "linenow": return bad(`now(${e.type})`, "store the value in a variable");
+    case "new": return bad("new", "it makes no new value");
+    case "call": return bad(`the external ${e.name}`, "keep the external's answer in a variable");
+    case "un": pure(e.e, read, cx); return;
+    case "field": pure(e.key, read, cx); return;
+    case "in": pure(e.e, read, cx); return;
+    case "fn": for (const a of e.args) pure(a, read, cx); return;
+    case "agg": {
+      const inner: Ctx = { ...cx, scope: new Map([...cx.scope, [e.x, (cx.varTypes.get(e.coll) as Extract<RType, { k: "map" | "set" }>).key]]) };
+      pure(e.e, read, inner);
+      if (e.where) pure(e.where, read, inner);
+      return;
+    }
+    case "bin": {
+      pure(e.l, read, cx); pure(e.r, read, cx);
+      if (e.l.k !== "none" && e.r.k !== "none" && ["==", "!=", "<", "<=", ">", ">="].includes(e.op)) {
+        const t = exprType(e.l, cx).k;
+        if (t === "time" || t === "line") return bad(`a comparison of two ${t === "time" ? "instants" : "timeline values"}`, "compare them in a handler and keep the result in a variable");
+      }
+    }
+  }
 }
 
 function buildContract(
@@ -944,20 +1243,120 @@ function buildContract(
       }
     }
   }
+  const requests = d.requests ? requestClauses(d, messages, msgDir, trans, timeouts.size > 0, err) : undefined;
+  const reads: RRead[] = [];
+  for (const r of d.reads ?? []) {
+    // RD3: reads and messages share the contract's names
+    if (messages.has(r.name)) err("type.read_definition", `the read '${r.name}' has the name of a message of '${d.name}'`, r.loc, { values: { read: r.name } });
+    if (reads.some((x) => x.name === r.name)) err("type.read_definition", `the read '${r.name}' is declared twice in '${d.name}'`, r.loc, { values: { read: r.name } });
+    /** RD2: a type a message's field may have, except those that take their value when a message arrives */
+    const readType = (t: TypeRef, what: string): RType => {
+      const no = (name: string, why: string): never => err("type.read_type", `${what} of the read '${r.name}' is ${name}: ${why}`, r.loc, { values: { read: r.name, type: name } });
+      if (t.k === "map" || t.k === "set") return no(`a ${t.k}`, "a read returns one value, so that no order of a collection shows; read an entry by its key, or an aggregate");
+      if (t.k === "window") return no(`${t.name}[${t.lo}..${t.hi}]`, "a window is checked when a message arrives; use the type without a window");
+      const x = resolve(t, r.loc);
+      if (x.k === "time" || x.k === "timeline") return no(typeName(x), "an instant or a timeline value has no value of its own outside the component; read a date, a duration, or a condition the component keeps");
+      return x;
+    };
+    const names = new Set<string>();
+    const params = r.params.map((p) => {
+      if (names.has(p.name)) err("type.duplicate_field", `parameter '${p.name}' repeated in the read '${r.name}'`, r.loc, { values: { field: p.name } });
+      names.add(p.name);
+      return { name: p.name, type: readType(p.type, `parameter '${p.name}'`) };
+    });
+    reads.push({ name: r.name, params, type: readType(r.type, "the result") });
+  }
   let key: RContract["key"];
   if (d.key && !("exchange" in d.key)) {
     const t = resolve(d.key.type, d.key.loc);
     if (t.k === "date" && t.win) err("type.key_window", `a key is not a message field: its type takes no window`, d.key.loc);
     if (t.k !== "opaque") err("type.key_not_opaque", `the key of contract '${d.name}' must be an opaque type; ${typeName(t)} is not`, d.key.loc, { values: { contract: d.name, type: typeName(t) } });
     if (messages.get(d.key.name)) err("type.key_named_as_message", `the key '${d.key.name}' has the name of a message of '${d.name}'`, d.key.loc, { values: { name: d.key.name } });
-    key = { name: d.key.name, type: t };
+    // item 9, RR6: only a request has a record, which tells a copy of an opening from an opening with a used key
+    if (d.key.fresh && !requests) err("type.key_fresh", `'key fresh' in contract '${d.name}', which has no request clauses: a late copy of a conversation's first message could not be told from a key used again; give each request a clause ('request Req -> … within … else …'), or write 'key ${d.key.name}'`, d.key.loc, { values: { contract: d.name } });
+    key = { name: d.key.name, type: t, ...(d.key.fresh ? { fresh: true } : {}) };
   }
   return {
     name: d.name, messages, msgDir, queue: d.queue, initial: d.initial, trans, idempotent,
     ...(key ? { key } : {}), ...(d.key && "exchange" in d.key ? { exchange: true } : {}),
     ...(d.order?.none ? { orderNone: true } : {}),
     ...(timeouts.size ? { timeouts } : {}),
+    ...(requests ? { requests } : {}),
+    ...(reads.length ? { reads } : {}),
   };
+}
+
+/** F9'-8 (a) (docs/design/f9-redelivery-proof.md, 1.2): the first transition, in the order written, that takes a message of the client in a state that
+ *  a conversation can reach after another one, `first`, with no `Ack` or `Nack` of the component since; or undefined. A timeout ends the conversation, so
+ *  none is between the two. */
+function secondMessage(d: ContractDecl): (Transition & { first: string }) | undefined {
+  /** the states met: `open`, with a message that waits for its answer (the first one found), and the others */
+  const open = new Map<string, string>(), other = new Set([d.initial]), todo: [string, string | undefined][] = [[d.initial, undefined]];
+  for (const [st, first] of todo) {
+    for (const t of d.transitions) {
+      if (t.from !== st || t.after !== undefined) continue;
+      const next = t.dir === "?" ? t.msg : t.msg === "Ack" || t.msg === "Nack" ? undefined : first;
+      if (next === undefined ? other.has(t.to) : open.has(t.to)) continue;
+      if (next === undefined) other.add(t.to); else open.set(t.to, next);
+      todo.push([t.to, next]);
+    }
+  }
+  const t = d.transitions.find((x) => x.dir === "?" && x.after === undefined && open.has(x.from));
+  return t && { ...t, first: open.get(t.from)! };
+}
+
+/** item 9, RR1 to RR4 (docs/design/item9-proof.md, 2.1): the clauses pair every request with its replies, and the
+ *  protocol alternates: a state either waits for a request (idle) or owes the reply of one (pending). */
+function requestClauses(d: ContractDecl, messages: Map<string, RMessage>, msgDir: Map<string, Dir>, trans: Map<string, Map<string, string>>, timeouts: boolean, err: CtxErr): RRequest[] {
+  if (timeouts || d.idempotent.length) {
+    err("type.rr_timeout_or_idempotent", timeouts ? `contract '${d.name}' has request clauses and a timeout ('after'): the component itself sends the reply after 'else', from a timer; remove the timeout`
+      : `contract '${d.name}' has request clauses and 'idempotent': the requests of its 'provides' ports are recorded, and a copy is answered from the record; remove 'idempotent'`,
+    timeouts ? d.transitions.find((t) => t.after !== undefined)!.loc : d.idempotent[0].loc, { values: { contract: d.name } });
+  }
+  const clause = new Map<string, RRequest>();
+  const bad = (message: string, rule: string, text: string, loc: Loc): never => err("type.rr_request_clause", text, loc, { values: { message, rule } });
+  // RR1, the messages
+  for (const q of d.requests!) {
+    if (!messages.has(q.msg) || msgDir.get(q.msg) !== "?") bad(q.msg, "request", `'request ${q.msg}': '${q.msg}' is not a message the provider receives ('?') in '${d.name}'`, q.loc);
+    if (clause.has(q.msg)) bad(q.msg, "one clause", `'${q.msg}' has two request clauses: each request has one`, q.loc);
+    for (const r of [...q.replies, q.else]) if (!messages.has(r.name) || msgDir.get(r.name) !== "!") bad(r.name, "reply", `'${r.name}' is not a message the provider sends ('!') in '${d.name}', so it cannot be a reply to '${q.msg}'`, r.loc);
+    q.replies.forEach((r, i) => { if (q.replies.slice(0, i).some((x) => x.name === r.name)) bad(r.name, "reply", `'${r.name}' appears twice among the replies to '${q.msg}'`, r.loc); });
+    if (q.replies.some((r) => r.name === q.else.name)) bad(q.else.name, "else", `'${q.else.name}' is both a reply to '${q.msg}' and the reply after 'else': the client could not tell the two apart; give the timeout a message of its own`, q.else.loc);
+    clause.set(q.msg, { msg: q.msg, replies: q.replies.map((r) => r.name), else: q.else.name, within: q.within });
+  }
+  for (const m of d.messages) {
+    if (msgDir.get(m.name) === "?" && !clause.has(m.name)) bad(m.name, "one clause", `the request '${m.name}' has no clause: in a contract with request clauses every message the provider receives has one; write request ${m.name} -> … within … else …`, m.loc);
+    if (msgDir.get(m.name) === "!" && ![...clause.values()].some((q) => q.else === m.name || q.replies.includes(m.name))) bad(m.name, "reply", `'${m.name}' is the reply of no request clause: what the server sends by itself goes on a port of its own`, m.loc);
+  }
+  // RR2, the states
+  const at = (st: string) => d.transitions.find((t) => t.from === st)?.loc ?? d.loc;
+  const outs = (st: string) => [...trans.get(st)!.keys()];
+  for (const st of trans.keys()) {
+    if (new Set(outs(st).map((k) => k[0])).size > 1) err("type.rr_state_mixed", `state '${st}' both receives and sends: in a contract with request clauses a state waits for a request or owes its reply, not both`, at(st), { values: { state: st } });
+  }
+  const pending = (st: string) => outs(st).some((k) => k[0] === "!");
+  if (pending(d.initial)) err("type.rr_state_mixed", `the initial state '${d.initial}' sends: a contract with request clauses starts by waiting for a request`, at(d.initial), { values: { state: d.initial } });
+  // RR3, alternation
+  const into = new Map<string, string>();
+  for (const t of d.transitions) {
+    const alt = (text: string): never => err("type.rr_alternation", text, t.loc, { values: { state: t.to, message: t.msg } });
+    if (t.dir === "?") {
+      if (!pending(t.to)) alt(`'${t.from} ? ${t.msg} -> ${t.to}': '${t.to}' sends no reply; a request leads to a state that owes its reply`);
+      const was = into.get(t.to);
+      if (was !== undefined && was !== t.msg) alt(`state '${t.to}' is reached by two requests, '${was}' and '${t.msg}': give each its own state, so that a reply there answers one of them`);
+      into.set(t.to, t.msg);
+    } else if (pending(t.to)) alt(`'${t.from} ! ${t.msg} -> ${t.to}': '${t.to}' sends another reply; a request has one reply, which leads back to a state that waits for a request`);
+  }
+  for (const st of trans.keys()) {
+    if (pending(st) && !into.has(st)) err("type.rr_alternation", `state '${st}' sends a reply, and no request leads to it: remove it, or write the request that does`, at(st), { values: { state: st, message: outs(st)[0].slice(1) } });
+  }
+  for (const [st, msg] of into) {
+    const q = clause.get(msg)!;
+    const alt = (message: string, text: string): never => err("type.rr_alternation", text, at(st), { values: { state: st, message } });
+    for (const k of outs(st)) if (k.slice(1) !== q.else && !q.replies.includes(k.slice(1))) alt(k.slice(1), `state '${st}' owes the reply to '${msg}', and '${k.slice(1)}' is not one of its replies`);
+    if (!trans.get(st)!.has(`!${q.else}`)) alt(q.else, `state '${st}' owes the reply to '${msg}' and cannot send '${q.else}', the reply after 'else': add '${st} ! ${q.else} -> …'`);
+  }
+  return [...clause.values()];
 }
 
 /** Whether a property uses time: `within`, or the scope `after S for D`. */
@@ -992,6 +1391,8 @@ interface Ctx {
   varTypes: Map<string, RType>;
   enumLits: Map<string, RType>;
   externals: Map<string, RType[]>;
+  /** the externals that a property names (`p(_) is true`) */
+  named: ReadonlySet<string>;
   portByName: Map<string, RPort>;
   /** the component's timers */
   timers: string[];
@@ -1189,6 +1590,23 @@ function commutes(body: Stmt[], coll: string, x: string, cx: Ctx): boolean {
   return body.every(stmt);
 }
 
+/** Whether the order of the entries can be seen in an aggregate with `e` (already typechecked) in its body: `e` calls an
+ *  external that a property names (its calls are events that the property reads), or makes a fresh value. With neither, one
+ *  order stands for all (docs/spec.md, "Why the order can be forgotten"); else the search explores every order, as that
+ *  of a `for` whose body does not commute. */
+function asks(e: Expr, cx: Ctx): boolean {
+  switch (e.k) {
+    case "new": return true;
+    case "call": return cx.named.has(e.name) || e.args.some((x) => asks(x, cx));
+    case "un": case "in": return asks(e.e, cx);
+    case "bin": return asks(e.l, cx) || asks(e.r, cx);
+    case "field": return asks(e.key, cx);
+    case "agg": return asks(e.e, cx) || (!!e.where && asks(e.where, cx));
+    case "fn": return e.args.some((x) => asks(x, cx));
+    case "int": case "bool": case "none": case "dur": case "now": case "datelit": case "today": case "linenow": case "id": case "size": return false;
+  }
+}
+
 function exprType(e: Expr, cx: Ctx): ET {
   switch (e.k) {
     case "linenow": return { k: "line", name: e.type, now: true };
@@ -1245,10 +1663,12 @@ function exprType(e: Expr, cx: Ctx): ET {
       scope.set(e.x, t.key);
       const inner = { ...cx, scope };
       const et = exprType(e.e, inner);
+      e.commutes = !asks(e.e, inner);
       if (e.op === "sum") {
         if (et.k !== "int") cx.err("type.sum_needs_integers", `'sum' adds integers; the expression is ${etName(et)}`, e.e.loc, { values: { found: etName(et) } });
         if (e.where) {
           const wt = exprType(e.where, inner);
+          e.commutes &&= !asks(e.where, inner);
           if (wt.k !== "bool") cx.err("type.condition_not_bool", `'where' takes a condition, it is ${etName(wt)}`, e.where.loc, { values: { found: etName(wt) } });
         }
         return { k: "int" };

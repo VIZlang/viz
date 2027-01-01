@@ -2,7 +2,7 @@
 
 [Getting started](getting-started.md) checks two components written with the forms of 0.x. This tour goes through
 what 0.1 adds, one feature at a time. Each section has an example in [examples/](../../examples) with two
-components: one that the checker proves, and one with a realistic bug that it catches. Run any of them with
+components: one that the checker proves, and one with a realistic bug that it catches. One section is of 0.2. Run any of them with
 
 ```
 viz check examples/<name>/service.viz examples/<name>/<component>.viz
@@ -76,6 +76,28 @@ Timers (`timer T`, `start T after D`), instants in messages (`time[A..B]`), comp
 calendar dates (`type Day = date 1d in … zone …`, with `now(Day)` and `add_months`) are in the reference, under
 "Time" and "Dates".
 
+## Dates in a named time zone (0.2)
+
+[examples/daily-cutoff](../../examples/daily-cutoff) promises that an order leaves within 24 hours. A van collects
+every day at 16:00 in Paris, so the dates count hours of that zone, and the service names the release of its rules:
+
+```
+type Hour = date 1h in @2027-10-30T00:00 .. @2027-11-01T23:00 zone Europe/Paris
+
+service Dispatch {
+  tz 2026f
+  …
+  time { timer lag 1min }
+  property promise: after cli?Order respond cli!Shipped or cli!Closed within 1441min
+}
+```
+
+`component-next-van.viz` makes every order wait for the next van. With `zone +01:00` in the service the vans are 24 hours
+apart, and it proves. In Paris the clocks go back in the night to 31 October 2027, the vans are 25 hours apart, and
+`promise` fails for an order placed on the 30th just after the van has left. `component.viz` also starts a timer that counts
+elapsed time, `start limit after 24h`, and gives the order to a courier when it fires first; it proves. See "Named zones"
+in the reference.
+
 ## Arithmetic and amounts
 
 [examples/prorated-refund](../../examples/prorated-refund) refunds the unused part of a 30-day period, in whole
@@ -127,8 +149,8 @@ service Worker {
 }
 ```
 
-The broker redelivers a job until the worker sends `Ack`, and at the third `Nack` of a job it moves it to its
-dead-letter queue: the event `jobs~DeadLetter`. `component.viz` retries a failing job twice and then parks it, and
+The broker sends a job until it has the worker's `Ack`, three times at most: a `Nack` of the third, or no answer to it, moves the job
+to its dead-letter queue, the event `jobs~DeadLetter`. `component.viz` has one instance for each job. It retries a failing job twice and then parks it, and
 proves. `component-always-nack.viz` refuses every failing job, and `handled` fails.
 
 ## Timelines
@@ -159,21 +181,22 @@ infinite order. See "Ordered values" in the reference.
 The default engine lists every value of an integer that the component compares by order or computes with, so a range
 such as `int[0..1000000000]` is out of its reach. `viz check --engine bdd` keeps those integers as sets instead, in
 binary decision diagrams, and finds the same verdicts with concrete counterexamples. It takes the forms of 0.x,
-with properties that bind no integer field; see "Engine E4" in the reference.
+dates (`now(D)` and windows too, in a program without `time`) and values of `duration` types, with properties that bind
+no integer and no date field; see "Engine E4" in the reference.
 
 ## Running the code
 
 The same component runs outside the checker. `viz gen` writes it as a TypeScript module, and the runtime in
 `vizlang/runtime` runs it: one instance per entity, the protocols, queues and ranges enforced (a step that breaks one is refused),
 and the properties monitored at each step (all but `for each` ones, which `viz check` covers). A proof also
-rests on assumptions about the world. The runtime reports two of them when they break, a timer's lag and a
-timeline's budget of moves back, and the step still runs; how a host receives these breaches, in process and over
-HTTP, is in the reference. Others, such as the purity of a `pure` external or a broker's declared variant, it does not
-monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
+rests on assumptions about the world. The runtime reports those that it can see broken, such as a timer's lag, a
+timeline's budget of moves back, a clock outside the range of the dates, and a broker that loses more than its `loss`; how a host
+receives these breaches, in process and over HTTP, is in the reference ("Breaches"). It tests a `pure` external only with the
+option `checkPure`. Others it does not monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
 agree on traces generated from each model's states to reach every protocol transition and handler branch (a
 shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
 ## Next
 
 - [The language reference](../spec.md).
-- [Known limitations](../limitations.md): what 0.1 does not cover, and the assumptions of each proof.
+- [Known limitations](../limitations.md): what is not covered, and the assumptions of each proof.

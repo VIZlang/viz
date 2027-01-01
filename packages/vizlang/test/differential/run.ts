@@ -112,7 +112,11 @@ for (const f of sh.first ? caseFiles : []) {
   const svc = f.svc.toString("utf8");
   const comp = f.comp.toString("utf8");
   const o = compare(`test/exactness/${c.dir}`, svc, comp);
-  if (o !== "agree") console.log(`  test/exactness/${c.dir} must agree with the reference (got: ${o})`);
+  if (o !== "agree") {
+    // a disagreement is counted by `compare`; a skip is a failure here, not one of the random pairs a run may skip
+    if (o === "skip") disagreements++;
+    console.log(`  test/exactness/${c.dir} must agree with the reference (got: ${o})`);
+  }
   const r = check(svc, comp);
   const got = `${r.result}${"property" in r && r.property ? "/" + r.property : ""}`;
   if (got !== `${c.result}${c.property ? "/" + c.property : ""}`) {
@@ -127,7 +131,7 @@ for (const seed of sh.seeds) {
   compare(`seed ${seed}`, g.service, g.component);
 }
 ({ disagreements, extra: { ties } } = endOfSeeds(sh, { disagreements, tally, extra: { ties } }));
-console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 console.log(`  violations where the reference found several kinds or properties at the same level: ${ties}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);

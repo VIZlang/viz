@@ -1,0 +1,22 @@
+// G3 of item 4: the same over the night of 31 October 2027, where 03:00 becomes 02:00: the hour 02:00 lasts two hours, and
+// the timer at an hour is armed before the overlap for an hour after it.
+type Day  = date 1d in @2027-10-30 .. @2027-11-01 zone Europe/Paris
+type Hour = date 1h in @2027-10-31T00:00 .. @2027-10-31T05:00 zone Europe/Paris
+type Half = date 30min in @2027-10-31T00:00 .. @2027-10-31T05:30 zone Europe/Paris
+contract Clock {
+  message Go(k: int[0..5])
+  message Now(day: Day, hour: Hour, half: Half)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

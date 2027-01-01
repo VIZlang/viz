@@ -3,6 +3,11 @@
 // carry integers (N, and sometimes M, a range of its own) and enums, the component adds and subtracts integers (so
 // that range errors happen), and properties bind only enum fields. About a third of the pairs carry a trap: a branch
 // that sends Err, under never cli!Err, taken only for a value in the middle of a range or for a sum of two values.
+//
+// With `edge`, the same shapes at the edges of the exact integers: N and M lie at 2^53 - 1 or at -(2^53 - 1), a variable
+// `w` at the other edge holds negated values, and the externals take sums, differences and negations, so that the
+// checks of the interpreter at the edges (a variable, a field, an external's argument, intermediate results that leave
+// the exact integers and come back) are met on both sides. The programs without `edge` do not change.
 /** mulberry32: a small deterministic generator */
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -26,8 +31,12 @@ interface Ev { port: string; dir: "?" | "!"; msg: string; fields: Ty[] }
 
 export interface Generated { seed: number; service: string; component: string }
 
-export function generateInts(seed: number): Generated {
+const MAX = Number.MAX_SAFE_INTEGER;
+
+export function generateInts(seed: number, edge = false): Generated {
   const r = rng(seed);
+  /** the choices of the edges only: the programs without them take the same numbers as before */
+  const e = rng(seed ^ 0x5eed1e);
   const trap: "int" | "sum" | null = r.chance(0.35) ? r.pick(["int", "sum"] as const) : null;
   const K = trap === "int" ? r.pick([4, 5, 6]) : r.pick([1, 2, 4, 5, 6]);
   const twoTypes = r.chance(0.2);
@@ -36,6 +45,10 @@ export function generateInts(seed: number): Generated {
   const loss = faults ? r.int(0, 1) : 0;
   const dup = faults && (!backend || r.chance(0.5)) ? r.int(loss ? 0 : 1, 1) : 0;
   const queue = r.chance(0.8) ? 1 : 2;
+  /** the lowest value of N: the ranges [0..K] and M's are written from it */
+  const base = !edge ? 0 : e.chance(0.5) ? MAX - K - e.int(0, 1) : -MAX;
+  const at = (n: number) => String(Math.min(base + n, MAX));
+  const range = (lo: number, hi: number) => `int[${at(lo)}..${at(hi)}]`;
 
   const pickFields = (max: number, allowU: boolean): Ty[] => {
     const n = r.int(0, max);
@@ -130,12 +143,12 @@ export function generateInts(seed: number): Generated {
     }
     props.push(`  property p${k}: ${body}`);
   }
-  const external = r.chance(0.3);
-  const M = r.pick([`int[1..${K + 1}]`, `int[0..${Math.max(1, K - 1)}]`, `int[${Math.min(2, K)}..${K + 2}]`]);
+  const external = r.chance(0.3) || (edge && e.chance(0.7));
+  const M = r.pick([range(1, K + 1), range(0, Math.max(1, K - 1)), range(Math.min(2, K), K + 2)]);
 
   const service = [
     "type E = enum { A, B, C }",
-    `type N = int[0..${K}]`,
+    `type N = ${range(0, K)}`,
     `type M = ${M}`,
     "contract C {",
     decl("Req", req),
@@ -168,6 +181,7 @@ export function generateInts(seed: number): Generated {
     "  provides cli: C",
     ...(backend ? ["  requires be: B"] : []),
     ...(external ? ["  external chk(x: N): bool"] : []),
+    ...(external && edge ? ["  external two(x: N, y: N): bool"] : []),
     ...props,
     ...(trap ? ["  property trap: never cli!Err"] : []),
     `  goal g: reach cli!Ok`,
@@ -184,7 +198,7 @@ export function generateInts(seed: number): Generated {
   if (r.chance(0.6)) vars.push(["m", "N"]);
   if (r.chance(0.4)) vars.push(["f", "bool"]);
   /** the type written for `m`: N, or a range of its own that overlaps N */
-  const mType = r.chance(0.6) ? "N" : r.pick([`int[1..${K + 1}]`, `int[0..${Math.max(1, K - 1)}]`, `int[${Math.min(2, K)}..${K + 2}]`]);
+  const mType = r.chance(0.6) ? "N" : r.pick([range(1, K + 1), range(0, Math.max(1, K - 1)), range(Math.min(2, K), K + 2)]);
   const varsOf = (t: Ty | "bool") => vars.filter(([, vt]) => vt === t).map(([n]) => n);
   /** the integers of the handler: parameters and variables of N and M */
   const intsOf = (params: [string, Ty][]) => [...params.filter(([, t]) => t !== "E").map(([n]) => n), ...varsOf("N"), ...varsOf("M")];
@@ -198,21 +212,30 @@ export function generateInts(seed: number): Generated {
     const x = r.next();
     if (is.length && x < 0.12) return `${r.pick(is)} + 1`;
     if (is.length && x < 0.2) return `${r.pick(is)} - ${r.int(1, 2)}`;
-    if (is.length >= 2 && x < 0.27) return `${r.pick(is)} + ${r.pick(is)} - ${r.int(0, K)}`;
-    return r.pick([...ps, ...vs, String(r.int(0, K))]);
+    if (is.length >= 2 && x < 0.27) return `${r.pick(is)} + ${r.pick(is)} - ${at(r.int(0, K))}`;
+    return r.pick([...ps, ...vs, at(r.int(0, K))]);
   };
+  /** with `edge`: an argument of an external, one step around the edge, on one side or the other, or through it and back */
+  const argOf = (is: string[]): string => {
+    const x = e.pick([...is, "w"]), y = e.pick([...is, "w"]);
+    return e.pick([x, `-${x}`, `${x} + 1`, `${x} - 1`, `-${x} + ${e.int(1, 3)}`, `-(${x} + 1)`, `${x} + ${y}`, `${x} - ${y}`, `${x} + ${x} - ${x}`, `${x} + 2 - ${e.int(1, 2)}`]);
+  };
+  /** the sum of two integers of N compares with a constant of twice the base */
+  const twice = edge ? ` + ${at(0)}` : "";
   const cond = (params: [string, Ty][]): string => {
     const cs: string[] = [];
     for (const [p, t] of params) {
-      if (t !== "E") cs.push(`${p} == ${r.int(0, K)}`, `${p} < ${r.int(1, K)}`, `${p} >= ${r.int(0, K)}`);
+      if (t !== "E") cs.push(`${p} == ${at(r.int(0, K))}`, `${p} < ${at(r.int(1, K))}`, `${p} >= ${at(r.int(0, K))}`);
       else cs.push(`${p} == A`, `${p} != B`, ...varsOf("E").map((v) => `${p} == ${v}`));
       if (t === "N" && external) cs.push(`chk(${p})`);
     }
-    for (const v of [...varsOf("N"), ...varsOf("M")]) cs.push(`${v} == ${r.int(0, K)}`, `${v} < ${r.int(1, K)}`);
+    for (const v of [...varsOf("N"), ...varsOf("M")]) cs.push(`${v} == ${at(r.int(0, K))}`, `${v} < ${at(r.int(1, K))}`);
     const is = intsOf(params);
-    if (is.length >= 2) cs.push(`${is[0]} + ${is[1]} > ${r.int(1, 2 * K)}`, `${is[0]} - ${is[1]} == ${r.int(-1, 1)}`, `${is[0]} <= ${is[1]}`);
+    if (is.length >= 2) cs.push(`${is[0]} + ${is[1]} > ${edge ? r.int(1, 2 * K) + twice + twice : r.int(1, 2 * K)}`, `${is[0]} - ${is[1]} == ${r.int(-1, 1)}`, `${is[0]} <= ${is[1]}`);
     for (const v of varsOf("E")) cs.push(`${v} == A`, `${v} != C`);
     for (const v of varsOf("bool")) cs.push(v, `not ${v}`);
+    if (edge && external) for (let i = 0; i < cs.length + 2; i += 2) cs.push(e.chance(0.7) ? `chk(${argOf(is)})` : `two(${argOf(is)}, ${argOf(is)})`);
+    if (edge && is.length) cs.push(`w < -${is[0]} + 1`, `w + ${is[0]} == 0`);
     if (!cs.length) return "true";
     return r.chance(0.25) ? `${r.pick(cs)} and ${r.pick(cs)}` : r.pick(cs);
   };
@@ -223,6 +246,7 @@ export function generateInts(seed: number): Generated {
       if (t === "bool") out.push(`${v} = ${r.pick(["true", "false", `not ${v}`])}`);
       else out.push(`${v} = ${valueOf(t === "E" ? "E" : r.pick<Ty>(["N", "M"]), params)}`);
     }
+    if (edge && e.chance(0.3)) { const is = intsOf(params); if (is.length) out.push(`w = -${e.pick(is)}${e.pick(["", "", "", " + 1", " - 1"])}`); }
     return out;
   };
   const sendOf = (port: string, msg: string, fs: Ty[], params: [string, Ty][]) =>
@@ -247,12 +271,12 @@ export function generateInts(seed: number): Generated {
   const withTrap = (ps: [string, Ty][], body: string[]): string[] => {
     if (trap === "int") {
       const p = ps.find(([, t]) => t === "N")![0];
-      return [`if ${p} == ${r.int(2, K - 1)} { send cli!Err } else { ${body.join("  ")} }`];
+      return [`if ${p} == ${at(r.int(2, K - 1))} { send cli!Err } else { ${body.join("  ")} }`];
     }
     if (trap === "sum") {
       const p = ps.find(([, t]) => t === "N")![0];
       const c = r.int(K + 1, 2 * K - 1);
-      return [`if b + ${p} == ${c} and b != ${p} { send cli!Err } else { ${body.join("  ")} }`, `b = ${p}`];
+      return [`if b + ${p} == ${edge ? at(c - K) + ` + ${at(K)}` : c} and b != ${p} { send cli!Err } else { ${body.join("  ")} }`, `b = ${p}`];
     }
     return body;
   };
@@ -270,10 +294,11 @@ export function generateInts(seed: number): Generated {
     if (r.chance(0.95)) handlers.push(head("be", "No", []), ...answer([], errSend, okSend([])).map((x) => `    ${x}`), "  }");
   }
   const tyName = (n: string, t: Ty | "bool") => (t === "bool" ? "bool" : n === "m" ? mType : t);
-  const lowOf = (ty: string) => (ty === "N" ? "0" : ty === "M" ? M.slice(4, M.indexOf("..")) : ty.slice(4, ty.indexOf("..")));
+  const lowOf = (ty: string) => (ty === "N" ? at(0) : ty === "M" ? M.slice(4, M.indexOf("..")) : ty.slice(4, ty.indexOf("..")));
   const component = [
     "component Impl for S {",
     ...vars.map(([n, t]) => `  var ${n}: ${tyName(n, t)}${t === "E" ? " = A" : t === "bool" ? " = false" : ` = ${lowOf(tyName(n, t))}`}`),
+    ...(edge ? [`  var w: int[${-(base + K)}..${-base}]`] : []),
     ...handlers,
     "}",
     "",

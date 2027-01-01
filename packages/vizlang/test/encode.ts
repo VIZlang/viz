@@ -1,5 +1,5 @@
 // Item 11, second part (docs/design/item11-encoding.md, sections 4 and 5): the byte code of the states of the search
-// without time (src/check/encode.ts) and the encoder of a state (`stateEncoder`, next to `canonical` in
+// (src/check/encode.ts; with time, of their discrete parts, docs/design/item11-timed.md) and the encoder of a state (`stateEncoder`, next to `canonical` in
 // src/check/keyed.ts). Notation of the note: K(s) the canonical key, J(s) = JSON.parse(K(s)), T the code of a JSON
 // value (`json`), E(s) the encoder's bytes, D the decoder. Checked, on random data with every case JSON treats apart
 // (-0, NaN, infinities, undefined properties and slots, functions, integer-like keys, '__proto__', long and
@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ExactTable, StateStore, encodingHooks } from "../src/check/encode.js";
+import { eachMutant } from "./mutant.js";
 import { canonical, exploreKeyed, opaqueName, opaqueNamesCached, stateEncoder } from "../src/check/keyed.js";
 import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
@@ -160,7 +161,7 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
   const names = Object.keys(vs);
   for (let i = 1 + Math.floor(rnd() * 3); i > 0; i--) {
     const k = names.length ? pick(names) : "x";
-    switch (Math.floor(rnd() * 9)) {
+    switch (Math.floor(rnd() * 10)) {
       case 0: if (!colls.has(k)) vs[k] = pick([-0, NaN, Infinity, 2 ** 31, 2 ** 53, 0.5, 32, 31, undefined, "日本", "x".repeat(200), "#99", "#1"]); break;
       // the entries of a collection in another order, or a record with odd keys
       case 1: if (colls.has(k) && Array.isArray(vs[k])) (vs[k] as unknown[]).reverse(); break;
@@ -180,6 +181,8 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
       case 6: if (c.cv) for (const cs of c.cv) for (const cv of cs) { if (rnd() < 0.5) cv.te = undefined; else cv.nk = pick([0, 3, -0]); } break;
       case 7: c.fb = c.fb.map((x) => (rnd() < 0.5 ? -0 : x)); break;
       case 8: if (c.last.length) c.last[0] = c.last[0] ? { ...c.last[0], id: pick([1, 7, 2 ** 31]), d: 1 } : null; break;
+      // the used keys of 'key fresh' (item 9), in any order: most states found have none
+      case 9: c.uk = c.mv.map(() => [...canonical(s, colls).values].filter(() => rnd() < 0.5).sort(() => rnd() - 0.5)); break;
     }
   }
   return c;
@@ -195,7 +198,8 @@ for (const d of dirs) {
   try { exploreKeyed(model.service, new DslComponent(model.component!, model.service), { maxStates: 1000 }); }
   catch (e) { line(false, `${path.basename(d)}: the search collecting the states: ${(e as Error).message}`); }
   finally { encodingHooks.observe = undefined; }
-  if (!found.length) continue; // the search with time keeps text keys
+  // (with time, the states observed are the discrete parts)
+  if (!found.length) { line(false, `${path.basename(d)}: the search shows no state`); continue; }
   programs++;
   const name = path.basename(d);
   // the same states and changes, with the hash as it is and forced to a constant (every look-up of every table then
@@ -216,18 +220,19 @@ for (const d of dirs) {
     console.log(`  ok   ${name}${hashed}: ${found.length} states found, ${seen.byKey.size} distinct keys, ${st.size} stored`);
   }
 }
-line(programs >= 15, `${programs} programs of the search without time, ${states} states checked`);
+line(programs >= 40, `${programs} programs of the search, ${states} states checked`);
 
 // ---- a host's own component: values JSON writes another way (the review of the change). Its states are stored as
 // T(J(s)), canonical's own text read back, and the values present come from canonical; the self-check compares every
 // decision with the text keys. The encoder above sees the programs of the language only: their states hold JSON values.
-{
+// Without time, and with a timer, whose states are a text and a zone.
+for (const timed of [false, true]) {
   const svc = `type Id = opaque
 contract C { message A(i: Id)  message B  protocol { initial S  S ? A -> T  T ! B -> S } }
-service X { provides p: C }`;
-  const comp = `component W for X { var seen: set Id max 2  var x: bool  on p?A(i) { if size(seen) < 2 { add i to seen }  send p!B } }`;
+service X { provides p: C${timed ? "  time { timer lag 1ms }" : ""} }`;
+  const comp = `component W for X { var seen: set Id max 2  var x: bool${timed ? "  timer w  on w { }" : ""}  on p?A(i) { if size(seen) < 2 { add i to seen }${timed ? "  start w after 2ms" : ""}  send p!B } }`;
   const model = buildModel(parse(svc, "service"), parse(comp, "component"));
-  line(!!model.component && newForms(model.service, model.component), "the host program is one of the search without time");
+  line(!!model.component && newForms(model.service, model.component), "the host program is one of the 0.1 search");
   const dsl = new DslComponent(model.component!, model.service);
   const hostOf = (x: () => unknown, after?: () => unknown): ComponentImpl => ({
     variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => ({ ...dsl.init(), x: x() }),
@@ -269,8 +274,8 @@ service X { provides p: C }`;
       const a = exploreKeyed(model.service, mk(), { maxStates: 1000 });
       delete process.env.VIZ_SELFCHECK_ENCODING;
       const b = exploreKeyed(model.service, mk(), { maxStates: 1000 });
-      line(JSON.stringify(a) === JSON.stringify(b), `host component, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
-    } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
+      line(JSON.stringify(a) === JSON.stringify(b), `host component${timed ? " with time" : ""}, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
+    } catch (e) { line(false, `host component${timed ? " with time" : ""}, ${what}: ${(e as Error).message}`); }
   }
   if (before === undefined) delete process.env.VIZ_SELFCHECK_ENCODING; else process.env.VIZ_SELFCHECK_ENCODING = before;
 }
@@ -298,8 +303,8 @@ service X { provides p: C }`;
   } catch (e) { line(false, `a host's state with the name #1000000000: ${(e as Error).message}`); }
 }
 
-// ---- with time, nothing of the component is inspected: a Proxy adapter that refuses every reflection still gets a
-// verdict (the search with time keeps its text keys)
+// ---- nothing of a host's component is inspected: a Proxy adapter that refuses every reflection still gets a verdict (with
+// time here; its states are kept as canonical's texts)
 {
   const ex = path.join(root, "examples", "charge-timeout");
   const model = buildModel(parse(fs.readFileSync(path.join(ex, "service.viz"), "utf8"), "service"), parse(fs.readFileSync(path.join(ex, "component.viz"), "utf8"), "component"));
@@ -357,6 +362,70 @@ service X { provides p: C }`;
     line(same && new Set(ids).size === strings.length && strings.every((x, k) => t.intern(x, 0, x.length) === ids[k]),
       `an exact table after ${what}: every string is read back from its own chunk, and found again under its id`);
   }
+}
+{
+  // Past the first page of the columns (2^16 entries), which the programs above do not reach, and at the escape of a
+  // column of small numbers: an entry of a byte is the number below 255, else 255 and the number in a map.
+  const PAGE = 1 << 16;
+  interface Column { get(i: number): number; set(i: number, v: number): void }
+  type Classes = { ExactTable: typeof ExactTable; StateStore: typeof StateStore };
+  /** what is wrong with the columns and the table of a copy of encode.ts */
+  const wrong = (E: Classes): string[] => {
+    const bad: string[] = [];
+    const t = new E.ExactTable(false) as unknown as Record<string, Column>, st = new E.StateStore() as unknown as Record<string, Column>;
+    // each column of a table and of a state store, with the numbers of the search around its escape
+    const columns: [string, Column, number][] = [["posOf", t.posOf, 2 ** 32 - 1], ["hashOf", t.hashOf, 2 ** 32 - 1], ["lenOf", t.lenOf, 255], ["nOf", st.nOf, 255], ["parentOf", st.parentOf, 2 ** 31 - 2], ["howOf", st.howOf, 65535]];
+    for (const [name, c, edge] of columns) {
+      // the three numbers around the edge at every place around a page's end, and numbers of the id elsewhere
+      const near = (i: number) => (i + 3) % PAGE < 6;
+      const v = (i: number) => near(i) || i % 977 === 0 ? edge - 1 + (name === "posOf" || name === "hashOf" ? i % 2 : i % 3) : (i ^ (i >>> 8)) % 251;
+      const n = 2 * PAGE + 3;
+      for (let i = 0; i < n; i++) {
+        c.set(i, v(i));
+        if (near(i) && (c.get(i) !== v(i) || c.get(0) !== v(0))) bad.push(`${name}: entry ${i} or 0, just after entry ${i} is set`);
+      }
+      const lost = Array.from({ length: n }, (_, i) => i).filter((i) => c.get(i) !== v(i));
+      if (lost.length) bad.push(`${name}: ${lost.length} entries read back wrong, the first ${lost[0]}`);
+    }
+    // a table: the record of id k is k in four bytes, padded to 254, 255 or 256 bytes near the page's end and now and then
+    const record = (k: number) => {
+      const b = new Uint8Array(k % 1000 < 3 || Math.abs(k - PAGE) < 5 ? 254 + (k % 3) : 4);
+      new DataView(b.buffer).setUint32(0, k);
+      return b;
+    };
+    const table = new E.ExactTable(false);
+    /** every record found again under its id, not stored twice, and read back */
+    const holds = (when: string) => {
+      const n = table.size;
+      for (let k = 0; k < n; k++) {
+        const b = record(k), id = table.intern(b, 0, b.length);
+        if (id !== k || table.added || table.length(k) !== b.length || Buffer.compare(table.record(k), b) !== 0) { bad.push(`the table ${when}: record ${k} of ${b.length} bytes is found as ${id}${table.added ? ", stored again" : ""}`); return; }
+      }
+    };
+    const fill = (n: number) => { while (table.size < n) { const k = table.size, b = record(k); if (table.intern(b, 0, b.length) !== k || !table.added) { bad.push(`the table: new record ${k} is not given the next id`); return; } } };
+    for (const n of [PAGE - 1, PAGE, PAGE + 1]) { fill(n); holds(`of ${n} records`); }
+    // taken back across the end of the page, as a worker's copy does
+    table.checkpoint();
+    fill(PAGE + 40);
+    table.rollback();
+    if (table.size !== PAGE + 1) bad.push(`after a rollback: ${table.size} records`);
+    fill(PAGE + 40);
+    holds("after a rollback");
+    return bad;
+  };
+  const bad = wrong({ ExactTable, StateStore });
+  line(!bad.length, `the columns up to 2 * 2^16 + 3 entries and a table around 2^16 records, with records of 254 to 256 bytes: ${bad.join("; ")}`);
+  await eachMutant([
+    { name: "the second page of 32-bit numbers is the first", file: "check/encode.ts", from: "this.pages.push(new Uint32Array(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "the second page of bytes is the first", file: "check/encode.ts", from: "this.pages.push(new Uint8Array(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "the second page of the other columns is the first", file: "check/encode.ts", from: "this.pages.push(this.make(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "a length of 255 not kept", file: "check/encode.ts", from: "if (v >= 255) this.big.set(i, v);", to: "if (v > 255) this.big.set(i, v);" },
+    { name: "a length of 255 written as a length", file: "check/encode.ts", from: "return x < 255 ? x : this.big.get(i)!;", to: "return x <= 255 ? x : this.big.get(i)!;" },
+  ], async (m, _check, load) => {
+    const found = wrong((await load("check/encode.ts")) as Classes);
+    line(found.length > 0, `mutation "${m.name}": not caught`);
+    console.log(`  ${found.length ? "ok  " : "FAIL"} mutation "${m.name}": ${found[0] ?? "nothing fails"}`);
+  });
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

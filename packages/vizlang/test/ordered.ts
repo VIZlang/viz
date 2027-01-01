@@ -7,9 +7,10 @@ import path from "node:path";
 import { check, runComponent } from "../src/check/oracle.js";
 import { BadMessage, Runtime } from "../src/runtime/index.js";
 import { RType, Value } from "../src/lang/typecheck.js";
-import { compare, gaps, ordOf, ordOut, orderedIn } from "../src/lang/ordered.js";
+import { compare, gaps, isOrdered, ordOf, ordOut, orderedIn } from "../src/lang/ordered.js";
 import { State } from "../src/run/step.js";
 import { load, loadGenerated, semantics } from "../../../test/conformance/harness.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -88,6 +89,8 @@ console.log("[the decimals]");
   line(g.length === 3 && g.flat().every((v, i, all) => i === 0 || compare(all[i - 1], v) < 0) && compare(g[1][0], "~0") > 0 && compare(g[1][2], "~1") < 0,
     `w values in each gap, in order: ${JSON.stringify(g)}`);
   line(ordOut("~3") === 3 && ordOut("~18446744073709551617") === "18446744073709551617", "a trace writes a number, or a string when no number holds it exactly");
+  line(ordOut("~9007199254740991") === 2 ** 53 - 1 && [["~9007199254740992", "9007199254740992"], ["~-9007199254740992", "-9007199254740992"], ["~1000000000000000000000", "1000000000000000000000"]].every(([v, out]) => ordOut(v!) === out && ordOf(out) === v),
+    "an integer of 2^53 or more in size is written as a string, and read back as the same value");
 }
 
 const report = (extra = "") => `
@@ -218,6 +221,82 @@ component X for S {
 `;
   const c = check(svc, comp), ref = reference(svc, comp);
   line(c.result === "violation" && verdict(c) === ref, `a set of stamps: checker ${verdict(c)}, reference ${ref}`);
+}
+
+console.log("[a property binds values of one type: a type written in place is its own]");
+{
+  const DATE = "date 1d in @2027-01-01 .. @2027-01-02 zone +00:00";
+  /** the fields x of A and B have the types t1 and t2 */
+  const bound = (t1: string, t2: string, prop: string, types = "") => `${types}
+contract C { message A(x: ${t1})  message B(x: ${t2})  queue 1  protocol { initial I  I ? A -> W  W ? B -> V } }
+service S { provides p: C  ${types.includes("duration") ? "time { timer lag 1ms }  " : ""}property q: ${prop} }`;
+  const impl = "component X for S { on p?A(x) { }  on p?B(y) { } }";
+  const props = ["p?A(x) precedes each p?B(x)", "after p?A(x) respond p?B(x)", "p?A(x) or p?B(x) precedes each p?B(x)", "p?B(x) only if p?A(x)"];
+  const codeOf = (c: typeof check, s: string) => { const r = c(s, impl); return r.result === "error" ? r.errors[0].code : r.result; };
+  /** where the error of two types is: the second event that uses the name, on the line of the property (the event on
+   *  the right, but for 'or', whose alternatives come first) */
+  const second = (p: string) => p.includes(" or ") ? p.indexOf("p?B(x)") : p.lastIndexOf("p?");
+  const placed = (c: typeof check, s: string, p: string) => {
+    const r = c(s, impl), at = s.indexOf(`property q: ${p}`) + "property q: ".length + second(p), before = s.slice(0, at).split("\n");
+    return r.result === "error" && r.errors[0].line === before.length && r.errors[0].column === before[before.length - 1].length + 1;
+  };
+  /** the two types, their declarations, and whether they are one type */
+  const cases: [string, string, string, boolean][] = [
+    ["ordered", "ordered", "", false], ["T", "ordered", "type T = ordered", false], ["T", "U", "type T = ordered type U = ordered", false], ["T", "T", "type T = ordered", true],
+    [DATE, DATE, "", false], ["D", DATE, `type D = ${DATE}`, false], ["D", "D", `type D = ${DATE}`, true],
+    ["opaque", "opaque", "", false], ["K", "K", "type K = opaque", true],
+    // an anonymous enum with the values of another is that enum; an integer is an integer, whatever its range
+    ["enum { V1, V2 }", "enum { V1, V2 }", "", true], ["int[0..1]", "int[0..2]", "", true], ["bool", "bool", "", true],
+    ["G", "G", "type G = duration { 1s, 2s }", true], ["G", "H", "type G = duration { 1s, 2s } type H = duration { 1s, 2s }", false],
+  ];
+  // one type: a verdict, not an error of another code; two types: that error, at the second event
+  const wrong = (c: typeof check, [a, b, types, one]: (typeof cases)[number]) => props.filter((p) => {
+    const got = codeOf(c, bound(a, b, p, types));
+    return one ? got !== "proved" && got !== "violation" : got !== "type.bind_types_differ" || !placed(c, bound(a, b, p, types), p);
+  });
+  for (const k of cases) { const bad = wrong(check, k); line(!bad.length, `${k[0]} and ${k[1]}${k[2] ? ` (${k[2]})` : ""}: ${k[3] ? "one type" : "two types, refused"}${bad.length ? `; not in ${bad.join(" | ")}` : ""}`); }
+  const two = check(bound("ordered", "ordered", props[0]), impl);
+  line(errs(two).includes("each type written in place is its own"), `the message says what to do: ${errs(two)}`);
+  // the text of a decimal and the order of two, by their digits, against whole numbers
+  type Ordered = Pick<typeof import("../src/lang/ordered.js"), "ordOf" | "compare" | "isOrdered">;
+  const digits = (o: Ordered): string | null => {
+    let x = 7;
+    const r = (n: number) => (x = (x * 48271) % 2147483647) % n, some = (n: number) => Array.from({ length: r(n) }, () => "0019"[r(4)]).join("");
+    const dec = () => { const f = some(5); return `${r(2) ? "-" : ""}${some(4).replace(/^0+/, "") || "0"}${f ? `.${f}` : ""}`; };
+    const whole = (s: string) => { const [i, f = ""] = s.split("."); return BigInt(i + f.padEnd(8, "0")); };
+    for (let k = 0; k < 20_000; k++) {
+      const a = dec(), b = dec(), p = o.ordOf(a), q = o.ordOf(b);
+      if (p === null || q === null || whole(p.slice(1)) !== whole(a) || !/^~(0|-?(0\.[0-9]*[1-9]|[1-9][0-9]*(\.[0-9]*[1-9])?))$/.test(p) || !o.isOrdered(p) || o.isOrdered(`~${a}`) !== (p === `~${a}`)) return `${a} is read as ${p}`;
+      const [m, n] = [whole(a), whole(b)];
+      if (Math.sign(o.compare(p, q)) !== (m < n ? -1 : m > n ? 1 : 0)) return `${a} and ${b} are ordered ${o.compare(p, q)}`;
+    }
+    return null;
+  };
+  const read = digits({ ordOf, compare, isOrdered });
+  line(read === null, `20,000 pairs of decimals are read and ordered as whole numbers are${read ? `: ${read}` : ""}`);
+  const O = "lang/ordered.ts" as const;
+  await eachMutant([
+    { name: "zeros at the end stay", file: O, from: "while (end > dot + 1 && t[end - 1] === \"0\") end--;", to: "" },
+    { name: "a negative zero", file: O, from: "neg && digits !== \"0\"", to: "neg" },
+    { name: "negatives in the order of their sizes", file: O, from: "less !== neg ? -1 : 1", to: "less ? -1 : 1" },
+    { name: "whole parts compared as texts", file: O, from: "whole(x) !== whole(y) ? whole(x) < whole(y) : x < y", to: "x < y" },
+    { name: "the sign is not compared first", file: O, from: "if (neg !== y.startsWith(\"-\")) return neg ? -1 : 1;", to: "" },
+  ] satisfies Mutation[], async (m, _check, loadFile) => { const bad = digits(await loadFile(O) as Ordered); line(bad !== null, `mutation "${m.name}": ${bad ?? "passes"}`); }, false, false);
+  // the field of one message, met on two ports of one contract, is one type
+  const ports = check(`contract C { message A(x: ordered)  queue 1  protocol { initial I  I ? A -> W } }
+service S { provides p: C  requires r: C  property q: p?A(x) precedes each r!A(x) }`, "component X for S { on p?A(x) { send r!A(x) } }");
+  line(ports.result === "proved", `the field of one message, on two ports: one type (${show(ports)})`);
+  await eachMutant([
+    { name: "types compared by their text", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "(a.k === \"int\" && b.k === \"int\") || typeName(a) === typeName(b)" },
+    { name: "types compared by their kind", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "a.k === b.k" },
+    { name: "the error at the first event of a binding", file: "lang/typecheck.ts", from: "${inPlace(per[0].get(n)!, t)}`, e.loc", to: "${inPlace(per[0].get(n)!, t)}`, a[0].loc" },
+    { name: "the error at the first alternative", file: "lang/typecheck.ts", from: "${inPlace(m.get(n)!, per[0].get(n)!)}`, a[i].loc", to: "${inPlace(m.get(n)!, per[0].get(n)!)}`, a[0].loc" },
+    { name: "the error of 'only if' at its property", file: "lang/typecheck.ts", from: "${inPlace(was, t)}`, e.loc", to: "${inPlace(was, t)}`, pr.loc" },
+    { name: "one type refused, with another code", file: "lang/typecheck.ts", from: "const checkBinding = (a: EventRef[], b: EventRef[]) => {", to: "const checkBinding = (a: EventRef[], b: EventRef[]) => { for (const e of a) for (const t of bindsOf(e).values()) if (t.k === \"int\") err(\"type.cannot_compare\", \"refused\", e.loc);" },
+  ], (m, mutated) => {
+    const caught = cases.filter((k) => wrong(mutated, k).length).map(([a, b]) => `${a} and ${b}`);
+    line(caught.length > 0, `mutation "${m.name}": fails ${caught.join("; ") || "nothing"}`);
+  });
 }
 
 console.log("[what is rejected]");

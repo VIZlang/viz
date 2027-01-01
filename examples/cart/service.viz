@@ -1,0 +1,65 @@
+// The cart of a shop, as a web page talks to it (0.1: requests, reads and senders). Each request has exactly one
+// reply, within a bound, and `else` names the reply the server gives when it can give no other in time. The page reads
+// the cart without a message, and every message and read says who makes it: `allow` lists who may.
+type CartId = opaque
+type Role = enum { Customer, Support }
+type Item = enum { Tea, Cake }
+type Qty = int[1..2]
+type Count = int[0..2]
+type Total = int[0..4]
+
+contract Cart {
+  key cart: CartId
+  message Add(item: Item, qty: Qty)
+  message Added(total: Total)
+  message Full
+  message Pay
+  message Paid
+  message Declined
+  message Busy
+  protocol {
+    initial Open
+    Open   ? Add -> Adding
+    Adding ! Added -> Open
+    Adding ! Full  -> Open
+    Adding ! Busy  -> Open
+    Open   ? Pay -> Paying
+    Paying ! Paid     -> Done
+    Paying ! Declined -> Open
+    Paying ! Busy     -> Open
+  }
+  request Add -> Added, Full within 200ms else Busy
+  request Pay -> Paid, Declined within 5s else Busy
+  read Total: Total
+  read Line(item: Item): Count
+  read Settled: bool
+}
+
+contract Bank {
+  key exchange
+  message Charge(amount: Total)
+  message Ok
+  message No
+  protocol {
+    initial Idle
+    Idle ? Charge -> Wait
+    Wait ! Ok -> End
+    Wait ! No -> End
+  }
+}
+
+service Shop {
+  provides cli: Cart max 4 from Role
+  requires bank: Bank
+  time { timer lag 50ms }
+  allow {
+    cli?Add by Customer
+    cli?Pay by Customer
+    cli@Total by Customer or Support
+    cli@Line by Customer or Support
+    cli@Settled by any
+  }
+  property one_charge: at_most 1 bank?Ok
+  property asked_first: cli?Pay from Customer precedes bank!Charge
+  property total_shown: always last(cli@Total(v): v) <= 3
+}

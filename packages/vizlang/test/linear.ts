@@ -6,7 +6,13 @@
 //   - an explicit loop order still picks among the entries not visited yet: `order: [1, 0]` over A, B, C visits B, A, C;
 //   - a step runs its handler once, whatever its number of calls;
 //   - a pure external answers from the memo for arguments it saw, in this step or an earlier one.
+//   - a memo long enough to be shared between states and looked up in an index (step.ts, `Past`) answers as a short one:
+//     no step changes the state it started from, and an answer of any step before is found, with a mutation of each.
 //   tsx test/linear.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { MapValue, SetValue, Value } from "../src/lang/typecheck.js";
 import { RuntimeErr, collFromRun, collHas, collKeys, collRemove, collSize, collToRun, entryIf, entryOf, mapPut, setAdd } from "../src/check/impl.js";
 import { runComponent } from "../src/check/oracle.js";
@@ -150,6 +156,56 @@ component K for S {
     const qs = (r2.k === "ok" ? r2.calls ?? [] : []).filter((c) => c.name === "q");
     line(qs.every((c) => c.result === ((c.args[0] as number) % 2 === 0)), "each memo answer is the result the first step got");
   }
+}
+
+console.log("[a long memo]");
+{
+  const model = buildModel(parse(svc.replace("message Go\n", "message Go(x: int[0..1000])\n"), "service"), parse("component K for S {\n  var b: bool\n  on cli?Go(x) { b = q(x) }\n}\n", "component"));
+  /** null, or what is wrong: 80 steps ask about a value each, then steps from that state ask again about each, and twice
+   *  about another */
+  const wrong = (M: { Semantics: typeof Semantics }): string | null => {
+    const dsl = new DslComponent(model.component!, model.service);
+    const sem = new M.Semantics(model.service, dsl, { timers: [], entryTimers: [], keepMemo: true });
+    let asked = 0;
+    const go = (s: State, x: number, answer: boolean): State => {
+      const a = sem.step(s, { type: "env_send", port: "cli", msg: "Go", values: [x] });
+      const r = a.k === "ok" ? sem.step(a.state, { type: "deliver", port: "cli" }, () => { asked++; return answer; }) : a;
+      if (r.k !== "ok") throw new Error(r.k);
+      return r.state;
+    };
+    let s = (sem.initial() as { state: State }).state;
+    for (let i = 0; i < 80; i++) s = go(s, i, i % 3 === 0);
+    const before = JSON.stringify(s);
+    if (asked !== 80 || s.px?.length !== 80) return `80 values: ${asked} asked, ${s.px?.length} kept`;
+    // (first the values again: the index is the one that the 80 steps made)
+    asked = 0;
+    for (let i = 0; i < 80; i++) if (go(s, i, i % 3 !== 0).v.b !== (i % 3 === 0)) return `the answer to value ${i} is not the first one`;
+    if (asked) return `${asked} values asked about again`;
+    for (const answer of [true, false]) {
+      asked = 0;
+      const t = go(s, 500, answer);
+      if (JSON.stringify(s) !== before) return "a step changed the state it started from";
+      if (asked !== 1 || t.v.b !== answer || t.px?.length !== 81) return `a new value: ${asked} asked, the answer ${t.v.b} for ${answer}, ${t.px?.length} kept`;
+    }
+    return null;
+  };
+  const why = wrong({ Semantics });
+  line(!why, `80 answers kept one by one: ${why ?? "each found again, and no state changed by a later step"}`);
+  const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-linear-"));
+  try {
+    for (const { name, file, from, to } of [
+      { name: "the index does not take what a step adds", file: "run/step.ts", from: "Past.of.set(next, p.add(more));", to: "const had = new Map(p.index); p.add(more); (p as { index: Map<string, boolean> }).index = had; Past.of.set(next, p);" },
+      { name: "a step adds to the long list in place", file: "run/step.ts", from: "const next = list.concat(more);", to: "if (list.length >= Past.LONG) { const p = Past.at(list); (list as T[]).push(...more); p.add(more); return list as T[]; }\n    const next = list.concat(more);" },
+    ]) {
+      const root = path.join(tmp, name.replaceAll(" ", "-"));
+      fs.cpSync(src, root, { recursive: true });
+      const text = fs.readFileSync(path.join(root, file), "utf8").replace(/\r\n/g, "\n");
+      if (text.split(from).length !== 2) throw new Error(`mutation '${name}': the text to replace occurs ${text.split(from).length - 1} times in ${file}`);
+      fs.writeFileSync(path.join(root, file), text.replace(from, () => to));
+      const r = wrong(await import(pathToFileURL(path.join(root, file)).href) as { Semantics: typeof Semantics });
+      line(!!r, `mutation '${name}': ${r ?? "SURVIVES"}`);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);

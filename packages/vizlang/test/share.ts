@@ -5,8 +5,11 @@
 // default budget, with a budget of 500 states and with every order:
 // - once as it is, and once with `shareHooks.freeze` on (the shared parts of each step's input are frozen first, so
 //   a write into one throws): the two results are the same, byte for byte;
+// - in the frozen run, each copy of a state and of a conversation that `share` makes by a literal is compared with the one
+//   made key by key, and the two are counted apart;
 // - in the frozen run, every call of `Semantics.step` is checked: its input is the same after the step as before,
-//   strictly (-0, undefined properties and holes included), and the messages of the input are frozen.
+//   strictly (-0, undefined properties and holes included), the messages of the input are frozen, and no key of the state
+//   that it returns has the value undefined.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,13 +19,69 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Action, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
+import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, shareHooks } from "../src/run/step.js";
+import { eachMutant } from "./mutant.js";
+import { textsOfQueues } from "./new-texts.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d) => fs.readdirSync(path.join(root, d)).sort().map((x) => path.join(root, d, x)));
 
+// `share` on states written by hand: a plain one, and one with each optional part of a state and of a conversation. Its
+// copy has the keys and the values of a plain copy through JSON, in the same order (the plain ones are copied by a literal,
+// so an optional part that its condition forgets would be lost here). What is wrong with a copy, or ""
+const wrongCopy = (copy: typeof shareHooks.copy): string => {
+  const m: Msg = { m: "A", a: ["#1", 2] };
+  const c = { k: "#1", o: 1, mv: "S", ev: "T", ci: [m], co: [m, m], last: m };
+  const s = { v: { n: 1 }, mv: ["S"], ev: ["T"], ci: [[m]], co: [[]], last: [m], fb: [1], mon: [0, ["#1"]], goal: [2] };
+  // (each optional key of State and of Conv: a key added to either and not to these does not compile)
+  const parts: Required<Omit<State, keyof typeof s>> = {
+    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], wk: [["#1"]], wl: [1], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
+    dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
+  };
+  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2, gu: 1 };
+  const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }],
+    ["a keyed state with a conversation that is not open", { ...s, cv: [[{ ...c, o: 0, k: "#2", mv: "T", ev: "S", ci: [], last: null }, c], []] }]];
+  for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);
+  for (const [k, x] of [...Object.entries(own), ["te", null] as const]) states.push([`a conversation with ${k} ${x === null ? "null" : ""}`, { ...s, cv: [[{ ...c, [k]: x }, c]] }]);
+  // a key that a checker adds (`pos` of E4), and the order of a stored text
+  const sorted = (x: object) => Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)));
+  states.push(["a state with a key of a checker", { ...s, pos: "$n0" }], ["a keyed state with a key of a checker", { ...s, cv: [[c]], pos: "$n0" }]);
+  states.push(["a state in the order of its text", sorted(s)], ["a keyed state in the order of its text", sorted({ ...s, cv: [[sorted(c)]] })]);
+  states.push(["a conversation with a key more", { ...s, cv: [[{ ...c, zz: 1 }]] }]);
+  for (const [what, x] of states) for (const ownVars of [false, true]) {
+    const want = JSON.stringify(x), got = JSON.stringify(copy(x as State, ownVars));
+    if (got !== want) return `the copy of ${what}${ownVars ? ", its variables shared" : ""}: ${got} for ${want}`;
+  }
+  return "";
+};
+line(wrongCopy(shareHooks.copy) === "", wrongCopy(shareHooks.copy));
+/** the same copies with the self-check on, which stops at a literal that is not the copy key by key */
+const checked = (hooks: typeof shareHooks): string => {
+  hooks.freeze = true;
+  try { return wrongCopy(hooks.copy); } catch (e) { return (e as Error).message; } finally { hooks.freeze = false; }
+};
+line(checked(shareHooks) === "", `the copies by hand, with the self-check: ${checked(shareHooks)}`);
+{
+  // a key with the value undefined, which a literal would keep: the self-check stops at it
+  const c = { k: undefined, o: 0, mv: "S", ev: "T", ci: [], co: [], last: null }, s = { v: {}, mv: [], ev: [], ci: [], co: [], last: [], fb: [], mon: [], goal: [], cv: [[c]] };
+  let said = "";
+  shareHooks.freeze = true;
+  try { shareHooks.copy(s as unknown as State, true); } catch (e) { said = (e as Error).message; } finally { shareHooks.freeze = false; }
+  line(said.includes("is not the copy key by key"), `the self-check stops at a key with the value undefined: ${said || "it does not"}`);
+}
+await eachMutant([
+  { name: "every copied conversation is open", file: "run/step.ts", from: "const o: Conv = { k: c.k, o: c.o,", to: "const o: Conv = { k: c.k, o: 1," },
+  { name: "a copied conversation has the last message of none", file: "run/step.ts", from: "co: queue(c.co), last: c.last };", to: "co: queue(c.co), last: null };" },
+  { name: "the literal of a state exchanges two parts", file: "run/step.ts", from: "ev = prims(s.ev) as string[], ci", to: "ev = prims(s.mv) as string[], ci" },
+  { name: "every state is a plain one", file: "run/step.ts", from: "  if (ks.length !== n) return false;", to: "  if (ks.length < n) return false;" },
+], async (m, _check, load) => {
+  const { shareHooks: hooks } = (await load("run/step.ts")) as { shareHooks: typeof shareHooks };
+  const [plain, frozen] = [wrongCopy(hooks.copy), checked(hooks)];
+  line(plain !== "" && frozen.startsWith("internal error: the copy of a state by its literal"), `mutation "${m.name}": ${plain ? `the self-check says: ${frozen || "nothing"}` : "not caught"}`);
+}, false, false);
+shareHooks.compared = { states: 0, conversations: 0 };
 // every step of the frozen runs: its input before and after, and whether its messages were frozen
 let steps = 0, changed = 0, unfrozen = 0, firstChange = "";
 // the -0 pass: every 0 an environment sends is -0 (as a caller of Runtime.receive may pass it), and no state or event
@@ -34,6 +93,29 @@ const hasNegZero = (x: unknown): boolean => {
   for (const y of Object.values(x)) if (hasNegZero(y)) return true;
   return false;
 };
+/** the first key of `x` whose value is undefined, at any depth: a state's text does not show it, but it is a key more, which the copy by literals and a comparison of the keys see. Else "" */
+const noValue = (x: unknown): string => {
+  if (x === null || typeof x !== "object") return "";
+  for (const [k, y] of Object.entries(x)) { if (y === undefined) return k; const z = noValue(y); if (z) return `${k}.${z}`; }
+  return "";
+};
+let empty = 0, firstEmpty = "";
+// a step on a keyed port without `dedup` whose handler answers: the state has the keys that it had
+{
+  const svc = "type K = opaque contract C { key k: K  message A  message B  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } } service X { provides p: C max 1 }";
+  const model = buildModel(parse(svc, "service"), parse("component W for X { on p[k]?A { send p[k]!B } }", "component"));
+  const keys = (Sem: typeof Semantics): string => {
+    const sem = new Sem(model.service, new DslComponent(model.component!, model.service)), s0 = (sem.initial() as { state: State }).state;
+    let s = s0;
+    for (const a of [{ type: "env_send", port: "p", key: "#1", msg: "A", values: [] }, { type: "deliver", port: "p", key: "#1" }] as Action[]) s = (sem.step(s, a) as { state: State }).state;
+    return s.cv![0][0].co.length !== 1 ? "no answer" : noValue(s) || (Object.keys(s).join() === Object.keys(s0).join() ? "" : Object.keys(s).join());
+  };
+  line(keys(Semantics) === "", `a step that answers on a port without dedup adds a key: ${keys(Semantics)}`);
+  await eachMutant([{ name: "a step without records writes them all the same", file: "run/step.ts", from: "if (kept !== done.dd) done.dd = kept;", to: "done.dd = kept;" }], async (m, _check, load) => {
+    const got = keys(((await load("run/step.ts")) as { Semantics: typeof Semantics }).Semantics);
+    line(got === "dd", `mutation "${m.name}": ${got || "not caught"}`);
+  }, false, false);
+}
 const step = Semantics.prototype.step;
 Semantics.prototype.step = function (this: Semantics, s: State, ...rest: unknown[]) {
   if (negZero) {
@@ -50,6 +132,8 @@ Semantics.prototype.step = function (this: Semantics, s: State, ...rest: unknown
   const r = step.call(this, s, ...(rest as [never]));
   steps++;
   if (!isDeepStrictEqual(before, s)) { changed++; firstChange ||= JSON.stringify(before).slice(0, 300); }
+  const lost = "state" in r && r.state ? noValue(r.state) : "";
+  if (lost) { empty++; firstEmpty ||= `${lost} after ${JSON.stringify(rest[0])}`; }
   const msgs = [...s.ci.flat(), ...s.co.flat(), ...(s.cv ?? []).flat().flatMap((c) => [...c.ci, ...c.co])];
   if (msgs.some((m) => !Object.isFrozen(m) || !Object.isFrozen(m.a))) unfrozen++;
   return r;
@@ -175,52 +259,19 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     line(ok, `an external answered with -0 (${how}): the handler, the calls, the memo, the state and the events see 0 (${r.k}; answers ${seen.map((x) => (Object.is(x, -0) ? "-0" : String(x))).join()}; state ${r.k === "ok" && negZero(r.state) ? "holds -0" : "clean"}; calls ${r.k === "ok" && negZero(r.calls) ? "hold -0" : "clean"})`);
   }
 }
-// item 11 (docs/design/item11-target.md, 2.2): `newTexts` lists the indexes a set of the texts seen so far lists, on
-// random queues of messages built as the semantics builds them and as a host's component may fill them: the same
-// names and values often (so that texts repeat), keys in other orders, undefined and missing keys, -0, NaN,
-// infinities, nested arrays and objects, a Date, a toJSON. Short queues take the comparison pair by pair; queues
-// about the bound `NEW_TEXTS_PAIRWISE` (both sides of it) and longer ones the set of texts.
+// the messages that may be taken out of order: `newTexts` (new-texts.ts)
 {
-  let seed = 0x7e475;
-  const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
-  const vals: unknown[] = ["#1", "#2", "x", "", 0, -0, 1, 2.5, true, false, null, undefined, NaN, Infinity, [1], [], { a: 1 }, new Date(0), { toJSON: () => "#1" }];
-  const arg = () => (rnd() < 0.8 ? pick(vals.slice(0, 11)) : pick(vals));
-  const msg = (): Msg => {
-    const m: Record<string, unknown> = {};
-    const keys = rnd() < 0.85 ? ["m", "a", "d", "id"] : pick([["a", "m", "d", "id"], ["m", "id", "a", "d"], ["m", "a"], ["id", "m", "a"]]);
-    for (const k of keys) {
-      if (k === "m") m.m = pick(["A", "B"]);
-      else if (k === "a") m.a = Array.from({ length: Math.floor(rnd() * 3) }, arg);
-      else if (k === "d") { if (rnd() < 0.3) m.d = 1; else if (rnd() < 0.1) m.d = undefined; }
-      else if (rnd() < 0.3) m.id = pick([1, 2, -0, 0]); else if (rnd() < 0.05) m.id = undefined;
-    }
-    return m as unknown as Msg;
-  };
-  let queues = 0, wrong = 0, firstWrong = "";
-  const B = NEW_TEXTS_PAIRWISE, lengths = [B - 1, B, B + 1, B + 2, 2 * B];
-  let longQueues = 0;
-  for (let i = 0; i < 22500; i++) {
-    const long = i >= 20000;
-    const qu = Array.from({ length: long ? lengths[i % lengths.length] : Math.floor(rnd() * 6) }, msg);
-    if (qu.length > B) longQueues++;
-    const want: number[] = [];
-    if (qu.length) {
-      const seen = new Set([JSON.stringify(qu[0])]);
-      for (let k = 1; k < qu.length; k++) { const t = JSON.stringify(qu[k]); if (!seen.has(t)) { seen.add(t); want.push(k); } }
-    }
-    const got: number[] = [];
-    newTexts(qu, (k) => got.push(k));
-    queues++;
-    if (JSON.stringify(got) !== JSON.stringify(want)) { wrong++; firstWrong ||= `${JSON.stringify(qu)}: ${JSON.stringify(got)} for ${JSON.stringify(want)}`; }
-  }
-  line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${B} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  const { queues, longQueues, wrong, firstWrong, wrongApart } = textsOfQueues(22500);
+  line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${NEW_TEXTS_PAIRWISE} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  line(wrongApart === 0, `apart leaves out the takes that leave the queue of the take before, and no other, on the same queues (${wrongApart} differ)`);
 }
 
 line(runs > 100, `the corpus: ${runs} runs`);
 line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus: no state or event of a step holds -0 (${zeroFound} of ${zeroSteps} steps${firstZero ? `; first: ${firstZero}` : ""})`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
+for (const [what, n] of Object.entries(shareHooks.compared)) line(n > 10_000, `the copy by literals was compared with the copy key by key, the order of the keys included (${n} ${what})`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
+line(empty === 0, `no step gives a state that has a key without a value (${empty} of ${steps}${firstEmpty ? `; the first: ${firstEmpty}` : ""})`);
 line(unfrozen === 0, `the messages of every step's input were frozen (${unfrozen} of ${steps} were not)`);
 
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);

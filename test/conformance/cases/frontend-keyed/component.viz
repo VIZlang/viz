@@ -1,0 +1,32 @@
+component Desk for Tables {
+  var left: int[0..1] = 1
+  var asked: int[0..1] = 0
+  var cooking: bool = false
+  var who: Table
+  var held: map Table -> { n: int[0..1] } max 1
+  timer late
+  read Left(n) = left - n
+  read Held(t) = t in held
+  on book[t]?Ask(n, at) from k {
+    asked = n
+    if n > left or cooking { send book[t]!No }
+    else { cooking = true  who = t  start late after 1ms  send kitchen!Cook(n) }
+  }
+  on kitchen?Cooked {
+    cooking = false
+    if who != none {
+      cancel late
+      if size(held) == 0 and asked <= left {
+        left = left - asked
+        held[who] = { n: asked }
+        send book[who]!Yes(left)
+      } else { send book[who]!No }
+      who = none
+    }
+  }
+  on book[t]?End from k {
+    if t in held and held[t].n > 0 { left = min(left + held[t].n, 1)  remove held[t]  send book[t]!Bye }
+    else { remove held[t]  send book[t]!Late }
+  }
+  on late { if who != none { send book[who]!Late  who = none } }
+}

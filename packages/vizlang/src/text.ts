@@ -51,7 +51,10 @@ function searched(s: Obj): string[] {
 }
 
 /** The text of any object a command prints. */
-export function renderText(r: Obj): string {
+export const renderText = (r: Obj): string => textLines(r).join("\n");
+
+/** Its lines, or groups of them. */
+export function textLines(r: Obj): string[] {
   const out: string[] = [];
   switch (r.result) {
     case "proved":
@@ -59,8 +62,18 @@ export function renderText(r: Obj): string {
       if (list(r.properties).length) out.push(`  properties: ${list(r.properties).map(str).join(", ")}`);
       if (list(r.goals).length) out.push(`  goals reached: ${list(r.goals).map(str).join(", ")}`);
       for (const f of list(r.faults)) out.push(`  under the faults: ${str((f as Obj).text)}`);
+      for (const a of list(r.assumes)) out.push(`  assuming: ${str((a as Obj).text)}`);
+      // item 9: the requests, the reads and the senders
+      for (const q of list(r.requests)) { const o = q as Obj; out.push(`  request ${str(o.port)}?${str(o.request)}: ${[...list(o.replies), o.else].map(str).join(" or ")} within ${str(o.within_ms)} ms`); }
+      for (const q of list(r.reads)) { const o = q as Obj; const ps = list(o.params) as Obj[]; out.push(`  read ${str(o.port)}@${str(o.read)}${ps.length ? `(${ps.map((x) => `${str(x.name)}: ${str(x.type)}`).join(", ")})` : ""}: ${str(o.type)}`); }
+      for (const q of list(r.senders)) for (const a of list((q as Obj).allow) as Obj[]) out.push(`  ${str(a.event)} by ${Array.isArray(a.by) ? a.by.map(str).join(" or ") : str(a.by)}`);
       // with a date clock, where the proof holds (up to the horizon)
       if (r.range !== undefined) out.push(`  ${str(r.range)}`);
+      // item 4: the range names the rules of the zones that a clock is in; this line, every zone, when it leaves one out
+      if (r.tz !== undefined) {
+        const zs = list((r.tz as Obj).zones).map(str), said = str(r.range ?? "").split("under the rules of tz ")[1]?.split(" for ")[1]?.split(" and ") ?? [];
+        if (zs.some((z) => !said.includes(z))) out.push(`  under the rules of tz ${str((r.tz as Obj).release)} for ${zs.join(" and ")}`);
+      }
       break;
     case "violation":
       out.push(`violation: ${str(r.kind)}${r.property !== undefined ? ` of ${str(r.property)}` : ""}${coded(r)}`);
@@ -72,7 +85,9 @@ export function renderText(r: Obj): string {
     case "inconclusive":
       out.push(`inconclusive${coded(r)}: ${str(r.reason)}`);
       if (typeof r.cut === "string") out.push(`  cut: ${str(r.cut)}`);
-      out.push(`  ${str(r.states)} states, budget ${str(r.max_states)}`);
+      out.push(`  ${r.states !== undefined ? `${str(r.states)} states, ` : ""}budget ${str(r.max_states)}`);
+      // a run (item 9): the steps before the state it does not evaluate
+      for (const s of list(r.steps)) append(out, step(s as Obj));
       break;
     case "stopped":
       out.push(`stopped${coded(r)}: ${str(r.reason)}`);
@@ -91,7 +106,8 @@ export function renderText(r: Obj): string {
       for (const s of list(r.steps)) append(out, step(s as Obj));
       break;
     case "generated":
-      out.push(`generated${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
+    case "described":
+      out.push(`${str(r.result)}${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
       break;
     case "refused":
       out.push(`refused${coded(r)}: ${str(r.message)}`);
@@ -109,7 +125,7 @@ export function renderText(r: Obj): string {
   }
   // --timing, and the most external calls of each handler (PO9): both are in the JSON, so both are in the text
   const acc = r.acceleration as Obj | undefined;
-  if (acc) out.push(`  acceleration: ${str(acc.jumps)} chains of periods skipped, ${str(acc.stepped)} firings explored one at a time${acc.note !== undefined ? `; ${str(acc.note)}` : ""}`);
+  if (acc) out.push(`  acceleration: ${str(acc.jumps)} chains of periods skipped, ${str(acc.tails)} firings with their later periods as one zone, ${str(acc.stepped)} firings explored one at a time${acc.note !== undefined ? `; ${str(acc.note)}` : ""}`);
   if (typeof r.ms === "number") out.push(`  ${r.ms} ms`);
   const bound = r.external_call_bound as Record<string, unknown> | undefined;
   if (bound) for (const [h, n] of Object.entries(bound)) out.push(`  at most ${str(n)} external calls in one run of ${str(h)}`);
@@ -117,5 +133,27 @@ export function renderText(r: Obj): string {
   if (search) append(out, searched(search));
   for (const [i, w] of list(r.warnings).entries()) out.push(`warning${coded((list(r.warning_codes)[i] ?? {}) as Obj)}: ${str(w)}`);
   if (typeof r.version === "string") out.push(`(viz ${r.version})`);
-  return out.join("\n");
+  return out;
+}
+
+/** The lines of JSON.stringify(r, null, 2), those of each entry of `steps` as one string: a counterexample can be longer than
+ *  the longest string, so the whole is never made. */
+export function* jsonLines(r: Obj): Generator<string> {
+  const steps = r.steps;
+  if (!Array.isArray(steps) || !steps.length) { yield JSON.stringify(r, null, 2); return; }
+  const mark = "\u0000steps", [before, after] = JSON.stringify({ ...r, steps: [mark] }, null, 2).split(`\n    ${JSON.stringify(mark)}\n`);
+  yield before;
+  for (let i = 0; i < steps.length; i++) yield `    ${(JSON.stringify(steps[i], null, 2) ?? "null").replace(/\n/g, "\n    ")}${i < steps.length - 1 ? "," : ""}`;
+  yield after;
+}
+
+/** The lines in strings of about a million characters, to print one after the other. */
+export function* pieces(lines: Iterable<string>): Generator<string> {
+  let part: string[] = [], size = 0;
+  for (const l of lines) {
+    part.push(l);
+    size += l.length + 1;
+    if (size >= 1_000_000) { yield part.join("\n"); part = []; size = 0; }
+  }
+  if (part.length) yield part.join("\n");
 }

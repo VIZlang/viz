@@ -1,6 +1,6 @@
 {
   "autoReview": ["open", "push", "rebase"],
-  "includeBranches": ["main", "release/*"],
+  "includeBranches": ["main", "review/*"],
   "labels": ["coderabbit"],
   "triggerOnDrafts": false,
   "statusCheck": true,

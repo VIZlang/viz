@@ -1,8 +1,8 @@
 // Entry point of the checker: parse and typecheck a service and a component, then explore every state.
 import { externalCallBound } from "./bound.js";
-import { LangError } from "../lang/ast.js";
+import { LangError, Loc } from "../lang/ast.js";
 import { parse } from "../lang/parser.js";
-import { RService, buildModel } from "../lang/typecheck.js";
+import { RService, buildModel, frontendPort } from "../lang/typecheck.js";
 import { CheckOptions, CheckResult, Searched, explore } from "./explore.js";
 import { DslComponent } from "./impl.js";
 import { RunOptions, RunResult, run } from "../run/run.js";
@@ -54,6 +54,12 @@ export interface GenRefused { result: "refused"; code: "gen.validation_failed"; 
 export function generate(serviceSrc: string, componentSrc: string, opts: GenOptions = {}): { result: "generated"; code: string } | GenRefused | OracleResult {
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
+    // item 9: the runtime runs these forms on the ports the component provides; as their client (8.6), not until M3
+    const fp = frontendPort({ ports: model.service.ports.filter((p) => !p.provided) });
+    if (fp) {
+      const loc = parse(serviceSrc, "service").decls.flatMap((d) => d.kind === "service" ? d.ports : []).find((p) => p.name === fp.name)!.loc;
+      throw new LangError("type", `viz gen does not generate a component that requires a contract with request clauses or reads yet (port '${fp.name}'): the runtime does not run a component as their client, and the module would run without their rules; viz check and viz run take it`, loc, "service", { code: "gen.frontend_forms", values: { port: fp.name } });
+    }
     const code = generateTs(model.service, model.component!, { ...opts, sources: { service: serviceSrc, component: componentSrc } });
     const { findings } = validateModule(model.service, model.component!, code, { runtime: opts.runtime, version: opts.version });
     if (findings.length) {

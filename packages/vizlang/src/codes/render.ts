@@ -14,7 +14,7 @@ export const AREAS: { area: Area; title: string; what: string }[] = [
   { area: "trace", title: "Trace errors", what: "`\"result\": \"error\"` of viz run: a trace it cannot follow" },
   { area: "usage", title: "Usage errors", what: "`\"result\": \"usage_error\"`" },
   { area: "file", title: "File errors", what: "`\"result\": \"file_error\"`" },
-  { area: "gen", title: "Generated code", what: "`\"result\": \"generated\"` of viz gen --json, and `\"result\": \"refused\"` of viz gen" },
+  { area: "gen", title: "Generated code", what: "`\"result\": \"generated\"` of viz gen --json, `\"result\": \"refused\"` of viz gen, `\"result\": \"described\"` of viz openapi --json, and `\"result\": \"error\"` of viz openapi for a service that the adapter does not start" },
 ];
 
 export const areaOf = (code: string): Area => code.slice(0, code.indexOf(".")) as Area;

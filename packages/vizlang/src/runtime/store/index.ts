@@ -4,8 +4,8 @@
 // The tombstones and stop records of durable-op6.md R6 (section 6.2) are part of the manifest, of `prepare` and of the
 // interface (`stop`, `stops`). The durable runtime over it (milestone M4) is in ../durable/.
 export * from "./types.js";
-export { canonical, sha256 } from "./canonical.js";
+export { canonical, letGo, sha256 } from "./canonical.js";
 export { MemoryStore } from "./memory.js";
-export { holdsWait, prepare, released, stateHash, stopLifts, type StepSpec } from "./rule.js";
-export { check, namedKeys, type CheckOptions, type CheckResult, type Memory, type Named, type InputNaming, type OutboxNaming } from "./check.js";
+export { firstUnit, holdsWait, mayAct, prepare, released, stateHash, stopLifts, type StepSpec } from "./rule.js";
+export { check, namedKeys, namedOf, type CheckOptions, type CheckResult, type Memory, type Named, type InputNaming, type OutboxNaming } from "./check.js";
 export { FaultyStore, opsOf, opLabel, type Call, type Op, type PendingOp, type Plan } from "./faulty.js";

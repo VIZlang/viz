@@ -1,6 +1,6 @@
-# Known limitations (0.1)
+# Known limitations (0.2)
 
-VIZ 0.1 is a preview. This page lists the limits of the language and of the checker that are known today.
+VIZ 0.2 is a preview. This page lists the limits of the language and of the checker that are known today.
 Some are requirements that cannot be written yet; others are checks that are narrower than their name
 suggests. The language reference is [spec.md](spec.md).
 
@@ -25,8 +25,9 @@ suggests. The language reference is [spec.md](spec.md).
   every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
   orders, cannot be written. The way around it is a map in one component, whose `max N` then bounds the entities it
   holds: one more is `capacity_exceeded`.
-- **Requests and responses are not paired.** No property ties a provider's response to the specific
-  request it answers.
+- **Requests and responses are paired only by a request clause.** With `request Add -> Added within 200ms else Busy` in the
+  contract (docs/spec.md, "Request clauses") each request has one reply, and `viz check` proves it. Elsewhere no property ties a
+  provider's response to the specific request it answers.
 
 - **Timelines have limits in 0.1.** `viz check` does not take a timeline and `time` or a date clock in one program,
   and is inconclusive on window bounds or offsets beyond 2^47 and on more than 256 constants in the comparisons of
@@ -37,8 +38,9 @@ suggests. The language reference is [spec.md](spec.md).
   the model's counter cannot reach, and a step that would store a timeline value beyond 2^53 - 1 as an absolute
   number, are refused (the step throws; over HTTP a 500). The first changes nothing; the second changes nothing but
   the counters, which keep their reading, as after any refused step (it is what the world did).
-- **Dates take a fixed offset.** A date type counts in a fixed offset from UTC; zones with daylight saving cannot
-  be declared.
+- **A named time zone is fixed in the program** (docs/spec.md, "Named zones"): each date type has one zone, and a zone
+  chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` takes
+  the dates of a named zone and their clock, in a program without `time`.
 
 ## Checks that are narrower than they look
 
@@ -48,7 +50,10 @@ suggests. The language reference is [spec.md](spec.md).
   forever on such a provider violates neither `respond` nor the deadlock check.
 - **`respond` has no exceptions** ("respond B unless C"), and it opens at every occurrence of A.
 - **`respond` on a `provides` port** whose protocol state only allows sends adds nothing to the deadlock
-  check, which already reports that case.
+  check, which already reports that case. A port with `dead_letter` is the exception. A component that never answers may not be a
+  deadlock there: the broker gives the message up and sends the next one, without end. With `dead_letter 1` such a component is proved
+  if it has no property. Ask for the answer: `for each k: after jobs[k]?Job respond jobs[k]!Ack or jobs[k]!Nack` gives the
+  violation (`after jobs?Job respond jobs!Ack or jobs!Nack` in a component `per` key).
 - **An old A can justify a late B.** In `A precedes each B`, an A stays available until a B consumes it,
   however much later that B comes.
 - **Scopes judge the opening event.** In `after S until T: never E`, if S itself matches E, the property is
@@ -60,19 +65,26 @@ suggests. The language reference is [spec.md](spec.md).
   step was refused (its `Message-Id` is not kept, docs/spec.md), then reaches the new conversation under that key,
   and is processed there if its protocol admits it. The check covers that delivery, since the environment may send
   that reply to the new conversation; what it cannot know is that the reply was meant for the old one. Where that
-  matters, use a fresh key for each conversation, or `key exchange`, whose exchange id the reply carries.
+  matters, use a key for one conversation only: a late message then opens a conversation of its own, or is rejected.
+  (The key must be new for both ends. A contract timeout at one end tells the other nothing, which goes on in the old
+  conversation.) `key exchange` helps with a peer that sends back the exchange id of each request in `Conversation-Key`:
+  the runtime discards a reply that names a closed exchange. It does not help between two VIZ services: a VIZ service
+  names no exchange in its replies, so a late one is read in the exchange that is open, or opens one where the contract
+  lets the peer open it. A field of the messages that says which request a reply is for lets the component see that it
+  is an old one, but the protocol has moved by it all the same: it helps only where the contract still lets the right
+  reply come after it.
 
 ## Cost of checking
 
-- **Value-bound monitors multiply the number of states**, roughly 2-4x, because the monitor keeps the last
-  bound value after it has been checked.
+- **Value-bound monitors add states**, because the monitor keeps the last bound value after it has been checked:
+  `examples/payment` has 537 states with `same_amount`, and 419 without it.
 - **No state reduction for duplicated messages.** With `dup` faults, some services grow too large to check.
 - **Ordered or computed integers are listed in full.** Every value is explored, so nothing is missed. An
   integer field that the component compares with `<`, `<=`, `>` or `>=`, or adds to, is sent with every
   value of its range, and a wide range multiplies the states by its size. Integers that are only stored,
   forwarded and compared with `==` and `!=` cost no more than opaque values (see "Values" in
   [spec.md](spec.md)). When the budget runs out, the `inconclusive` reason names the fields sent in full.
-  Engine E4 (`--engine bdd`) keeps them as sets instead, for programs without 0.1 forms (see "Engine E4" in
+  Engine E4 (`--engine bdd`) keeps them as sets instead, in a program of its subset (see "Engine E4" in
   [spec.md](spec.md)).
 - **State budget.** The search stops when it has found more states than its budget (`--max-states`,
   10,000,000 by default) and returns `inconclusive`, with the budget in `max_states` and the variables
@@ -82,23 +94,17 @@ suggests. The language reference is [spec.md](spec.md).
   range is sent in full. Variables that the requirements do not need add states. There is no
   time limit.
 - **Parallel search (`--workers N`).** It covers the search without time only: a program with time, a program of
-  the 0.x forms and `--engine bdd` are checked serially whatever N. A library caller's own component object (not one
-  built by `check`) and the tests' hooks of the encoding keep the search serial too. Each worker holds a copy of the
+  the 0.x forms and `--engine bdd` are checked serially whatever N. Each worker holds a copy of the
   tables of the store and its own heap: about 40 to 70 MiB more per worker on the programs measured, so 8 workers
   can take several times the memory of the serial search. A worker's answer for a chunk of states is bounded (16 MiB,
   and the successors the remaining budget can take plus 4,096); past that, the main thread expands the rest of that
   chunk itself, with the same result. One expansion is not bounded: a state is expanded with all its actions listed
   first (a message of two `int[0..1000]` fields is a million sends, about 350 MiB), serially as in a worker, and N
-  workers can each expand such a state at once (about 2 GiB with 4 workers, measured, against 0.4 GiB serially). The
-  call blocks its thread until the check ends (as the serial search does); there is no asynchronous entry point yet. If a worker stops, or makes no progress for two
+  workers can each expand such a state at once (about 2 GiB with 4 workers, measured, against 0.4 GiB serially). If a worker stops, or makes no progress for two
   minutes, or worker threads are denied (Node's permission model), the search goes on serially from where it was, with
-  the same result. After a check, its pool of workers stays idle (it does not keep the process alive). A later check
-  with another number of workers replaces it only when that check actually sends states to workers: a check without
-  `workers`, one the parallel search does not cover, or one whose search stays small (it never sends a chunk) leaves
-  the idle pool allocated. (In the library, `workers: 1` is a pool of one worker thread, so it replaces the idle pool
-  once it sends a chunk; on the command line `--workers 1` is the serial search.) `disposeWorkers()` ends the idle
-  pool explicitly: it is synchronous, and returns once the pool's threads have exited (at most ten seconds). A new
-  pool starts only after the threads of the pools ended before it have exited (the same bound).
+  the same result. The command ends its workers when it
+  ends. (In this repository, a test that calls `check` many times keeps an idle pool between the checks, and
+  `disposeWorkers()` of `src/check/oracle.ts` ends it.)
 - **Very deep nesting.** The parser is recursive: an expression nested tens of thousands of levels deep (for
   example 100,000 parentheses) exhausts its stack. `viz check` then reports an internal error (exit code 4),
   not a verdict. The parallel search gives its workers about half the stack depth main has left, so that a state
@@ -107,52 +113,97 @@ suggests. The language reference is [spec.md](spec.md).
   serial search ends with exit code 4 (docs/design/item11-parallel.md, section 7.3).
 - **Time (0.1).**
   - Comparing two stored instants (D2) splits zones: a program with many such constants, or a `duration` type with
-    many values in them, has finer zones and more states. Its exactness argument is docs/design/at14-proof.md
-    (reviewed; two cited results still to be checked against the papers before the release).
-  - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside
-    24 h is about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in
-    which nothing else can happen, and the poll's cost no longer depends on the deadline. Periods in which something
-    else can happen (clients that may send at any time) keep the cost, until milestone M2 of
-    docs/design/item7-proof.md.
+    many values in them, has finer zones and more states. Its exactness is proved in docs/design/at14-proof.md.
+  - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside 24 h is
+    about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in which
+    nothing else can happen, and with a timer lag it explores the others (clients that may send at any time) together
+    from the (period / lag)-th on: with one periodic timer, the cost then does not depend on the deadline. It still does
+    where clients may send at any time and the lag is 0, or a second periodic timer cuts the first one's waits short
+    (two heartbeats of 1 s with a lag of 300 ms: 391 states inside 10 s, 3,631 inside 80 s, with and without the
+    option), and for every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a date
+    field). A result that the search without the option reaches within the state budget is not lost with it: that search
+    runs when the accelerated one stops, so a check that ends `inconclusive` may take twice the time. These are open
+    items, with their proposed solutions: docs/design/item7-proof.md, O4, O6 and O3.
+  - With `--accelerate`, a counterexample marked `counterexample: "accelerated"` is a real run of the program, replayed
+    by `viz run`, but it may not be the shortest: the search that finds the shortest stopped at the state budget first.
+    A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them
+    take more than 100,000,000 characters, is not given: the result is `inconclusive` (`limit.accelerated_trace`), and
+    its reason names the violation found.
+  - Durations near the largest (2^47 ms) with a few instants and timers at once (seven and one are enough in a program
+    of the tests), or a violation that comes 2^53 ms after the start or later, can take the numbers of the checker beyond
+    the exact integers: the result is then `inconclusive` (`limit.beyond_exact`), never a verdict. Dividing all durations by
+    a common factor gives the same result, if the component has no clock of dates and adds no duration to a date; if not,
+    hold fewer instants and timers at once. That the checker gives a result itself is an open item:
+    docs/design/at14-proof.md, A1.
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**
-  - `reorder` and `order none` change no verdict today: the protocol gate rejects what arrives out of turn, and
-    what it accepts the peer could have sent in order (see "Faults" in the spec). They will matter with time.
+  - A message that comes too early under `reorder` or `order none` is rejected, or ignored by the peer, and does not come again:
+    there is no form for a receiver that keeps it until its turn (see "What reordering changes" in the spec).
   - There is no `dup any`.
   - A lost message on a `requires` port without a timeout leaves the component waiting. A contract timeout
     (`S after D ! M -> F`, see "Time" in the spec) is the way out; it needs a keyed contract (`key k: K` or
     `key exchange`).
 - **Keys (0.1).**
   - The runtime does not monitor `for each` properties; `viz check` checks them.
-  - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
-    handler, is not sent again for a copy.
+  - A `dedup` record holds the replies of the copy's own handler. A reply sent later, by another handler, is not sent
+    again for a copy, but for one: on a port with `redeliver`, an `Ack` sent later is kept with the record.
   - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps,
     in memory, every record the semantics keeps (each conversation's last message from its client, a broker's
     unacknowledged message) and at most 64 others per port. The checker keeps a record as long as a copy can
     arrive, also after its conversation closed or a newer message replaced it. So in the runtime a copy runs its
     handler again, if its protocol state allows it, when its record is one the semantics no longer keeps and it
     arrives after 64 or more newer such records on its port, when it arrives in another conversation than its
-    original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
+    original, or after a restart of a runtime that keeps its state in memory (`Runtime`, `serveHttp`; `serveDurable` keeps its
+    records in the folder). A proof that relies on
     `dedup` holds in the runtime only for copies that avoid these three cases.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
-    receipt). On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered, it infers
-    only what every explanation that counts the network's faults without their budget implies, so it may infer less
-    than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
-    soon as the peer takes it there (docs/design/durable-l0.md, C4f).
-  - On the other ports, the runtime defers a peer's message (outcome `deferred`, reason `receipt`; HTTP 503 with
-    `Retry-After: 1`) while one explanation of what it saw needs a message still in flight taken before the peer
-    sent it and another does not: it can neither settle that message (the peer may not have taken it) nor take the
-    peer's message without it (docs/design/durable-l0.md, C4r). The sender delivers it again; it is taken at the
-    latest once the transport has settled the messages the peer took before it sent it, if the peer kept the
-    contract's `queue` and sent early (before taking a message whose settlement came first) only messages without
-    opaque or ordered values on a port without `dedup`, and its message was not on its way while more than 64
-    (`PEER_KEEP`) of the component's messages settled, and in any case once nothing beyond what it implies is in
-    flight on its queue. A peer that answers before its acknowledgements arrive, and keeps these conditions, is
-    delayed at most until they arrive; a peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
-    retry, a message in flight on that queue that the peer had not taken when it sent it. A message with a value of
-    type `time` or a timeline value is checked against its window at each attempt: one whose window passes while it
-    is deferred is then rejected (`late` or `window`), not taken.
+    receipt), and a step has the room of what every explanation has taken. With a `loss` budget it infers fewer receipts, since a
+    message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with
+    a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
+    without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
+    the checker takes can still be refused as `queue_full` (on each port with `redeliver`, in order or not, a step that finds no room waits instead, as `deferred`, until what was sent before it has settled): with a `dup` budget wherever the room needs a message that is not settled, and out of
+    order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
+    their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
+    step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the
+    protocol and the windows of time and timeline values are checked anew.
+  - On the other ports, the runtime takes a peer's message although it cannot tell which messages in flight the peer
+    had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages
+    in flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with
+    `Retry-After: 1`), and tells the host through `onNotice` (docs/design/durable-l0.md, 6.7). The sender must then
+    send the same message, with the same id, before any later one of that conversation, for as long as it is deferred:
+    the adapters of VIZ do. A client that gives it up and goes on has lost a message, so its port must declare `loss`:
+    the runtime then counts on it that the message may still arrive, after later ones. Without the budget it does not,
+    and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, with the
+    solutions for such a client). The same holds of a message given up after a try with no answer: `serveHttp` and
+    `serveDurable` send it until its receiver answers (spec.md, "Outgoing"), so a conversation waits while its peer is
+    down. (With `attempts` set, `serveHttp` gives up as lost a message of which no try can have come, as when every
+    connection was refused.) A `serveHttp` whose process ends loses what it had not settled, and a try of it may still arrive. The
+    deferral ends as the messages in flight settle. A peer whose messages are never settled waits, and so does one that
+    acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the POST, or answer it
+    when the other request gets the 503).
+  - Two VIZ services on a contract with two loops can come to be in different ones, each keeping to its own model, with
+    more messages sent in both directions than the other end takes. One event is enough: a contract timeout at one end,
+    after which that end, or a late message of the other, opens the key again. Past the bound above each then waits for
+    the other for ever (durable-l0.md, L0-F15, open): no message is lost, but that conversation stops, and keeps its
+    place in the port's `max`. Each host is told through `onNotice`. That a component opens each key once does not
+    prevent it. `viz check` warns of a contract on which it found such a run (`warning.two_loops`). No warning is no
+    proof: the search has bounds, and goes on from one timeout (durable-l0.md, "The warning of the checker").
+  - An instance that a version before these rules stored is corrected as it is read (durable-l0.md, 6.7, "Stores and
+    versions"), but for one thing: an exchange that a contract timeout's handler opened again there has the id of the
+    one that closed, and until it ends the late reply of the first is taken for its own, which is then rejected. So a
+    service whose handler does that lets its queues drain before the upgrade. And where the store does not say where the
+    peer is (messages of the two ends may cross, or come twice or out of order, or be given up within a `loss` budget,
+    or the contract has a timeout or `key exchange`), the peer's messages settle nothing for it any more: each message
+    to it waits for its own settlement, until the conversation ends, or for good on a port without conversations. To go
+    back to such a version, let the queues drain first: it counts every message in flight against `queue`, and can
+    refuse a timer's step for it.
+  - What the runtime keeps of a peer is bounded: the states of its contract times the messages of the component that
+    it may not have taken yet, in flight or among the last 64 settled, 8,192 places in all. Past that the runtime no
+    longer tells apart the messages it had up to there: it infers no receipt from one of those alone, and they stay in
+    flight until they settle. No message is lost for it.
+  - A message with a value of type `time` or a timeline value is checked against its window at each attempt: one whose
+    window passes while it is deferred is then rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler
@@ -160,18 +211,28 @@ suggests. The language reference is [spec.md](spec.md).
   - A client cannot resend its last message once its conversation has closed and nothing of it is in
     flight; a copy already on the network may still arrive and opens a new conversation (or is answered
     from a `dedup` record).
-  - The checker of keyed programs keeps whole states in memory (no compact store yet), so it reaches its
-    budget sooner than the 0.x checker on large programs.
+  - The states of a keyed program are in the compact store too: 124 and 127 bytes a state on two programs, measured before the last
+    reduction of the store (docs/design/item11-sharing.md).
 - **Brokers (0.1).**
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
-  - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has
-    no adapter to a real broker in 0.1.
+  - The contract takes one message of a conversation at a time (`type.broker_second_message`). A partitioned log that is read again from
+    its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
+  - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
+    with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
+    their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
+    their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
+  - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
+  - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
+    else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
+  - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
+    adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
+    it: no reply is then taken for received, and each stays in flight until the transport settles it
+    (docs/design/durable-l0.md, L0-F10).
 - **The runtime (0.1).**
-  - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
-    is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,
-    milestones M4a, M4b-1 and M4b-2), on the in-memory reference store and on the storage engine, with the HTTP
-    adapter's durable mode (`serveDurable`) and the monitors of Theorem 1' for peers that act on copies.
+  - `Runtime` and `serveHttp` keep their instances, their state and their `dedup` records in memory: a restart loses them.
+    `serveDurable` with a `folder` (0.2) keeps them on a disk ("A service that keeps its state in a folder" of docs/spec.md); it does
+    not take a program with request clauses yet, and it cannot tell an older copy of the folder from the folder itself (docs/design/durable-folder.md, section 5).
   - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the
@@ -190,17 +251,24 @@ suggests. The language reference is [spec.md](spec.md).
   - One message at a time per instance is enforced, not queued: a host callback that delivers to the entity whose
     step is going on (an external's adapter calling `receive`, say) gets `runtime.reentrant_delivery`, and the host
     must deliver again after the call returns. The runtime has no inbox per instance in 0.x.
-  - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
+  - The generated code runs a `for` and an aggregate in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
-    does not commute cannot be reproduced by the runtime.
-- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, with properties that bind no integer field; a state
-  has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000 BDD nodes.
+    does not commute, or for such an aggregate, cannot be reproduced by the runtime.
+- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, dates (their clock too, without `time`) and values of
+  `duration` types, with properties that bind no integer and no date field; a state has at most 64 integer places, and
+  the search stops as `inconclusive` beyond 4,000,000 BDD nodes, when its tables of the
+  calendar functions would take more calls than `--max-states`, or when a run can start in more stretches of its date
+  types than that.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.
   - Each entry's instants and timers are clocks of the zone: a map of N entries with an instant and a timer each
     adds 2N clocks, and comparing the instants of two entries splits the zone on each pair.
   - Maps do not nest, and a collection cannot be sent, passed to an external or written in a property.
-  - A loop whose body does not commute costs up to n! orders for n entries; the commuting test is syntactic, so a
-    body that commutes for a reason the syntax does not show (two writes that happen to agree) is explored in
-    every order.
+  - A loop or an aggregate whose body does not commute costs up to n! orders for n entries, times 2 for each call to an
+    external, inside one step, which `--max-states` does not count: 7 entries with a call each are 645,120 runs, about a
+    minute. Past 1,000,000 runs of one step (or `--max-states`, when that is
+    given and larger) the result is `inconclusive`. Give the collection a smaller `max`, or, for an aggregate, keep the
+    answer in a field of the entry. The commuting test is syntactic, so a `for` that commutes for a reason the syntax does
+    not show (two writes that happen to agree, a call that no property names) is explored in every order; an aggregate is
+    when it calls an external that a property names, also when that property does not depend on the order.

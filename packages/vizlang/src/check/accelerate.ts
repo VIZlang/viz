@@ -1,7 +1,6 @@
-// Acceleration of periodic timers (item 7 of 0.2, PO10): the periodic cycle, the closed form of its iterates and the
-// search for the period where something else can happen. The definitions and the proofs are in
-// docs/design/item7-proof.md; the names here are its names. This is its milestone M1: Theorem B (periods where nothing
-// else can happen). Theorem A's tail (M2) is not here.
+// Acceleration of periodic timers (item 7 of 0.2, PO10): the periodic cycle, the closed form of its iterates, the search
+// for the period where something else can happen (Theorem B) and the one zone of all the later periods (Theorem A). The
+// definitions and the proofs are in docs/design/item7-proof.md; the names here are its names.
 import type { Action, State } from "../run/step.js";
 import { Zone, le } from "./dbm.js";
 import { ClockOp, TimeSlots, handlesOf, splitDiagonal, storedInstants } from "./timed.js";
@@ -45,15 +44,65 @@ type Inv = { h: number; b: number }[];
 export function iterate(R: Zone, c: Cycle, L: number, M: number, inv: Inv, j: number): Zone | null {
   const lo = j * c.P, hi = j * (c.P + L);
   if (!Number.isSafeInteger(lo)) throw new Error(`internal error: period ${j} of a timer of ${c.P} ms`);
+  return later(R, c, inv, lo, hi <= M ? hi : null);
+}
+
+/** `R` with every clock but T's later by d in [lo, hi] (no upper bound for null), within the invariants `inv` of the
+ *  other clocks, and T just armed; null if it is empty. */
+function later(R: Zone, c: Cycle, inv: Inv, lo: number, hi: number | null): Zone | null {
   const z = R.copy().up();
   const t = z.pos(c.h);
   // T's clock is d - P after a delay d
   z.constrain(0, t, le(c.P - lo));
-  if (hi <= M) z.constrain(t, 0, le(hi - c.P));
+  if (hi !== null) z.constrain(t, 0, le(hi - c.P));
   for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));
   if (z.empty()) return null;
   const ids = R.ids.slice(1);
   return z.restrict(ids.filter((x) => x !== c.h)).addClock(c.h, -c.P, -c.P).restrict(ids);
+}
+
+/** n0 = ceil(P / L), for a lag L > 0: from the n0-th period on, the delays [jP, j(P + L)] of consecutive periods meet. */
+const firstInTail = (c: Cycle, L: number): number => Math.ceil(c.P / L);
+
+/** Whether the tail from `R` is worth a zone: whether it starts within the constants of the program (past them the periods
+ *  are one zone already, extrapolated, and the ordinary search reaches it no later), and holds more than four periods,
+ *  that is, whether the invariants of the other clocks leave room for the period n0 + 4. A rule of cost: a tail left out changes no result, since the
+ *  ordinary search finds its periods one by one (item7-proof.md, section 7). A tail is one more wide zone to expand, and
+ *  where a second periodic timer cuts every wait short, such zones cost more than the few periods they stand for. */
+export function worthATail(R: Zone, c: Cycle, L: number, k: { shift: number; M: number }, inv: Inv): boolean {
+  if (firstInTail(c, L) * c.P > k.M + k.shift) return false;
+  return later(R, c, inv, Math.min((firstInTail(c, L) + 4) * c.P, k.M + k.shift + 1), null) !== null;
+}
+
+/** Theorem A, for a lag L > 0: the tail of the cycle from `R`, the union of Post^j(R) for every j >= n0: the
+ *  delays of those periods meet, so it is one zone, every delay d >= n0 P; null if it is empty. With no
+ *  lag the delays never meet, and there is no tail (the caller's: Theorem B alone).
+ *
+ *  `k`: the largest constant M of the program, on clocks shifted by `shift`. A lower bound above M + shift gives the same
+ *  zone once extrapolated, whatever it is, so M + shift + 1 stands for it and the constants stay exact integers. */
+export function tail(R: Zone, c: Cycle, L: number, k: { shift: number; M: number }, inv: Inv): Zone | null {
+  const n0 = firstInTail(c, L);
+  return later(R, c, inv, Math.min(n0 * c.P, k.M + k.shift + 1), null);
+}
+
+/** What a stored state reached by a jump or a tail skips, after the firing that leads to `R`: `m` periods of the cycle, or for
+ *  null those of the tail. */
+export interface Skip { c: Cycle; m: number | null }
+
+/** The zone a skip leads to from `R` (`iterate` or `tail`), null if it is empty. */
+export function skipped(R: Zone, k: Skip, L: number, K: { shift: number; M: number }, inv: Inv): Zone | null {
+  return k.m === null ? tail(R, k.c, L, K, inv) : iterate(R, k.c, L, K.M, inv, k.m);
+}
+
+/** The bounds of the delay of a skip, for the solver of counterexamples (Lemma 1; Theorem A for a tail). */
+export function delayOf(k: Skip, L: number): { lo: number; hi: number | null } {
+  return k.m === null ? { lo: firstInTail(k.c, L) * k.c.P, hi: null } : { lo: k.m * k.c.P, hi: k.m * (k.c.P + L) };
+}
+
+/** The number of periods of a skip whose delay is `d` ticks (`scale` per ms): the least j with j >= n0 (or `m`) and
+ *  d <= j(P + L) (item7-proof.md, section 8). */
+export function periodsOf(k: Skip, L: number, d: number, scale: number): number {
+  return k.m ?? Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale)));
 }
 
 /** The least j in [lo, hi] where `p` holds, for a `p` that is monotone in j and holds at `hi`. */

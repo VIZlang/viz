@@ -1,10 +1,13 @@
-// Retries a failing job twice, then parks it (Ack, and the failure kept in `parked`) instead of refusing it again.
-component Work for Worker {
+// Retries a failing job twice, then parks it (Ack, and the failure kept in `parked`) instead of refusing it again. One
+// instance for each job (`per`), so each job has its own count: with one count for all of them, the broker would give up on a job
+// whose tries another job had used. The proof is of a queue without faults that keeps one state for each key: with `loss 1` or
+// `dup 1` on jobs, the broker can count a delivery that the component does not see, and `viz check` shows a job in the dead-letter queue.
+component Work for Worker per m: MsgKey {
   var retries: int[0..2] = 0
   var parked: bool = false
-  on jobs[m]?Job(b) {
-    if run(b) { retries = 0  send jobs[m]!Ack }
-    else if retries < 2 { retries = retries + 1  send jobs[m]!Nack }
-    else { retries = 0  parked = true  send jobs[m]!Ack }
+  on jobs?Job(b) {
+    if run(b) { retries = 0  send jobs!Ack }
+    else if retries < 2 { retries = retries + 1  send jobs!Nack }
+    else { retries = 0  parked = true  send jobs!Ack }
   }
 }

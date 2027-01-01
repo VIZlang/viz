@@ -169,6 +169,13 @@ contract C { message Report(at: Stamp, b: Stamp)  message Ok  queue 1  protocol 
 service S { provides cli: C }`,
     component: `component X for S { var last: Stamp  var prev: Stamp  on cli?Report(at, b) { prev = last  last = at  send cli!Ok } }`,
   })),
+  ...[14, 30].map((m) => ({
+    what: `the read limit past the initial state (budget ${m})`, opts: { maxStates: m }, want: m === 14 ? /limit\.read_arguments/ : /"proved"/,
+    service: `type K = opaque
+contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read N(a: K, b: K, c: K): bool }
+service S { provides cli: C }`,
+    component: `component X for S { var k: K  read N(a, b, c) = a == b  on cli?Go { k = new  send cli!Ok } }`,
+  })),
   {
     what: "the budget of a trace's rebuild past a cut", opts: { maxStates: 100 }, want: /limit\.trace_rebuild/,
     service: `contract C {
@@ -197,8 +204,10 @@ for (const p of crafted) {
   line(p.want.test(s.r), `${p.what}: serially ${short(s.r)}`);
   if (/ordered_combinations/.test(s.r)) f6 = true;
   for (const w of [1, 2, 3]) {
-    const sent = parStats.statesSent;
+    const sent = parStats.statesSent, again = parStats.redone + parStats.fallbacks;
     const x = run(p, { ...p.opts, ...par(p, w) });
+    // a limit on a read is found by the worker, not by main expanding the state again
+    if (p.what.startsWith("the read limit")) line(parStats.redone + parStats.fallbacks === again, `${p.what}, ${w} workers: no state expanded again on the main thread`);
     line(x.r === s.r && x.d === s.d && parStats.statesSent > sent, `${p.what}, ${w} workers, stress chunking: the serial result and store (${short(x.r)}; ${x.d} / ${s.d})`);
   }
 }
@@ -239,7 +248,7 @@ for (const [how, w] of [["spin", 2], ["block", 2], ["spin", 4]] as const) {
   const took = Date.now() - t;
   parallelHooks.crash = undefined; parallelHooks.stallMs = 120_000;
   line(warm.r === fs0.r && warm.d === fs0.d && x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1 && /stalled/.test(parStats.lastFallback),
-    `a worker hung in its chunk 5 (${how}), ${w} workers: the serial result and store, after one fall back in ${took} ms (${short(x.r)}; ${parStats.lastFallback.split("\n")[0].slice(0, 100)})`);
+    `a worker hung in its chunk 5 (${how}), ${w} workers: the serial result and store, after one fall back in ~${took} ms (${short(x.r)}; ${parStats.lastFallback.split("\n")[0].slice(0, 100)})`);
   disposePools();
 }
 {
@@ -292,8 +301,8 @@ for (const [how, w] of [["spin", 2], ["block", 2], ["spin", 4]] as const) {
   line(parStats.poolsGone - gone === 2 && parStats.closeTimeouts === 0, `the 2 pools ended exited before the next started: ${parStats.poolsGone - gone} seen to exit, ${parStats.closeTimeouts} not`);
   const t = Date.now();
   disposePools();
-  console.log(`  disposePools: the idle pool ended and seen to exit in ${Date.now() - t} ms`);
-  line(parStats.poolsMade - parStats.poolsClosed === 0 && parStats.poolsGone - gone === 3, `disposePools ends the idle pool and returns once it has exited (${Date.now() - t} ms)`);
+  console.log(`  disposePools: the idle pool ended and seen to exit in ~${Date.now() - t} ms`);
+  line(parStats.poolsMade - parStats.poolsClosed === 0 && parStats.poolsGone - gone === 3, `disposePools ends the idle pool and returns once it has exited (~${Date.now() - t} ms)`);
 }
 {
   // a worker is given the program with its first chunk: checks that send every chunk to worker 0 load only it, and a
@@ -338,7 +347,7 @@ service S { provides cli: C }`,
       const x = run(wide, { maxStates: 1000, ...par(wide, w) });
       const took = Date.now() - t, answer = parStats.maxAnswer;
       parallelHooks.chunkSlack = 4096; parallelHooks.chunkBytes = 16 << 20; parStats.maxAnswer = Math.max(max, answer);
-      const msg = `${wide.what}, budget 1000, ${w} workers, ${what}: the serial result and store, ${parStats.bigChunks - big} chunks stopped, largest answer ${answer} bytes, ${took} ms`;
+      const msg = `${wide.what}, budget 1000, ${w} workers, ${what}: the serial result and store, ${parStats.bigChunks - big} chunks stopped, largest answer ${answer} bytes, ~${took} ms`;
       console.log(`  ${msg}`);
       line(x.r === s.r && x.d === s.d && parStats.bigChunks > big && parStats.fallbacks === fb && answer <= (what.includes("bytes") ? 1 << 20 : 64 * 5200), msg);
       disposePools();
@@ -368,9 +377,9 @@ service S { provides cli: C }`,
   const x = run(faults, par(faults, 2));
   const took = Date.now() - t;
   parallelHooks.crash = undefined; parallelHooks.stallMs = 120_000;
-  console.log(`  two workers hung at once: one fall back in ${took} ms (bound 3000 ms)`);
+  console.log(`  two workers hung at once: one fall back in ~${took} ms (bound 3000 ms)`);
   line(x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1 && /stalled/.test(parStats.lastFallback) && took < 5500,
-    `two workers hung at once: the serial result and store, after one fall back in ${took} ms (bound 3000 ms)`);
+    `two workers hung at once: the serial result and store, after one fall back in ~${took} ms (bound 3000 ms)`);
   disposePools();
 }
 {
@@ -389,9 +398,9 @@ service S { provides cli: C }`,
   const x = run(km, par(km, 2));
   const took = Date.now() - t;
   parallelHooks.crash = undefined; parallelHooks.stallMs = 120_000;
-  console.log(`  a result with the last chunk (${last}) in flight and its worker hung: ${took} ms`);
+  console.log(`  a result with the last chunk (${last}) in flight and its worker hung: ~${took} ms`);
   line(a.r === s.r && x.r === s.r && x.d === s.d && /"violation"/.test(s.r) && parStats.fallbacks === fb && took < 2000,
-    `a result with the last chunk (${last}) in flight and its worker hung: the serial result in ${took} ms, no fall back`);
+    `a result with the last chunk (${last}) in flight and its worker hung: the serial result in ~${took} ms, no fall back`);
   disposePools();
   regime("default");
   parallelHooks.minChunk = 4; parallelHooks.maxChunk = 64;

@@ -1,0 +1,28 @@
+// A periodic timer (item 7 of 0.2): a session whose heartbeat re-arms itself until a deadline ends it. While it is
+// live the client may send at any time (the later periods are one zone, with --accelerate); once it is paused nothing else
+// can happen between two beats (the periods are skipped).
+contract Session {
+  message Open
+  message Ask
+  message Pause
+  message Answer
+  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open        -> Live
+    Live ? Ask         -> Asked
+    Asked ! Answer     -> Answered
+    Live ? Pause       -> Paused
+    Live ! Expired     -> Closed
+    Answered ! Expired -> Closed
+    Paused ! Expired   -> Closed
+  }
+}
+service Sessions {
+  provides cli: Session
+  time { timer lag 1ms }
+  property ends:     after cli?Open respond cli!Expired within 21ms
+  property answered: after cli?Ask respond cli!Answer within 0ms
+  goal expires: reach cli!Expired
+}

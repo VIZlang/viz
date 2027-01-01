@@ -3,7 +3,7 @@
 // (durable-op6.md section 6.2), which add no clause to the deletion rule; D3, the export of the log
 // (docs/design/item2-proof.md 2.3: a commit record is released only once its entry is exported); and the chain link
 // of I2-F5 (a), `hprev` is the `hstate` of the commit that wrote the state record read (`stateHash`).
-import { canonical, sha256, type Json } from "./canonical.js";
+import { canonical, sha256, sha256With, type Json } from "./canonical.js";
 import { commitKey, outboxKey, parseKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
 
 /**
@@ -29,8 +29,10 @@ export function released(e: LiveEntry, read: { v: number; c: CommitId } | null, 
  * mark changes only a later state record). So `hprev` of a commit is `hstate` of the commit before it on every chain.
  */
 export function stateHash(S: StateRecord): string {
-  const own = commitKey(S.v, S.c);
-  return sha256({ ...S, man: { ...S.man, live: S.man.live.map((e) => (e.key === own ? { ...e, hash: "" } : e)) } });
+  const own = commitKey(S.v, S.c), hash = S.man.live.find((e) => e.key === own)?.hash;
+  // (of a record as it was read, out of its text. That text has the entry's hash so, and a string of the record that has these characters has them escaped: where they are once, they are that entry's)
+  const kept = hash === undefined ? null : sha256With(S, `"hash":${JSON.stringify(hash)}`, '"hash":""');
+  return kept ?? sha256({ ...S, man: { ...S.man, live: S.man.live.map((e) => (e.key === own ? { ...e, hash: "" } : e)) } });
 }
 
 /** What the runtime gives for one commit; everything else of `T` follows from the read. */
@@ -44,7 +46,7 @@ export interface StepSpec {
   /** the kind of step, its input (none for a timer, a settlement, an observation commit), its response and trace entry */
   step: string; input?: Input | null; response?: Json; trace?: Json;
   /** the messages the step sent, in order */
-  outbox?: { queue: Queue; message: Json }[];
+  outbox?: { queue: Queue; message: Json; alone?: true }[];
   /** the response index of the payload of `read`'s state record: the keys of the commit records it names */
   index: ReadonlySet<RecordKey>;
   /** acked(x): the commit records whose input the executor acknowledged since its last commit on `x` */
@@ -79,7 +81,7 @@ function genOf(D: Snapshot, k: RecordKey): number {
 /** R6, and O2 (b) for holds: the generations below `upTo` that may still act on key `k` of the read: those from the
  *  generation of the commit that wrote it up to `upTo - 1` that fenced the store and whose stop record the listing
  *  made before the read did not find (a run's own stop record, R6, or an operator's, OL) */
-function mayAct(s: StepSpec, k: RecordKey, upTo: number): number[] {
+export function mayAct(s: Pick<StepSpec, "read" | "r6">, k: RecordKey, upTo: number): number[] {
   const r6 = s.r6!, lo = genOf(s.read, k);
   return r6.fenced.filter((h) => h >= lo && h < upTo && !r6.stopped.has(h));
 }
@@ -145,13 +147,20 @@ function heldAfterR4(s: StepSpec): Map<RecordKey, number> {
   return out;
 }
 
+/** Q1 (durable-proof.md 3.5, PUBLISH line 2): the first unit of a queue, of its unsettled entries `es`: of the oldest commit that has one, the first entry
+ *  where it goes alone, and otherwise all of them. In order */
+export function firstUnit(es: OutboxEntry[]): OutboxEntry[] {
+  const [h, ...more] = [...es].sort((a, b) => a.v - b.v || a.j - b.j);
+  return !h ? [] : h.alone ? [h] : [h, ...more.filter((e) => e.v === h.v && e.c === h.c)];
+}
+
 /**
  * R6's mark and lift (durable-op6.md 2.3 and 6.2). The tombstones of the read's manifest, less the generations whose
  * stop record the listing before the read found (a tombstone left with none goes); and, on a commit computed from a
  * state record of a lower generation, a tombstone for every key of the read's live set that a lower run may still act
  * on and whose receiver cannot be fenced: a commit record with an input from a client outside VIZ (`from` unset) that
- * is `pending`, or `acknowledged` within the response index; and the unsettled entries of the head unit (the oldest
- * commit with one) of each queue to a peer outside VIZ. Its generations: those from the record's generation (its
+ * is `pending`, or `acknowledged` within the response index; and the unsettled entries of the head unit (`firstUnit`)
+ * of each queue to a peer outside VIZ. Its generations: those from the record's generation (its
  * commit record's `gen`; every generation when that record is gone, a superset) to `g - 1` that fenced the store and
  * whose stop record was not found. A later takeover adds its range to a tombstone already there.
  */
@@ -170,22 +179,20 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
       const was = tomb.get(e.key);
       tomb.set(e.key, { key: e.key, ...extra, hash: was?.hash ?? e.hash, gens: [...new Set([...(was?.gens ?? []), ...gens])].sort((a, b) => a - b) });
     };
-    // the head unit of each queue: the unsettled entries of its oldest commit that has one
-    const heads = new Map<string, { v: number; c: CommitId }>();
+    // the head unit of each queue
+    const queues = new Map<string, OutboxEntry[]>();
     for (const e of Lr) {
       const r = D.records.get(e.key);
       if (e.kind !== "outbox" || e.status !== "unsettled" || r?.kind !== "outbox") continue;
-      const q = canonical(r.queue), h = heads.get(q);
-      if (!h || r.v < h.v) heads.set(q, { v: r.v, c: r.c });
+      const q = canonical(r.queue), es = queues.get(q);
+      if (es) es.push(r); else queues.set(q, [r]);
     }
+    const heads = new Set([...queues.values()].flatMap((es) => firstUnit(es).map((r) => outboxKey(r.v, r.c, r.j))));
     for (const e of Lr) {
       const r = D.records.get(e.key);
       if (e.kind === "commit" && e.input && r?.kind === "commit" && r.input && r.input.from === undefined
         && (e.input.status === "pending" || s.index.has(e.key))) mark(e, { input: [...e.input.ids] });
-      if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r6.outside(r.queue)) {
-        const h = heads.get(canonical(r.queue));
-        if (h && h.v === r.v && h.c === r.c) mark(e, { queue: r.queue });
-      }
+      if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r6.outside(r.queue) && heads.has(e.key)) mark(e, { queue: r.queue });
     }
   }
   return [...tomb.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -198,6 +205,7 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
  *
  * `hstate`, the SHA-256 of the state record the commit writes, is taken over `S'` with the hash of `C'` in its own
  * live entry left empty: `live(S')` holds the hash of `C'`, which holds `hstate`, so neither can cover the other.
+ * The text of a record that was read is the store's own (canonical.ts), and the hashes here take it; `T` keeps no text.
  */
 export function prepare(s: StepSpec): Txn {
   const D = s.read, read = D.state;
@@ -243,7 +251,7 @@ export function prepare(s: StepSpec): Txn {
   for (const k of s.exported ?? []) { const e = m.get(k); if (e?.kind === "commit") e.exported = true; }
 
   const v = (read?.v ?? 0) + 1, c = s.c;
-  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message }));
+  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message, ...(o.alone ? { alone: true as const } : {}) }));
   const input = s.input ?? null;
   const ck = commitKey(v, c);
   m.set(ck, { key: ck, hash: "", kind: "commit", input: input ? { ids: [...input.ids], status: "pending" } : null });
@@ -253,8 +261,9 @@ export function prepare(s: StepSpec): Txn {
   const hprev = read ? stateHash(read) : null;
   const tomb = s.r6 ? tombstones(s, readGen) : [];
   const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
+  // (`stateHash` of the state record as it is stored: its commit's own entry has the empty hash until this record has its own)
   const commit: CommitRecord = {
-    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: stateHash(state),
+    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state),
   };
   m.get(ck)!.hash = sha256(commit);
   return { state, commit, outbox, del: K };

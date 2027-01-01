@@ -8,1032 +8,455 @@ breaking changes.
 
 ## [Unreleased]
 
+## [0.2.0] - DATE
+
+0.2 is about running what was checked. `serveDurable` serves a component and keeps its state in a folder, so what was answered is there
+after a crash. A port with a broker has a new model, and the runtime plays the broker's part. A frontend can read state and say who sends.
+Dates can follow a named time zone. `viz check` is several times faster on long searches, takes less memory, and gives each error a stable code.
+`viz gen` checks the module that it writes. The package still has no runtime dependency, and needs Node.js 20 or later.
+
+The full record, with the reason and the test of each change, is in [docs/changelog-0.2-details.md](docs/changelog-0.2-details.md). It was
+written as the work went on, so it also has repairs of parts that were never published. This entry has what differs from 0.1.x.
+
+### Upgrading from 0.1
+
+In short:
+
+1. Run `viz check` again on each program, and first on those with a broker (`redeliver`, `dead_letter`).
+2. Run `viz gen` again on each component. A module of 0.1 does not start in the runtime of 0.2.
+3. If you use `serveHttp`, read "What `serveHttp` does now". A message that gets no answer is no longer given up after three tries,
+   and `close()` ends the tries.
+4. If you read the JSON output, read "The output of the commands". Keys are added. What is taken away is in `enabled` of `viz run`: the
+   checker's own `tick`, and, at the end of a range of dates, each step that is refused there.
+
+If you come from 0.1.0 to 0.1.3, read the entries up to 0.1.4 too. They repair false proofs and faults of `serveHttp`.
+
+#### Results of `viz check` that change
+
+A program with none of the forms below, and with no case under "Fixed", keeps its result, its count of states and its counterexample.
+
+**From `proved` to another result.** Each of these can turn a check that passed into one that fails. Where the new result is a violation or a `deadlock`,
+the proof of 0.1 could be false.
+
+| Your program | 0.1 | 0.2.0 | Why, and what to do |
+|---|---|---|---|
+| `never p~DeadLetter`, and one counter of tries for all the jobs | proved | violation | another job can use up the tries. Count for each key, as `examples/queue-worker` does now |
+| `never p~DeadLetter`, and `loss` on the port. One loss is enough where the worker uses its other tries: `loss 1` in `examples/queue-worker` | proved | violation | `dead_letter N` counts what the broker sends, and not each `Nack`: a delivery that is lost counts, and so does one that follows a lost `Ack`. If your broker loses nothing, take `loss` out. Else such a job can come: handle the dead-letter queue, and leave the property out |
+| `never p~DeadLetter`, and a contract with `Nack -> Done` | proved | violation | the same count: after that `Nack` the broker sends again |
+| `never p~DeadLetter`, `dedup` on the port, and a worker that answers `Nack` | proved | violation | the broker sends the job again, and the record answers it with the same `Nack`: the handler does not run, and the try counts. Take `dedup` off the port |
+| `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Send the `Ack` in the step that takes the message |
+| `p?Job(b) precedes each p~DeadLetter(b)`, with no key; or with the key, and a worker that answers in a later step | proved | violation | another job can come between. Write it for each key, `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)`, and answer in the step that takes the message |
+| A property about the next job of a key, such as the fields of its dead letter, and a worker that sends the `Ack` in a later step | proved | violation | the broker can take that `Ack` while the worker has the job again, and then send the next one. Send the `Ack` in the step that takes the message |
+| `redeliver`, and a component that leaves a job without an answer | proved | `deadlock` | the job keeps its place of `max`. Answer each job |
+| `redeliver`, a component `per` key that answers `Nack`, and a client of another port that waits for an answer | proved | `deadlock` | the broker keeps the job, and need not send it again. Answer the client |
+| `redeliver`, and a contract in which the client can send after a `Nack`, in which the component can send first, or in which the conversation goes on after the `Ack` | proved | `inconclusive`, `limit.broker_client_side`, exit code 3; or a violation, if one is found | such a proof could be false, and a larger `--max-states` does not help. Let the client send only in the initial state, and the component only after it. Let the `Ack` end the conversation, as `Deliver` of `std/broker.viz` does. What the client has to send later gets a conversation of its own |
+| `redeliver`, and a contract in which the component can send first and so end the conversation, such as `Ready ! Hi -> Done` | proved | `inconclusive`, `limit.state_budget`, exit code 3, with a large limit too | the search may not end, and can take very long. Give that message a port of its own |
+| `redeliver`, and a program that has more states in the new model | proved | `inconclusive`, `limit.state_budget`, exit code 3 | one small program has 26,334 states, and had 405. Raise `--max-states`. If the search does not end, see [the limits](docs/limitations.md) |
+| `redeliver`, a contract in which only the component can send first, and a `goal` that needs a job | proved | `unreachable_goal` | the broker sends a job only where the contract lets it open the conversation |
+| `redeliver`, and a `goal` that needs another job under the key of one that had a `Nack` | proved | `unreachable_goal` | after a `Nack` the broker sends the same job again, with the same fields |
+| `dead_letter` without `redeliver` on the port | a result | error `type.dead_letter_needs_redeliver` | add `redeliver` |
+| `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
+| Durations of thousands of years (near 2^47 ms), and a few instants and timers at once | proved, or a violation | can be `inconclusive`, `limit.beyond_exact`, exit code 3 | the numbers of the search are then beyond the exact integers, and such a proof could be false. Hold fewer at once; or divide all durations by a common factor, the lag too: the result is the same, if the component has no clock of dates and adds no duration to a date |
+| An enum value named as a member of JavaScript objects, such as `toString` or `constructor`, compared in a handler | proved | its real result, such as a `deadlock` | the comparison was always false, so the proof could be false |
+| `loss -1` or `dup -1` | proved, or an internal error | error `type.negative_fault_budget` | give the most faults of a run, or `loss any` |
+| One name for two parameters of a handler: `on p?M(x, x)` | a result | error `type.duplicate_param` | the last field won in silence. Give each its name |
+| One name twice in the event of a `count` or of a `goal` | a result | error `type.duplicate_bind` | the same |
+| A property that binds one name to fields of two types that are written in place | a result | error `type.bind_types_differ` | declare the type once: `type T = ordered` |
+| `now(H) + -3` or `now(H) - -3` | a result | error `type.timeline_offset_form` | write `now(H) - 3` or `now(H) + 3` |
+| A port named `loc`, `portByName` or `__proto__`; a variable or enum value named `__proto__` | a result | error `type.reserved_name` | use another name |
+
+**From a failure to another result.**
+
+| Your program | 0.1 | 0.2.0 | Why |
+|---|---|---|---|
+| A handler run that needs more than 12 results of externals | violation `runtime_error`, or another one | another violation, or `inconclusive`, exit code 3, with `limit.external_calls` or with a limit that the longer search meets. `limit.trace_rebuild`: a violation was found, and to write its run takes a larger `--max-states` | 12 is a bound of the search, and no fault of the component. The search goes on elsewhere, and never says `proved` past it. The runtime and `viz run` answer every call. The same holds with `--engine bdd` |
+| `never p~Refused` on a port with a broker | violation | proved, or a fault that comes later | the broker sends only where the port has a place |
+| Two answers for one delivery, and a property about `p~DeadLetter` | violation | a violation some steps later, a `deadlock`, or `inconclusive` where the second answer follows an `Ack` | they are one answer, the first that the broker takes |
+| A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
+| `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
+| A rule that breaks only when another job comes under the key of one that had a `Nack` | violation | proved, or another result | after a `Nack` the broker sends the same job again, with the same fields |
+| A contract that the first table has with `limit.broker_client_side` | violation | that code, if the search comes to its end and finds no violation; `limit.state_budget`, if its states run out first | the model does not follow all that such a client may still send |
+| Any other program with `redeliver` | violation | can be `inconclusive`, `limit.state_budget` | where that violation is gone, the search goes on. Raise `--max-states` |
+| A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
+| An enum value named as a member of JavaScript objects, such as `toString`, assigned or compared | violation `runtime_error`, or a `deadlock` that is not there | its real result | the name was read as a variable |
+| `now(D)`, where no variable, entry or field has a date type | it could be a violation `runtime_error`, "internal error: now(D) without its date clock" | its result | |
+| A message with a field of a `duration` type, in a service without `time` | internal error | its result | |
+| A program with opaque values, dates without `time`, or `duration` values, with `--engine bdd` | an error, or an internal error | its result | the engine takes more programs |
+| A set of integers too deep for `--engine bdd` | `inconclusive` | can have a result | the engine needs less stack and memory |
+
+**Other changes on a port with `redeliver` or `dead_letter`.** The count of states changes, and a counterexample can be longer than the
+shortest one. A program that ran out of states can now have a result. The [full table](docs/changelog-0.2-details.md) is under "Broker ports: a program proved before may now be
+refused". The model is in ["Brokers" of the spec](docs/spec.md#brokers-01), and its proof in
+[f9-redelivery-proof.md](docs/design/f9-redelivery-proof.md).
+
+**New warnings, with no change of the result or of the exit code.** `warning.two_loops`: two services on this contract can come to wait
+for each other. `warning.window_redelivered`: a broker can send a message again after its instant has passed. The key `warnings` can so
+come for a service that is not `durable`, which it did not in 0.1.
+
+#### The output of the commands
+
+- **`version` is the last key of every object.** With `--timing`, `ms` is before it.
+- **New keys.** Errors have `code`, `rule` (a section of the spec) and often `values`. A few have `fix`. A `runtime_error`, an
+  `inconclusive` result, a stop of `viz run` and a trace error have `code`. `warnings` has `warning_codes` beside it. All codes are in
+  [docs/codes.md](docs/codes.md) and in `vizlang/codes.json`.
+- **`external_call_bound`** comes with each program that calls an external: for each handler, the most calls that one run can make.
+- **`assumes`** comes with `proved` on a port with `redeliver`. It lists what the adapter to your broker must do for the proof to hold.
+  Each row is in ["Brokers"](docs/spec.md#brokers-01).
+  <!-- OPEN: whether a row `kept_until_answered` comes into `assumes`. If it does, name it here. -->
+- **A usage error and a file error print an object on stdout too**: `"result": "usage_error"` or `"file_error"`. In 0.1 stdout was empty.
+  The text stays on stderr, and the exit code is still 2.
+- **The exit code is 2 when the output cannot be written in full**, whatever the result. It was the code of the result, or 1. If a script with
+  `pipefail` sends the output to a program that can close it early, such as `head`, write it to a file first.
+- **A whole number of an `ordered` type is a string from 2^53 on**: `"9007199254740993000"`, where 0.1 wrote a number. This holds for traces,
+  and for the messages that a component sends. Both forms are read.
+- **`viz run`:** a `runtime_error` has `where`. `enabled` no longer lists the checker's own `tick`. At the end of a range of
+  dates it lists only the moves of a timeline, because every other step is refused there. In a program with two timers, or with a clock
+  of dates, a run with `--seed` goes on where that of 0.1 ended in an error.
+- **A trace of 0.1 replays, but not always on a port with a broker.** There it can end with `trace.invalid`. Make it again with `viz check`.
+
+#### Generated code
+
+- **Run `viz gen` again for each component.** A module runs only in the runtime of its own version. Another one is refused at the start
+  with `runtime.module_version` ("Generating code and running it" in the [spec](docs/spec.md#generating-code-and-running-it)).
+- `viz gen` reads its module back and compares it with the component, rule by rule. If they differ it writes nothing, and ends with
+  `gen.validation_failed` and exit code 4. That is a fault of `viz gen`, and we ask you to report it.
+- The new module does what `viz check` and `viz run` do in cases where that of 0.1 did not: integers beyond 2^53 in between, `-0`,
+  an ordered value set to none, and which of two errors of one expression comes first. An argument of an external beyond 2^53 - 1 is a `runtime_error`:
+  in 0.1 your function was called with it.
+
+#### What `serveHttp` does now
+
+*When it sends:*
+
+- **A message is sent until its receiver answers.** `attempts` had the default 3, and now has none. After a 5xx, a timeout or a broken
+  connection the message is sent again, after waits that double up to 128 times `retryDelay`. The next messages of that conversation wait,
+  and `idle()` waits too. After three tries `onNotice` is told, where `onLost` was called in 0.1. A step that the receiver refuses each
+  time (500) is so tried without end. With `attempts`, a message ends only if no try can still be taken. `settleMessage(id, as, reason)` ends a wait by hand.
+- **`close()` ends the tries.** In 0.1 the tries that were left were still made after it. Now a message that waits for its next try, and each one behind it
+  on its queue, is lost, and `onLost` is told. `idle()` before it is no way out while the peer is down, since it waits without end. So give `idle()` a time limit of
+  your own, then call `close()`, and keep what `onLost` is given: its text says when a try may still be taken. Or use `serveDurable`, which keeps such messages
+  in its folder and sends them after the next start. A step that you run in process after `close()` sends nothing either, and `onLost` is told.
+- **One queue is sent one message at a time, in order.** In 0.1 each message was sent at once. A port with `key exchange` is one queue.
+- **A 401, 403, 404, 413, 422 or another 4xx that is no answer of the protocol is a loss**, told to `onLost`. In 0.1 it counted as delivered, and
+  nobody was told. **408, 425 and a plain 429 are no loss**: the message is sent again, as after a 5xx. In 0.1 they counted as delivered too. Without `attempts` they never
+  reach `onLost`: `onNotice` is told after three tries, and the queue and `idle()` wait.
+- **Redirects are not followed.** A 307 or 308 is a loss. After another 3xx the message is sent again. Give `peers` the final URL.
+- **A 503 that says `deferred` is no try.** The message is sent again when the receiver asks (`Retry-After`), for as long as it says so, also with `attempts`.
+- **A message that a contract timeout of the component discarded is sent no more**, and so is one that you settle with `runtime.settle`. In 0.1 all its
+  tries were made, and `onLost` was then called.
+
+*When it receives:*
+
+- **An `Idempotency-Key` used for another request is answered 409**, `runtime.id_reuse`, or 400 if that is no message of the port. In 0.1 the second
+  request got the first answer and was not delivered.
+- **A `Message-Id` alone names a retry on a `provides` port too**, once its message was taken (200). Its second request gets the first response, of which
+  the last 1,024 of each port of an instance are kept. In 0.1 it ran again.
+- **A request with both headers and two values is answered 400.**
+- **503 is a new answer** (`deferred`, with `Retry-After`): the service cannot take the message yet. Send it again.
+- **`POST {base}/v0/{entity}/{port}` takes several messages in one request**: those that one step of a durable service sent on one queue. In 0.1 it was a 404,
+  and another method there is a 405 now. If a peer of yours goes to `serveDurable`, upgrade the receiver first: a receiver of 0.1 loses such messages.
+- **Two names of one instance are refused.** In a component with `per`, `a` and `#a` were two instances of one key. The second name is
+  answered 409, `runtime.instance_key_taken`.
+- **A reply to an exchange that is closed is answered 200 `discarded`** also while no exchange is open. In 0.1 it was a 409.
+- **`Conversation-Key` on a port that reads none is no part of a retry.** A client that told two requests apart by it alone needs two keys.
+- **On a port with `dead_letter`, a delivery needs `Message-Id` and `Delivery-Count`.** Without them it is answered 400. The adapter to
+  your broker has more to do, and `viz openapi` describes it. Let the queues of such a port drain before you upgrade.
+
+*What the host is told:*
+
+- **An error of your `schedule`, `unschedule` or `onBreach` after the step was taken no longer gives a 500.** The sender gets
+  the answer of the step. `onRequestError` gets the error, with the first one as its `cause`.
+- `onRequestError` gets each error of a function of the host, by default on standard error.
+- A refused step of a timer goes to `onError` as a `RefusedStep`. A clock that throws no longer ends the process: the timer is tried again.
+- `serveHttp` rejects when it cannot listen. In 0.1 the promise stayed open, and the error had no handler.
+- `onLost` is called in a later turn of the event loop. `idle()` and `close()` resolve after it. A request under way can hold `close()` for
+  `timeout`. An `onLost` that throws ended the process in 0.1. Its error is now written to standard error.
+
+#### `new Runtime`, in your own process
+
+- **`outcome` has new values:** `deferred` (send it again later), and `pending`, `ignored`, `dead_letter` and `ended` for the new forms.
+- **On a port with `dead_letter`, `receive` needs `id` and `delivery`**: the message's id, and the broker's count of its sends of that message, from 1.
+  Without them it throws a `BadMessage`.
+- **`tick` throws a `ClockWentBack` when the clock reads less than at the last step or `tick` of the instance**, as `receive` and `fire` do. In 0.1 it gave its result.
+  A host that calls `tick` again and again with `Date.now` meets it when the clock of the machine is set back. Nothing is changed: catch it, and call again later.
+- **Two names of one instance are refused.** In a component with `per`, a call for `#a` where `a` is there throws an `InstanceKeyTaken`,
+  `runtime.instance_key_taken`. In 0.1 they were two instances.
+- **What your `schedule`, `unschedule`, `output` or `onBreach` throws comes at the end of the call**, when every other message is handed over and every other timer armed.
+  In 0.1 it cut them off, and they were lost. So the error does not say that the message was not taken: `rt.takenDespite(entity, error)` gives its delivery if
+  it was.
+- **A delivery to an entity from inside a step of the same entity throws** `runtime.reentrant_delivery`. In 0.1 one of the two steps could be
+  lost. Deliver after the call returns.
+- **Settle a message by `m.ref ?? m.id`.** A copy from a `dedup` record now has the id of the first message. `settle(entity, port, id, how)`
+  takes `"taken"` (the default) or `"lost"`.
+- **Each breach is told once**, so a second `tick` no longer gives it again. `tick` calls `onBreach` too, and then without a delivery. A step that throws after
+  it found a breach throws a `StepError`, with the first error as its `cause`. A step outside the range of the dates, and two answers of a pure external under
+  `checkPure`, are breaches too.
+- Your functions are called as methods of the object that you gave, so `this` is that object. A list with a hole is a `BadMessage`.
+
 ### Added
 
-- **The log of a run (item 2 of 0.2, milestone M6b; docs/design/item2-proof.md 2.2 to 2.4, decisions Q1 to Q4,
-  findings I2-F1, I2-F2, I2-F3 and I2-F5).** Every commit record of the durable runtime holds the entry of its step in
-  its `trace`, written in the transaction of the commit: the instance, version, commit id, generation and hash chain;
-  the kind (`delivery`, `unit`, `timer`, `timeout`, `settlement`, `observation`, `refusal`); for a step its act,
-  message, outcome, events, the externals' answers, the instant, the counters' readings, the messages appended and the
-  component part after it (its `dedup` records only those the model keeps, so a record dropped by count or by age
-  changes none); for a settlement its queue, outbox keys, ids and fate; the copies a commit counted before a
-  hand-off again (`counted`, which replaces `copies`); an observation's readings; the breaches with their ids. A step
-  refused by a violation (a runtime error included) and a unit refused whole commit a refusal entry before the refusal
-  is answered, and the answer's effect carries its key (Q3; before, a unit refused whole committed nothing, now its
-  refusal entry and nothing of the unit). `hprev` is now the `hstate` of the commit that wrote the state record read
-  (`stateHash`, I2-F5 (a)), so the chain is verified from the records alone. The new option `export` of the durable
-  runtime and of `serveDurable` (a sink per store; `exportFile(dir)` writes `<store>.<n>.vizlog` files) with
-  `exportLog()` appends the entry of every commit record not yet exported, syncs the file, and marks the records on
-  the next commit; with it, the deletion rule's clause D3 releases a commit record only once exported (crash points
-  `eps1` to `eps3`). The 0.1 runtime's new option `log` (with `logFile(path)`, synced per line) gets a header and one
-  entry per step, refusal and settlement, each before any effect of its step. `wellFormed` checks the rules W1 to W8
-  of a log. Gate G11 (`log` in `test/durable-runtime.ts`, both stores): write-ahead at every effect, a crash at every
-  point then the export run to the end holding every commit once, an exporter paused at `eps2` losing nothing, each
-  W rule rejecting a log that breaks it, and the 0.1 log; seven mutations, each failing it.
+**Language**
 
-- **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
-  `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
-  error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the
-  reductions the search made (`layers`), those whose conditions hold and that this version does not have
-  (`not_built`), and the conditions the port fails, each with its reason (`failed`: NB, c1 to c5). **This version makes no
-  reduction:** both modes run the reference search, `searched_by` says `reference` for every port, and no verdict, count
-  or counterexample changes; without the option the output is what it was, byte for byte. `--text` prints the same in
-  lines. The conditions are in docs/spec.md ("Brokers"). New tests: `test/brokers-native.ts` (a program for each way to fail a
-  condition, a mutation of each test of one, both modes over the corpus, and gate G3 run on the reference search
-  against itself, with the explorer `test/broker-explorer.ts`); `test/broker-measure.ts` measures the broker programs of the
-  corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
-  `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
-  209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
-- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
-  Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
-  search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
-  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. The result is the same
-  whenever both searches conclude, the counts differ, and a violation found after a skip is reported by the search
-  without acceleration, counterexample included; when that search reaches a limit first, the result is `inconclusive`
-  with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `stepped`, `note`), only with the
-  option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
-  which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
-  `test/differential/run-timed.ts --periodic`.
-- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
-  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
-  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
-  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
-  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
-  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
-  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
-  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
-  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
-  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
-  messages on a requires port can give E4 more skeletons than the default search has states.
-- **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
-  docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
-  `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time
-  before -271821-05-21 or from +275760-09-13 on, for example `d + 100000000` days) are now the runtime error
-  `runtime.calendar_out_of_range`, with the call's line, in `viz check`, `viz run`, the runtime and the generated code.
-  Before, all but `day_start` gave NaN: a comparison with it was silently false, so a program could be proved, or
-  refuted on a property, on a value that is no date, and an integer operation on it failed with the JavaScript
-  engine's own message. `day_start` still gave a right value there, and so did some calls of the others within 31 days
-  of the lower end; they are the same error now, so that the domain is one for all. No example, conformance or exactness
-  case that existed before changes. New: the code, the conformance case `calendar-domain`, the lemma checks
-  `date.domain`, and in `test/dates.ts` both ends of the domain with 13 mutations of the check.
-- **Retention by age in the durable runtime (item 1 of 0.2, milestone M4c's part on OI-12 (b); docs/design/durable-proof.md
-  Q10 amended, 3.2, 3.7, L9a).** Built as an option internal to the durable runtime (`aged`, per provides port:
-  `expiry`, `skew`, both required, and `capacity`, by default the id horizon), which no host can set before item 9's
-  milestone M3 builds the expiry check it is combined with: it is not part of `DurableOptions` or
-  `DurableHttpOptions`, the `runtime/durable` module stays outside the package's exports, and `serveDurable` refuses
-  an option `aged` with a TypeError (as the 0.1 `Runtime` refuses a key `age` in its option `retention`). On a port that has it, each commit's ids, response index entry and `dedup`
-  records stay until the first reading of the port's clock past the commit's stored expiry instant (its instant plus
-  the run's `expiry` and the largest skew any run used), never dropped by count, and leave together once the model
-  keeps none of the records; the clock never goes back (a step back of the host's clock is reported through
-  `onNotice`); a new id that finds the port full, or that arrives while an id an earlier run dropped could still be
-  let through after a raise of `expiry`, is deferred (503 `deferred`, reason `retention`, `retry_in` and
-  `Retry-After`), nothing committed or recorded; a unit with more ids than the capacity, none of them recorded, is
-  refused with 422 and the new code `runtime.unit_over_capacity`, which a VIZ sender takes as a refusal, once the
-  reading is past the drop bound plus `expiry` (deferred before). What a run without the option left is stamped by an
-  observation commit at the first request with ids that meets it; a request with no id adds no entry to the port's
-  response index; `expiry + skew` is at most 2^48 ms, and a reading whose expiry instant is not a safe integer is
-  refused (a RangeError) before the step. Ports without the option are unchanged. The gate `retention` of
-  `test/durable-runtime.ts` (on the reference store and on the engine) and 37 mutations, each failing it.
+- **Requests, reads and senders** for the port of a frontend. A contract says which reply answers a request and by when (`request`), and what
+  a client may read (`read`). A service says who may send and read (`from`, `allow`). `viz check` proves the deadlines. Reads and senders
+  are served by both adapters. Programs with `request` run in process only, and both adapters refuse them.
+  [Spec](docs/spec.md#requests-reads-and-senders-02), [proof](docs/design/item9-proof.md), [examples/cart](examples/cart).
 
-- **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
-  docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
-  request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new
-  code `runtime.peer_unauthenticated` unless it is signed by a peer the service knows, and a sender takes no answer
-  with fencing headers it cannot verify. Two durable services that exchange hand-offs must configure the new option
-  `peerAuth: { key, peers, ports? }` (an Ed25519 private key, `node:crypto`'s `generateKeyPairSync("ed25519")`, and
-  each peer store's public key by its store id; optionally the ports bound to a peer store, or declared `"outside"`),
-  or opt out with `peerAuth: "none"`, which keeps the behavior of M4b-1 (the fencing headers taken from anyone) and
-  says so in a notice at the start. With keys: each hand-off carries `Viz-Signature`, an Ed25519 signature over the
-  request's string (`requestString`: the method, the path, the fencing headers, the ids, `Conversation-Key` and the
-  body's bytes, length-prefixed); the receiver checks it after the fencing headers' form and before the body is
-  parsed or the instance read, and records nothing for a request it refuses; every answer written once the body is
-  read is signed over the answer's string (`answerString`, which holds the request's), while the 404, 405 and 413
-  written before carry no fencing header and no signature; on a port bound to a VIZ peer (in `ports`, or learned from
-  a verified answer) an answer that does not verify, one without fencing headers included, is no answer (`unknown`,
-  handed again, reported through `onNotice`); the store's id and public key are written in a notice at the start. A
-  503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver keeps the unit in flight, never settled `lost`: it is
-  handed again at the body's `retry_in` or `Retry-After` (a 503), or after `retryDelay` (a 403, reported); before,
-  a deferral answered at every try ended `lost`. The durable runtime gains the transport's answer `deferred`, the
-  option `onDeferred` (the host releases a deferred unit), and `HandOff.peer` (the port's learned VIZ peer). A
-  `Viz-Signature` without fencing headers is answered 400. A sender keeps an answer's body up to its `maxBody` to
-  verify it; a hand-off with a signed value that HTTP does not carry as it is (a `Conversation-Key` with a space at an
-  end) is never sent, and `serveDurable` does not start with such a store id. The gate `peer-auth` of
-  `test/durable-runtime.ts` (both stores) and 32 mutations of G6; the gate `http` runs M4b-1's wire under `peerAuth: "none"`.
-  docs/design/durable-proof.md (1.3, 3.5, M4c) and durable-op6.md section 11 mark the part built; the 422
-  `runtime.unit_over_capacity` and the 503 of retention by age come with that retention.
-- **Retention by age and authenticated peers: the design of item 1's M4c (design amendment, no code changes).** The
-  owner's decisions of 2026-12-21 on item 9's open items OI-12 (b) and OI-13 (a), the follow-ups of M4b-2, written
-  into the design documents before anything is built. docs/design/durable-proof.md: Q10 amended (a port may opt in to
-  retention by age, also a `dedup` port, as every rr provides port is: each entry of `seen`, of the response index and
-  of the `dedup` records kept until its commit's instant plus `E + σ`, never dropped by count, an internal option
-  until item 9's M3 turns it on with its expiry check; the counts a capacity; a new id on a full port deferred, 503
-  `deferred` with `Retry-After`, nothing committed), L9a (L9 as a theorem on such ports, with its proof), the ledger,
-  3.2, 3.4, 3.5 and 3.7, the gate `retention` and its mutations, and milestone M4c. docs/design/durable-op6.md section
-  11: the fencing headers taken only from an authenticated VIZ peer (an Ed25519 signature, `Viz-Signature`, over the
-  method, the path, the fencing headers, the ids, the conversation key and the body itself, length-prefixed, an
-  answer's string carrying the request's; `peerAuth` binding each store id to its key; 403
-  `runtime.peer_unauthenticated` before anything of the instance is read; refused by default, `peerAuth: "none"` as
-  the opt-out, a breaking change once built; answers signed and verified by the sender), Lemmas AP and AR (a replayed
-  signed request is a network copy, no nonce needed), the named assumptions PK and EU, the gate `peer-auth` and its
-  mutations; and the senders' rule: a 503 `deferred` or a 403 `runtime.peer_unauthenticated` of a VIZ receiver keeps
-  the unit in flight, never settled `lost`. docs/design/item9-proof.md: OI-11, OI-12 and OI-13 and their restatements
-  point to these, and section 14 records the decisions. docs/design/refusal-policy.md 4.2 and section 7: the durable
-  sender's handling of a deferral, checked against `wait`.
-- **The monitors of Theorem 1', Q10's bounds, O2 (b) and PO11 met in full in the durable runtime (item 1 of 0.2,
-  milestone M4b-2).** docs/design/durable-proof.md 4.7, 3.2 and Q10; durable-op6.md section 10 (O2 (b));
-  po11-proof.md section 9.
-  - *The monitors of 4.7* (`packages/vizlang/src/runtime/durable/`): the payload gains `mon` (a payload written
-    before has counted nothing): on each `provides` port without `dedup`, the ids taken and each queue's last id
-    (`lastId`), and the copies counted against each `dup` budget. A message whose id was taken before on such a port
-    runs its handler as a copy, and is a breach when its id is not its queue's last (a copy out of place, which no
-    resend of the client makes) or when its port has no `dup` left (each copy spends one). A unit handed again
-    (`HandOff.again`) to a receiver that may act on copies is counted, one `dup` of its port per message, by an
-    observation commit before it is handed (PUBLISH line 3); a copy beyond the budget is a breach that commit
-    records. The new option `copies(queue)` says which receivers may act on copies. Its default is the owner's
-    decision Q16, "learn VIZ peers": every receiver but a VIZ peer, one that has answered a hand-off on the port with
-    its fencing headers (it answers a copy from its response index and acts on none); a receiver not heard from yet
-    is counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer. A unit goes uncounted
-    only when every earlier attempt of it was handed by the same run and answered with the peer's fencing headers;
-    after an attempt with no such answer (a lost answer, or an attempt of an earlier run) each later hand-off of it
-    is counted. The owner's decision
-    on the network's copies: assumption EA6, named, on a port whose `dup` budget the runtime's copies spend the
-    network does not duplicate the component's messages (the runtime is the only source of their copies); the HTTP adapter meets it
-    by construction (one request per try on one connection, nothing below the runtime sending again), a proxy that
-    replays requests breaks it, and with any other transport the host is responsible for it.
-  - *Q10's bounds*: the new options `idHorizon` (the ids kept per port, default 4,096, the oldest dropped first, never
-    the id of a record kept) and `recordHorizon` (the `dedup` records kept per port beyond the model's, default 64,
-    as before); a value that is not a whole number, or an `idHorizon` below 1, is refused. A record dropped is remembered while its id is kept: a copy of it is a breach, and is not run (the
-    model would replay it), also on a `key exchange` port with `dedup`, whose record has no key whatever key the host
-    gives; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-    own (L4 of durable-proof.md 4.5; the 0.1 runtime still runs it as a new record). A retry beyond the response
-    horizon is found on a `provides` port without `dedup` too. A new id is numbered
-    one past the highest kept by a loop (a spread of many ids as call arguments threw a `RangeError`); and an id is the
-    last of one queue at most (the same id in another conversation, a copy out of place, takes that place), so the
-    queues kept are at most the ids kept, whatever conversation keys a client sends. A prune reads each port's ids
-    seen once, as a set, to keep the dropped records whose id is still kept (it built an array of them per dropped
-    record: with about 4,000 dropped, each delivery took about 50 ms, now under 1 ms; the same records kept, in the
-    same order).
-    The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
-    `onOccurrences`) and `recordDropped`, `recordTaken`, `recordsTaken` and `recordElsewhere`.
-  - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
-    still act (each one's stop record found by the listing before the read: the operator's, OL, or the run's own,
-    Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one (the
-    hold judged is the one the commit keeps, as its own R4 raises it: R4 is stated once, `heldAfterR4`); the
-    lifts on an operator's record are counted with its tombstones' (`monitors().operatorLifts`). While a hold waits on
-    a stop record not found, the stop records are listed again before each read (`holdsWait`), as while a tombstone
-    waits, so a run stopped later lifts the hold at the next commit, not only after a restart.
-  - *PO11 met in full* (po11-proof.md section 9): an occurrence a unit refused whole found is identified by its
-    identity in the monitors' ledger, so each retry of the unit has the same id (`o-...`) and reports nothing again;
-    what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
-    before, a copy without its record, also a unit member whose record an earlier member of the same unit dropped,
-    the unit then refused whole, what its earlier members found committed and reported first, each with its own
-    id) is committed in an observation commit with a deterministic id (`f-...`, from
-    the instance, the port, the conversation, the sorted message ids and the kind of finding), reported with it, and
-    thrown as a `StepError` with it: exactly once within a run, at least once across a crash, the same id in every
-    run. `onBreach`'s fourth argument is the id of every report; `Delivery.breach`, `tick().breach` and an HTTP
-    answer's `breach` carry none (`commitOf` and `StepError.id` give it in process). A `StepError` whose breaches
-    are all recorded carries the id of their record: its step's own commit's when that commit recorded any of them
-    (also a retry that finds an occurrence recorded before and a new one), else the id its first breach was recorded
-    under (a retry that commits nothing). New on `StepError` (an API addition, the owner's decision): `ids`, the id
-    each breach was recorded under, index for index with `breach`, each matched to its record by its occurrence, not
-    by its text (two occurrences may share it), every one defined (the durable runtime throws a
-    `StepError` only once each of its breaches is recorded, which every gate checks; undefined is the 0.1 runtime's);
-    `id` stays for compatibility.
-  - *The HTTP adapter*: `serveDurable` gives the runtime an `onBreach` of its own when the host gives none
-    (`breachToStderr`: each breach to standard error, with its id), so every breach is reported and marked reported
-    and none waits in the payload; a breach never also goes to `onError` (the rule of one report). Its transport ends
-    a hand-off `unknown` at the first try with no answer that proves the unit not taken, and the publisher hands it
-    again after `retryDelay`, counted as a copy; the transport no longer tries again itself after such a try. Both
-    adapters take the option `maxBody` (the largest request body, default `MAX_BODY`, 1 MiB).
-  - *Gates*: `copies` (both stores: the input copies, a restart keeping the counts, `idHorizon`, the count before a
-    hand-off, beyond the budget, across a crash between the count and the hand-off, `copies: () => false`, a copy
-    without its record, its id across attempts, runs and a crash, a retry beyond the horizon without `dedup`, and O2
-    (b) on a lazily settled request, with and without the operator's record); G1' in `g1` and `g1-engine` (in every
-    run the receivers act on copies, and each unit handed again is counted by the commit just before it, against the
-    model's budgets; and the extended run, the trace with each counted copy as the model's `dup` and `env_receive`, is
-    run in `viz run`, a refusal for want of budget coinciding with a budget breach reported, and the converse (the
-    copies to the component the network made and never delivered left out, and an original it lost whose copy was
-    delivered where the trace without it is a run of the model, a run outside EA6 excused, no other);
-    `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
-    `g1x`, G1''s own checks on crafted runs (a replay is taken only when it reaches the end of the extended run:
-    `viz run` stopping it before, for a violation other than the one the trace ends in at its last step, or for an
-    external result missing, fails G1'; `replayEnd`), with a mutation of the harness that takes such a replay as
-    complete (`g1x-replay-short`); `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
-    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 79 more mutations of G6, each
-    failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
-    discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
-    a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
-    4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it; nor a
-    message the protocol rejected before, on a `dedup` port too, where an id is taken before only when its delivery
-    made a record), and the count commit's record names the copies it counted, and an id repeated within one unit is a copy as well. PO11 (i)
-    has one rule of occurrence identity: A2 (the timelines) and A3 (the date clocks) each count their own
-    observations in the instance (`InstanceData.obs`), and A1 (the lags) places an occurrence by the deadline's arming
-    and its generation, both kept only when the instance is committed; an occurrence is identified by that place, and
-    kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing
-    when it would drop one. So a tick, a timeline-window rejection or a keyed deferral numbers apart no occurrence of
-    a monitor it did not run, and a retry of a refused unit whose clock moved on reports an overdue arming once. The
-    run's memory of the occurrences it reported drops, at each commit, those the committed instance has absorbed.
-  - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
-    standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
-    sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the
-    adapter's next try, and to a receiver that may act on copies it is counted first, so a program with no `dup`
-    budget on that port reports a breach for it: set `copies` (or give the port a `dup` budget) for receivers that
-    ignore copies (EA4). A finding about a request before any step is now a `StepError` with an id, and the
-    request's instance gains an observation commit. `serveHttp` (the 0.1 adapter) takes `maxBody` too: its default is
-    the 1 MiB it had, so nothing changes unless it is set; a host whose clients send larger bodies can now raise it.
-    No verdict changes.
-- **The proof document of item 9 of 0.2, the frontend contract (PO12 to PO15, and PO19 proposed; a draft for
-  review).** docs/design/item9-proof.md defines a frontend as the checked peer of a `provides` port and states the
-  language changes: request/response contracts (`request Req -> R1, R2 within D else T`, with type rules that make the
-  protocol alternate per conversation and a generated timed `respond` the checker proves), reads declared in the
-  contract and defined by the component as pure expressions, senders (`from T` on a port and an `allow { … }` block,
-  deny by default), and the contract's hash (`Viz-Contract`). It proves that each request gets exactly one reply
-  within its bound (Lemma A and the checker's soundness), that the adapter answers a request with its own reply,
-  correlated by the request id and never by the conversation key (Lemma C), that a reply can be taken in the step that
-  sends it (Lemma ET) and that an HTTP client's lost requests, lost responses and retries are delays or absorbed copies
-  (Theorem F), that reads change nothing and are linearizable on one node, that a forbidden sender is refused before
-  anything of the instance is read, that the generated OpenAPI description accepts exactly what the adapter accepts
-  (with the rules no OpenAPI parameter can say listed as data), and that a generated client (a fixed library,
-  `packages/vizlang-client`, over generated data) behaves as the model's free peer, with D-FT-1's unknown outcomes never
-  taken for "not taken" (a refusal before the response index on a retry included; a retry that arrives after its id
-  has left the server's retention is an open item). It gives the ledger rows, the composition with item 1's durable
-  mode, fencing and response index, an answer table of every HTTP status with its retry class and model image, gates
-  with mutations, milestones, open items with proposed solutions, and decisions Q1 to Q21 for the owner. No code
-  changes.
-- **The proof document for native brokers (item 3 of 0.2: PO5, D12; a draft for review).** docs/design/item3-proof.md
-  takes as its reference the semantics 0.1 already has (the std contracts and F9's freedoms, run by the step
-  function's generic peer: there is no broker component in 0.1) and defines the native broker as three layers of
-  `viz check`'s search, each with its theorem: a compact broker record (an isomorphism, so PO18 holds byte for byte),
-  unordered conversations of a broker port (a strong bisimulation: the same verdict and counterexample length), and
-  the broker's take of the component's `Ack` or `Nack` made in the step that sends it (a reduction that keeps the
-  verdict, under conditions the checker tests per port). PO5 is stated for verdicts (the counts fall: on the queue
-  worker with two jobs at once, measured from 209,450 states to 11,790), every native counterexample is rebuilt as a
-  run of the reference that `viz run` replays, and nothing outside `viz check` changes, so the runtime's and the
-  durable runtime's proofs stand as they are. It adds the ledger rows, the gates with their mutations, the
-  milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a
-  reopening of the key, and a message that always fails on a `dedup` port, redelivered without end since a replayed
-  `Nack` does not count toward `dead_letter`) and the owner's decisions Q1 to Q10. No code changes.
-- **The proof document for named zones with daylight saving (item 4 of 0.2: D16, PO6; for review).**
-  docs/design/item4-proof.md defines a date type with an IANA zone (`zone Europe/Paris`, the release pinned by the
-  program), its units as labels of the wall clock with a monotone semantics for gaps and overlaps (a unit begins the
-  first time the wall clock reaches its label; labels in a gap are empty; repeated wall times stay in the current
-  unit), and proves that units are intervals partitioning the span, that `now(D)` never goes back, that the
-  transitions in a span are finite and the calendar functions total, that the zone search of 0.1 stays exact with
-  unit lengths in place of G (and is unchanged byte for byte for fixed offsets), and that the runtime computes the
-  same clock from the same table (shared code, the zone's table hash in the module, the runtime refusing another
-  release). It states the tz data's provenance as named assumptions, the gates and mutations, the milestones, open
-  items, and eight decisions for the owner. No code and no verdict changes.
-- **The proof document for engine E4 with opaque values and dates (item 5 of 0.2: PO7, PO8; for review).**
-  docs/design/item5-proof.md keeps opaque values in E4's skeleton in canonical form and dates as integer places with
-  `none` in the skeleton, encodes the calendar functions as piecewise-affine tables of value and error pieces checked
-  exhaustively against `lang/dates.ts`, and the clock of dates of a program without `time` as a position in its list of
-  boundary events (coincident boundaries of different clocks kept as separate steps, a clock's empty units skipped in
-  one, as the default search does). It proves E4's verdicts equal the default search's by the quotient of the concrete
-  system by the permutations of the opaque domain (equivariance, a level-preserving quotient, the data-independence
-  bound of names), and the date encodings exact. It states the effect on counts (E4's skeletons at most E2's states on
-  proved programs, programs E4 accepted before unchanged byte for byte), the gates and mutations, the milestones, open
-  items, and five decisions for the owner. No code and no verdict changes.
-- **The proof document for the acceleration of periodic timers (item 7 of 0.2: PO10; for review).**
-  docs/design/item7-proof.md defines a periodic cycle (a timer that fires, re-arms itself for P and changes nothing
-  else), proves the iterates in closed form, that the union of the iterates from ⌈P / L⌉ on is one zone (with an example
-  of why the earlier gaps must be kept), that the periods in which nothing else can happen can be skipped in one step
-  (for every lag, 0 included), and that the accelerated search, explored to the end, reaches exactly the discrete states
-  of 0.1's and gives the same result whenever both searches conclude (near the state budget, the search's only budget,
-  either one can be `inconclusive` where the other concludes). It lists exactly what changes with acceleration on
-  (counts, which violation is reported and its trace; nothing with it off, the recommended default), how counterexamples
-  are expanded period by period for `viz run`, the gates and mutations, the milestones, open items, and five decisions
-  for the owner. No code and no verdict changes.
-- **The proof document for fault injection, trace checking and measurement (item 2 of 0.2: PO3 and PO4, milestone M6
-  of durable-proof.md; a draft for review).** docs/design/item2-proof.md defines the runtime's log (the commit
-  records, their trace entry extended to hold everything a step read and produced, exported by a sequential exporter
-  before a new clause D3 of the deletion rule lets a record go, with the rules W1 to W8 of a log's own form), and
-  proves PO4: the trace checker computes the exact, finite set of model states that explain each prefix of a log,
-  closed under the actions the runtime cannot see, and accepts a log, with a witness `viz run` replays, iff a run of
-  the model records it; its first rejection is final; every effect leaves after its step's record is committed, and no
-  committed record is lost before it is exported; with Theorem 1 (and 1'), every log of the durable runtime is
-  accepted up to the first breach. It defines the injector's schedules (traces of the model in the single trace
-  format, with delay directives for crashes, dropped answers, held requests and pauses) and proves PO3: every schedule
-  is a run of the model; on the small examples, enumerated exhaustively, in process the injector plays exactly the
-  model's runs up to a bound, so the fault behaviors the verdict covered, and over HTTP exactly the runs the transport
-  can realize (a queue's units taken in order and whole), which are all the running system can do (Lemma U); on every
-  other program it plays a run through every fault edge within the bound (run coverage there is an open item). It
-  says what is measured and proves that a write-only observer whose calls return changes nothing the runtime does
-  (Lemma M; an observer that never returns is an open item). It names every assumption, the gates G9 to G12 with the
-  mutations each must catch, two bounded checks, the milestones M6a to M6f, four findings on the current code as open
-  items with their proposed fixes (the trace entry cannot be replayed, a refused step leaves no record, records can be
-  deleted before any export, losses are not counted against `loss`), and fifteen decisions left to the owner. It
-  relies on EA6, Lemma N and G1' of milestone M4b-2, not yet merged. No code changes.
-- Greptile reviews pull requests too (`greptile.json`), on the same terms as CodeRabbit: pull requests into `main`
-  or a release branch that a maintainer labels `coderabbit`, again on every push, with a status check. A pull
-  request is merged once CodeRabbit or Greptile has reviewed its last commit with nothing left open, so a review
-  no longer waits on one provider.
-- **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
-  of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
-  entry; M4b-2 is the entry above.
-  - *R3 in the runtime* (`packages/vizlang/src/runtime/durable/`): the payload gains `fence` (per sending store, the
-    highest generation the instance has taken, as a receiver or from an answer) and `peers` (per port, the store that
-    last answered a hand-off on it); a payload written before has neither, and reads as having taken nothing.
-    `receive` and `receiveUnit` take the sender's `from`, `generation` and `echo`; a message of a lower generation
-    of its store is refused with `StaleGeneration` before the response index is read, so a stale retry is refused
-    too. Each `HandOff` carries the store's id, the handing run's generation and the echo of the receiving store's
-    generation, and its `done` takes the answer and the answering store and generation: `fenced` stops the run (2.4),
-    and an answer of a generation below the one taken of its store is no answer. The store interface gains `id()`
-    (the same for every run on a store: the engine's is in its frames; the reference store draws one when created)
-    and `stopRecord(g)`.
-  - *The durable mode of the HTTP adapter* (`serveDurable` in `http.ts`; docs/spec.md): the fencing headers,
-    `Idempotency-Key` as the message id answered from the commit record (F4 fixed, Q8), units of several messages
-    in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
-    taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
-    bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
-    nothing. A timer's refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter (its breaches go to
-    `onBreach` since M4b-2, above). An answer's body is drained, not kept. A committed
-    rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
-    helpers, and now tests a field's presence with an own-property test (a field named like a property of
-    `Object.prototype` was taken as present).
-  - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
-    whose process has ended. It requires a reason, logs the command before the record is written, marks the record
-    as the operator's, and skips a run already stopped; the runtime counts the lifts on operator records
-    (`monitors().operatorLifts`) and lists every operator record in a store breach report. A stop record that cannot be read is a notice, read again at
-    the next listing, and the lifts made on it before are counted once it is found the operator's.
-  - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
-    crash for a breach a commit recorded, each report with the id of its commit. Rule H (a host error during the work after
-    a commit): the acknowledgement, the timers, the reports, the hand-offs of every queue and the waiting settlements
-    (at the restart, of every instance) are done whole whatever a host callback throws; the first host error is
-    thrown at the end; when the commit recorded breaches and there is no `onBreach`, as a `StepError` with them and the
-    id of their commit (`id`, new on `StepError`; a refused step's own `StepError` carries it too; `commitOf(answer)` gives
-    it for a returned answer, an in-process lookup the wire never carries), else unchanged; a step's own `StepError` keeps its report's host error as `hookError`; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
-    host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
-    shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
-    settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
-    the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
-    date ranges, on an entity with no stored instance, commits its observation.
-  - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (six pairs; a crash at every point reached, and a second); 92 more mutations of G6, each
-    failing a gate. The full `test:durable-runtime` now takes about two and a half hours on one process
-    (`g1-engine`: about 135 s, 13,855 runs), and much less on several (`--jobs`, below); `npm test` runs it
-    reduced, about six minutes on one process with its mutations.
-  - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
-    of its own, `Viz-Fence-Store`, and lifts a hold only for the store it names (approved by the owner); a refused generation is answered
-    412; `Viz-Store` and `Viz-Generation` (and `Viz-Fence` and `Viz-Fence-Store`) go together, else 400; a unit of
-    one message is POSTed on the single-message path (a peer outside VIZ takes it), and only a request with the
-    fencing headers and an id is received there as a unit of one (a client's is the 0.1 delivery); a retry answered
-    from the response index at a higher generation than the fence holds raises it first, by an observation commit,
-    when its recorded answer took the input (a committed rejection raises nothing, as its live refusal does not);
-    a delivery the step rejects, committed as in 0.1, has no sender's fencing effects either, live or from the index
-    (its generation raises no fence, R3; its echo lifts no hold, R4);
-    a host callback that throws is kept apart from the runtime's work: a store breach's report that throws leaves
-    the `StoreBreach` thrown (its `hookError`), a wall clock notice that throws is ignored, and in the HTTP adapter a
-    host clock that throws in a timer's callback goes to `onError`, while one that closes the adapter leaves no
-    timer armed and no step dispatched;
-    a stop record that cannot be read is a notice, read again at the next listing; a unit is `lost` only when every try was answered (with the last answering
-    run, whose generation is taken, and the answering runs of the earlier tries: a stale one at any try makes the
-    unit `unknown`, R3), `unknown` otherwise; a try whose request cannot be built (a peer URL of another scheme) is
-    never written, so a hand-off none of whose tries was written is `lost`, as with no peer URL; an answer that comes
-    after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
-    unit `unknown` (rule H);
-    an answer of a stale generation makes the unit `unknown`, even when it says `lost` or `fenced` (a stale 412 stops
-    nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; past an
-    input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
-    answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
-    only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
-    5xx without fencing headers is no answer), D-FT-1 (since M4b-2, the first try with no such answer ends the
-    hand-off `unknown`, above); a repeated request is
-    answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
-    held unit that a lazy receipt settles keeps its hold, and so its entry is kept (no lift of R4 reaches a settled
-    entry; approved by the owner; the stop records lift it since M4b-2, above); each stop record is read once per run, when first read successfully; `peers` is learned only from answers;
-    `close({ stop: false })` ends a run as a crash, writing no stop record; a restart that fails clears the timers
-    it armed, and a server that cannot listen (its port taken, or refused at once) ends its run as at a crash, with
-    nothing armed.
-- **The storage engine of the durable runtime (item 1 of 0.2, milestone M5), and its gates `test:durable-engine`.**
-  `packages/vizlang/src/runtime/store/engine/` implements the store interface on files (docs/design/durable-proof.md
-  section 6, with the fencing layout of docs/design/durable-op6.md section 4): frames with a header hash and a frame
-  hash; the commit path (the version and generation checks, one frame, `fdatasync`, the writer's check of its next
-  segment and of its own link count and length, then the index); recovery from the highest base up to the seals, with
-  damage inside the log stopping it, a torn tail noted, and a whole last COMMIT frame that fails its hash copied to a
-  side file that quarantines its instance; compaction that rolls first, links its snapshot as `BASE-M` and deletes in
-  increasing order; the lock by generation (section 7, no takeover by rename); stop records (R6). Every file operation
-  goes through a small interface, so the same engine runs on the real file system and on an emulated one.
-  `packages/vizlang/test/durable-engine.ts` (`npm run test:durable-engine --workspace vizlang`; `npm test` runs it
-  reduced) holds G3 (the engine against the reference model on seeded random sequences, also after recovery, on the
-  emulated and the real file system), G4 (a crash before every file operation of two runs, every subset of unsynced
-  directory operations and unsynced 512-byte sectors up to a bound, also inside recovery; damage after the `fsync`),
-  G8 (two and three starters racing on a stale lock, every interleaving or a bound on preemptions; a writer paused at
-  every file operation of its commits, checks and compaction while a new run fences, seals and compacts), and, with
-  `--real`, G5 and G8 on real processes (killed writers, racing lockers, a takeover that fences a live writer). The
-  mutations of G6 that M5's code carries, and eleven beyond them, each fail a gate. Before it links a new segment, a
-  run `fsync`s the directory, so that a crash never keeps a segment's entry and loses its predecessor's (a gap that
-  would stop every recovery). No frame header crosses a 512-byte
-  sector: an append whose header would cross one first fills the rest of the sector with `0xFF`, so a crash keeps a
-  header whole or zero and never stops recovery (about `H²/1024` bytes per frame for a header of `H` bytes: 1.6 with
-  1-byte instance ids, about 6 with 36-byte ids). The reference model (`MemoryStore`) and the engine refuse alike, by
-  a thrown error before anything changes, an instance id that a frame's header cannot carry exactly (a lone
-  surrogate, or more than 256 bytes of UTF-8: `checkInstance`, new export). durable-proof.md 6.7 gives the argument of
-  EO case by case. Under EO's crash model, a crash that keeps the length of the last, unacknowledged COMMIT frame with
-  a sector of it zero quarantines its instance: the false alarm OP-7 names; no acknowledged commit is lost. The owner
-  decided (2026-12-17) that EO admits it, and only it, and that no crash stops recovery; G4 counts the quarantines and
-  fails on any stop and on any other quarantine. Platform facts observed on
-  Windows are recorded there (a file deleted while open reports no links, and its name stays listed until it is
-  closed). No runtime dependency, and no verdict changes.
-- **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5, 2026-12-17).** docs/design/durable-op6.md
-  section 6 closes the two windows fencing left, with no assumption on timing: an HTTP answer to a client outside VIZ
-  (W-ext), and a hand-off to a peer outside VIZ that does not honor the generation (W-peer), sent by a run after a
-  later run fenced the store. Such an answer is true (its commit applied); what failed was naming it, once the later run
-  released and deleted its record. A new rule, R6: the later run's first commit leaves a tombstone in the manifest (the
-  key, the input's id or queue, the record's hash, and the generations that may still act on it) for every input record
-  of a client outside VIZ that a lower run may still answer and for the head unit of every queue to a peer outside VIZ;
-  the record is released as before; every breach names the tombstones; and a generation leaves a tombstone only on that
-  run's stop record, which a run writes after it has stopped (every hand-off tests its stop flag in the same
-  synchronous turn), listed before the lifting commit's read, or on the operator's logged assertion that the process has
-  ended (OL, named). Lemma T proves that a breach then names every effect sent since the last passing check, with no
-  window (Theorem P4F). docs/design/durable-proof.md and docs/design/roadmap-1.0.md (D-FEN-2, Q2) are updated. The
-  bounded check `test:durable-op6` gains a client and a peer outside VIZ with R6 (no miss, also with a retry and with
-  a faulty commit), the same without R6 (misses inside W-ext or W-peer only), and three mutations of the lift, each of
-  which misses: by time, by a later commit of the older run, and by stop records read after the check. No code of the
-  runtime changes and no verdict changes; every earlier result of the check is unchanged, state counts included
-  (about eight minutes; `--full` about sixteen).
-- **The durable runtime on the reference store (item 1 of 0.2, milestone M4a), and its gates `test:durable-runtime`.**
-  `packages/vizlang/src/runtime/durable/` implements docs/design/durable-proof.md section 3 over the store of M3, with
-  the fencing of docs/design/durable-op6.md but its receivers' rule R3: `DurableRuntime` keeps each instance in the
-  store (the payload: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not
-  yet reported), runs each step as STEP does (read, check, the 0.1 step, one commit, the check after it, the
-  acknowledgement, the check after that, then the timers, the reports and the publishers), publishes each queue sequentially by units (Q1, Q9; a unit the transport
-  answers `unknown` stays in flight, never settled `lost`, roadmap-1.0.md Q3 and D-FT-1; nor does a later attempt
-  answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
-  at the next wake), restarts by fencing first and checking
-  every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
-  one commit or not at all (a unit with a member rejected or refused is refused whole, a unit of one message included;
-  a `receive` of a rejected message alone is committed and answered), answers `receive` and `receiveUnit` each in its
-  own shape, also across retries, commits what a refused step's monitors recorded (observation commits), stops a
-  fenced run as
-  a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
-  stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
-  (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
-  text: the store's canonical form sorts object keys, while a record value keeps its fields in declaration order (G1
-  found it). It is opt-in. Two changes to the 0.1 runtime come with it: `exportInstance` and `importInstance`, which
-  it serves only; and F1's fix (durable-proof.md 10.2), for the 0.1 runtime and the durable one alike: a `dedup`
-  replay now sends its copies with the message ids the recorded replies were sent with, not with new ones, so that a
-  receiver can tell them for copies, as the model does. A copy then shares its id with the reply it repeats, so it
-  is settled by an identity of its own, `Outbound.ref` (its reply's id with a suffix `~r<run>.<n>`, the run and counter of the runtime that made it, so
-  that copies made by two runtimes over one instance, across a restore, differ; an original has none
-  and is settled by its id): a late settlement of the original changes nothing of the copy. A transport settles a
-  message by `ref ?? id` (the HTTP adapter does; its `settled(id)` waits for every send of the id, and `idle` for all
-  of them), and the snapshot's `in_flight` lists the ids on the wire. A record's reply ids are kept by the record's
-  identity, its port, conversation key and id, so the same id in two conversations replays each one's own. The M2 row of durable-proof.md section 9 had listed F1 as
-  fixed; it is fixed in this change. Where the design is silent, M4a chooses, each choice stated at the code that
-  makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
-  the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
-  date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
-  lazy receipt settles keeps its hold (M4b-1 keeps this choice); G1 counts as not comparable step by step, rather than failing, a
-  run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
-  first commit after a takeover (the runtime hands it again, beyond the trace), or where a copy whose own step a crash
-  cut is answered from the response index (the model's run without the copy); the rest of such a run is not compared
-  with `viz run`, nor are its inputs retried at the end, but its own checks are made on what it ran (order, G2's
-  converse, F1); `tick` commits only when a ledger changed, a restart's snapshot ticking the payload
-  again; within a unit, a member that is a replay or a discard counts as taken, as the model's step takes it; a
-  `receive` retry of one message of a committed unit gets that message's delivery (and a `receive` retry of a message
-  refused as a unit runs, nothing of it being committed); an acknowledgement that throws after a commit does not cut the work after it (the check, the timers, the reports, the
-  publishers), and its error is thrown at the end; a wake before the restart is refused; a hand-off answered `lost`
-  after an attempt answered `unknown`, or before the first commit after a takeover, is reported `unknown` and handed
-  again at the next wake, not at once (a transport that answers `lost` at once would loop), and reported after the
-  instance's window is released (the host may wake the publisher from the report); this run's `unknown` answers are
-  kept in memory only, for the entries still unsettled after a checked commit: after a crash the next run never
-  settles the unit `lost` either (the takeover, then R4's hold: tested with run 1's transport answering `unknown`, a
-  crash at every crash point of run 1's script, and run 2's answering `lost` at the takeover and after its first
-  commit); and the settlements that waited for an instance's
-  window run one at a time, so that one whose report throws leaves the later ones queued for the next wake. A retry of
-  a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is; this holds
-  across a restart with a larger horizon, since the state record's payload now counts, per port, the entries the
-  response index has dropped (`evicted`; a change of the stored payload format, and a payload without it is read as
-  before, judged by its index being full). The store
-  gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
-  from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
-  (`npm run test:durable-runtime --workspace vizlang`, about two and a half hours on one process, much less with
-  `--jobs`; `npm test` runs it reduced) holds G1 (every conformance trace of
-  every example and conformance case on the durable runtime, compared with `viz run` after every step, with a crash at
-  every crash point it reaches and with a second crash at each of the next three points (on up to 250 traces per
-  example or case, sampled evenly), the client resending by id
-  until answered, and every committed input retried at the end for the step's response), G2's converse on those runs
-  (no breach), the order of checks and effects, PUBLISH (also with a wake nested at π1 or π3), the unit receipt and
-  the answers' shapes, RESTART, R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (on the 0.1
-  runtime too: a copy settled by its own identity, the records of two conversations), and the mutations of G6 that
-  M4a's code carries, each failing a gate. M4b-1 and M4b-2 (the entries above) follow. No verdict changes.
-- **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
-  `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
-  docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,
-  `read`, `commit` with the generation, `list`, `outbox`), the in-memory reference model, the transaction of a commit
-  with the deletion rule (D1, and the holds of D2), CHECK (K0 to K6, a fenced check apart from a breach, and what a
-  breach names), and the fault-injecting store of section 8.2. `packages/vizlang/test/durable-store.ts`
-  (`npm run test:durable-store --workspace vizlang`, about two and a half minutes; `npm test` runs it reduced) holds
-  G2 on a small runtime written in the test (each fault of 8.2 on each commit of a workload, one at a time, with and
-  without a crash, and the converse on the honest store; several faults through the run of durable-p5.md section 3.1
-  and the models), the run of durable-op6.md section 1, a paused executor resumed at every point after a takeover, a
-  check of the code against the bounded models of `test:durable-p5` and `test:durable-op6` (which now export their
-  definitions), and the mutations of G6 that M3's code carries, each failing a gate. A breach names every outbox
-  entry not settled in `live` `may have been handed`, unless the executor's memory says it handed it: the manifest a
-  breach reads may be stale, so durable-proof.md 5.5 no longer names an entry behind an unsettled unit `never handed`.
-  The runtime does not use the store yet (M4), and no verdict changes.
-- **The refusal policy: what a component does with a message it does not take (its decisions taken).**
-  docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
-  and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
-  `max`, stale replies, copies, bad messages, refused steps): each consumes the message and reads the next, and only
-  the opening beyond `max` is visible to properties. It reports eight findings, RP-F1 to RP-F8, among them that the 409
-  body does not say why a message was rejected, that `late` is reported for an instant on either side of its window,
-  and that the `Idempotency-Key` keeps the 409 of a value that was only early, so the same request is still refused
-  once the value is inside its window. It proposes three policies, `reject`, `wait` (the message stays at the head of
-  its queue, for values above their windows that time can bring inside them at once, or an opening beyond `max`) and
-  `park` (set aside, with the event `p~Parked`), declared in a `refusals { … }` block of the service and flagged by a
-  warning when undeclared, with the new codes, reports and HTTP answers (and L0-F3's 503 deferral of an opening while
-  the port has `max + 1` entries, under every policy), the argument that keeps them proved (a deferral is a delay the
-  model already has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended, with
-  their refinements after review. No code changes.
-- **OP-6 closed by fencing by generation (item 1 of 0.2; its decisions taken), and its bounded check
-  `test:durable-op6`.** docs/design/durable-op6.md implements the owner's decision Q2 of roadmap-1.0.md (2026-12-16):
-  instead of a lock that proves an owner dead, which no lock can, every run takes a unique generation (`LOCK-g`) and
-  fences the store with it before it reads; a commit compares the generation with the version in one atomic step; a
-  check of an older run is fenced (K6) and the run stops, with no breach; every hand-off and answer carries the store
-  and the generation, and the receivers VIZ controls refuse a lower generation; and a newer run holds every record an
-  older run may still act on until that record's receiver has shown it refuses the older generation. It proves P4 with
-  fencing (Theorem P4F) for any number of executors, pauses, crashes and faulty commits, except two named windows: an
-  HTTP response to a client outside VIZ sent by a run after a later run fenced the store (W-ext), and a hand-off to a
-  peer outside VIZ that does not honor the generation (W-peer); and that a pause with a takeover is a delay, never a
-  breach, on an honest store. It also designs how VIZ's engine realizes the fence on one node (one writer per log
-  segment, the fence as the exclusive creation of the next segment, a seal of the previous one, no truncation, base
-  pointers by exclusive link), which drops the per-commit `stat` of `LOCK-(g+1)`. docs/design/durable-proof.md is
-  updated: OP-6 closed with the windows named, the store interface (`fence`, the generation in `commit` and in a read;
-  SA2 to SA4 extended, its generation part SA2g named in the ledger), the check (K6), the deletion rule (holds, D2), the
-  restart, section 7 (the generation is the fencing token), the gates and the decisions; item 1 now waits only on what
-  OP-0 leaves open. The owner accepted the four points of detail O1 to O4 as recommended (2026-12-16, durable-op6.md
-  section 10). A new test,
-  `packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`, about
-  five minutes; `--full` about eleven), explores two executors at once with every pause: with the five rules,
-  no miss, no rollback, no orphan and no breach without a fault; each rule removed brings back a miss or a breach; a
-  client outside VIZ gives misses inside W-ext only (without the tombstones of R6, above); a faulty store that applies
-  a commit of a fenced generation gives a miss. Nothing of the runtime is built and no verdict changes.
-- **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
-  goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
-  their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
-  "1.0 proves" means and the system model every verdict must carry (processes, storage, network, time, peers,
-  externals, scope of the claim, liveness premises, identity). It catalogues 153 obligations, 81 of them P0, in a
-  cross-cutting group and 14 areas (storage and recovery; encoding and evolution; integrity and state invariants;
-  transactions; faults, time and clocks; fencing and locks; replication; partitioning; consistency and consensus;
-  messaging and logs; derived data and replay; end-to-end correctness and audit; operability and overload; privacy
-  and retention), each with a statement, a method, a target version, a priority, its dependencies and its status
-  today. It lists what is out of scope for 1.0 and why, and reports findings against the current designs, most
-  urgent first: L0's E2 ("a message the transport reports lost was not taken") is asserted by the HTTP adapter after
-  timeouts where the peer may have taken it; OP-6's closure asks for a lock that proves death, while the lock
-  generation is already a fencing token; the store records no program identity; durations run on the wall clock;
-  the `Idempotency-Key` replay does not compare the request; refused steps are answered 500 and retried; externals
-  block the process; request bodies have no size limit; N8 has one clock for the whole system; the colocated
-  transaction does not fit the per-instance store interface; and the response horizon counts commits, not time. It
-  places the work in 0.2's remaining items, 0.3, 0.4, 0.5 and 1.0 as milestones with gates, and lists twelve
-  decisions for the owner. No code and no verdict changes.
-- **The research document for 0.4's composition (N8), its decisions taken.** docs/design/n8-composition.md states what
-  an end-to-end property is, on the product of components joined by links with their declared faults, and why the
-  per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
-  properties that name events of several components) and states five results with their status: the projection of a
-  system's runs onto each component's own check (Theorem 1; closes under side conditions, with one lemma on copies
-  left to write and one discrepancy found in rule 2 for copies of replies); the per-message-key cutoff for
-  key-preserving pipelines of `per` components, one key for a per-key property and r keys for r distinct keys (Theorem
-  2; closes); key views for services that couple keys, such as a queue with a capacity (Theorem 3; a sketch that
-  closes for safety and for `respond` with the global quiet test); a circular assume-guarantee rule for safety, with
-  assumptions on linked ports only (Theorem 4; closes); and liveness when every linked provider answers in the handler
-  that takes the request (Theorem 5; a sketch, a provider that waits for another input left open). The worked target
-  is the queue-worker example with a producer, the queue as a component and a deduplicating ledger: "every confirmed
-  job is processed with effect exactly once" is false as stated when the job's external can fail forever, so the owner
-  accepted in its place "applied or parked exactly once, never both, never dead-lettered", on runs that reach a quiet
-  state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
-  Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
-  owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
-- **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
-  designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
-  failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
-  hashing, AIGER read and write, and two Tseitin encoders; and the trusted base, an LRAT checker of about 250 lines
-  with no imports, a reference encoder, and a certificate checker that builds its own query CNFs from the model and
-  the candidate invariant, with no untrusted AIG operation. It states the checker's algorithm and format, and sketches
-  the proof of K1 (the checker accepts only refutations of unsatisfiable formulas, through RUP and RAT lemmas), leaving
-  the correspondence with the code (Lemma 3) to the proof document of M0.1; it proves K3 (the reference encoding is
-  satisfiable exactly when the AIG's constraint is) and K4 (the same for the polarity-aware encoder). The gates:
-  random formulas against enumeration, formulas mutated to satisfiable and mutated proofs rejected, and, in
-  development only, SAT competition and HWMCC subsets fetched by pinned SHA-256 and cross-checked against a C solver
-  in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
-  each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
-  recommended. No code and no verdict changes.
-- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; accepted as reviewed by the owner, milestone M1).**
-  docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
-  reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
-  injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
-- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2),
-  its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
-  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
-  statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed
-  and Fixed below). Two points found in review, each with a counterexample, are closed: C4r (without a bound on a
-  peer's messages in flight the theorem failed for the runtime, CX1), by the closure the owner chose, c2 (the
-  runtime defers a peer's message while the explanations it can follow disagree on a receipt it needs; no new
-  assumption on the environment), and L0-G (the proof's choice of the model's run, CX2), by lemma F (the run chosen
-  with hindsight, the runtime allowed to hold messages the model's peer took), so L0 is proved under E1 to E5 and
-  C4f. A new test,
-  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, about 40 s; `npm test` runs it
-  reduced), plays the reference explorer's runs of every example and conformance case on the model and on the
-  runtime side by side and compares the abstraction strictly after every action, every external call matched with
-  the model's by name and arguments: 48 programs, 29,372 runs, 78,968 comparisons, no difference. Its `--findings`
-  mode runs the reproductions of the seven places, L0-F1 to L0-F7, where the runtime did not do what the model does
-  (among them a `queue_full` refusal while a settlement is pending, the HTTP adapter's sends of one queue out of
-  order, and a timeline's range checked in the runtime's origin), each now a check of its fix.
-- **P5: any number of faulty commits between two checks (item 1 of 0.2, OP-5, milestone M3), the change D1 to the
-  deletion rule, and its bounded check `test:durable-p5`.** docs/design/durable-p5.md shows that P5 is false for the
-  design as first written (two faulty commits and two crashes of one executor leave a store the restart's check
-  passes while a message sent from a lost commit is out), and proves it, for any number of faulty commits, crashes
-  and executors, with D1: a commit never deletes the commit record of the state record it read. It also proves P4
-  for any number of faults with one executor, and narrows OP-6 (an effect a breach can miss is never an orphan). The
-  owner approved D1, and docs/design/durable-proof.md now rests on it (OP-5 closed; item 1 stays blocked by OP-6 and
-  by OP-0's open points). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
-  --workspace vizlang`, not part of `npm test`, about four minutes; `--full` about 25), explores every interleaving of
-  a small-scope model of the store, the commits, the check and the crashes with a faulty store: it finds the
-  counterexample without D1 (21 actions) and none with it, up to every commit faulty.
-- **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
-  review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
-  an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
-  validator's wherever it writes plain arithmetic, and the exact forms it writes elsewhere are always accepted. The
-  proof found three programs that `viz gen` handles wrongly, left open for a decision: a `-0` written in an integer
-  range, a count or a zone (`int[-0..3]`, `zone -00:00`) makes `viz gen` refuse the program; a negated timeline offset
-  (`now(H) + -3`) is refused too; and a broker on a port named `loc` or `__proto__` loses its `redeliver` and
-  `dead_letter` in the module's service data without a refusal. A new test, `packages/vizlang/test/po17-o7.ts`, part
-  of `npm test` (about 2 s), runs the proof's bounded checks: every string, number and name the generator prints read
-  back by the validator's parser, about 8,000 integer expressions at the edges of 2^53, every form of the instant,
-  timeline and date cases, names that collide with the generated code's, and the three findings (fixed since: see
-  Changed and Fixed below).
-- **The gates of PO17 in `npm run check` (milestone M5, docs/design/po17-proof.md section 5).** A new test,
-  `packages/vizlang/test/po17-gates.ts`, part of `npm test`: G1 validates 1,858 programs with no finding (the
-  corpus, the gate's own programs and seeds 1 to 300 of each of the six differential generators; none skipped); G2
-  rejects each of 88 mutations of the generator (the prototype's 22, the fixes of M2 reverted, and at least one per
-  rule R1 to R68, the bounds R30 to R33 included), printing the rules each targets and the program that rejects it;
-  G3 runs the lemma checks on copies of the sources with each of #43's three fixes reverted, each of which must fail
-  its check, and checks that the helpers a module may import are the interpreter's own functions; G4 fails unless
-  every rule and every branch of a side condition or a bound that the validator counts is used by a program (131 in
-  all). Two programs were added for coverage (`own/bound-edges`, `own/none-and-now`), and the lemma check
-  `call.helper`. The validator now counts the branches it takes (no verdict changes). The gate takes about 9 s.
-- **`viz gen` validates the module it writes (PO17, milestone M4, decisions Q5 and Q8).** Before it writes or prints
-  a module, `viz gen` parses the text back with its own parser of the generated subset of TypeScript (no TypeScript
-  at run time; the package still has no runtime dependency) and checks it against the component, rule by rule (R1 to
-  R68 of docs/design/po17-proof.md, with their side conditions, among them the interval bounds of the plain integer
-  forms and SC-F1): each handler must be the image of the source handler, and the module's data the source's. A
-  module that fails is refused and nothing is written: `"result": "refused"`, the new code `gen.validation_failed`,
-  `findings` (each with `rule`, `handler`, `line`, `message`), exit code 4 (a bug of viz gen, never of the
-  component). Every module of the examples, the conformance and exactness cases and the random programs of the
-  differential generators validates with no finding, in about 1 ms a program; each of 50 mutations of the generator
-  (the prototype's 22, the fixes of M2 and F1 reverted, one per rule) is rejected; and the parser gives TypeScript's
-  tree on every one of those modules (`test/po17-validate.ts`). The library function is `validateModule`
-  (`src/gen/validate/index.ts`); `generate` (`src/check/oracle.ts`) runs it.
-- `scripts/bench.ts`: the benchmark corpus of the checker. It has 41 variants in 11 families (one per engine and
-  feature), each at 3 or 4 sizes, and the verdict and state count of each is fixed, so a change of the search shows
-  as `DRIFT`. It measures the built checker of one checkout, or of two (`--compare`, alternated run by run), and
-  reports the time ratio per variant, per engine and overall. A new workflow, `Bench`, runs its quick set on every
-  pull request that touches the checker, against the pull request's base. For now it only reports: a table in the
-  run's summary and the JSON as an artifact, without failing on a slowdown. An A/A run (the release against itself)
-  gives a geometric mean of 1.004 and flags nothing.
-- **Structured output: a code for every error, limit, warning and stop (item 10, docs/design/item10-output.md).**
-  The keys are added after the existing ones; no key, text, verdict or exit code changes.
-  - Every syntax and type error has `code` (a stable dotted name such as `type.unknown_contract`), `rule` (the
-    section of docs/spec.md its rule is in) and, when its message has parts a program may need, `values`. An
-    error may have `fix`, with an exact `edit` only where the fix is certain (`&&`, `||` and `!` for now).
-  - A `runtime_error` has `code` and `values`, in viz check, viz run and the runtime (`Violation.code`); an
-    `inconclusive` result has `code` (`limit.*`); the warnings of a durable service have `warning_codes`; every
-    `stopped` result and trace error of viz run has `code`.
-  - The registry: docs/codes.md (281 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
-    added; a test checks that none is removed and that every rule names a heading of the spec, and another
-    raises every code with a program (guards no program reaches have no code).
-  - The command line prints `version` as the last key of every object, a usage error as `"result": "usage_error"`
-    and an unreadable or unwritable file as `"result": "file_error"` on stdout (the text stays on stderr, exit
-    code 2), and has `--text`, the same result as text for people (with `ms` and `external_call_bound`, and every
-    control character of a name or message escaped), wherever it is among the options. `viz gen --json` prints the
-    module in an object. A none instant is `runtime.instant_none` and a none timeline value `runtime.timeline_none`
-    in the generated code too. A module generated before is refused by this runtime (see "Changed": the module's
-    version): regenerate it.
-  - A `--trace` file that is not JSON: the result on stdout says so (`trace.invalid`) without the parser's
-    message, which may quote the file; the message stays on stderr.
-- **The parallel search (PO16, docs/design/item11-parallel.md): `viz check --workers N` and the option `workers` of
-  `check`.** Off by default. The search without time expands states on N worker threads and merges them in the
-  serial order, so the result, the counts, the counterexample and the whole store are the serial ones, byte for byte
-  (tested on every program of the corpus with 1 to 8 workers, and with workers lost or hung, which make the search go
-  on serially). `check` stays synchronous and blocks its caller, as the serial search does; an asynchronous entry point
-  may be added later without changing it. With time, with the forms of 0.x and with `--engine bdd` the search stays
-  serial. Measured on one desktop machine (AMD Ryzen 7 3800X, 8 cores and 16 threads, Windows 10, Node 20.14, other
-  programs running), the search alone: 905,237 states, 38.2 s serially, 21.4 s with 2 workers, 12.1 s with 4, 8.4 to
-  10.3 s with 8 when the machine was not loaded; 113,959 states, 4.0 s serially, 1.6 to 1.8 s with 4 or 8 workers.
-  The whole `viz check` command on the 905,237 states: 37.6 s serially, 11.9 s with `--workers 4`. The pool's start
-  costs about 0.5 s, and each worker about 40 to 70 MiB of memory. One pool of workers is kept idle after a check, for
-  the next check with the same number of workers; `disposeWorkers()`, beside `check`, ends it. Where worker threads
-  are denied (Node's permission model), or the workers are lost or hung, the check goes on serially with the same
-  result; a worker refuses texts that build another program than the one checked. A worker's answer for a chunk is
-  bounded (16 MiB, and the successors the remaining state budget can take plus 4,096): a wide action no longer makes
-  a worker keep every successor of its chunk; past the bound, the main thread expands the rest of that chunk itself,
-  with the same result, and the parallel search goes on. A pool ended (another number of workers, a lost worker,
-  `disposeWorkers()`) is waited for until its threads have exited before another starts, and `disposeWorkers()` returns
-  then (synchronously, at most ten seconds). A worker is given the program only with its first chunk of a check, so
-  no program waits in the queue of a worker that a later chunk would wait behind.
-  The workers get about half the stack depth the main thread has left (not Node's default 4 MiB), so that a state too
-  deep for the main thread overflows a worker first and is redone there, as the serial search would fail.
-- `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
-  core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
-  over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
-  as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
-- `test:durable-runtime --jobs N` (`packages/vizlang/test/durable-runtime.ts`; default: the cores but one, at most 10): the suite
-  on N worker processes (Node's `child_process.fork`, no new dependency). The units are the gates on the code but
-  `g1` and `g1-engine` (one unit, in their order), each mutation (its gates in their order, up to the first it fails),
-  and `g1` and `g1-engine` in parts of each pair's traces. The output is the one of `--jobs 1` (the run on one
-  process, as before) but for the times: the same lines in the same order, the same tallies, reasons of runs not
-  comparable, failures and verdict. A part with a failure is run again with its entities numbered as on one process.
-  `npm run check:parallel` runs it with `--jobs 1`, its pool already using every core.
-  `--quick` (in `npm test`) on 4 workers: 274 s instead of 942 s on one process, with another full run on the same
-  machine. The full run, 8,849 s (about two and a half hours) on one process, took 1,371 s (about 23 minutes) with
-  15 workers, the default on 16 logical cores (8 physical, AMD Ryzen 7 3800X), and 2,019 s with 10 workers. Its
-  longest unit is well under five minutes, so the machine's throughput bounds it: each process runs about twice
-  as slowly when every core is busy.
+**Dates and zones**
+
+- **Named time zones**: `zone Europe/Paris`, with the release of the rules in the service (`tz 2026f`). A day can have 23 or 25 hours, and
+  the checker follows it. [Spec](docs/spec.md#named-zones), [proof](docs/design/item4-proof.md), [examples/daily-cutoff](examples/daily-cutoff).
+
+**Checker**
+
+- `--workers N` spreads a search without time over N threads, with the same output but at the edge of the stack
+  ([docs/limitations.md](docs/limitations.md)). [Design](docs/design/item11-parallel.md).
+- `--accelerate` skips the periods of a poll or a heartbeat in which nothing else can happen. Where both searches end, the result is the
+  same. [Proof](docs/design/item7-proof.md).
+- `--brokers native` stores fewer states for a port with a broker, with the same result. Of several violations at one depth it can show
+  another one. [Spec](docs/spec.md#brokers-01), [proof](docs/design/item3-proof.md).
+- `--engine bdd` takes opaque values, dates without `time`, and `duration` values. [Spec](docs/spec.md#engine-e4-wide-integer-ranges-01).
+- A code for each error, limit, warning and stop. [Codes](docs/codes.md), [design](docs/design/item10-output.md).
+
+**Durable runtime**
+
+- **`serveDurable(generated, { folder, create, peers })`** keeps the state, the answers and the messages that are owed in a folder of this
+  machine. After a crash the next start goes on from there, and a retry gets its answer. One process at a time serves a folder, and a
+  start beside it is refused. A later run fences an earlier one. The store is VIZ's own.
+  [Spec](docs/spec.md#a-service-that-keeps-its-state-in-a-folder), [design](docs/design/durable-folder.md), [proof](docs/design/durable-proof.md).
+- `create: true` is for the first start alone. `replaces` goes on with a program whose handlers changed. `ended` says how the service ended.
+- `peerAuth` signs what one durable service sends to another (Ed25519). `settleUnit` and `stopRuns` are for the operator, when a peer does not
+  say what it did. [Proof of fencing](docs/design/durable-op6.md).
+- `idHorizon` and `recordHorizon` say how long an id is remembered. `onOwed` and `onDeferred` tell what waits.
+
+**Brokers**
+
+- The runtime plays the broker's part on a port with `redeliver`: it counts the deliveries, makes `p~DeadLetter`, says how many messages the
+  adapter may ask for (`places`), and tells what a broker does against its declaration. The adapter to your broker is yours to write.
+  [Spec](docs/spec.md#brokers-01), [proof](docs/design/f9-redelivery-proof.md).
+
+**HTTP adapters**
+
+- **A unit of messages**: `serveHttp` takes the messages of one step as one, each with its own outcome, or none of them. `Runtime.receiveUnit` does the same
+  for a host with a transport of its own. [Spec](docs/spec.md#over-http), [design](docs/design/durable-l0.md).
+- `authenticate` gives each request its sender, and `cors` lets pages of named origins call. Both adapters have them.
+  [Spec](docs/spec.md#over-http).
+- `onNotice`, `onRequestError`, `settleMessage` and `RefusedStep`. The header `Viz-Contract` lets a client see that it was made for another
+  contract. `peers` is read at each try, so a receiver can move while messages wait for it.
+- `runtime.exportInstance` gives the state of an instance, and `runtime.importInstance` takes the instance out or puts that state back. The spec says what must hold
+  first. [Spec](docs/spec.md#generating-code-and-running-it).
+
+**Tools**
+
+- **`viz openapi`** prints the OpenAPI 3.1 description of a service. [Spec](docs/spec.md#describing-the-service-openapi).
+- `--text` prints a result for people. `viz gen --json` puts the module in an object. `viz run --max-states`.
 
 ### Changed
 
-- **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
-  conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
-  id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
-  the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
-  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
-  `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
-- **The runtime defers a peer's message whose receipts it cannot tell (C4r, closure c2).** On a port whose queues
-  are kept in order and that has no `loss` or `dup` budget, a peer's message that one explanation of what the
-  runtime saw could send only after taking a message still in flight, and another without, is not taken until
-  settlements tell them apart: `Delivery.outcome` `deferred` with the new `reason` `"receipt"`, no event, nothing
-  recorded, its id included; over HTTP 503 with `Retry-After: 1`, `"reason": "receipt"` in the body, and not kept for
-  its `Idempotency-Key`. Before, such a step could be refused as `queue_full` where no run of the model refuses it
-  (CX1 of docs/design/durable-l0.md). The runtime keeps, per queue, the configurations of the explanations a run of
-  the model can follow (lemma F). docs/limitations.md states how long a message can wait. `test/durable-l0.ts`
-  compares the abstraction with `--late-settle` also while settlements are held back (up to the messages the
-  model's peer took, `G`), has six written pairs (CX1 with `queue 1` and `queue 2`, CX2, CX1 with an opaque
-  value, and a refused step made again after an external call), `--strict-g` (the proof's former choice of run, which
-  fails on CX2), and three new `--findings` checks; test/brokers.ts has four new checks.
-- **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
-  docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
-  refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after
-  the check. A port may not be named `loc`, `portByName` or `__proto__` (`type.reserved_name`): with a broker on such
-  a port, the module's service data lost the port's `redeliver` and `dead_letter`, or `viz gen` refused it. No example
-  or conformance case uses either form. `viz gen`'s check of the module's service data (R65) now compares every key
-  of the service as the typechecker built it: it leaves out only source positions and the derived index of the
-  ports, and reads a `__proto__` key as data, so a module whose service lost a broker entry is refused; the
-  service data `viz gen` writes and the runtime reads keep such keys the same way.
-- **Breaking, the runtime: a delivery to an instance while a step of that instance is going on is refused
-  (`runtime.reentrant_delivery`).** docs/spec.md ("Routing") promises one message at a time per instance, but a
-  host callback the runtime calls during a step (an external's adapter, `schedule`, `output`, …) could call
-  `receive`, `fire` or `timeout` on the same entity. That nested step committed, and then the outer step committed
-  the state it had computed from its own earlier snapshot, erasing the nested update: a lost update the model does
-  not have. Now such a call, and `tick` or `settle` while the step's state is not final, throws a `RuntimeError` of
-  the new code `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything: the
-  instance, its seen ids and its timers are unchanged, and the outer step goes on (an adapter that lets the error
-  out refuses its own step with that code). The window runs from the start of the call until the instance's state is
-  final (committed, with its timers passed to `schedule`, or refused); while a committed step hands its messages to
-  `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the transport out of the
-  queue's order) and `settle` and `tick` are taken; `onViolation` for a refused step and `onBreach` come after it,
-  and may deliver. A delivery to another entity is taken at any time, as before. A host that delivered to the same
-  entity from an adapter or a callback must defer it until the call returns. `serveHttp` answers such a refused
-  delivery with the 500 of a step that threw, records neither its `Message-Id` nor its `Idempotency-Key`, and the
-  sender's retry is delivered. With nested deliveries to the same instance gone, the bookkeeping that #53 added for
-  them (ids kept as unowned, attempts going on and the ids they hold) is removed: a refused step's id is always the
-  last one recorded, and is forgotten. `test/breach.ts`: the four cases of a nested delivery to the same entity now
-  check the refusal, and new cases cover each entry, the callbacks after a commit, another entity and `serveHttp`.
-
-- **A generated module runs only in the runtime of its own version (PO17, decision Q6).** `viz gen` writes the
-  version of vizlang into the module (`export const version`, also `generated.version` and the first line), and
-  `new Runtime` and `serveHttp` refuse a module of another version, or one without a version (any module generated
-  before), with a `RuntimeError` of code `runtime.module_version` (`values`: `module`, `runtime`). After upgrading
-  vizlang, run `viz gen` again on the same sources. The handler context the generated code calls changed with the
-  fixes below (`x.arg`; `x.ref` gives null for none, refused by `x.test`, `x.lineTest`, `x.start` and `x.arm`;
-  the helper `dateBin`; `calendar` takes the date as evaluated), which is why an older module cannot run in it.
-- A `runtime_error` now says where it happened in `viz run` and in the runtime: `where` (such as `"line 4"`), the
-  line `viz check` already printed, is a new key of `viz run`'s violation (after `message`) and of the runtime's
-  `Violation`. The HTTP adapter's peer still sees the kind, property and code only. No other key changes.
-- The generated code runs a `for` in the collection's order, as before, and this is now the documented contract
-  (PO17, decision Q2): it is one of the orders `viz check` explores; `viz run`'s `order` is the model's, not the
-  generated code's (docs/spec.md, "Generating code and running it"; docs/limitations.md).
-
-- The 0.1 search without time is about 1.6 times faster per state (item 11, docs/design/item11-target.md), with the
-  same results, state counts, counterexamples, order of the search and stored states. On the built checker,
-  `scripts/bench-scale.ts` gives 905,237 states in 26.9 s instead of 42.8 s (33,600 states per second instead of
-  21,100), peak 58 MiB instead of 70 MiB; with 8 workers (the option `workers`, unchanged and off by default), 107,800
-  states per second at 905,237 states, 109,700 at 1,453,248 and 100,700 over 11,935,314, instead of 84,600, 84,100
-  and 75,600. The changes: the ordered values of an expansion are listed only when a field of an ordered type asks
-  for them; a message equal to an earlier one of its queue is found without writing the messages' JSON texts when
-  their values are primitives, in a queue of at most 32 messages (by the texts otherwise, and above that, so that the
-  work stays linear in a long queue); the encoder of a state keeps its renamings and functions from
-  one state to the next instead of making them per state; the store's columns have one class per kind of typed
-  array, and a field is compared with the expanded state's without reading the columns again; a step's copy reads
-  and writes the known keys by name. The design note gives the argument of each (PO18) and three changes measured and
-  not kept. The table of opaque names (`#k`) is bounded, so that a host's state holding a name such as
-  `#1000000000` does not fill it up to that number when a counterexample is replayed. `scripts/bench-scale.ts` takes
-  `--workers N`, and marks a size where the parallel search did not run or finished serially (`parallel: false` and
-  the reason in the JSON, "serial fallback" in the line). `test/share.ts` checks the new comparison of messages
-  against the set of texts on 22,500 random queues, both sides of the bound; `test/encode.ts` replays a
-  counterexample with the name `#1000000000`.
-
-- The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
-  states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%
-  more time (37.4 s instead of 36.2 s, three alternated runs each) (docs/design/item11-sharing.md, 7.1).
-  Each string's place is one 32-bit number, its length one byte, a state's count one byte and its action two
-  bytes, each with an escape to a map for larger values, in columns of pages that are never copied once past the
-  first. Results, state counts and the order of the search are unchanged. A search of more than about 4 GiB of
-  state records now stops with an internal error.
-
-- A step copies only what it writes into (structural sharing, item 11): the state object, the queues, the
-  conversations and the other containers the semantics changes in place are new, and the messages, the records of
-  `dedup` and, with the interpreter's own component, the variables are shared with the step's input (nothing writes
-  into them; a timer of a map entry now clears its deadline in a copy of the variables). The copy of the whole state
-  was about 16% of the search. `test/share.ts` runs the corpus with the shared parts frozen
-  (`VIZ_SELFCHECK_SHARE=1`, which any test run can set) and checks that every step leaves its input unchanged; results
-  are byte-identical. On the built checker, 905,237 states take 35.1 s instead of 42.0 s.
-
-- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation):
-  - the sender of the message gets the violation's `kind`, `property` and `code` only. Its message and values, which
-    can come from the component's state, go to the runtime's `onViolation` only;
-  - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
-    retry with the same id is delivered again instead of being discarded as a copy (and a sender that keeps
-    failing reaches `onLost`). A `dedup` port forgets that id the same way. A step that throws after it committed
-    (a host's `schedule` or `output` callback) keeps the id. On a `provides` port, a request with an
-    `Idempotency-Key` is answered as before: the 500 of a refused step is kept under that key and replayed, so a
-    retry with the same key does not run the step again;
-  - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
-    violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it. The message of a
-    `RefusedStep` has the violation's kind, property and code only, so the adapter's own line on standard error
-    has no value of the state (what an `onError` throws or rejects with is written as it is);
-  - an `onError` that throws while the adapter reports a timer's error, breaches or refused step is no longer called
-    again from the timer's error path, where a second throw escaped the timer: the adapter writes both errors to
-    standard error and goes on. The same for an `onError` that returns a promise that rejects (no unhandled
-    rejection), and for a thrown value whose description itself throws.
-
-- The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
-  instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
-  (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
-  results are byte-identical. On the built checker (with each part of a state stored once), 905,237 states take 43.3 s instead of 70.5 s.
-- `scripts/bench-scale.ts` and `scripts/bench-states.ts` measure the built checker (`packages/vizlang/dist`, as `viz`
-  runs it) instead of the TypeScript sources through `tsx`, which ran about 1.6 times slower (tsx wraps every
-  function to keep its name); they stop if the sources are newer than the build (run `npm run build` first). The
-  numbers given before for item 11 were measured through `tsx`: their ratios hold, their absolute values are low by
-  about that factor. On the build, `bench-scale` gives 905,237 states in 65.4 s with the byte encoding alone
-  (105.6 s through `tsx`), and 69.8 s with each part of a state stored once (108 s through `tsx`).
-
-- The 0.1 search without time keeps each part of a state once (item 11, second part, option G,
-  docs/design/item11-sharing.md), with the same states, order and verdicts. Each field of a state, and each
-  conversation of a keyed port, is stored once in an exact table of its own (an id is given only after every byte is
-  compared, and never reused), and a state's record is its shape and the ids of its fields, with a reference in place
-  of each conversation. The design note proves that two records are equal exactly when the canonical keys are. At
-  905,237 states the store takes 53.8 bytes per state instead of 92.7, and on two keyed programs scaled up 124 and 127
-  instead of 178 and 170; `scripts/bench-scale.ts`: peak 105 to 108 MiB instead of 141 to 144 MiB, in 108 s instead of
-  103 s. `test/encode.ts` now sends the states of the corpus and 1,000 random changes per program through the store
-  (ids, decode, the expanded code, `equals`), with the hash as it is and with every hash equal, and the self-check
-  (`VIZ_SELFCHECK_ENCODING=1`) also compares each new state's expanded record with the code of its key. One-byte
-  string tokens are now ids 0 to 127 (bytes 224 to 255 are references).
-- The 0.1 search without time is about 1.55 times faster and its peak memory about 7 times smaller at 900,000
-  states (item 11, second part, docs/design/item11-encoding.md), with the same states, order and verdicts. A state is
-  kept as a byte code of its canonical form in an arena instead of its key text in a `Map`: a table of ids finds a
-  state again by comparing its bytes in full (the hash only skips comparisons), the state to expand is decoded from
-  its bytes, and the values present come from a count stored with it instead of a second canonical form. The encoder
-  writes the code of the canonical key's JSON value in one walk, next to `canonical`, and the design note proves the
-  two equal. `test/encode.ts` checks it on 20,000 random values and on the states of the corpus (as found and
-  perturbed: -0, NaN, undefined, `__proto__`, integer-like keys), and `test/encode-corpus.ts` runs the corpus with a
-  self-check (`VIZ_SELFCHECK_ENCODING=1`) that compares every decision with the text keys, also with every hash
-  equal. The search with time keeps its text keys for now. `scripts/bench-scale.ts`: 905,237 states in 105.6 s
-  instead of 163.8 s, peak 137 MiB instead of 1,012 MiB.
-- The checker is about 1.5 times faster (item 11, first part), with the same states, order and verdicts. A state is
-  copied by a direct walk instead of a JSON round trip, with the same result (`test/clone.ts` compares the two on
-  20,000 random values, -0, NaN, undefined and functions included), and a state's canonical form is computed once per
-  expansion instead of twice. `scripts/bench-scale.ts`: 905,237 states in 165.5 s instead of 253.1 s.
+- **The search without time is several times faster**, and takes less than a seventh of the memory at 900,000 states. The search with
+  time is about twice as fast. States, order and results are the same. [Without time](docs/design/item11-encoding.md),
+  [with time](docs/design/item11-timed.md).
+- `--engine bdd` is faster and takes less memory where its sets of integers are large.
+- A long counterexample with time comes sooner: one of 1,085 steps took 21 s, and takes 0.4 s.
+- A step takes time linear in what its handler does. It was more with large maps and sets. [Proof](docs/design/po9-proof.md).
+- The runtime runs a `for` in the order of the collection, as before. The spec now promises it.
+- `examples/queue-worker` counts the tries for each job. The checker finds a violation in its component of 0.1.
 
 ### Fixed
 
-- **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
-  from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
-  date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A
-  component with a date clock is now always checked by the search over the step function, which has it, and gets
-  the verdict of its property (the same as with a date variable). No other program of the tests, the examples or the
-  conformance cases changes verdict. Regression in `packages/vizlang/test/date-clock.ts` ("a clock with no date
-  place").
-- **docs/design/refusal-policy.md, row R4 (a timeline value outside its window).** It said that the rejection records
-  nothing, which is true of the 0.1 runtime only. The row now says what each runtime does: the 0.1 runtime rejects
-  before the step and records nothing (409, kept for the `Idempotency-Key`); the durable runtime commits the
-  rejection of a single delivery, as every `rejected` delivery, with its 409 in the response index, and answers a
-  retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), that commit also recording any
-  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit with
-  a rejected member is refused whole: none of its input and none of its component changes are committed, but a
-  breach its attempt found is still recorded, by an observation commit with the ledgers before the unit and an id
-  from the occurrences, the same at every retry (po11-proof.md section 9).
-- **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
-  docs/design/durable-l0.md).**
-  - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,
-    so a peer that answered before its acknowledgement arrived (a broker that redelivers before the Nack's POST is
-    answered) was refused as `queue_full`. The runtime now follows each peer's protocol state and settles, before
-    the step of a peer's message, the messages in flight that the message implies the peer took (a lazy receipt); a
-    later `settle` of them changes nothing. Over HTTP the broker's redelivery gets the model's 200. On a queue kept
-    in order, a message settled as taken settles the earlier ones of its queue first (a transport that processed B's
-    settlement before A's left A counting toward `queue`). The peer's side is a log of what the component sent and the
-    points every explanation may have reached, not sets of states moved at each settlement: a peer that sent M and N
-    and then took A, whose settlement arrived before M, made the runtime settle a later message in flight that the
-    peer had not taken (found in review).
-  - L0-F2: the HTTP adapter POSTed every message at once and retried each on its own, so two messages of one queue
-    could reach the peer out of order. It now sends one queue (entity, port, conversation) one message at a
-    time, in order, across retries; after `close` it still starts no request and arms no timer.
-  - L0-F3: an opening on a keyed port that found `max + 1` conversations (open, or closed with a message in flight)
-    was taken and refused, though the model's peer cannot send it then. It is now not taken (outcome `deferred`, HTTP
-    503 with `Retry-After`), and nothing of it is recorded.
-  - L0-F4: the runtime kept the last 64 `dedup` records per port, also when the model kept more, so a copy of a
-    conversation's last message could run its handler again. It now never drops a record the model keeps.
-  - L0-F5: the memo of a pure external dropped entries whose values were only in the clients' last messages, which
-    the model keeps. The runtime now keeps each queue's last taken message, and its memo every entry the model's has.
-  - L0-F6: a rejection for a timeline value outside its window reported a receive event; it now has `events: []`,
-    as every rejection.
-  - L0-F7: the runtime kept a timeline's counter and values as the counter gives them and checked each for range,
-    where the model, whose counter starts at 0, checks them less the instance's first reading: with the readings
-    -(2^53 - 1) and then 2^53 - 1, both exact, the runtime took a step the model cannot take. An instance now holds
-    its counters and timeline values less its first reading, as the model, and translates at the boundary (readings
-    and message values arrive absolute; the events and `snapshot` give absolute values), so the step function's
-    checks are the model's. A reading more than 2^53 - 1 from the first one, and a step that would store a timeline
-    value beyond 2^53 - 1 as an absolute number, are refused (the step throws; over HTTP a 500). The wire format and
-    `viz gen`'s output do not change.
-- The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
-  500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
-  responses of steps the runtime took are kept now; the retry is delivered.
-- The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
-  window, `at_most`, a `bound` or a fault budget, and the zone `-00:00`. It gave `-0`, so a variable of `int[-0..3]`
-  started at `-0` in `viz check` and `viz run` but at 0 in the generated module, and `viz gen` refused these programs.
-- The runtime: a host's source of `new` values (`fresh`, a function) that delivered to another entity left the step
-  that called it with the other step's list of values made, so the step's next `new` could give a value the other
-  step had already used. The step's own list is now restored after each call, as after an adapter's answer. With the
-  model's rule (`fresh: { avoid }`), the values made and the state are the step's own, read before `avoid` runs.
-- `serveHttp`: `onLost` is called in a microtask after the call that sent the message returns (a message with no
-  peer URL is still settled at once, before it returns), so it may deliver a fallback to the same entity; `idle` and
-  `settled` no longer wait for it, and its error goes to stderr instead of an unhandled rejection. After `close`, the
-  adapter arms no timer and starts no request (a message sent then is lost). A step refused with `runtime.reentrant_delivery` is not kept for its `Idempotency-Key`, so
-  the sender's retry is delivered.
-- **The generated code mixed an exact value beyond 2^53 with plain numbers (PO17, finding F1 of the lemma
-  document).** `viz gen` wrote `+`, `-` and `*` as plain JavaScript arithmetic when the result's bounds were safe,
-  without checking the operands'. An operand beyond 2^53 is held exactly as a bigint, so `a + b - 1`, with `a + b`
-  reaching 2^53, threw a TypeError in the generated code, and `(a + b) - (a + b)` gave a bigint where the checker
-  gives 0. The plain form now needs safe operands too, and the conformance case `po17-f1-operand-beyond` covers it
-  (it fails on the previous generator). No verdict of `viz check` changes; regenerate modules with `viz gen`.
-- The runtime: a step refused (or that throws before it commits) after a host adapter delivered another message, with
-  another `Message-Id`, to the same entity during the step (from an external predicate's answer) kept its own id, so
-  a retry on a `requires` port was discarded as a copy (over HTTP, a 200 `discarded`) although the message was never
-  handled. The id is now released whenever no committed step holds it: forgotten if it is still the last one
-  numbered on its port, else kept with its number and marked unowned, so its next arrival is delivered as the
-  message and a new id never takes a number a committed record may hold. It is kept only when a delivery nested in
-  the step, with the same id, committed on a `dedup` port (its record holds the id's number). On a `dedup` port the
-  retry already ran the handler (no record matched it), and still does. (Superseded before release: such a nested
-  delivery is now refused, `runtime.reentrant_delivery`, see "Changed".)
+**Checker**
 
-- **The generated code now agrees with `viz check` and `viz run` in ten more places (PO17, milestone M2).** Each was
-  found by running a handler through both at the same inputs, and each is now a conformance case that fails on the
-  code before this fix. No verdict of `viz check` changes: the interpreter is unchanged, the generated code now
-  does what it does.
-  - an external's argument beyond 2^53 followed by an argument that fails: the runtime reported the later error
-    (a division by zero) instead of `runtime.beyond_exact` (`po17-a-arg-order`), or called the external of the later
-    argument before it refused the step, a call to the host's adapter that the model does not make
-    (`po17-a2-arg-call`). Each argument is now refused as it is evaluated;
-  - a calendar function or a date operation with a date that is none and another operand that fails:
-    `runtime.date_none` instead of the other operand's error (`po17-b-calendar-order`, `po17-c-date-order`). Both
-    operands are now evaluated first; the same for a comparison of two instants or of two timeline values whose second
-    operand fails (`po17-k-instant-order`, `po17-l-timeline-order`);
-  - `-n` with n = 0, and a product of 0 and a negative number, gave `-0` in variables and messages (JSON writes it
-    as 0, but `Object.is` and division by it tell it apart); the generated code never makes `-0` now
-    (`po17-d-negative-zero`);
-  - `start T at t` and `start m[k].t at t` with t none, and a timeline value that is none in a comparison, had no
-    line (`where`) in the runtime (`po17-e-start-where`, `po17-e2-entry-timer-where`, `po17-f-timeline-where`).
-  - an external's answer of -0 from a host that calls the step function directly (`Semantics.step` with a function
-    or a list of answers; the runtime and `viz run` already refuse an answer that is not a boolean) was kept as -0 in
-    the calls, the memo of a pure external and the state by the interpreter, and turned into 0 on the generated
-    path; the step function now makes it 0 before the handler sees it (`test/share.ts`).
-  - The conformance suite compares more: a `runtime_error` by its message, `where`, code and values (over HTTP, its
-    code), and variables strictly, so that `-0` is not taken for 0; and each call of an external predicate by its
-    name, its arguments (strictly) and its position among the step's sends, in process and over HTTP, not only the
-    number of calls (a call answered from a pure external's memo, and the repeat of `checkPure`, are matched as
-    such; `po17-g6-call-after-send`).
+- A proof on a port with a broker could be false: see the first table above.
+- A proof could be false in a program with time and durations near the largest that the language takes, 2^47 ms (some 4,400 years): with eleven instants of that size, a violation was
+  not found. The result of such a program is now `inconclusive`, with `limit.beyond_exact`.
+- A proof could be false in a program with an enum value named as a member of JavaScript objects, such as `toString`: a comparison with it was always false.
+- An external, or a timeline, named `toString`, `constructor` or `hasOwnProperty`, with no function of that name in your `externals` or `counters`: the function that every object
+  has was asked, so a step could be taken on an answer that nobody gave. It is a `runtime_error` now, as for any other name.
+- The false errors of the second table: such an enum value, `duration` fields, `now(D)` with no date elsewhere, and more than 12 externals.
+- Some counterexamples ended in an internal error, "the counterexample cannot be replayed". They are now shown: with a pure external, or
+  with entries of a map or a set that cannot be told apart.
+- A start with decimals of ms, or in the last unit of the range of dates, is shown as the run has it.
+- A result longer than the longest string of Node.js, some 540 million characters, ended in an internal error. It is printed.
 
-- Three places where `viz gen`'s code and `viz check`/`viz run` disagreed (PO17), each now a conformance case:
-  - an ordered variable assigned none: the runtime refused it; it is valid, as for opaque values and dates
-    (only sending none is an error) (`ordered-none`);
-  - an external's argument beyond 2^53: the runtime passed it on; it is now the runtime error
-    `runtime.beyond_exact`, as in the checker (`big-arg`);
-  - an enum value named like a member of `Object.prototype` (`toString`, `constructor`): the checker, E4 and
-    `viz run` read it as a variable and reported a runtime error that is not there. **Verdict change**: such a
-    program can now be proved (`enum-tostring`).
+**Commands**
 
-- A component variable or an enum value named `__proto__` is refused (`type.reserved_name`), as a map field of that
-  name already was. Each is a key of a plain object in the checker, where that name sets the prototype instead of
-  a value: a program with a `bool` variable `__proto__` explored 2 states where the same program with another name
-  explores 5, and an enum value `__proto__` gave a runtime error. Every other kind of name (ports, messages and
-  their fields, protocol states, types, timers, parameters, loop variables, properties, externals) behaves the same
-  with that name, checked one by one, and stays accepted.
+- **An output that is cut has exit code 2 in every command**, and one line on stderr. When the reader closed the pipe before the end, as `head` does in
+  `viz run --seed 1 --steps 1000 … | head`, `viz check` and `viz run` said nothing, and gave the code of their result: 0 for a proof that nobody could read.
+  `viz gen` ended in a stack trace with 1, the code of a violation. The same holds for a file that takes no write, or only a part of one: when a disk became full,
+  the file was cut, with the code of the result. What is still in the pipe when its reader closes is lost with no word. [Spec](docs/spec.md#checker-output)
 
-- A state a host's own component builds is keyed as JSON writes it: an own variable `__proto__` is part of the key
-  (an assignment set the prototype and left it out, so two different states could be one), and a value JSON writes
-  another way (a `Date`, a boxed value, a `toJSON`, a Proxy) is stored as canonical's key text itself, as before item 11,
-  with the values present taken from it. Programs of the language are not affected.
+**Generated code**
 
+- A module with a timer that starts at a date and an offset, such as `start T at day_start(now(H)) + 16`, did not pass `tsc --strict`.
+
+**Runtime and `serveHttp`**
+
+- **A step that `viz check` proves could be refused with `queue_full`**, because the peer had answered before the message counted as settled.
+  The runtime now follows what the peer must have taken. A step can still be refused so, in fewer cases
+  ([docs/limitations.md](docs/limitations.md)). [Proof](docs/design/durable-l0.md).
+- Two messages of one queue could arrive in the wrong order.
+- An instance on a keyed port got slower with each conversation that had ended.
+- `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity.
+- `dedup` could forget a record too soon, so that a copy ran its handler again. A pure external could be asked again.
+- A timeline could take a step that the checker does not have, with counters near 2^53.
+- An `async` function of the host that rejects no longer ends the process. A `retryDelay` or `timeout` over 2^31 - 1 ms works.
+- The answer 413 could be lost, because the connection was closed too soon.
+- A hook that is a method kept no `this`.
+
+### Security
+
+- **A client no longer sees an error text of the host.** 0.1.4 began this. In 0.2 it holds for all functions of the host, and the text of a
+  violation is not sent either. The answer has the kind, the property and the code.
+- A long decimal of an `ordered` type could hold the process. Its cost no longer grows with the square of its length.
+- What the adapters write to standard error has its control characters escaped.
+
+## [0.1.4] - 2026-12-30
+
+**Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
+such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
+though the sender tried again.
+
+**Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
+this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
+`std/broker.viz` has them.
+
+### Fixed
+
+- **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
+  was answered with a 500 that had that text; so were the clock, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach` and `schedule`. The answer now says `the step
+  failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that has no implementation, that returns what is no boolean,
+  or that answers in two ways under `checkPure`, and a `fresh` that throws an error, are still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
+  text (standard error, without `onViolation`). What the runtime itself says of a request, or of a violation of the component, keeps its text.
+- **`serveHttp` answered 400 when a function of the host threw a `BadMessage`,** for example an external that delivers to another runtime. A peer that sends with
+  `serveHttp` takes a 400 as the end of its message, so the message was lost, with no word to the host. It is a 500 now, and the
+  peer tries again. **If your `onBreach` or `schedule` can throw a `BadMessage`:** the step is already kept there, so the peer's next try is now a second message to
+  the component on a `provides` port without `dedup`. Any other error thrown there did this before too.
+- **A message to a `requires` port was lost when its step failed or was refused.** Its `Message-Id` was kept all the same, so the peer's next try was `discarded` as
+  a copy of a message that was never taken. Now the id is kept only with the step: the next try is taken, once. Where the step was kept and `onBreach` or
+  `schedule` threw after it, the next try is a copy, as before. All releases since 0.1.0 have the fault.
+- **A message to a `provides` port was lost when its step was refused, though the cause passed.** The 500 of a `violation` was kept for its `Idempotency-Key` and
+  replayed to each next try. No answer of 500 is kept now: the next try is delivered. **What changes for you:** a step that is refused each time is
+  tried, and told to `onViolation`, at each try of the sender (3 with `serveHttp`), where it was told once. So it is on a `requires` port, where the
+  sender's `onLost` is then called; before, its second try was `discarded`, and nobody was told. Every other answer is replayed as before.
+- **An error whose message is an object that JSON cannot write, thrown by `fresh`, left the request with no answer and ended the process.** It is
+  answered as the others.
+
+### Documentation
+
+- The spec says where `proved` does not hold on a port with `redeliver` or `dead_letter`, and what to do. No verdict changes in this release.
+
+## [0.1.3] - 2026-12-28
+
+**Update if you rely on `proved`.** In all releases before this one `viz check` could say `proved` of a program with a violation, in three
+cases: a port with a `reorder` budget; a message with a timeline value; and an external called inside `exists`, `all`, `count` or `sum`.
+Check such programs again with this version. A program with none of the three keeps its verdict, its states and its transitions, but for the new limit
+on the runs of one step, below.
+
+### Fixed
+
+- **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
+  call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
+  aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
+  non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
+  replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
+  not, or makes a `new`, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
+  entries; when no property names the external and the body makes no `new`, nothing sees the order, and the counts are what they were. Its verdict can change
+  from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
+  call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
+  five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
+  a field of the entry when it is put in, so that the aggregate calls nothing. A trace saved with an `order` for a `for` that runs
+  after such an aggregate, or that contains one, needs the choices of the aggregate too, in their place. All releases since
+  0.1.0 have the fault. The spec said that an aggregate has no side effect; it is corrected.
+  **Not repaired here:** a few other programs with a map or a set, also with a plain `for` and no such aggregate, can still end in an internal
+  error of the replay ("the replayed state at step 8 differs from the state found by the search", or "the counterexample cannot be
+  replayed"). The search has then found a violation, which it cannot write out: it is never a `proved`. All releases since 0.1.0
+  can do so; the 0.2 line has the repair.
+- **A step with too many runs ends the search instead of holding it for hours.** One step (one action in one state) lists at most
+  1,000,000 runs, each an order of the entries of its loops and aggregates with a result for each call, or `--max-states` when
+  that is given and larger. Past it the result is `inconclusive`, and the reason names the action, and the violation when one was found and only its trace
+  could not be rebuilt within the limit. A `for` whose body does
+  not commute is bounded too: a program with a loop over ten entries, or
+  over eight with a call each, that ended after many minutes may need a larger `--max-states`.
+- **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
+  ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
+  the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only
+  they reach was missed, or found later than its shortest run. Now a message is left out only when the one just before it is equal to it. A program is touched only with
+  `reorder N`, a queue with three or more messages of which two equal ones stand apart, and such a run; `order none` was right, and
+  so was every program without either form. A verdict can change from `proved` to a violation and from a violation to a shorter one, and `states` and
+  `transitions` of such a program can change: with more of them, a search near `--max-states` can end `inconclusive`. `viz run` now accepts such a take in a trace, and `--seed` draws from the longer list. All releases since 0.1.0 have the fault.
+- **`viz check` could say `proved` of a program whose reply the runtime rejects for its timeline value.** The runtime checks a value of a
+  field `H[A..B]` when the message arrives, and rejects it when the counter has moved out of its window since it was sent. The
+  model had no such delivery. It has one now for every message with a timeline value, as it has for an instant
+  (`"late": true` in a trace). A program that needs a reply with a timeline value to arrive is no longer proved: the peer
+  has no more to say after a rejected reply, so the check gives an `obligation` or a `deadlock`. Let the peer
+  send a message without the value after the reply, and answer on that one (docs/spec.md, "Timelines").
+  A program can also fail with `queue_full` now: a client that goes on after its rejected message, with an answer still on its way
+  to it, can make the component send one more than the queue holds. The check looks at more states, so one near its limit of states can end
+  `inconclusive`, and a program that failed before can show another violation first. Only programs with a timeline value in a message
+  are touched. All releases since 0.1.0 have the fault.
+- The runtime treats a message rejected for its timeline value as it treats one rejected for an instant or a date: on a `requires` port it keeps the id. A
+  network copy of the message, or a retry with the same id, is `discarded`, as `viz check` has it. Before, the id was forgotten, and what came
+  with it later could be taken, once the counter was back or for a value in the window then, also after a later message: a run that `viz check` did not have.
+  Over HTTP the retry is a 200 with outcome `discarded`, where it was a 409, or a 200 with `received`: a sender that wants the message taken sends it with a new id. Only senders
+  outside VIZ are concerned: a component cannot send a timeline value in 0.1. The `events` of such a rejection are empty now, as those of every other.
+- The spec said that reordering changes no verdict. That is false: `queue_full`, `obligation` and `deadlock` can come from it alone (docs/spec.md, "Faults"). The
+  checker already found them; the text and the test that asked for the contrary are corrected.
+- The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
+  port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
+
+### Documentation
+
+- The README of the npm package says what VIZ is for, and has a whole example, the answers of `viz check` and how to serve a component over HTTP.
+
+## [0.1.2] - 2026-12-26
+
+**Security: update if you use `serveHttp`.** One request could stop the server of 0.1.1, or keep it from answering anybody.
+No verdict of `viz check` changes.
+
+### Fixed
+
+- **`serveHttp` took a request body of any size.** It kept the whole body in memory and then parsed it, before it
+  looked at the message, so anybody who could reach the server could end the process or block it with one large
+  request: 60 MB ended a process with a heap of 512 MB, and 480 MB kept one with Node's default heap from answering for
+  more than two minutes. A body over 1 MiB (`MAX_BODY`) is now answered 413 as soon as that much has come: it is not kept
+  or delivered, and the connection is closed (a client that is still sending may see that before the 413). If you cannot update, put a proxy with a limit on the body in front of the
+  server. Tested by `test/http-body.ts`, with five mutations.
+
+### Added
+
+- The option `maxBody` of `serveHttp`: the largest request body, in bytes. **A host whose clients send bodies over
+  1 MiB must set it**, or they are now answered 413.
+
+## [0.1.1] - 2026-12-23
+
+**Three false proofs of 0.1.0 are fixed: check again, with this version, what 0.1.0 proved** of a program that uses
+`--engine bdd` with computed arguments of externals, that asks a pure external about a value that may be `none`, or that
+applies a calendar function to a date very far from its range. Each is described below. The results of these programs
+change, and of no other.
+
+### Fixed
+
+- **`viz check --engine bdd` could prove a program that fails.** Engine E4 did not check that an integer passed to an
+  external is within the exact integers (2^53 - 1 in absolute value), as `viz run` and the default engine do. A program with `e(a + 1)`, `a` up to 9007199254740991, was `proved` with `--engine bdd`; it is now the violation
+  `runtime_error`, as without the option. The same gap could name another failure than the default engine's, or stop
+  with an internal error. **Check again, without `--engine` or with this version, any proof made with `--engine bdd` of
+  a program that passes to an external a computed integer that can be beyond 2^53 - 1.** Tested at both ends of the
+  exact integers by `test/e4.ts`, with seven mutations, and on random programs by
+  `test/differential/run-e4.ts --edge`.
+- **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
+  after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
+  the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
+  now stays, in `viz run` and in the runtime too, which asks the host once. Tested by `test/externals.ts`, with two
+  mutations.
+- **A calendar function of a date the calendar does not cover could make a false proof.** `add_months`, `month_start` and
+  `weekday` of an intermediate date far outside the calendar (`d + 100000000` days, for example) gave no number, and a
+  comparison with it was silently false, so a program could be `proved`, or refuted, on a value that is no date. The
+  calendar now has one domain for all four functions, from -271821-05-21 up to, not including, +275760-09-13, and any
+  of them of a date outside it is a runtime error, in `viz check`, `viz run`, the runtime and the generated code. That
+  includes calls that 0.1.0 answered rightly: `day_start`, and the others of a date at most 31 days before the domain
+  or at the first instant after it. Tested at both ends of the calendar by `test/dates.ts`, with 12 mutations; the
+  conformance case `calendar-domain` compares `viz run` with the generated code there.
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
   unchanged; a test reads 4,019 literals back and compares them.
@@ -1043,49 +466,11 @@ breaking changes.
 
 ### Changed
 
-- **Breaking, the checker: the cap of 12 external calls is a bound of the search (D6, PO9, docs/design/po9-proof.md).**
-  A handler run that needs a 13th external result is no longer a `runtime_error`:
-  - the search cuts it, lists no other run of that action at that state, and goes on; a violation found elsewhere
-    is reported as before, and otherwise the result is `inconclusive` (exit code 3) with `cut`, the first such run.
-    A cut state is never a deadlock or an obligation, and neither a proof nor an unreachable goal is claimed past
-    a cut. The same holds in the 0.1 search and in `--engine bdd`;
-  - `viz run` and the runtime answer every call where the handler makes it, so a step runs its handler once,
-    whatever its number of calls (an adapter's error, or a refused answer, ends the step as before);
-  - `viz check` reports `external_call_bound`: for each handler that calls an external predicate, the most calls
-    one run of it can make (exact; a decimal string above 2^53 - 1).
-  - A counterexample whose trace needs more runs past a cut than the state budget to be rebuilt is `inconclusive`,
-    and its reason names the violation found.
-  - An adapter may deliver to another entity of the same runtime while it answers a call: the enclosing step keeps
-    its own clock, order choices and fresh values.
-
-  No program of the corpus met the cap: the whole suite gives the same verdict, field by field, at every check call.
-- **The work of a step is linear in what its handler executes (PO9, Q2).** While a handler runs, each map and set is an
-  insertion-ordered map instead of a list scanned at every operation, a `for` in the collection's order walks it
-  forward, and the memo of the pure externals is indexed. The state, the verdicts and the traces are the same: the
-  list form comes back at the end of the run, in the same order. A module generated by this version says so
-  (`collections: "map"`) and uses the new helpers `collHas`, `collSize` and `entryIf`; one generated by an earlier
-  version still runs, on lists. `scripts/bench-linear.ts` times a step at 1,000 and 10,000 entries.
 - CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
   branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
   release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
   required but no workflow produced). Both checks run from the protected branch's copy of
-  `.github/workflows/selected.yml`, so a pull request cannot change them. CodeRabbit's automatic reviews are on,
-  filtered by that label: with them off, the label did not trigger a review reliably.
-- **Breaking, the runtime: every breach exactly once (PO11, docs/design/po11-proof.md).** A breach of a monitored
-  assumption reaches the host exactly once, whatever found it:
-  - `tick` calls `onBreach`, whose third argument (the delivery) is now optional: `tick` and a step that threw
-    have none.
-  - `Delivery.breach` and `tick`'s `breach` list only what that call reports for the first time: a deadline passed
-    beyond the lag once per arming (before, again on every later step and tick), the date ranges once per stretch
-    outside them.
-  - Leaving the date ranges is also a breach in a step (before, only in `tick`), and a pure external answering two
-    ways under `checkPure` is also a breach (before, only a `runtime_error`); both steps are still refused.
-  - A step that throws after it found breaches throws a `StepError` (new export) with the list and the thrown value
-    as `cause`; before, those breaches were lost. With no breach, the thrown value leaves unchanged.
-  - `tick` describes a late deadline as a step does (how far past it is).
-  - The HTTP adapter puts the list of a step that threw in its response (`breach`), and passes on the breaches of
-    the timers it fires itself: to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to
-    standard error; a timer's error still goes to `onError` or standard error.
+  `.github/workflows/selected.yml`, so a pull request cannot change them.
 
 ## [0.1.0] - 2026-12-11
 
@@ -1305,4 +690,9 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.2.0]: https://github.com/VIZlang/viz/releases/tag/v0.2.0
+[0.1.4]: https://github.com/VIZlang/viz/releases/tag/v0.1.4
+[0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
+[0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
+[0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/VIZlang/viz/releases/tag/v0.1.0
