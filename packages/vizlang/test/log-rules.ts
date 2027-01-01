@@ -323,7 +323,7 @@ const BROKEN: Broken[] = [
   ["a marker takes the place of a held one", "e = r.h || r.m ? undefined : first(p, group, key);", "e = r.m ? undefined : first(p, group, key);", { runs: ["the oldest go by age, two keys"] }],
   ["a second marker for what has one", "e = r.h || r.m ? undefined : first(p, group, key);", "e = r.h ? undefined : first(p, group, key);", { runs: ["records of 1 to 3 bytes, the oldest go"] }],
   ["with the marker of a record that is there the cursor goes", "row: marked(r, e.at) }];", "row: { m: e.at } }];", { runs: ["one that cannot be taken, behind another key"] }],
-  ["a marker for a group that cannot be told, in the place of a record", "  if (!group.tells) throw new Error(`the port", "  if (group.by !== \"key\") throw new Error(`the port", { runs: ["two groups without Truncated, refuse"] }],
+  ["a marker for a group that cannot be told, in the place of a record", "  if (!group.tells) throw new Error(plain(`the port", "  if (group.by !== \"key\") throw new Error(plain(`the port", { runs: ["two groups without Truncated, refuse"] }],
   // a read without a group
   ["a read below the start goes on", "  if (offset < p.start) return { start: p.start };\n", "", { runs: ["room for 2, the oldest go, two keys"] }],
   ["a read at the start is below it", "if (offset < p.start)", "if (offset <= p.start)", { runs: ["two keys"] }],
@@ -483,8 +483,8 @@ const BROKEN: Broken[] = [
   ["the layout is not asked", "p[1] !== q[1] ? p[1] < q[1] : p[3]", "p[3]", { calls: [] }],
   ["a second piece is not seen", "log.pieces.length !== 1 || ", "", { calls: [] }],
   ["a second layout is not seen", " || log.layouts.length !== 1)", ")", { calls: [] }],
-  ["the floor of any piece is that of the first", "  if (of !== 0) throw new Error(`the log ${log.name} has no piece ${of}`);\n  draft.settle", "  draft.settle", { calls: [] }],
-  ["a read of any piece is of the first", "  if (of !== 0) throw new Error(`the log ${log.name} has no piece ${of}`);\n  if (offset < p.start)", "  if (offset < p.start)", { calls: [] }],
+  ["the floor of any piece is that of the first", "  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));\n  draft.settle", "  draft.settle", { calls: [] }],
+  ["a read of any piece is of the first", "  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));\n  if (offset < p.start)", "  if (offset < p.start)", { calls: [] }],
   ["a body that is not there is kept", "      if (size === undefined || body === undefined) throw new", "      if (size === null) throw new", { calls: [] }],
 ];
 
@@ -511,7 +511,7 @@ if (!ALL) {
     const r = foundBy(m.name, FIND ? { runs: [], calls: [], time: [], held: [], chance: [] } : by.get(m.name)!, gates((await load("runtime/log/rules.ts")) as Rules), FIND);
     if (r.ok) found++;
     if (!r.ok || FIND || process.env.VIZ_SHOW) say(r.ok, r.text);
-  }, false, false, "runtime/log");
+  }, false, false, "runtime");
   if (!FIND) say(found === BROKEN.length, `${found} of ${BROKEN.length} broken rules are found, ${Date.now() - t} ms`);
 }
 console.log(`${failures ? `${failures} failures` : "all as they should"}, ${Date.now() - t0} ms`);

@@ -70,7 +70,7 @@ import { copyOf } from "../copy.js";
 import { FORM, componentPart, entryOf, headerOf, sinkOf, tapOf, violationOf, type TraceAnswered, type TraceEntry, type TraceSink, type TraceStep } from "../trace.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, sayNotice } from "../hooks.js";
+import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, made, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, sayNotice } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1395,7 +1395,7 @@ export class DurableRuntime {
       unreturned.delete(this);
       // (the end of the run, and a store breach that the host has a hook for, are told where they are found)
       if (!over && ownError(e) && !this.owing(x)) this.owe(x);
-      if (!(over && (isA(e, RunStopped) || (isA(e, StoreBreach) && this.opts.onStoreBreach)))) tell(plain(saysOf([e])));
+      if (!(over && (isA(e, RunStopped) || (isA(e, StoreBreach) && this.opts.onStoreBreach)))) tell(made(() => plain(saysOf([e]))));
       return over ? "off" : its ?? "refused";
     }
   }

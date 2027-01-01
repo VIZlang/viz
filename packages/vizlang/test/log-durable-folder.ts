@@ -4,9 +4,8 @@
 //             is a step of the model (the first one leaves its book beside the folder as it dies), and the trace of both together is well formed
 //   anywhere  the same, killed from outside at a random moment, which may be within the write of a file: nobody has its book, so what the folder comes to is compared, and the trace
 //   full      the disk is full for a while, as the service goes on: nothing is lost, and everything that waited is done once there is room
-//   tsx test/log-durable-folder.ts [section...] [--every N] [--from K] [--rounds N]
-//   node --expose-gc --import tsx test/log-durable-folder.ts --measure     what a step with a row and an append costs, and the memory of the index (npm run build is not needed)
-// `killed` takes each N-th point (17; 1 for all of them).
+//   tsx test/log-durable-folder.ts [section...] [--every N] [--from K] [--rounds N] [--mutations]
+// `killed` takes each N-th point (17; 1 for all of them). `--mutations`: what only a folder can show, each found by a run that is stopped and goes on.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,6 +25,7 @@ import { DslComponent } from "../src/check/impl.js";
 import { Semantics, type State, entryTimersOf } from "../src/run/step.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 import { ALL, COPY, type Program, SINK, type Setting, type Source, script, sorted } from "./log-reader-world.js";
 
 const KIT: DurableKit = { reader, rules, native, runtime, store, durable, trace };
@@ -96,11 +96,11 @@ type System = (typeof SYSTEMS)[number];
 const system = async (which: System, dir: string): Promise<Program[]> => [
   which === "copy" ? await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" }, dir) : await program(ALL, "all", { jobs: "in" }, { out: "out" }, dir), await program(SINK, "sink", { jobs: "out" }, {}, dir)];
 const opened: OpenComponents[] = [];
-async function world(folder: string, programs: Program[], o: Setting = {}, tell?: (t: string) => void): Promise<FolderWorld> {
-  const at = await openComponents(folder, Object.fromEntries(programs.map((p) => [p.name!, p.generated])), { create: true }, undefined, tell);
+async function world(folder: string, programs: Program[], o: Setting = {}, tell?: (t: string) => void, kit = KIT, opens = openComponents): Promise<FolderWorld> {
+  const at = await opens(folder, Object.fromEntries(programs.map((p) => [p.name!, p.generated])), { create: true }, undefined, tell);
   opened.push(at);
   if (at.fence() !== "ok") throw new Error("the folder is not given");
-  return new FolderWorld(KIT, programs, { ...o, on: { store: shared(at, programs.map((p) => p.name!)), g: at.generation } });
+  return new FolderWorld(kit, programs, { ...o, on: { store: shared(at, programs.map((p) => p.name!)), g: at.generation } });
 }
 const closed = (w: FolderWorld): void => { w.stop(); const errors = opened.pop()!.close(); if (errors.length) throw errors[0]; };
 
@@ -121,21 +121,45 @@ if (child >= 0) {
 
 let failed = 0;
 const ok = (c: boolean, what: string): boolean => { if (!c) { failed++; console.log(`FAIL ${what}`); } return c; };
-const asked = process.argv.slice(2).filter((a) => /^[a-z]+$/.test(a)), only = (s: string): boolean => !process.argv.includes("--measure") && (!asked.length || asked.includes(s));
+const asked = process.argv.slice(2).filter((a) => /^[a-z]+$/.test(a)), only = (s: string): boolean => (!asked.length && !process.argv.includes("--mutations")) || asked.includes(s);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-folder-")), self = fileURLToPath(import.meta.url);
 let folders = 0;
 const fresh = (): string => path.join(root, `s${++folders}`);
 const attempt = async (what: string, f: () => Promise<void>): Promise<void> => { try { await f(); } catch (e) { ok(false, `${what}: ${(e as Error).stack?.split("\n").slice(0, 4).join("\n") ?? String(e)}`); for (const o of opened.splice(0)) o.close(); } };
 try {
   const base = new Map<System, { has: string; points: number; commits: number; ms: number; programs: Program[] }>();
-  if (!process.argv.includes("--measure")) for (const which of SYSTEMS) await attempt(`${which}, a run that nothing happens to`, async () => {
+  if (process.argv.includes("--mutations")) {
+    const D = "runtime/durable/index.ts", F = "runtime/store/folder.ts";
+    const mutations: Mutation[] = [
+      { name: "a part names the component as the host does, and not as the store", file: D, from: "of: this.store.component, instance:", to: "of: this.logs.served.component, instance:" },
+      { name: "the host's fence is that of the first component", file: F, from: "fence: () => store.fence(run.generation, undefined, store.all())", to: "fence: () => store.fence(run.generation, store.all()[0])" },
+    ];
+    // (one run to its end, and the next one with other messages)
+    const short = async (kit: DurableKit, opens: typeof openComponents): Promise<string | null> => {
+      for (const which of SYSTEMS) {
+        const programs = await system(which, root), folder = fresh();
+        try { let b: Json | undefined; for (const n of [0, 1]) { const w = await world(folder, programs, {}, undefined, kit, opens); if (b) w.goesOn(b as never); w.open(); script(w, n); b = w.book(); closed(w); } } catch (e) { for (const o of opened.splice(0)) o.close(); return `${which}: ${(e as Error).message}`; }
+      }
+      return null;
+    };
+    const none = await short(KIT, openComponents);
+    ok(none === null, `the short gate without a mutation: ${none}`);
+    await eachMutant(mutations, async (m, _c, load) => {
+      const of = async <T>(file: string): Promise<T> => await load(file) as T;
+      const kit: DurableKit = { reader: await of(`runtime/log/reader.ts`), rules: await of("runtime/log/rules.ts"), native: await of("runtime/log/native.ts"), runtime: await of("runtime/index.ts"), store: await of("runtime/store/index.ts"), durable: await of(D), trace: await of("runtime/trace.ts") };
+      const found = await short(kit, (await of<{ openComponents: typeof openComponents }>(F)).openComponents);
+      ok(found !== null, `mutation '${m.name}' is not found`);
+      if (found) console.log(`mutation '${m.name}': ${found.replace(/\s+/g, " ").slice(0, 220)}`);
+    }, false, false);
+  }
+  if (["killed", "anywhere", "full"].some(only)) for (const which of SYSTEMS) await attempt(`${which}, a run that nothing happens to`, async () => {
     const programs = await system(which, root), w = await world(fresh(), programs), t0 = performance.now();
     w.open(); script(w); base.set(which, { has: w.has(), points: w.points, commits: w.commits, ms: performance.now() - t0, programs }); closed(w);
   });
   if (only("killed")) for (const [which, { has, points, programs }] of base) {
     const t0 = performance.now(), every = number("--every", 17);
     let n = 0;
-    for (let k = number("--from", which === "copy" ? 3 : 11); k < points && failed < 5; k += every) await attempt(`${which}, killed at ${k}`, async () => {
+    for (let k = number("--from", Math.min(which === "copy" ? 3 : 11, every - 1)); k < points && failed < 5; k += every) await attempt(`${which}, killed at ${k}`, async () => {
       const folder = fresh(), p = spawnSync(process.execPath, [...process.execArgv, self, "--child", which, root, folder, String(k)], { encoding: "utf8" });
       if (!ok(fs.existsSync(`${folder}.book`) && p.status !== 7, `${which}: the process was not killed at ${k} of ${points}: ${p.status} ${p.stderr.slice(0, 600)}`)) return;
       const w = await world(folder, programs);
