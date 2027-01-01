@@ -66,7 +66,7 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo } from "../hooks.js";
+import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, sayNotice } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -205,8 +205,9 @@ export interface Payload {
 
 /** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. With `rejected`,
  *  those messages of a unit settled taken that its receiver rejected, or refused beyond `max` (L0-F16); or those that a later message
- *  of the peer settled though each try of them was turned away (`HandOff.away`): in both, `id` is of the commit that settled them. */
-export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true }
+ *  of the peer settled though each try of them was turned away (`HandOff.away`): in both, `id` is of the commit that settled them.
+ *  With `unread`, a unit settled taken by an answer of which the transport did not read what became of each message (L0-F27). */
+export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true; unread?: true }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
@@ -320,11 +321,13 @@ export interface HandOff {
   hold(steps?: boolean): () => void;
   /** with a `fenced` answer, the receiver's words (they name the fence): the runtime puts them in its notice of what the
    *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3); with a `lost` one, why: in its notice of the unit settled so;
-   *  with a `taken` one that has `rejected`, what the receiver said of those */
+   *  with a `taken` one that has `rejected`, what the receiver said of those, and with one that has `unread`, what was not read */
   words?: string;
   /** with a `taken` answer, the ids of the messages of the unit that the receiver says it rejected, or refused beyond `max`:
    *  they are settled as the others are (the model's peer ignores them, L0-F16), and the host is told of them */
   rejected?: string[];
+  /** with a `taken` answer, that the transport did not read what it says of each message: the host is told so, once the unit is settled by it (L0-F27) */
+  unread?: boolean;
   /** set by a transport while each try of this hand-off was turned away, or never made, so that none can have arrived, and unset by it as the bytes of
    *  the next one leave: `why`, for the host; `seen`, the answering runs of those tries, each judged as with `done`; and `bare`, whether an answer of
    *  one carried no verified fencing headers (by default, when `seen` names none). A later message of the peer may settle the unit then (3.5): its receiver went on
@@ -722,19 +725,26 @@ const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | un
 /** That each try of a unit so far was turned away (`HandOff.away`), with what says so: `seen`, of each store that answered one, the oldest run that did, and `bare`, whether an answer carried
  *  no verified fencing headers. Each is judged when the unit is settled, and not before: by then a run may be stale, or the port bound, that was not when the answer came */
 interface AwayTries { why: string; seen: { store: string; generation: number }[]; bare: boolean }
-/** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted).
- *  A transport of the host may set anything: what is not of its form, or throws as it is read, counts as not set, so that no mistake there keeps the instance from the peer's message */
+/** What the transport of `h` says of the tries of this attempt. A transport of the host may set anything: what is not of its form, or throws as it is read, counts as not set, so that no mistake there keeps the instance
+ *  from the peer's message. Each field is read once, since a getter may say another thing the next time */
+const saidAway = (h: HandOff): AwayTries | undefined => {
+  try {
+    const said = h.away;
+    if (!said) return undefined;
+    const { why, seen, bare } = said as Partial<Record<keyof AwayTries, unknown>>, runs = seen === undefined ? [] : Array.isArray(seen) && Array.from(seen as Peer[], ({ store, generation }) => ({ store, generation }));
+    if (typeof why !== "string" || (bare !== undefined && typeof bare !== "boolean")) return undefined;
+    if (!runs || !runs.every((s) => typeof s.store === "string" && Number.isSafeInteger(s.generation))) return undefined;
+    return { why, seen: runs, bare: bare ?? !runs.length };
+  } catch { return undefined; } // (a `seen` with a hole in it, or a getter that threw)
+};
+/** `AwayTries` of the unit of `p`, of all its attempts so far: what those before the last one left, and what the transport says of that one (none while the copies of the next are counted) */
 const lastAway = (p: Pub): AwayTries | undefined => {
   const was = p.away ?? undefined;
   if (!p.h || p.away === null) return was;
-  try {
-    const a = p.h.away;
-    if (typeof a?.why !== "string" || (a.bare !== undefined && typeof a.bare !== "boolean")) return undefined;
-    if (a.seen !== undefined && !(Array.isArray(a.seen) && a.seen.every((s?: Partial<Peer> | null) => typeof s?.store === "string" && Number.isSafeInteger(s.generation)))) return undefined;
-    const seen = new Map<string, number>();
-    for (const { store, generation } of [...(was?.seen ?? []), ...(a.seen ?? [])]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
-    return { why: a.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || (a.bare ?? !a.seen?.length) };
-  } catch { return undefined; } // (a `seen` with a hole in it, which `every` passes over, or a getter that threw)
+  const its = saidAway(p.h), seen = new Map<string, number>();
+  if (!its) return undefined;
+  for (const { store, generation } of [...(was?.seen ?? []), ...its.seen]) seen.set(store, Math.min(generation, seen.get(store) ?? generation));
+  return { why: its.why, seen: [...seen].map(([store, generation]) => ({ store, generation })), bare: was?.bare === true || its.bare };
 };
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
@@ -1301,7 +1311,7 @@ export class DurableRuntime {
   /** the units settled `lost` that a committed payload says nobody was told of, less those this run has told: kept to be told */
   private toTell(m: Mem, lost: Lost[]): void { for (const t of lost) if (!m.lostTold.has(t.id)) m.lost.set(t.id, t); }
   /** item9-proof.md 3.12: tells the host of each unit of `x` settled lost, and why: its messages are gone from their queue;
-   *  and of each message of a unit taken that its receiver rejected (L0-F16) */
+   *  and of each message of a unit taken that its receiver rejected (L0-F16), or that nobody read what became of each (L0-F27) */
   private tellLost(x: string, m: Mem): void {
     // (each taken off before it is told: the host may enter from the notice)
     for (const t of m.lost.values()) {
@@ -1309,6 +1319,7 @@ export class DurableRuntime {
       m.lostTold.add(t.id);
       const { ids, port, why } = t;
       if (t.rejected) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its receiver did not take ${ids.length === 1 ? "the message" : `${ids.length} of its messages, the last`} '${ids[ids.length - 1]}': settled, and not handed again${why !== undefined ? `: ${why}` : ""}`);
+      else if (t.unread) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled as taken, and what became of each message of it, one that the receiver rejected say, was not read${why !== undefined ? `: ${why}` : ""}`);
       else giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
     }
   }
@@ -1438,13 +1449,14 @@ export class DurableRuntime {
     } catch (e) { if (ownError(e)) m.reported.delete(b.id); throw e; }
   }
   /** a notice, on standard error where the host takes none */
-  private says(text: string): void { if (this.opts.onNotice) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
+  private says(text: string): void { sayNotice(this.opts, text); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
     if (b.notice !== undefined) { this.says(`'${x}': ${b.notice}`); return; }
     if (!b.violation) return;
     const { v, d } = b.violation;
-    if (this.opts.onViolation) this.opts.onViolation(x, v, d, b.id);
+    const tell = this.opts.onViolation;
+    if (tell) tell.call(this.opts, x, v, d, b.id);
     else this.says(brokenBy(x, v));
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
@@ -2900,11 +2912,11 @@ export class DurableRuntime {
    *  (`HandOff.away`): nobody hands them again. Nothing where an attempt has no answer, and may have arrived (`m.unknown`; an earlier run's is such a one); nor where an answer of these
    *  tries asserts nothing by now: one of a run of the receiver that is stale (R3; by `fence`, which has the run that sent this message), or one without verified headers on a port
    *  bound since (11.2; a message of the peer binds none). Nor of a part of the unit while its
-   *  attempt goes on for the rest: the next try carries that part too, and it may arrive (an attempt that a VIZ receiver deferred is over, and only the rest is handed) */
+   *  attempt goes on for the rest: the next try carries that part too, and it may arrive (an attempt that a VIZ receiver deferred is over, and only the rest is handed; and none has begun while the copies of the next are counted) */
   private wentOn(x: string, D: Snapshot, P: Payload, fence: Record<string, number>, keys: readonly RecordKey[]): Omit<Lost, "id"> | undefined {
     const m = this.mem(x), es = keys.map((k) => D.records.get(k) as OutboxEntry), p = es.length ? m.pubs.get(queueKey(es[0].queue)) : undefined, away = p && lastAway(p);
     if (!p || !away || keys.some((k) => !p.unit.includes(k) || m.unknown.has(k))) return undefined;
-    if (p.busy && D.state?.man.live.some((e) => e.kind === "outbox" && e.status === "unsettled" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;
+    if (p.busy && p.h && D.state?.man.live.some((e) => e.kind === "outbox" && e.status === "unsettled" && p.unit.includes(e.key) && !keys.includes(e.key))) return undefined;
     const { port } = p.queue, { why, seen, bare } = away;
     if (seen.some((a) => a.generation < (own(fence, a.store) ?? 0)) || (bare && this.binding(P, port, p.binds === true) !== undefined)) return undefined;
     return { ids: es.map((e) => messageOf(e).id), port, why: `${why}, and its peer then sent what it may send only after it took ${es.length === 1 ? "it" : "them"}: the peer broke its contract`, rejected: true };
@@ -3579,7 +3591,7 @@ export class DurableRuntime {
     const absent = given === "absent";
     let how = absent ? "taken" as const : given === "kept" ? "lost" as const : given;
     this.hear(p, from, bare);
-    const words = p.h?.words, turned = p.h?.rejected;
+    const words = p.h?.words, turned = p.h?.rejected, unread = p.h?.unread;
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -3678,12 +3690,13 @@ export class DurableRuntime {
           ids.push(o.id);
           this.inner.settle(x, o.port, o.ref ?? o.id, absent && o.answers ? "unknown" : how);
         }
-        // what the host is told of once this is committed: a unit lost; the messages that the receiver of one taken rejected
-        const told = how === "lost" ? ids : Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];
+        // what the host is told of once this is committed: a unit lost; the messages that the receiver of one taken rejected; or a unit taken, of whose messages that was not read
+        const not = how === "taken" && Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [], blind = how === "taken" && !not.length && unread === true;
+        const told = how === "lost" || blind ? ids : not;
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
+          step: "settlement", breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(blind ? { unread: true as const } : how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }
     } finally {

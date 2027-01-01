@@ -61,7 +61,7 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, toStderr, refusing } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, sayNotice, toStderr, refusing } from "./hooks.js";
 import { bare } from "./store/plain.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
@@ -1100,10 +1100,11 @@ export class Runtime {
   }
   /** `entity` has no instance with the key `key` (none: a component without keys) */
   private freeKey(entity: string, key: Value | undefined): void {
-    // (nor is it free while the instance of `entity` has it: whatever the path, a key is freed only when no instance has it)
-    if (typeof key !== "string" || this.instances.get(entity)?.state.ik === key) return;
-    const left = (this.owners.get(key) ?? []).filter((x) => x !== entity);
-    if (left.length) this.owners.set(key, left); else this.owners.delete(key);
+    // (nor is it free while the instance of `entity` has it: whatever the path, a key is freed only when no instance has it. A unit that ends with no
+    // instance of its own asks the runtime that it is of too, where a function of the host may have made one with this key meanwhile)
+    if (key === undefined || [this, this.self()].some((rt) => rt.instances.get(entity)?.state.ik === key)) return;
+    const its = key as string, left = (this.owners.get(its) ?? []).filter((x) => x !== entity);
+    if (left.length) this.owners.set(its, left); else this.owners.delete(its);
   }
   private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
@@ -1287,7 +1288,7 @@ export class Runtime {
     const inst = tried!, waits = view.waiting(entity);
     delete inst.unit;
     if (had?.past) inst.past = had.past; else delete inst.past;
-    this.instances.set(entity, inst);
+    this.puts(entity, inst);
     hold.done = answer;
     this.waits.delete(entity);
     this.toWaiting(entity, waits);
@@ -1344,7 +1345,7 @@ export class Runtime {
         onOccurrences: (x: string, ids: (string | null)[]) => { made.found.push(...ids); tells("onOccurrences", [x], () => { host.onOccurrences?.(x, ids); }); },
         onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
         // (a late response is noted as told only where there is a hook to tell: `passTime`)
-        get onViolation() { return host.onViolation && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { host.onViolation?.(x, v, d); }); }); },
+        get onViolation() { const tell = host.onViolation; return tell && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { tell.call(host, x, v, d); }); }); },
         onNotice: (text: string) => { tells("onNotice", [text], () => { giveNotice(host, text); }); },
         // (these two are of a step that is made, and so of a unit that is taken)
         onNoted: (x: string, text: string) => { step(() => { this.sayOne(x, text); }); },
@@ -1379,9 +1380,15 @@ export class Runtime {
     const lags = inst ? found.filter((o): o is string => !!o?.startsWith("A1|") && !this.absorbed(dataOf({ ...inst!, seen: [] }), o)) : [];
     for (const o of lags) inst!.lagged.add((JSON.parse(o.slice(3)) as [string, number, string])[2]);
     const moved = !!inst && waits && this.turnAway(inst, i, this.sem.kind[i] === "inst" ? inst.state.ik : key, its.map((m) => ({ msg: m.msg, copy: inst!.seen[i].has(m.id) })));
-    if (inst && inst !== had && (had || now || moved)) this.instances.set(entity, inst);
-    // (the claim of an instance that is not kept; `snapshot`, called by a function of the host, may have made one meanwhile)
-    else if (!this.instances.has(entity)) this.freeKey(entity, tried.state.ik);
+    if (inst && inst !== had && (had || now || moved)) this.puts(entity, inst);
+    // (the claim of the attempt's own instance, where it is not kept, or another one is there)
+    this.freeKey(entity, tried.state.ik);
+  }
+  /** The instance `inst` of a unit is that of `entity`. A function of the host that the unit called may have made one meanwhile (`snapshot`), with a key of its own where `instanceKey` gave another: it goes, and so does its claim */
+  private puts(entity: string, inst: Instance): void {
+    const there = this.instances.get(entity)?.state.ik;
+    this.instances.set(entity, inst);
+    this.freeKey(entity, there);
   }
 
   /** Item 9 (PO14): the sender of an event of port `p`, checked before anything of the instance is read: a value of the
@@ -2634,10 +2641,13 @@ export class Runtime {
     for (const text of this.notes.get(fresh) ?? []) this.sayOne(entity, text);
     this.notes.delete(fresh);
   }
+  /** (a notice changes nothing of the step that it is of: what its hook throws, as it is called or as it is read, is written, and cuts nothing) */
   private sayOne(entity: string, text: string): void {
-    if (this.opts.onNoted) { try { this.opts.onNoted(entity, text); } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); } }
-    else if (this.opts.onNotice) giveNotice(this.opts, `'${entity}': ${text}`);
-    else line(() => `viz runtime: '${entity}': ${text}`);
+    try {
+      const tell = this.opts.onNoted;
+      if (tell) { tell.call(this.opts, entity, text); return; }
+    } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); return; }
+    sayNotice(this.opts, `'${entity}': ${text}`);
   }
   /** `n` sends of a message reached no step: each spends the first `loss` budget of the port that is not spent. The number of those that
    *  found none; with `spend` they are taken off */
@@ -3049,12 +3059,15 @@ export class Runtime {
   private tellBroken(entity: string, v: Violation, d: Delivery, met: Met[]): void {
     // (the event is made: what the hook throws is told, and cuts nothing)
     // (with no one to tell of it, a notice says it: the event stands, and no later answer has it)
+    let hook = "onBroken";
     try {
-      if (this.opts.onBroken) this.opts.onBroken(entity, v, d);
-      else if (this.opts.onViolation) this.opts.onViolation(entity, v, d);
-      else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));
-      else line(() => `viz runtime: ${brokenBy(entity, v)}`);
-    } catch (e) { met.push({ hook: this.opts.onBroken ? "onBroken" : "onViolation", args: [entity, v, d], e }); }
+      const broken = this.opts.onBroken;
+      if (broken) { broken.call(this.opts, entity, v, d); return; }
+      hook = "onViolation";
+      const tell = this.opts.onViolation;
+      if (tell) { tell.call(this.opts, entity, v, d); return; }
+    } catch (e) { met.push({ hook, args: [entity, v, d], e }); return; }
+    sayNotice(this.opts, brokenBy(entity, v));
   }
   /** The state from which a fact starts: time passes up to the clock (`read`: where the entry has read it), but not outside the ranges of the
    *  date clocks. It comes before any change of the ledger: a clock or a hook that throws here leaves the fact to be told again, whole */

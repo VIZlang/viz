@@ -1,4 +1,6 @@
-import { BadMessage, describeThrown, type Room } from "./index.js";
+import type { DurableOptions } from "./durable/index.js";
+import type { HttpOptions } from "./http.js";
+import { BadMessage, describeThrown, type Room, type RuntimeOptions } from "./index.js";
 import { plain } from "./store/plain.js";
 import { RuntimeErr } from "../check/impl.js";
 
@@ -139,6 +141,14 @@ export const ofHost = (e: unknown): boolean => threw.has(e as object) || stored.
 const applied = (host: object, f: (...a: never[]) => unknown, on: unknown, args: unknown[]): unknown => { try { return Reflect.apply(f, on, args) as unknown; } catch (e) { if (!layers.has(host) && typeof e === "object" && e !== null) threw.add(e); throw e; } };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
+type Called<T> = { [K in keyof T]-?: NonNullable<T[K]> extends (...a: never[]) => unknown ? K : never }[keyof T];
+/** the options that are functions: their types ask for each one here, but for `authenticate`, which the adapter looks at as it starts (and `fresh` may be a word) */
+const CALLED = new Set<PropertyKey>(Object.keys({
+  onViolation: true, onBreach: true, onBroken: true, onNoted: true, onNotice: true, onOccurrences: true, onUnknown: true, onDeferred: true, onOwed: true, onStoreBreach: true, onLost: true, onError: true, onRequestError: true,
+  clock: true, schedule: true, unschedule: true, output: true, transport: true, instanceKey: true, copies: true, outside: true, binds: true, hook: true, observe: true,
+} satisfies Record<Exclude<Called<RuntimeOptions> | Called<DurableOptions> | Called<HttpOptions>, "authenticate">, true>));
+/** what stands for a value of the host that is no function where one is called: a place that has read it into a variable of its own would say only that the variable is none */
+const noFunction = (name: string) => (): never => { throw new TypeError(`${name} is not a function`); };
 /** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
 export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
   set: (_o, k, v) => Reflect.set(to, k, v), defineProperty: (_o, k, d) => Reflect.defineProperty(to, k, d), deleteProperty: (_o, k) => Reflect.deleteProperty(to, k),
@@ -155,7 +165,7 @@ export function calledSafely<T extends object>(host: T): T {
     get: (_o, k) => {
       const its: unknown = applied(host, Reflect.get, undefined, [host, k]);
       if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
-      if (typeof its !== "function" || HOLDERS.has(k)) return its;
+      if (typeof its !== "function" || HOLDERS.has(k)) return its && CALLED.has(k) ? noFunction(String(k)) : its;
       const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = applied(host, its as () => unknown, this === safe ? host : this, args); if (!told) hear(r, rejected(String(k), args)); return r; };
       if (!OWN.has(k) || heard.has(its)) heard.add(call);
       return call;
@@ -174,7 +184,7 @@ function heldCalls(given: object, option: string): object {
       const f = applied(given, Reflect.get, undefined, [given, k]);
       // what every object has (`toString`, `constructor`, …) is nothing that the host gave for an external, or a timeline, of that name
       if (f === Reflect.get(Object.prototype, k) || f === Object.prototype) return undefined;
-      if (typeof f !== "function") return f;
+      if (typeof f !== "function") return f && noFunction(`${option}.${String(k)}`);
       // (one read here, and put back, is heard already)
       const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = applied(given, f as () => unknown, this === held ? given : this, args); if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
       heard.add(call);
@@ -190,9 +200,16 @@ function heldCalls(given: object, option: string): object {
 /** F9': what a host without `onViolation` is told of a dead letter that broke a property */
 export const brokenBy = (entity: string, v: { property?: string; message?: string }): string => `a dead letter of '${entity}' broke the property '${v.property}': ${v.message}`;
 
-/** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
- *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */
-export function giveNotice(host: { onNotice?: (notice: string) => void }, its: string | (() => string)): void {
+/** gives a notice to the host's `onNotice`: a notice only, so one that throws, as it is called or as it is read, cuts nothing: its error is written to standard
+ *  error, with the notice, which the host may not have. The option is read once, and `none` has the notice where that read gives no function: a getter may
+ *  give another thing at each read, so a place that asks first whether there is one may lose the notice. (`host` is one of `calledSafely`, which hears a promise that rejects) */
+export function giveNotice(host: { onNotice?: (notice: string) => void }, its: string | (() => string), none?: (text: string) => void): void {
   const text = typeof its === "string" ? its : made(its);
-  try { host.onNotice?.(text); } catch (e) { line(() => `viz runtime: ${new HookError("onNotice", [text], e).message}`); }
+  try {
+    const tell = host.onNotice;
+    if (tell) { tell.call(host, text); return; }
+  } catch (e) { line(() => `viz runtime: ${new HookError("onNotice", [text], e).message}`); return; }
+  none?.(text);
 }
+/** the same, for a notice that is on standard error where the host takes none */
+export const sayNotice = (host: { onNotice?: (notice: string) => void }, its: string | (() => string)): void => { giveNotice(host, its, (text) => { line(() => `viz runtime: ${text}`); }); };

@@ -112,9 +112,9 @@ of one step, the 12 external results of a run, or another that "reason" names),
 details on stderr; or viz gen refusing a module its validator rejects:
 "result": "refused", nothing written).
 Every JSON output has "version", the version of viz that printed it, and every
-error, limit, warning and stop has "code", a stable name (docs/codes.md). --text
-prints the same result as text for people. viz gen --json prints the module in
-an object ("result": "generated", "module"), and viz openapi --json the
+error, limit, warning and stop has "code", a stable name (docs/codes.md); only
+"internal_error" has none. --text prints the same result as text for people.
+viz gen --json prints the module in an object ("result": "generated", "module"), and viz openapi --json the
 description, as a string ("result": "described", "document"). A usage error or a file that cannot
 be read or written prints "result": "usage_error" or "file_error" on stdout, and
 its text on stderr.
