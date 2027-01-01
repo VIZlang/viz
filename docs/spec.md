@@ -550,7 +550,9 @@ service Orders {
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
-  per instance).
+  per instance). Over another type it is allowed, and it is for each value within one instance: with
+  `for each c: at_most 1 pay[c]!Charge` in a component `per o: Order`, no order charges a card twice, and two orders may each
+  charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
 - Goals are reached in any conversation, and are written without a key.
@@ -576,9 +578,13 @@ breadth-first search (`src/check/keyed.ts`):
 - The counterexample's `protocol` lists the component's state in each conversation it takes part in
   (`"cli[#1]": "Busy"`); `in_flight` names queues as `'cli[#1]'`.
 - **Cutoff.** For a `per` component the verdict of one instance is the verdict of any number of them: the
-  instances share no variable and no queue, a property is per instance, and an instance's run depends only
-  on the messages of its own key. The differential test (`test/differential/run-keyed.ts`) checks the
-  checker's verdict against a concrete explorer with 1, 2 and 3 instances on random programs.
+  instances share no variable and no queue, and a property is per instance. They may share the clock, the counters of
+  timelines, the fault budgets and the function behind a `pure` external, and the verdict is the same. This asks
+  one thing of the peer of each `requires` port: it keeps the conversations of two instances apart, also where both use the
+  same key or the port has no key. The HTTP adapter gives it the entity in the path of each request, and the peer must use it.
+  The proof is [docs/design/cutoff-proof.md](design/cutoff-proof.md) (H3 is the peer). Two differential tests (`test/differential/run-keyed.ts` and
+  `test/differential/run-instances.ts`) check the checker's verdict against 1, 2 and 3 instances on random programs, and
+  `test/instances-apart.ts` checks that two instances of one runtime do what each does alone.
 
 ## Maps, sets and loops (0.1)
 
@@ -1250,6 +1256,11 @@ whose contracts declare a read of one name and the same types share its definiti
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
   on a state. The checker explores only the reads that a property or a goal names.
+  The runtime evaluates a read only when it is asked for one, and runs no monitor at it: `rt.read` and a read over HTTP give the value and
+  record nothing. So a property that a read breaks is told by `viz check` and by `viz run`, and not at run time.
+  And a property that asks for a read before another event (`cli@Total precedes cli!Ok`) is judged at run time as if no read had
+  come: the runtime refuses that event, where `viz run` takes it. Not in a program that is proved: a run without its reads is a run
+  of the model as well, so the property holds in it.
 
 ### Senders
 
@@ -2090,9 +2101,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   one such line. The other texts that a hook is given (a notice, a breach, the reason of `onLost`) are as they are, and so is the message of an error that the host made.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
-  whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
-  on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
-  reading). A timeline value in a message is the counter's absolute whole number, checked against its window
+  whole step, and an instance starts at its first reading. The counter may have moved several times since the reading before, so
+  the runtime counts the fewest moves back, each by at most R, that give a fall, and takes them from the N that the instance has. A fall that
+  needs more than are left, or any on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
+  reading). Such a counter has moved back more than declared
+  ([proof](design/f6b-proof.md), Lemma 5), and each later fall is a breach too. A counter that went back and up again between two steps is not seen: no proof rests on it, since
+  the component has read only what a counter within its declaration gives. A timeline value in a message is the counter's absolute whole number, checked against its window
   H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it, with no event, as every
   rejection). Inside, an instance holds its counter and every timeline value less its first reading, as the
   semantics starts each counter at 0, so that a value is checked to be exact where the semantics checks it; it
@@ -2101,6 +2115,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   semantics reaches, and a step that would store a timeline value beyond 2^53 - 1 as an absolute number, are refused
   (the step throws and changes nothing; over HTTP a 500). The generated code compares timeline values as whole
   numbers, exactly.
+- **The trace** (0.2). The option `trace: (line) => void` is given the trace of the run, which is every step that the runtime made and what each of them read: see
+  [the trace of a run](#the-trace-of-a-run). It gets each line before any effect of its step (a message handed to `output`, the `Delivery` that is returned, the report of a refusal), so it
+  returns only once the line is durable. `traceFile(path)` makes such a function, for a new file.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
   when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
@@ -2541,6 +2558,32 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
+
+### The trace of a run
+
+A runtime can write down what it did, so that the run can be held against the component afterwards (0.2; docs/design/item2-proof.md). The trace has one entry for each step: the message or the timer, the instant, the readings of the counters
+and the answers of the externals that it used, and what came of it: the outcome, the events, the messages sent, and the state of the component after it. It has one more for each step that was refused, with the violation, and for each word of a peer that took a message or lost it. It has no entry for a read, nor for a delivery that made no step
+and changed nothing (a deferral, a copy answered from a record, a timer that was set for another instant). With the service kept in a folder:
+
+```ts
+import { serveDurable } from "vizlang/runtime/http";
+import { traceFiles } from "vizlang/runtime";
+
+const service = await serveDurable(generated, { folder: "data", peers, trace: traceFiles("traces") });
+const timer = setInterval(() => { try { service.runtime.exportTrace(); } catch (e) { console.error(e); } }, 1000);
+void service.ended.then(() => { clearInterval(timer); });
+```
+
+- **Where it is.** The entry of a step is in the record of its commit, written with the state and before anything of the step leaves, so no crash can part the two. `exportTrace()` appends the entries that no export has yet to a file, puts them on the disk, and returns how many they were. Until then the store keeps
+  them, also over a restart: a run exports what the one before it had not, after `close()` and after a kill. (A service that has ended exports nothing: the call throws.) So a host that never calls it has a folder that grows with each step, and one whose export throws (a full disk, say) loses no entry: the next export has them. An entry may be in the files twice, after a crash between the two: it is the same line, and counts once.
+- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it.
+- **In process** (`serveHttp`, and `Runtime` of `vizlang/runtime`) the option is a function of a line, and `traceFile(path)` makes one for a new file, which writes and syncs each line before its step has any effect. There is nothing to export, and nothing to go on from: the file is the trace of that one run.
+- **A file of the host's own.** `trace` may be any function of these forms: of a line (in process), or of the store's id to an object with `write(line)` and `sync()`. Each returns once it has done it. One that throws stops what it was for (in process the step, which changes nothing; of `exportTrace`, the export), and its error goes to the caller. One that gives a promise is refused so too, since a promise
+  does not say that the line is there.
+- **What is in it.** The values of the messages and of the state, as they are: a trace with personal data is to be kept as the store itself is.
+- **The form.** A file is lines of JSON. The first is a header: `viz-trace`, the number of its form, 1; the `runtime`, `in-process` or `durable`; the `store`; the SHA-256 of the `service`, of the `component` and of the code that was `generated`; and the `options` that say what the runtime may do. Each line after it is an entry, of `form` 1. Its instance is `x`, and its version there is `v`, which counts from 1 with no gap; `hprev` is the `hstate`
+  of the entry before it, so that one that is missing, or changed, is seen. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
+- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). So give `trace` at the first start of a store whose run is to be checked.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

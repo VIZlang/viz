@@ -21,7 +21,7 @@ import { FOCI, generateDates } from "./generate-dates.js";
 import { generateInts } from "./generate-ints.js";
 import { generateOpaque } from "./generate-opaque.js";
 import { referenceCheck } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -132,7 +132,10 @@ if (disagreements) { console.log(`E4 differential test FAILED: ${disagreements} 
 // bound (G3) is compared
 const of = (k: string) => tally.get(k) ?? 0;
 const G3 = "G3: no more skeletons than E2's states";
-if (of("skipped: E2 inconclusive") > count / 5) { console.log(`E4 differential test FAILED: ${of("skipped: E2 inconclusive")} pairs skipped`); process.exit(1); }
+// (none is skipped today, and G3 is compared on every proof; the reference explorer takes no opaque value)
+const none = opaque ? { 3000: 0 } : clock ? { 400: 0 } : { 1000: 0 }, run = { from, count };
+const skipped = leftOut(tally, run, none) ?? leftOut(tally, run, none, /^G3 not compared/, Infinity) ?? leftOut(tally, run, dates ? { 1000: 144 } : clock ? { 400: 51 } : {}, /^the reference explorer: /, Infinity);
+if (skipped) { console.log(`E4 differential test FAILED: ${skipped}`); process.exit(1); }
 if (opaque && count >= 100 && of(G3) < count / 20) { console.log(`E4 differential test FAILED: the count bound (G3) was compared on ${of(G3)} proofs only`); process.exit(1); }
 // and those of --edge the two checks at the edges: a range, and the argument of an external
 if (edge && count >= 100) {

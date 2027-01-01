@@ -47,7 +47,7 @@ import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Pla
 import * as P5 from "./durable-p5.js";
 import * as O6 from "./durable-op6.js";
 import { checkNames } from "./names.js";
-import { CHANGES, NOT_CANONICAL, chainSpec, hashText, hashesOf, long, plain, readAgain, remade, type Changed } from "./texts.js";
+import { CHANGES, NOT_CANONICAL, chainSpec, hashText, hashesOf, long, ownEmpty, plain, readAgain, remade, type Changed } from "./texts.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -92,7 +92,8 @@ const MUTATIONS: Mutation[] = [
   { name: "breach-tombs-unnamed", gate: "check", what: "R6: a breach does not name the tombstones", file: "check.ts", from: "tombs: [...(D.state?.man.tomb ?? [])]", to: "tombs: []" },
   { name: "echo-any-sender", gate: "rule", what: "O2 (a): the echo of one VIZ sender lifts the holds of another's records", file: "rule.ts",
     from: " && r?.kind === \"commit\" && r.input?.from === s.echo.from)", to: ")" },
-  { name: "commit-hprev-lost", gate: "ref", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? sha256(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hprev-lost", gate: "ref", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? stateHash(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hprev-whole", gate: "ref", what: "I2-F5: `hprev` is of the whole state record read, and not its commit's `hstate`", file: "rule.ts", from: "const hprev = read ? stateHash(read) : null;", to: "const hprev = read ? sha256(read) : null;" },
   { name: "commit-hstate-lost", gate: "ref", what: "3.3: the commit record without the hash of its state record", file: "rule.ts", from: "hstate: sha256(state)", to: "hstate: \"\"" },
   { name: "manifest-input-lost", gate: "ref", what: "3.3: the manifest without the ids of its input", file: "rule.ts", from: "input: input ? [...input.ids] : null, n: outbox.length", to: "input: null, n: outbox.length" },
   { name: "commit-trace-lost", gate: "ref", what: "3.3: the commit record without the step's trace", file: "rule.ts", from: "trace: s.trace ?? null", to: "trace: null" },
@@ -207,9 +208,8 @@ function gateRef(M: M, f: Fails): void {
   const keys = I2.state.man.live.map((e) => e.key);
   // (the state record holds the commit record's hash and the commit record the state's: the state's is taken with that
   // one hash empty)
-  const S2 = structuredClone(I2.state);
-  S2.man.live.find((e) => e.key === M.commitKey(2, I2.state.c))!.hash = "";
-  f.ok(I1.state.man.hprev === null && I2.state.man.hprev === M.sha256(I1.state) && I2.commit.hprev === I2.state.man.hprev && I2.commit.hstate === M.sha256(S2)
+  // (and the next commit takes the same hash of the record that it reads, so that its `hprev` is the `hstate` of the commit before)
+  f.ok(I1.state.man.hprev === null && I2.state.man.hprev === hashText(plain(ownEmpty(I1.state))) && I2.state.man.hprev === I1.commit.hstate && I2.commit.hprev === I2.state.man.hprev && I2.commit.hstate === hashText(plain(ownEmpty(I2.state)))
     && I2.state.man.input?.join() === "m1,m2" && JSON.stringify(I2.commit.trace) === '{"t":1}' && JSON.stringify(I2.commit.response) === '{"ok":1}' && keys.join() === [...keys].sort().join(),
     "a commit holds the hashes of the state record it read and of its own, the ids of its input, its response and its trace, and its live keys in order");
   f.ok(M.check(si.read(x), { g: 1, expect: I2.state.c }).verdict === "pass", "a commit of eleven messages checks (K5 hashes them in the order of their numbers)");
@@ -859,7 +859,7 @@ function gateModels(M: M, f: Fails): void {
 // ---------------------------------------------------------------------------------------------------------------
 // gate texts: what is stored of a commit and hashed, against the definition of 5.6 written a second time (test/texts.ts)
 
-const TEXTS = "052335c6e57051ed669f8df61e445174624575cd65db4c9075d485735b4df58e";
+const TEXTS = "2360dfe02fc8dc3a214112258d2354f4a8997f753236cfde77b5ea18d83d14f8";
 
 function gateTexts(M: M, f: Fails): void {
   const throws = (fn: () => unknown) => { try { return `gives ${String(fn())}`; } catch (e) { return e instanceof TypeError ? "is refused" : `throws ${String(e)}`; } };
@@ -954,7 +954,7 @@ function gateTexts(M: M, f: Fails): void {
   }
   { // a state record read, then changed: the next commit's `hprev` is of what it was computed from
     const D = s.read(x); (D.state!.payload as { deep: { list: unknown[] } }).deep.list.push("later");
-    f.ok(M.prepare({ ...chainSpec(D, 41, g), read: D }).state.man.hprev === hashText(plain(D.state)), "a state record read, then changed: `hprev` is not of the changed record");
+    f.ok(M.prepare({ ...chainSpec(D, 41, g), read: D }).state.man.hprev === hashText(plain(ownEmpty(D.state!))), "a state record read, then changed: `hprev` is not of the changed record");
   }
   { // how often a long text is written out in a step: of what was read, never, for all its hashes in the check and in the next commit; of what
     // is computed, at each hash and in the store. What holds many small values is written out anew

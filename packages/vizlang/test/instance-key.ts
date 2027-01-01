@@ -498,12 +498,12 @@ function pairs({ D }: Mod) {
  *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since, with `sides`, the number of its
  *  rules: test/durable-l0.ts and test/honest-peers.ts are its tests; and `turned`, the ids of the messages turned away, that
  *  L0-F22 added since: the gate r3 of test/durable-runtime.ts is its test; and each queue with nothing in flight, which `inflight`
- *  names no more since: the gate ended there is its test) */
-const BEFORE = "5bbafaf5bc0c3ae9e6ed531405e04aec667246bd5a162f8935abe59b2ab19f52";
+ *  names no more since: the gate ended there is its test; and `trace`, what a commit's record says of its steps, which has a form of its own since: the gate trace there) */
+const BEFORE = "f9fab6d8840029b7d032d3ea16aaedd0c7480f66a058bd379ee9c93788628de0";
 const noPeer = (v: unknown): unknown => {
   if (typeof v === "string" && /^[[{]/.test(v)) { try { return noPeer(JSON.parse(v)); } catch { return v; } }
   if (Array.isArray(v)) return v.map(noPeer);
-  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer" && k !== "sides" && k !== "turned").map(([k, x]) => [k, noPeer(k === "inflight" && Array.isArray(x) ? (x as [string, unknown[]][]).filter(([, ids]) => ids.length) : x)])) : v;
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer" && k !== "sides" && k !== "turned" && k !== "trace").map(([k, x]) => [k, noPeer(k === "inflight" && Array.isArray(x) ? (x as [string, unknown[]][]).filter(([, ids]) => ids.length) : x)])) : v;
 };
 const digest = (D: typeof DurableT): string => {
   const out: string[] = [];
@@ -533,7 +533,7 @@ async function overHttp({ R, H, D }: Mod) {
     go(else2.rt, "x");
     let pass = "", self: () => void = () => {};
     const asked: string[] = [], auths: string[] = [], notices: string[] = [];
-    const opts = (): RuntimeT.RuntimeOptions => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
+    const opts = (): Omit<RuntimeT.RuntimeOptions, "trace"> => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
     const quiet = { peers: {}, onRequestError: () => {}, onError: () => {} };
     const authenticate = (r: HttpT.AuthRequest) => { auths.push(r.entity); return r.headers.authorization ?? null; };
     const st = newStore(), stB = newStore();
