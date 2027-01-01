@@ -929,7 +929,7 @@ below. (The other reasons to turn such a message away, those of 6.7 in durable-l
 with the room of a log.) *(b) and (c) are duties of the one who runs the store, and nobody enforces them.* When they
 are not kept a notice says so, and no more than that: `log_unserved` names a group that nobody serves, at the start,
 since a log with `refuse` keeps for it what it has not done; `log_stalled` and `log_lag` name a message that is not
-ended, and a group that falls behind.
+ended, or that waits long for a place of `max`, and a group that falls behind.
 
 *A message that comes by a port does not wait here, whoever sent it.* Where the append of a client finds no room, or
 the step on a request or on an answer, whoever sent it is told at once, and may send it again. It has no place in the
@@ -941,12 +941,13 @@ itself appends to nothing. In both cases the one that asked does not go on, and 
 is what (f) leaves out. (Seen in two runs of 20 seconds each. In one 912 messages of a third component went into the
 log, and the request was still not taken; in the other 1,007, and the answer was not.) Among those that send such
 messages nobody is promised a turn. What is promised is that they do not go before a step that waits, and that there is
-room again. OL-21 of 0.4-log.md has how they get a place.
+room again. OL-21 of 0.4-log.md has how they get a place; in 0.2.0 they have none, and `log_full` tells of it.
 
 *(c) is more than `respond`.* `after p?M respond p!Ack` is asked in a state at rest. So it says: a component that
 comes to rest has sent its `Ack`. One that never does passes: it asks its peer again at each answer, or starts its
 timer again each time, and is `proved`. Two small programs show that. `respond p!Ack within D` finds both. Without a
-time, whoever binds the component has to know that it comes to rest. This is open (OL-19 of 0.4-log.md).
+time, whoever binds the component has to know that it comes to rest. This is open (OL-19 of 0.4-log.md); in 0.2.0 the
+guide asks for the time.
 
 ## 9. A log of somebody else
 
