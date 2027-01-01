@@ -353,7 +353,7 @@
       "code": "runtime.recorded_not_run",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. Of the adapter in memory: a unit with a message on record and one before it that is not, which may have been taken before; nothing of it is run."
+      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. Of the adapter in memory, on a 'provides' port without a broker: a unit with a message on record and one before it that is not, which may have been taken before; nothing of it is run."
     },
     {
       "code": "runtime.reentrant_delivery",

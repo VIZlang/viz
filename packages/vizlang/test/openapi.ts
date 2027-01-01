@@ -599,6 +599,10 @@ function operationsOf(doc: Doc, p: Program, adapter: Adapter): string | null {
 const whites = new Map<string, string>();
 /** what is wrong with the text of a description, apart from any request */
 function textOf(o: typeof openapi, p: Program, adapter: Adapter): string | null {
+  { // (what became of a message in a unit is one of the answers that a message alone has)
+    const doc = docOf(o, p, adapter), rows = (doc["x-viz-answers"] as Doc[]).filter((r) => (r.to as string[]).includes("message"));
+    for (const x of (doc.components.schemas.Delivery?.anyOf ?? []) as Doc[]) if (!rows.some((r) => r.outcome === x.properties.outcome.const && r.reason === x.properties.reason?.const)) return `a message of a unit may be ${JSON.stringify(x.properties)}, and none alone`;
+  }
   const d = o.describe(p.service, p.component, adapter), again = o.describe(p.service, p.component, adapter);
   if (d.result !== "described" || again.result !== "described" || d.document !== again.document) return "two texts";
   const doc = read(d.document);
@@ -943,6 +947,7 @@ async function units(h: H, o: typeof openapi, rows: typeof answersM, adapter: Ad
       const row = rows.DELIVERIES.find((x) => x.outcome === last?.outcome && x.reason === last?.reason), status = row && row.status >= 500 ? row.status : 200, why = told(doc, r, a);
       if (got !== want || a.status !== status || a.body?.outcome !== (status === 200 ? "taken" : status === 503 ? late : "refused")) return `a unit of a ${by} whose messages are ${got}, and not ${want}, is answered ${a.status} ${a.body?.outcome}, and not ${status}`;
       if (why) return `the answer ${a.status} to a unit that is ${got}: ${why}`;
+      if (status !== 200 && ds.slice(0, -1).some((d) => Object.keys(d).join() !== "outcome")) return `the answer ${a.status} to a unit that is ${got} says more than the outcome of a message before the last: ${JSON.stringify(ds)}`;
       seen.add(`${a.status} ${a.body?.outcome}`);
       if (alone === undefined) continue;
       const m: Request = { method: "POST", target: `/v0/e/p/${ms[0]}`, headers: { ...head, "message-id": id() } }, b = await ask(m), as = by === "peer" && alone < 500 ? 200 : alone, whyOne = told(doc, m, b);
@@ -1012,6 +1017,9 @@ service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  ch
   const work = program("work of a broker", `type Id = opaque  type Role = enum { A, B }
 contract Deliver { key k: Id  message Job(n: int[0..1])  message Ack  message Nack  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service Work { provides jobs: Deliver from Role max 2  allow { jobs?Job by A }  faults { redeliver on jobs, dead_letter 1 on jobs }  property all_done: never jobs~DeadLetter }`, "component C for Work { on jobs[k]?Job(n) from who { send jobs[k]!Ack } }");
+  const redone = program("work of a broker that gives nothing up", `type Id = opaque
+contract Deliver { key k: Id  message Job(n: int[0..1])  message Ack  protocol { initial R  R ? Job -> W  W ! Ack -> D } }
+service Again { provides jobs: Deliver max 2 dedup  faults { redeliver on jobs } }`, "component C for Again { on jobs[k]?Job(n) { send jobs[k]!Ack } }");
   const hung: nodeHttp.ServerResponse[] = [], peer = nodeHttp.createServer((q, res) => { q.resume(); if (q.headers["conversation-key"] === "#1") res.writeHead(200).end(); else hung.push(res); });
   await new Promise<void>((ok) => peer.listen(0, "127.0.0.1", ok));
   try {
@@ -1024,6 +1032,8 @@ service Work { provides jobs: Deliver from Role max 2  allow { jobs?Job by A }  
       const large = (r: Request): Request => ({ ...r, body: Buffer.concat([r.body!, Buffer.alloc(http.MAX_BODY, " ")]) });
       const list: [Request, number, string?][] = [[places(), 200], [job("#1", "a"), 200, "received"], [job("#1", "a", { "delivery-count": "2" }), 200, "ignored acknowledged"], [report("#1", "a"), 200, "ignored acknowledged"],
         [job("#2", "b"), 200, "received"], [job("#2", "c"), 503, "deferred acknowledgement"], [report("#2", "b"), 200, "dead_letter"], [report("#2", "b"), 200, "ignored told"], [report("#2", "c", { reason: "expired" }), 200, "ended"], [places(), 200],
+        // (a delivery of an enqueue whose end was reported, by the broker's identity of it)
+        [job("#4", "f", { "enqueue-id": "e" }), 200, "received"], [report("#4", "f", { "enqueue-id": "e" }), 200, "dead_letter"], [job("#4", "f", { "enqueue-id": "e" }), 200, "ignored told"],
         ...[report("#3", "d"), places()].flatMap((r): [Request, number][] => [[{ authorization: "none" }, 401], [{ authorization: "B" }, 403], [{ origin: "https://evil.example" }, 403], [{ "viz-contract": "x" }, 409], [{ authorization: "away" }, 500],
           ...(durable ? [[fence, 403], [{ ...fence, authorization: "away" }, 403]] as [Record<string, string>, number][] : [])].map(([h, status]) => [{ ...r, headers: { ...r.headers, ...h as Record<string, string> } }, status as number])),
         [large(report("#3", "d")), 413], [report("3", "d"), 400], [{ ...places(), body: Buffer.from("{}") }, 400]];
@@ -1035,9 +1045,32 @@ service Work { provides jobs: Deliver from Role max 2  allow { jobs?Job by A }  
           const a = await ask(r);
           const why = a.status !== status || (want && [a.body?.outcome, a.body?.reason].filter(Boolean).join(" ") !== want) ? `not ${status} ${want ?? ""}` : told(doc, r, a);
           must(why === null, `${adapter}: ${a.status} ${JSON.stringify(a.body)} ${JSON.stringify(a.headers)}: ${why}: ${show(r)}`);
+          if (want?.startsWith("ignored")) answered.push({ p: work, adapter, r, a });
           n++;
         }
       } finally { end(); await s.close(); }
+      // the same broker that gives nothing up, whose port takes units: a message of one whose acknowledgement it took before is told so among the others
+      // (one came alone first, and serveHttp then tells it so beside a new one. serveDurable refuses that unit, for what it has on record, unless its peer turned
+      // an acknowledgement away: that message is then to come again, and the unit runs, with the other one acknowledged before)
+      { let gone = durable;
+        const docR = docOf(openapi, redone, adapter), away = nodeHttp.createServer((q, r) => { q.resume(); r.writeHead(gone ? 410 : 200).end(); gone = false; });
+        await new Promise<void>((ok) => { away.listen(0, "127.0.0.1", () => { ok(); }); });
+        const s = await serve(http, await genOf(redone), adapter, { peers: { jobs: `http://127.0.0.1:${(away.address() as net.AddressInfo).port}` }, authenticate: () => "me" }), { ask, end } = asker(s.url);
+        const unit: Request = { method: "POST", target: "/v0/e/jobs", headers: { "conversation-key": "#1" }, body: Buffer.from(JSON.stringify({ messages: ["a", "b"].map((id) => ({ message: "Job", id, fields: { n: 1 } })) })) };
+        try {
+          const alone = await ask({ method: "POST", target: "/v0/e/jobs/Job", headers: { "conversation-key": "#1", "message-id": "a" }, body: Buffer.from('{"n":1}') });
+          must(alone.body?.outcome === "received", `${adapter}: a message alone: ${JSON.stringify(alone.body)}`);
+          const owed = () => ((s.runtime as { snapshot(e: string): { in_flight: Record<string, string[]> } }).snapshot("e").in_flight["jobs[#1]"] ?? []).length;
+          for (const t = Date.now(); !durable && owed() && Date.now() - t < 5000;) await new Promise((ok) => setTimeout(ok, 5));
+          const words: string[] = [];
+          for (const t = Date.now(); !words.at(-1)?.includes("ignored acknowledged") && Date.now() - t < 5000; await new Promise((ok) => setTimeout(ok, 20))) {
+            const a = await ask(unit), why = told(docR, unit, a);
+            must(why === null, `${adapter}: a unit: ${a.status} ${JSON.stringify(a.body)}: ${why}`);
+            words.push(((a.body?.deliveries ?? []) as Doc[]).map((d) => [d.outcome, d.reason].filter(Boolean).join(" ")).join("+") || String(a.body?.code));
+            if (words.at(-1) !== words.at(-2)) { answered.push({ p: redone, adapter, r: unit, a }); n++; }
+          }
+          must(!!words.at(-1)?.includes("ignored acknowledged"), `${adapter}: a unit is never told that a message of it was acknowledged: ${[...new Set(words)].join(", ")}`);
+        } finally { end(); await s.close(); away.closeAllConnections(); away.close(); } }
       if (!durable) continue;
       const t = await serve(http, await genOf(work), adapter, { authenticate: () => { throw new Error("away"); } }), of = asker(t.url);
       try { for (const r of [report("#3", "d", fence), places(fence)]) { const a = await of.ask(r), why = a.status === 503 ? told(doc, r, a) : "not 503"; must(why === null, `${a.status} ${JSON.stringify(a.body)}: ${why}: ${show(r)}`); } } finally { of.end(); await t.close(); }
@@ -1141,7 +1174,11 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "answers", name: "the version of a read is left out", file: A, from: 'value: "always", version: "always" }', to: 'value: "always" }' },
   { by: "answers", name: "the refused step is left out", file: A, from: 'outcome: "violation", more: { violation: "always" }', to: 'outcome: "violation"' },
   { by: "answers", name: "the value of a read has another type", file: D, from: "own && fragment(own.type)", to: 'own && { type: "null" }' },
-  { by: "answers", name: "the messages of a unit are not told", file: D, from: "schemas.Delivery = { anyOf: DELIVERIES.map((r) => answerSchema(r)) };", to: "schemas.Delivery = { anyOf: DELIVERIES.slice(1).map((r) => answerSchema(r)) };" },
+  { by: "answers", name: "the messages of a unit are not told", file: D, from: "schemas.Delivery = { anyOf: its.map((r) => answerSchema(r)) };", to: "schemas.Delivery = { anyOf: its.slice(1).map((r) => answerSchema(r)) };" },
+  { by: "answers", name: "a message of a unit that its broker acknowledged before has no answer", file: D, from: "p.broker && !p.broker.letters && p.messages.size", to: "p.broker && p.broker.letters && p.messages.size" },
+  { by: "text", name: "such an answer is told of a service with no broker", file: D, from: "ports.some((p) => p.broker && !p.broker.letters && p.messages.size)", to: "ports.length" },
+  { by: "answers", name: "that the end of a message was known is told of a report alone", file: A, from: '{ status: 200, to: ["message", "report"], broker: true, outcome: "ignored", reason: "told"', to: '{ status: 200, to: ["report"], broker: true, outcome: "ignored", reason: "told"' },
+  { by: "units", name: "of a unit that is turned away, every message is told as of one that is taken", file: D, from: "away = r.status >= 500 ?", to: "away = r.status >= 600 ?" },
   { by: "units", name: "a unit that is turned away is answered for its first message that is not taken", file: HTTP, from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }" },
   { by: "units", name: "a unit is answered 409 when one of its messages is rejected", file: HTTP, from: 'return a.outcome === "taken" ? 200 :', to: 'const no = a.deliveries.find((d) => statusOf(d) !== 200); return a.outcome === "taken" ? (no ? statusOf(no) : 200) :' },
   { by: "units", name: "a unit is refused for a rejected message", file: A, from: '  { status: 500, to: ["unit"], outcome: "refused",', to: '  { status: 409, to: ["unit"], outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: one of them is rejected", ...D },\n  { status: 500, to: ["unit"], outcome: "refused",' },
@@ -1151,7 +1188,7 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "units", name: "a VIZ peer's message that is not taken has a client's status", file: A, from: "...DELIVERIES, ...OF_PEERS,", to: "...DELIVERIES," },
   { by: "answers", name: "a header of an answer has another name", file: D, from: '"WWW-Authenticate": string', to: '"Authenticate": string' },
   { by: "answers", name: "an answer of an earlier attempt is not told", file: D, from: "![400, 401, 403, 413].includes(status)", to: "![200, 400, 401, 403, 413].includes(status)" },
-  { by: "text", name: "a reference names nothing", file: D, from: "#/components/schemas/Delivery", to: "#/components/schemas/Deliveries" },
+  { by: "text", name: "a reference names nothing", file: D, from: '#/components/schemas/Delivery"', to: '#/components/schemas/Deliveries"' },
   { by: "text", name: "two operations have one name", file: D, from: "operationId: `${p.name}.${read}`", to: "operationId: p.name" },
   { by: "text", name: "the reading of numbers is not told", file: D, from: '    "x-viz-numbers": "json-parse-binary64",\n', to: "" },
   { by: "starts", name: "a port with request clauses is described", file: I, from: "not = client ?? pairs;", to: "not = client;" },
