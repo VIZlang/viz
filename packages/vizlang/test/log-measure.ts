@@ -5,8 +5,9 @@
 //   a record     what the heap keeps for each record that waits, with the body in the files (folder) or not (memory)
 //   start        what the reader takes to find what waits, as a run begins
 //   a client     a step of a client's message, in a program with a log and nothing of it in this step: one commit
-//   a hand-over  a step on a message of the log that answers it and appends one record: one commit; then the same where the log that it appends to is full: no commit
-//   told again   what a frame of the full log costs while a step waits for room there (each one asks whether there is some now)
+//   a hand-over  a step on a message of the log that answers it and appends one record: one commit
+//   a refusal    how long the rules look for room in a full log that refuses, of which a group has done nothing
+//   its frame    a frame of that log that frees nothing, while a step waits for room there: each one asks whether there is some now
 // `disk` is the part of a step in which it waits for the disk. --large: a body of 4000 bytes in place of 100
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -46,7 +47,7 @@ const J = JSON.stringify;
 
 if (args[0] === "--child") await child(args[1] as "memory" | "folder", Number(args[2]), Number(args[3]), Number(args[4]), Number(args[5]));
 else for (const store of opt("--store", "memory,folder").split(",")) {
-  console.log(`\n${store}: the median of ${opt("--steps", "200")} steps in ms (the largest), and the part for the disk\n| records | a record, bytes | start | a client | disk | a hand-over | disk | the same, refused | told again |\n|---|---|---|---|---|---|---|---|---|`);
+  console.log(`\n${store}: the median of ${opt("--steps", "200")} steps in ms (the largest), and the part for the disk\n| records | a record, bytes | start | a client | disk | a hand-over | disk | a refusal | its frame |\n|---|---|---|---|---|---|---|---|---|`);
   for (const n of opt("--records", "1000,10000,100000").split(",")) {
     const r = spawnSync(process.execPath, ["--expose-gc", "--max-old-space-size=6000", "--import", "tsx", fileURLToPath(import.meta.url), "--child", store, n, opt("--keys", "1000"), opt("--steps", "200"), args.includes("--large") ? "4000" : "100"], { encoding: "utf8" });
     console.log(r.status === 0 ? `| ${n} | ${r.stdout.trim()} |` : `| ${n} | failed: ${r.stderr.slice(0, 1500)} |`);
@@ -64,7 +65,7 @@ async function child(kind: "memory" | "folder", records: number, keys: number, s
       const at = await openComponents(path.join(root, "store"), { copy: generated }, { create: true }, undefined, () => {});
       if (at.fence() !== "ok") throw new Error("the folder is not given");
       store = at.view("copy"); g = at.generation; end = () => { at.close(); };
-    } else { store = new MemoryStore(); store.fence(g); }
+    } else { const all = new MemoryStore(); all.fence(g); store = all.view("copy"); }
     const gc = (globalThis as unknown as { gc: () => void }).gc, heap = (): number => { gc(); gc(); const m = process.memoryUsage(); return m.heapUsed + m.external; };
     let n = 0;
     const id = (): string => `n${g}.${++n}`, now = (): number => Date.now(), put = (log: string, r: { changes: Change[] } | { refused: string }): void => {
@@ -100,11 +101,11 @@ async function child(kind: "memory" | "folder", records: number, keys: number, s
     if (outs() - was !== steps + 30) throw new Error(`${outs() - was} steps`);
     // (the log is full from here on)
     while (logs.append("out", [{ key: J("#fill"), body: of(body) }]) !== "full") { /* one more */ }
-    const some = Math.min(steps, 40), refused = timed(some, (k) => { const s = rt.receive(`k${(k * 7) % keys}`, "adm", "Put", [], { id: `d${k}` }); if (s.outcome !== "received") throw new Error(s.outcome); rulesAsk(); });
-    function rulesAsk(): void { if (!("full" in rules.step(new Map([["out", store.log!("out")!]]), { rows: [], appends: [{ log: "out", key: J("#k1"), size: one, time: now(), body: of(body) }] }))) throw new Error("there is room"); }
-    // one step waits; the other group goes on, a record at a time, and frees nothing
-    for (let k = 0; k < 20; k++) logs.turn();
-    const again = timed(some, () => { if (!logs.change("out", (l) => [{ do: "floor", group: "fast", piece: 0, to: l.groups.find((q) => q.id === "fast")!.floors[0]! + 1 }])) throw new Error("the floor"); for (let k = 0; k < 4; k++) logs.turn(); });
+    const some = Math.min(steps, 40), refused = timed(some, () => { if (!("full" in rules.step(new Map([["out", store.log!("out")!]]), { rows: [], appends: [{ log: "out", key: J("#k1"), size: one, time: now(), body: of(body) }] }))) throw new Error("there is room"); });
+    // one group goes on, a record at a time, and frees nothing; the step on the next message of `in` waits
+    const frame = (): void => { if (!logs.change("out", (l) => [{ do: "floor", group: "fast", piece: 0, to: l.groups.find((q) => q.id === "fast")!.floors[0]! + 1 }])) throw new Error("the floor"); for (let k = 0; k < 4; k++) logs.turn(); };
+    while (logs.turn().did) { /* what is due */ }
+    const again = timed(some, frame);
     if (said.length) throw new Error(said.slice(0, 3).join("; "));
     process.stdout.write([each.toFixed(0), started.toFixed(0), client.ms, client.disk, hand.ms, hand.disk, refused.ms, again.ms].join(" | "));
   } finally { end(); fs.rmSync(root, { recursive: true, force: true }); }

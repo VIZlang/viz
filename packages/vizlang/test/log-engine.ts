@@ -94,7 +94,7 @@ const MUTATIONS: Mutation[] = [
   { name: "damaged-every-component", gate: "parts", what: "a damaged last frame stops the instance of its name in each component", file: E, from: "q.x !== \"\" && (q.of?.component ?? 0) === this.number(of)", to: "q.x !== \"\"" },
   { name: "damaged-log-unsaid", gate: "parts", what: "a damaged last frame says nothing of its logs", file: E, from: "for (const l of of ? of.logs?.flatMap((n) => logs[n] ?? []) ?? logs : []) out.set(l.name, file);", to: "if (!of) out.set(\"\", file);" },
   { name: "stop-of-one", gate: "parts", what: "the first component that stops writes the stop record", file: E, from: "      if ([...this.served.values()].includes(null)) return;\n", to: "" },
-  { name: "joins-after-stop", gate: "parts", what: "a component begins in a run that has its stop record", file: E, from: "&& !this.served.has(of) && !this.over)", to: "&& !this.served.has(of))" },
+  { name: "joins-after-stop", gate: "parts", what: "a component begins in a run that has its stop record", file: E, from: "this.F === h && !this.over && (this.early", to: "this.F === h && (this.early" },
   // what a recovery holds a frame against
   { name: "replay-any-version", gate: "edges", what: "a recovery takes a frame on another version", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (idx.moved(on)) throw" },
   { name: "replay-any-count", gate: "edges", what: "a recovery takes a frame on another count of its log", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (b.x !== undefined && to.version(b.x) !== b.expect) throw" },

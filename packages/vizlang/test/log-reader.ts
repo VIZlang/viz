@@ -85,7 +85,7 @@ const mutations: Mutation[] = [
   { name: "RD6: what asks for room passes the steps that wait", file: R, from: "if (w.logs.some((l) => into.includes(l))) return refuse([]); }", to: "if (w.logs.length > 99) return refuse([]); }" },
   { name: "RD6: a small step passes a large one", file: R, from: "const goes = !w.logs.some((l) => older.has(l)) && ", to: "const goes = " },
   { name: "RD6: a step that waits is not made", file: R, from: "try { return !(\"full\" in step(logs, w)); } catch", to: "try { return \"full\" in step(logs, w) && false; } catch" },
-  { name: "RD6: a step that was made waits on", file: R, from: "    if (part.who !== undefined) this.logs.gone(part.who);\n", to: "", also: [["if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who);", ""]] },
+  { name: "RD6: a step that was made waits on", file: R, from: "    if (who !== undefined) this.gone(who);\n", to: "", also: [["if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who);", ""]] },
   { name: "RD7: retention comes before the clock", file: R, from: "if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;", to: "if (ages.length && this.gap !== undefined && this.change()) return true;" },
   { name: "1.4: a run that stood still does not say so", file: R, from: "next: now + beat(ages), ...(shut < now && { shut }) }", to: "next: now + beat(ages), ...(shut < 0 && { shut }) }" },
   { name: "1.4: a clock that was put on is followed without a word", file: R, from: "    this.gap ??= t;\n", to: "" },
