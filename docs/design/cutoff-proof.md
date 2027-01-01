@@ -299,7 +299,7 @@ A property on several instances at once, and a system of several components, are
 *In one runtime, each call on entity `a` returns what it would have returned, and leaves the instance of `a` as it would have been, if no call on other entities had been made, for the same readings of the clock and the counters, and the same answers of the host.*
 
 "Call" includes the questions on how the last entry on `a` ended (`cutByClock`, `takenDespite`, `unitDespite`, `halfMade`, `untold`). "The same" is up to the ids: they have other numbers. What is told by `onNotice` is not in the lemma: a notice is told at the 1st, 2nd, 4th, … message that it is due for, of all
-instances.
+instances. The lines that `trace` is given of `a` are the same up to `c`, the number of a line among those of all instances, and up to the hashes, which are made of it.
 
 Why. All that the runtime keeps is in the three tables below and the two of section 3 (`State`, `Semantics`). An entry on another entity can come between two calls on `a`, or inside one, from a function of the host. An entry on the same entity is refused there (`runtime.reentrant_delivery`).
 
@@ -325,17 +325,19 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
 | `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
+| `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that |
 
 | Of the modules | Whose |
 |---|---|
 | `open` | the step that runs: the log that undoes it. An entry on another entity has its own, and puts this one back |
 | `tops` | by the table of ids of one instance |
 | `offEarly`, `refusing`, `threw`, `stored` | by one message, violation or error |
-| `ageOf`, `copyOf`, `handedOf`, `leftOf`, `heard`, `layers` | by the options or a function of one host |
+| `ageOf`, `copyOf`, `handedOf`, `leftOf`, `tapOf`, `heard`, `layers` | by the options or a function of one host |
+| `kept` | by one record that a store read: the text that it was read from, given again only while the record is what it was then |
 | `Past.of` | by the list of answers, or of names, of one state |
 | `ownComponents` | the program |
 | `formats`, `data`, `vendored` | the time zones |
-| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP` | the language and the runtime: constants, which nothing writes |
+| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP`, `HOST`, `KINDS`, `OUTCOMES`, `APART`, `WATCHES` | the language and the runtime: constants, which nothing writes |
 | `ACTS` | a constant: a pattern that is used for replacing alone, which starts at the beginning each time |
 | `more` | a function that keeps one number, which nothing writes |
 | `shareHooks`, `searchHooks` | the tests, which set them. A runtime only reads them, but for a count (`compared`) where the environment asks for that check |
@@ -368,12 +370,13 @@ What is in no such system, and why:
 - The queues of a `provides` port, and the message that a broker keeps (`rd`, `gu`). Their messages have the key of one instance. In the queue of another they would be messages of a client that breaks its contract.
 
 **The runtime** (`test/instances-apart.ts`). Traces of the model are each run alone, and written down to the letter: what each call returned, what it asked of the host, and the whole instance after it. Then two or three are played in one runtime, mixed, and also inside each other's calls. Each has to give what it gave alone.
+Half of the runs keep a trace, whose lines are compared too.
 
-- `--count 125`, seeds 1 to 125: 831 programs in 3,324 mixed runs, 293,210 calls, 40,132 of them inside another entity's: no difference. In 187 s.
-  Three more random programs are not run, and the test names them: a read has no value in their first state, where `viz run` ends. 25 traces end early: a `new` takes another name than in the model,
+- `--count 125`, seeds 1 to 125: 831 programs in 3,324 mixed runs, 292,923 calls, 48,320 of them inside another entity's: no difference. In 504 s, with other programs running on the machine.
+  Three more random programs are not run, and the test names them: a read has no value in their first state, where `viz run` ends. 27 traces end early: a `new` takes another name than in the model,
   where the runtime keeps a record that the model dropped. The calls up to there are played. With the seeds of `npm test` there is none of either, and the test fails if one comes.
 - Nine programs acknowledge a job in a later step than the one that took it (`test/conformance/late-ack.ts`), so that the broker can take the `Ack` after the time of its delivery ended.
-- `--mutations`: eighteen changes of the runtime or the step function. Twelve let instances share something, or write to what none may write. Four are of how the end of an entry is kept (Lemma 9). One is found by the traces with a
+- `--mutations`: nineteen changes of the runtime or the step function. Thirteen let instances share something, or write to what none may write. Four are of how the end of an entry is kept (Lemma 9). One is found by the traces with a
   late `Ack` alone, and one by a read that has no value. Then 21 things that a runtime could keep, each added without a row in the tables. Each is found.
 
 **The older one,** `run-keyed.ts`, compares `viz check` with one, two and three instances that share a fault budget, on programs with keys and the faults of 0.1. It has no time, brokers, timelines or `pure` externals. All three step an instance by the step function itself, so none of them tests that function: this is for the differential tests of one instance and the conformance suite.

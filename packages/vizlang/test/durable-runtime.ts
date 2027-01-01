@@ -12612,6 +12612,43 @@ async function gateTrace(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const wrong = traceWrong(mod, sem, { wa, files: exp.files, st: be.now() }), no = [0, 1.5, -1, NaN].filter((n) => { try { dr.exportTrace(n); return true; } catch (e) { return !(e instanceof TypeError); } });
     f.ok(calls.join("; ") === "7+; 7+; 4; 0; (the store is away) 0; 3+; 3+; (the store is away) 0; 3" && wrong === null && !no.length, `[${b}] an export with a limit appends so much at most, syncs once, and says whether there is more, and the next ones go on from there (${calls.join("; ")}; ${wrong}; ${no.join()})`);
   }
+  // one export at a time: a function of the host that an export calls exports too, when the disk is full. What the file then takes off is no line of the export around it, which goes on
+  {
+    const be = backendOf(mod, b), exp = memTrace(), wa = writeAhead(mod), st = be.forRun(), read = st.read.bind(st), told: string[] = [], calls: string[] = [];
+    let full = false, old: StoreT.Snapshot | undefined, from = "";
+    const again = (dr: DurT.DurableRuntime, where: string) => {
+      if (from !== where) return;
+      full = true;
+      try { told.push(`${where}: ${JSON.stringify(dr.exportTrace())}`); } catch (e) { told.push(`${where}: ${(e as { code?: string }).code ?? String(e)}`); } finally { full = false; }
+    };
+    // (as `traceFiles` has it: a write that fails takes off what was not synced)
+    const make = () => { const to = exp.make(); return { write: (l: string) => { if (full) { exp.crash(); throw new Error("the disk is full"); } to.write(l); again(dr, "write"); }, sync: () => { again(dr, "sync"); to.sync(); } }; };
+    st.read = (x) => (old && x === "z" ? old : read(x));
+    const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(scenario, { store: st, generation: 1, clock: () => 1000, horizon: 1, observe: wa.observe, onNotice: () => {}, onStoreBreach: () => { again(dr, "onStoreBreach"); }, transport: (h) => { h.done("taken"); }, trace: make });
+    dr.start();
+    let id = 0;
+    const take = (x: string) => { dr.receive(x, "cli", "Go", [1], { id: `${++id}`, ack: () => {} }); }, exports = () => { try { const d = dr.exportTrace(); calls.push(`${d.entries}${d.more ? "+" : ""}`); } catch (e) { calls.push((e as Error).message); } };
+    dr.exportTrace();
+    take("p"); from = "write"; exports();
+    take("p"); from = "sync"; exports();
+    take("p"); take("z"); const was = read("z"); take("z"); old = was; from = "onStoreBreach"; exports();
+    old = undefined; from = "";
+    for (let k = 0; k < 4; k++) take("p");
+    exports();
+    const wrong = traceWrong(mod, sem, { wa, files: exp.files, st: be.now() });
+    f.ok(told.join("; ") === "write: runtime.reentrant_export; write: runtime.reentrant_export; write: runtime.reentrant_export; sync: runtime.reentrant_export; onStoreBreach: runtime.reentrant_export" && calls.join() === "3,3,3,12" && wrong === null, `[${b}] an export from within an export is refused, and the one around it loses nothing (${told.join("; ")}; ${calls.join()}; ${wrong})`);
+  }
+  // an error of the engine (a full stack) as a commit puts its instance on the list of what no file has: the next export has all that the store has, then and after the message came again
+  {
+    const be = backendOf(mod, b), exp = memTrace(), dr = new mod.D.DurableRuntime(scenario, { store: be.forRun(), generation: 1, clock: () => 1000, onNotice: () => {}, transport: () => {}, trace: exp.make });
+    const go = (id: string) => { try { return dr.receive("x", "cli", "Go", [0], { id, ack: () => {} }).outcome; } catch (e) { return (e as Error).name; } }, both = () => { dr.exportTrace(); return `${be.now().read("x").state!.v}/${(JSON.parse(exp.files.flat().at(-1)!) as { v: number }).v}`; };
+    dr.start();
+    const saw: string[] = [go("1"), both()], list = (dr as unknown as { unfiled: Map<string, number> }).unfiled, set = list.set;
+    let cut = true;
+    list.set = function (k, v) { if (cut) { cut = false; throw new RangeError("Maximum call stack size exceeded"); } return set.call(this, k, v); };
+    saw.push(go("2"), both(), go("2"), both());
+    f.ok(!cut && saw[2] === "RangeError" && saw[4] === "received" && [saw[1], saw[3], saw[5]].every((y) => { const [v, w] = y.split("/"); return v === w; }) && saw[5] !== saw[1], `[${b}] an error of the engine at a commit hides no entry from the next export (the outcome, then the last version in the store and in the files: ${saw.join(", ")})`);
+  }
   // a run with no trace between two that have one: what the first wrote and no file has is in the store until the third exports it, and goes then
   {
     const be = backendOf(mod, b), exp = memTrace(), wa = writeAhead(mod), held = () => [...be.now().read("x").records.values()].flatMap((r) => (r.kind === "commit" ? [r.v] : [])).sort((p, q) => p - q).join();
@@ -20597,6 +20634,12 @@ MUTATIONS.push(
     edits: [["      unfiled.delete(x);\n      unfiled.set(x, newest);\n", ""]] },
   { name: "trace-export-syncs-each", what: "an export syncs its file for each instance", file: DUR,
     edits: [["      entries += now.length;\n", "      entries += now.length;\n      sink.sync();\n"]] },
+  { name: "trace-export-within-an-export", what: "a function of the host that an export calls may export: the file takes off what the export around it wrote, and marks", file: DUR,
+    edits: [["    if (this.exporting) throw new RuntimeError(", "    if (false) throw new RuntimeError("]] },
+  { name: "trace-export-shut-by-a-failed-one", what: "an export that threw leaves the next ones refused", file: DUR,
+    edits: [["try { return yield* this.exportOnce(most); } finally { this.exporting = false; }", "const done = yield* this.exportOnce(most); this.exporting = false; return done;"]] },
+  { name: "trace-export-misses-a-cut-commit", what: "an instance goes on the list of the export only after its commit, where an error of the engine can keep it off", file: DUR,
+    edits: [["    this.unfiled?.set(x, ++this.commits);\n    if (!P.inst", "    if (!P.inst"], ["      m.exported = new Set();\n", "      m.exported = new Set();\n      this.unfiled?.set(x, ++this.commits);\n"]] },
   { name: "trace-untraced-run-forgets", what: "a run that keeps no trace lets go of what the one before it had not exported", file: "runtime/store/rule.ts",
     edits: [[" || (!s.d3 && !isWhole(D.records.get(e.key)))", " || !s.d3"]] },
   { name: "trace-export-not-whole", what: "the first export of a run reads only what the run itself committed", file: DUR,
@@ -20686,8 +20729,10 @@ OWN_GATE["trace"] = {
   "an export that is cut before its sync, with commits since: no record is lost": ["trace-no-d3", "trace-marks-at-append", "trace-hprev-whole", "trace-ack-before-commit"],
   "each export has what no export had, and the store releases what was exported": ["trace-never-marks"],
   "an export with a limit appends so much at most, syncs once, and says whether there is more, and the next ones go on from there": ["trace-export-no-limit", "trace-export-reads-past-its-limit", "trace-export-says-no-more", "trace-export-one-in-the-way", "trace-export-syncs-each"],
+  "an export from within an export is refused, and the one around it loses nothing": ["trace-export-within-an-export"],
+  "an error of the engine at a commit hides no entry from the next export": ["trace-export-misses-a-cut-commit"],
   "what a run with a trace wrote, and did not export, stays in the store through a run with none": ["trace-untraced-run-forgets"],
-  "an export reads the instances with something that no file has, and the first one of a run every instance": ["trace-export-reads-all", "trace-export-forgets-a-commit", "trace-export-not-whole"],
+  "an export reads the instances with something that no file has, and the first one of a run every instance": ["trace-export-reads-all", "trace-export-forgets-a-commit", "trace-export-not-whole", "trace-export-shut-by-a-failed-one"],
   "a timer whose step is refused has its entry": ["trace-timer-refusal-no-entry", "trace-refusal-no-entry"],
   "the trace of …, whatever point the run is cut at: ": ["trace-refusal-before-entry"],
 };

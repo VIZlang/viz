@@ -910,6 +910,8 @@ export class DurableRuntime {
   /** the instances that may have a commit which no file of the trace has, each with the number of its newest one; undefined before the first export of the run, which looks at every instance */
   private unfiled: Map<string, number> | undefined;
   private commits = 0;
+  /** an export is going on. One at a time: a write that fails takes each line off the file that is not synced, and so those of an export around it, which would then mark what no file has */
+  private exporting = false;
   constructor(readonly generated: Generated, opts: DurableOptions, internal: InternalOptions = {}) {
     this.opts = calledSafely(opts);
     this.emptied = internal.emptied;
@@ -1085,7 +1087,8 @@ export class DurableRuntime {
   /** Appends to the trace's file (`DurableOptions.trace`, without which it throws) the entry of each commit that is not in it yet, of every instance, in the
    *  order of its commits, and syncs the file once. Returns how many `entries` it appended. Nothing else of the process runs meanwhile, so give it `most`: it then stops once it has appended that many, or read that many
    *  instances, and says with `more` that the next call goes on from there. One that throws (a full disk, say) has lost nothing: the next call appends what the file does not have for certain,
-   *  so an entry may be there twice, the same both times. An instance with an entry going on, or in quarantine, is left for a later call */
+   *  so an entry may be there twice, the same both times. An instance with an entry going on, or in quarantine, is left for a later call.
+   *  One export at a time: a call from a function of the host that an export calls (`onStoreBreach`, the trace's own file) throws `runtime.reentrant_export` */
   exportTrace(most?: number): { entries: number; more: boolean } { return this.drive("", this.exportSteps(most)); }
   /** OU, the operator's command (durable-op6.md 11.5): settles the unit at the head of one queue of `entity`, given by its
    *  name (`HandOff.unit`), whatever is left of it, as `taken` (the operator asserts that its receiver took it) or as `lost`
@@ -1244,6 +1247,11 @@ export class DurableRuntime {
     if (!this.started) throw new Error("the durable runtime takes no entry before its restart (start)");
     if (!this.tracing) throw new Error("exportTrace: the runtime was made without the option 'trace'");
     if (most !== Infinity && !(Number.isSafeInteger(most) && most > 0)) throw new TypeError("exportTrace: the most entries that one call appends are a whole number, 1 or more");
+    if (this.exporting) throw new RuntimeError("exportTrace from a function of the host that an export is calling: one export at a time. Nothing is lost: the one that is going on goes on, and says whether there is more", undefined, { code: "runtime.reentrant_export", values: {} });
+    this.exporting = true;
+    try { return yield* this.exportOnce(most); } finally { this.exporting = false; }
+  }
+  private *exportOnce(most: number): Gen<{ entries: number; more: boolean }> {
     const sink = this.sink ??= sinkOf(this.opts.trace!(this.sid));
     if (!this.headed) {
       sink.write(canonical(headerOf(this.generated, "durable", { horizon: this.R, idHorizon: this.opts.idHorizon ?? 4096, recordHorizon: this.opts.recordHorizon ?? 64 }, this.sid)));
@@ -2895,6 +2903,8 @@ export class DurableRuntime {
     if (this.stopped) throw new RunStopped("no commit is made after the stop");
     this.sound(x);
     o.still?.();
+    // (before the commit: were an error of the engine to cut the entry between the two, no export would look for this commit until the next one on x)
+    this.unfiled?.set(x, ++this.commits);
     if (!P.inst && inst) this.unsure.add(x);
     m.doubt = true; // (if it throws)
     if (this.frame) this.frame.due = true;
@@ -2912,7 +2922,6 @@ export class DurableRuntime {
       m.committed = true;
       m.acked = new Set();
       m.exported = new Set();
-      this.unfiled?.set(x, ++this.commits);
       m.lostTold.clear();
       this.toTell(m, lost);
       for (const [id, q] of strays) if (!m.strays?.has(id) && inst?.inflight.some(([, ids]) => ids.includes(id))) {

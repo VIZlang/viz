@@ -366,6 +366,13 @@
       ]
     },
     {
+      "code": "runtime.reentrant_export",
+      "area": "runtime",
+      "rule": "spec.md#the-trace-of-a-run",
+      "summary": "A call of exportTrace from a function of the host that an export of the same runtime is calling (onStoreBreach, say, or the trace's own file); refused, and the export that is going on goes on.",
+      "values": []
+    },
+    {
       "code": "runtime.rr_needs_durable",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-02",

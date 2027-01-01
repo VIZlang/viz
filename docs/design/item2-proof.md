@@ -246,12 +246,16 @@ from the store, not from memory). A crash at ε1 or ε2 exports nothing durable 
 last line of a file that does not parse, and the next run appends the record again); at ε3 the record is in the file twice once
 exported again, and the checker counts it once by its key (W1). An instance with no further commit keeps its last
 records until one: they are in the store, which is part of the log (1.3). Which instances have a commit that no file has, a run knows from its own commits: each puts its
-instance on the list, and an export takes it off once its entries are synced and no commit came since (`unfiled`); the first export of a run has every instance on it, since the run before
+instance on the list, before the store is asked for it (an error of the engine between the two would hide the commit until the next one), and an export takes it off once its entries are synced and no commit came since (`unfiled`); the first export of a run has every instance on it, since the run before
 may have left some. So one that changes nothing is read once in a run, and an instance that an export skips, or whose lines the disk did not take, stays on the list.
 
 **How long an export lasts.** It is one call, and the process does nothing else meanwhile. It syncs the file once, whatever the number of instances: a sync for each took most of the time of an export of many (shown: 10,000 instances in 14.5 s,
 and 6 s with one), and 4.5 s were spent on the reads where nothing was new, which take none now (`unfiled`). Most of the rest is the reads, so what a host bounds is their number with that of the entries: `exportTrace(most)` stops once it has appended `most` entries or read `most` instances, and `more` says that the next call goes on
 (the same 10,000 in calls of 100: none above 0.12 s). An instance that it reads goes to the end of the list, so that one whose read fails again and again keeps no other from its turn. A cut between two entries of one instance is as a crash at ε1, with a sync: the marks are of single records, so D3 holds for each.
+
+**One export at a time.** An export calls functions of the host: `onStoreBreach` of an instance in breach, a notice, and the file itself. One of them that exports too is refused (`runtime.reentrant_export`). They would write to one file, and a write that fails takes each line off it that is not synced (below), those of the export around it too, of which line 4 would then mark what no file has
+(shown, with a full disk: two entries of an instance were in no file, and gone from the store). It is refused with an error, and not answered with `more`: that would stay true until the function returns, and one that goes on while there is `more` would not return (shown). Nothing else that such a function can call touches the file: after `stop()` the export goes on, and a step that it takes of an
+instance already read puts that instance on the list again.
 
 D3 is one more clause of the same shape as the `acknowledged` mark of 3.4: it only withholds releases, so every proof
 about the deletion rule that rests on "a record is released only if ..." holds with it (P5 and D1 of durable-p5.md,
@@ -264,6 +268,7 @@ runtime reads back of its own records (`first`) or a person may look for in the 
 instance that took steps with no trace has records that no checker can replay, and `viz trace check` says so (`short`, 2.6).
 A run with no trace on a store that had one lets go of no whole entry that is not marked `exported` (`isWhole` in `src/runtime/store/rule.ts`): the next run with a trace exports it (shown: four steps of a run with a trace, which had not exported them, were gone after a run
 without). It costs a store that never had a trace one look at the first characters of each record that it lets go of, and the other as many records as the earlier run left, until they are exported.
+To export them is not enough: the next commit on `x` marks them, and the one after it lets them go (shown: a run that exported and took no step let go of none of six, and the run with no trace after it kept them too). So an instance that takes no step keeps its own.
 
 **The file.** JSON lines, LF, one file per store and run of the exporter, named by the store's id and a sequence
 number (`<store>.<n>.viztrace`); its first line is a header: `{"viz-trace": 1, "runtime": "durable", "store": <id>, "service": <SHA-256 of the service's canonical
@@ -1012,6 +1017,7 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | an entry without what 2.2 names: a dead letter not `inferred` or without what it broke, what a commit takes off (`left`), a delivery answered with no step, the copies past the budget, the instant, the readings, the calls, the calls answered from what the step had read before (`memo`), the mark `short` | G11: the entries of two scripts, one by one |
 | an export that reads an instance again with no commit of it since the last one, forgets one that came while it ran, or leaves out an instance that this run has not read yet | G11: what an export reads, and the count of what it wrote |
 | a limit that counts no entry within an instance, or no instance read; no `more` at its end; an instance that the store cannot read first at each export; a sync for each | G11: what each of several exports with a limit appends, says and syncs |
+| an export from within an export; one that threw and leaves the next ones refused; a commit that an error of the engine keeps off the list | G11: a function of the host that exports as the disk is full, from each place where an export calls one; the export after one that failed; the last version in the store and in the files |
 | a run with no trace lets go of what the one before it had not exported | G11: a run with none between two that have one |
 | in process, an entry after the hand-offs, none for a unit, or the state after a step that is refused | G11: the steps are those of the durable runtime, each before any effect |
 | a rule of 2.4, or a refusal of 2.6, left out, and one made too strict (33 mutations) | G11: the trace that breaks it, and no other, is then taken; or one that breaks none is refused |
