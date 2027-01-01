@@ -268,7 +268,7 @@ export interface Row {
 }
 /** `mark`: it is a marker (`Truncated`), and not a record. `again`: absent while the component still works on it; else its part of the conversation is over without an
  *  `Ack`, and it is handed over again from this time on */
-export interface Held { at: Position; mark?: true; again?: number }
+export interface Held { at: Position; by: string; mark?: true; again?: number }
 
 export interface Log {
   name: string;
@@ -328,7 +328,7 @@ export interface Logged { log: string; seen: number; at: { at: Position; hash: s
 
 /** The clock that a frame puts on record. `now`: never below the one before it. `next`: until when the next one is on record if the run goes on; at an orderly stop it
  *  is `now`. After a crash the store takes itself to have been open until `next`, and no longer than until the opening */
-export interface Clock { now: number; next: number }
+export interface Clock { now: number; next: number; shut?: number }
 /** a time at which the store was closed: until when it takes itself to have been open, and when it was opened */
 export interface Closing { shut: number; open: number }
 /** `incarnation`: drawn at each opening (OL-17 (b)). It is the nonce of the run, with which each of its commit ids begins */

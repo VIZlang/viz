@@ -1,0 +1,432 @@
+// A small world for test/log-reader.ts: components that read and append to logs, on the reference store, under a host that does what the durable
+// runtime does around a step (docs/design/log-proof.md, 5.1): it reads the instance, has the step made, asks the reader for the log's part, and commits.
+// It can be killed at each point between, and the disk can have no room at any commit.
+//
+// Beside it is the book. Each commit that the store takes is compared, in that moment, with the step function that `viz run` uses (N5: the same events
+// and the same state, and each message taken where the model allows it at no cost), and with Theorem 3: what the frame appended is what the step
+// sent, in order; and of each key the group is given everything once, or is told that it is gone.
+import type * as ReaderModule from "../src/runtime/log/reader.js";
+import type * as RulesModule from "../src/runtime/log/rules.js";
+import type * as NativeModule from "../src/runtime/log/native.js";
+import type * as RuntimeModule from "../src/runtime/index.js";
+import type * as StoreModule from "../src/runtime/store/index.js";
+import type { Delivery, Generated, InstanceData, Outbound } from "../src/runtime/index.js";
+import type { Json } from "../src/runtime/store/canonical.js";
+import type { Change, Key, Limits, Log, Position, Snapshot } from "../src/runtime/store/types.js";
+import type { RComponent, RService, Value } from "../src/lang/typecheck.js";
+import { DslComponent } from "../src/check/impl.js";
+import { type Action, Semantics, type State, entryTimersOf } from "../src/run/step.js";
+
+/** the modules under test: those of the package, or the copies of a mutant */
+export interface Kit { reader: typeof ReaderModule; rules: typeof RulesModule; native: typeof NativeModule; runtime: typeof RuntimeModule; store: typeof StoreModule }
+const J = JSON.stringify;
+/** the same text for the same value, whatever the order of its fields */
+const sorted = (v: unknown): string => J(v, (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+
+// ---------------------------------------------------------------- the programs
+const ENTRIES = `contract Entries {
+  key m: MsgKey
+  message Entry(b: Body)
+  message Truncated
+  message Ack
+  message Nack
+  queue 1
+  protocol { initial Ready  Ready ? Entry -> Working  Ready ? Truncated -> Working  Working ! Ack -> Done  Working ! Nack -> Ready }
+}`;
+const APPEND = `contract Append { key m: MsgKey  message Entry(b: Body)  message Gap  queue 1  protocol { initial Open  Open ? Entry -> Open  Open ? Gap -> Open } }`;
+const TYPES = "type MsgKey = opaque\ntype Body = opaque";
+export interface Source { service: string; component: string }
+/** One instance for each key. A body with w waits for a timer; one with n is refused once. Each refusal is noted in a second log, and a client can append through the component */
+export const COPY: Source = {
+  service: `${TYPES}
+${ENTRIES}
+${APPEND}
+contract Put { key m: MsgKey  message Put(b: Body)  message Done  queue 2  protocol { initial Idle  Idle ? Put -> Wait  Wait ! Done -> Idle } }
+contract Mail { message Send(b: Body)  queue 4  protocol { initial Idle  Idle ? Send -> Idle } }
+service Copy {
+  provides jobs: Entries
+  provides adm: Put dedup
+  requires out: Append
+  requires tries: Append
+  requires mail: Mail
+  external pay(b: Body): bool
+  external slow(b: Body): bool
+  time { timer lag 1h }
+  faults { log on jobs, log on out, log on tries }
+}`,
+  component: `component Map for Copy per m: MsgKey {
+  var kept: Body
+  timer later
+  on jobs?Entry(b) {
+    if slow(b) { kept = b  start later after 5s }
+    else { if pay(b) { send out[m]!Entry(b)  send mail!Send(b)  send jobs!Ack } else { send tries[m]!Entry(b)  send jobs!Nack } }
+  }
+  on jobs?Truncated { send out[m]!Gap  send jobs!Ack }
+  on later { send out[m]!Entry(kept)  send out[m]!Gap  send jobs!Ack }
+  on adm?Put(b) { send out[m]!Entry(b)  send adm!Done }
+}`,
+};
+/** One instance for all keys, with at most two at a time. What waits is ended by a message of the client, several keys in one step */
+export const ALL: Source = {
+  service: `${TYPES}
+${ENTRIES}
+${APPEND}
+contract Adm { message Go  queue 1  protocol { initial Idle  Idle ? Go -> Idle } }
+service Together {
+  provides jobs: Entries max 2
+  provides adm: Adm
+  requires out: Append
+  external pay(b: Body): bool
+  external slow(b: Body): bool
+  faults { log on jobs, log on out }
+}`,
+  component: `component Both for Together {
+  var held: map MsgKey -> { b: Body } max 2
+  on jobs[k]?Entry(b) {
+    if slow(b) { held[k] = { b: b } }
+    else { if pay(b) { send out[k]!Entry(b)  send jobs[k]!Ack } else { send jobs[k]!Nack } }
+  }
+  on jobs[k]?Truncated { send out[k]!Gap  send jobs[k]!Ack }
+  on adm?Go { for k in held { send out[k]!Entry(held[k].b)  send jobs[k]!Ack  remove held[k] } }
+}`,
+};
+/** The reader of what the others append */
+export const SINK: Source = {
+  service: `${TYPES}
+${ENTRIES.replace("message Truncated", "message Gap\n  message Truncated").replace("Ready ? Truncated -> Working", "Ready ? Truncated -> Working  Ready ? Gap -> Working")}
+service Sink { provides jobs: Entries  faults { log on jobs } }`,
+  component: `component Last for Sink per m: MsgKey {
+  on jobs?Entry(b) { send jobs!Ack }
+  on jobs?Gap { send jobs!Ack }
+  on jobs?Truncated { send jobs!Ack }
+}`,
+};
+
+/** a component that is served: its program, as the checker and as the generator have it, and its logs */
+export interface Program { name?: string; service: RService; component: RComponent; generated: Generated; reads: Record<string, string>; appends: Record<string, string> }
+
+// ---------------------------------------------------------------- the book
+interface Ever { at: Position; key: Key; body: Json; gone?: true; passed?: true }
+/** what a group was given of one key: up to which of its messages it is done, and what it has in hand */
+interface Given { done: number; hand?: { at: Position; mark: boolean; told: number } }
+/** What a step did, until the store takes it */
+interface Plan { p: Served; x: string; acts: Action[]; answers: boolean[]; events: string[]; after: InstanceData; sends: [log: string, key: Key, body: Json][]; hand?: { port: string; key: Key; at: Position; mark: boolean; held: boolean } }
+interface Model { sem: Semantics; s: State }
+
+/** the run was killed */
+export class Killed extends Error {}
+export class Wrong extends Error {}
+interface Payload { inst: InstanceData; out: Outbound[] }
+interface Served { prog: Program; name: string; store: StoreModule.MemoryStore; rt: InstanceType<typeof RuntimeModule.Runtime>; r: ReaderModule.Reader }
+/** What is done wrong on purpose, as the controls of Theorem 3 */
+export type Control = "the appends in a second commit" | "the appends before the commit" | "the answers in a second commit";
+export interface Setting { limits?: Record<string, Partial<Limits>>; killAt?: number; fullAt?: number; control?: Control; again?: number; max?: number; stall?: { times: number; ms: number }; skew?: () => number }
+export const LARGEST = 4096;
+
+export class World {
+  readonly store: StoreModule.MemoryStore;
+  now = 1_000; g = 0; n = 0;
+  /** how many points a run has passed at which it can be killed; and how many commits were asked for */
+  points = 0; commits = 0;
+  logs!: ReaderModule.Logs;
+  served: Served[] = [];
+  readonly told: string[] = [];
+  /** what was ever appended, by log; what each group was given; the model of each instance */
+  readonly ever = new Map<string, Ever[]>();
+  readonly given = new Map<string, Given>();
+  readonly models = new Map<string, Model>();
+  /** of each instance, the actions of the model: for `viz run` */
+  readonly acts = new Map<string, { act: Action; answers: boolean[] }[]>();
+  /** the bodies that a step on record was refused for: the next time they are not */
+  private readonly refused = new Set<string>();
+  /** what a client, and the peer of the mail, were told under an id: a copy is told the same, also by the next run */
+  private readonly said = new Map<string, string>();
+  private answers: boolean[] = [];
+  private plan: Plan | undefined;
+  /** the body for which the step that is being made was refused */
+  private no: string | undefined;
+  constructor(readonly kit: Kit, readonly programs: Program[], readonly o: Setting = {}) {
+    this.store = new kit.store.MemoryStore({ id: "5".repeat(32) });
+    this.watch(this.store);
+    for (const p of programs) if (p.name !== undefined) this.watch(this.store.view(p.name));
+    this.store.fence(++this.g);
+    const names = new Set(programs.flatMap((p) => [...Object.values(p.reads), ...Object.values(p.appends)]));
+    for (const name of names) {
+      this.ever.set(name, []);
+      const r = kit.rules.make({ id: `log-${name}`, limits: { largest: LARGEST, ...o.limits?.[name] }, type: null });
+      this.put(name, r);
+    }
+    for (const p of programs) for (const [port, log] of Object.entries(p.reads)) this.put(log, kit.rules.register(this.store.log(log)!, { name: `${p.component.name}.${port}`, id: `g-${p.name ?? ""}-${port}`, component: p.component.name, set: `set-${p.name ?? ""}`, tells: true, place: "beginning" }));
+  }
+  private put(name: string, r: { changes: Change[] } | { refused: string }): void {
+    if ("refused" in r) throw new Error(r.refused);
+    const c = this.id(), { part } = this.kit.store.partOf(name, this.store.log(name), r.changes, { gen: this.g, c });
+    if (this.store.change(this.g, { c, clock: { now: this.now, next: this.now + 60_000 }, log: part }) !== "ok") throw new Error("not made");
+  }
+  id(): string { return `n${this.g}.${++this.n}`; }
+  point(): void { if (this.points++ === this.o.killAt) { this.o.killAt = undefined; throw new Killed(); } }
+
+  /** the store tells the book what it took, and a run can be killed before it is asked and after it has answered */
+  private watch(s: StoreModule.MemoryStore): void {
+    const commit = s.commit.bind(s), change = s.change.bind(s), ask = (logs: readonly { log: string; changes: readonly Change[] }[], f: () => ReturnType<typeof commit>): ReturnType<typeof commit> => {
+      this.point();
+      if (this.commits++ === this.o.fullAt) return "full";
+      const r = f();
+      if (r === "ok") this.took(logs);
+      this.point();
+      return r;
+    };
+    s.commit = (x, v, g, T) => ask(T.logs ?? [], () => commit(x, v, g, T));
+    s.change = (g, T) => (this.served.length || this.g > 1 ? ask(T.log ? [T.log] : [], () => change(g, T)) : change(g, T));
+  }
+
+  // -------------------------------- a run
+  open(): this {
+    const { kit, o } = this;
+    if (this.store.fence(++this.g) !== "ok") throw new Error("the store is not given");
+    this.plan = this.no = undefined;
+    const from = this.now;
+    this.logs = new kit.reader.Logs({
+      store: this.store, g: this.g, id: () => this.id(), now: () => this.now + (o.skew?.() ?? 0), lasts: () => this.now - from,
+      stalled: (s) => this.told.push(`stalled ${s.port} ${s.key} ${s.at[3]} ${s.why} ${s.times}`), shut: (s) => this.told.push(`shut ${s.open - s.shut} ${s.lasted}`), full: (f) => this.told.push(`full ${f.log} ${f.group ?? ""}`),
+    });
+    this.served = this.programs.map((prog): Served => {
+      const store = prog.name === undefined ? this.store : this.store.view(prog.name), opts = {
+        clock: () => this.now, externals: { pay: (b: Value) => this.answer("pay", String(b)), slow: (b: Value) => this.answer("slow", String(b)) },
+        fresh: "model" as const, onBreach: (x: string, b: string[]) => { throw new Wrong(`${x}: ${b.join(", ")}`); },
+      };
+      kit.native.nativeOf.add(opts);
+      const s = { prog, name: prog.name ?? "", store, rt: new kit.runtime.Runtime(prog.generated, opts) } as Served, per = !!prog.component.per;
+      s.r = this.logs.serve({
+        ...(prog.name !== undefined && { component: prog.name }), set: `set-${prog.name ?? ""}`, service: prog.service,
+        reads: new Map(Object.entries(prog.reads).map(([port, log]) => [port, { log, group: `g-${s.name}-${port}`, again: o.again ?? 2_000, stall: o.stall ?? { times: 3, ms: 60_000 } }])), appends: new Map(Object.entries(prog.appends)),
+        instance: (_port, key) => (per ? String(key).slice(1) : "one"),
+        given: (_port, body) => { const [msg, ...values] = body as [string, ...Json[]]; return { msg, values }; }, body: (_port, msg, values) => [msg, ...values] as Json,
+        step: (x, port, key) => this.hands(s, x, port, key),
+      });
+      return s;
+    });
+    return this;
+  }
+  /** what a host function answers: by the body, and for one with n by what is on record, so that a step which is made again hears the same */
+  private answer(name: "pay" | "slow", b: string): boolean {
+    let r = name === "slow" && b.includes("w");
+    if (name === "pay" && !(r = !b.includes("n") || this.refused.has(b))) this.no = b;
+    this.answers.push(r);
+    return r;
+  }
+
+  // -------------------------------- C1 to C4: what the durable runtime does
+  private read(s: Served, x: string): { D: Snapshot; was: Payload | null } { const D = s.store.read(x); return { D, was: D.state ? D.state.payload as unknown as Payload : null }; }
+  /** a step begins from what is on record, and nothing is left of one that was not made */
+  private put0(s: Served, x: string, was: Payload | null): void { s.rt.importInstance(x, was ? JSON.parse(J(was.inst)) as InstanceData : null); this.answers = []; this.no = undefined; }
+  /** C1: one hand-over */
+  hands(s: Served, x: string, port: string, key: Value): Delivery | "room" | "none" | "off" {
+    const { D, was } = this.read(s, x), h = s.r.hand(port, key);
+    this.point();
+    if (!h) return "none";
+    this.put0(s, x, was);
+    const o = s.rt.take(x, port, key, h);
+    if (o.outcome === "deferred" || o.outcome === "violation") return o;
+    const acts: Action[] = [h.held ? { type: "redeliver", port, key } : { type: "env_send", port, key, msg: h.msg, values: h.values as Value[] }, { type: "deliver", port, key }];
+    const hand = { port, key: J(key), at: h.read.at, mark: !!h.read.mark, held: !!h.held };
+    return this.commit(s, x, D, was, o, acts, { hand, h, who: s.r.who(x, port, key) }) === "room" ? "room" : o;
+  }
+  /** C2: the commit of a step. C3: without room nothing is left of it */
+  private commit(s: Served, x: string, D: Snapshot, was: Payload | null, o: Delivery, acts: Action[], with_: { hand?: Plan["hand"]; h?: ReaderModule.Hand; who?: string; out?: Outbound[] } = {}): "ok" | "room" {
+    const { kit } = this, after = s.rt.exportInstance(x)!, did = s.r.did(was?.inst ?? null, after, o.sent, with_.h), v = (D.state?.v ?? 0) + 1, c = this.id();
+    const mine = (q: Outbound): boolean => Object.hasOwn(s.prog.appends, q.port), sends = o.sent.filter(mine).map((q): Plan["sends"][number] => [s.prog.appends[q.port]!, J(q.key), [q.msg, ...q.values] as Json]);
+    this.plan = { p: s, x, acts, answers: this.answers, events: o.events.map((e) => J([e.port, e.dir, e.msg, e.values])), after, sends, ...(with_.hand && { hand: with_.hand }) };
+    this.point();
+    const payload = { inst: after, out: [...(with_.out ?? was?.out ?? []), ...did.rest.filter((q) => q.port !== "adm")] } as unknown as Json, late: typeof did = { ...did, ends: [], appends: [] };
+    if (this.o.control === "the appends in a second commit") { late.appends = did.appends; did.appends = []; }
+    if (this.o.control === "the answers in a second commit") { late.ends = did.ends; did.ends = []; }
+    if (this.o.control === "the appends before the commit" && did.appends.length) { for (const a of did.appends) if (this.logs.append(a.log, [a]) === "full") throw new Wrong("full"); did.appends = []; }
+    for (;;) {
+      const part = s.r.part(x, v, c, did, with_.who);
+      if (part === "full") { this.put0(s, x, was); return "room"; }
+      if ("stale" in part) throw new Wrong(part.stale.join());
+      this.point();
+      const T = kit.store.prepare({ read: D, c, g: this.g, payload, step: with_.h ? "log" : "in", index: new Set(), acked: new Set(), firstOfRun: false, ...(part.logs && { logs: part.logs }), clock: part.clock });
+      const res = s.store.commit(x, v - 1, this.g, T);
+      if (res === "conflict" && s.r.moved(part)) continue;
+      const wrong = s.r.after(x, res, part, did, res === "ok" ? s.store.read(x) : undefined);
+      if (wrong.length) throw new Wrong(wrong.join("; "));
+      if (res === "full") { this.put0(s, x, was); return "room"; }
+      if (res !== "ok") throw new Wrong(`the commit is answered ${res}`);
+      this.point();
+      if (late.ends.length || late.appends.length) {
+        const D2 = s.store.read(x), c2 = this.id(), p2 = s.r.part(x, v + 1, c2, late);
+        if (p2 === "full" || "stale" in p2) throw new Wrong("the second commit");
+        if (s.store.commit(x, v, this.g, kit.store.prepare({ read: D2, c: c2, g: this.g, payload, step: "in", index: new Set(), acked: new Set(), firstOfRun: false, ...(p2.logs && { logs: p2.logs }), clock: p2.clock })) !== "ok") throw new Wrong("the second commit");
+        s.r.after(x, "ok", p2, late, s.store.read(x));
+      }
+      return "ok";
+    }
+  }
+  /** C3: a message of a client. Without room it is told at once: 503, and nothing of it is kept */
+  client(s: Served, x: string, port: string, msg: string, values: Value[], opts: { id: string; key?: string } = { id: `c${++this.n}` }): Delivery | "room" {
+    const { D, was } = this.read(s, x);
+    this.put0(s, x, was);
+    const o = s.rt.receive(x, port, msg, values, opts), name = `${port} ${opts.id}`;
+    if (o.outcome === "replayed") this.says(name, o, port);
+    if (o.outcome !== "received") return o;
+    // (the client has each answer before it asks for more, so nothing of this port is on its way)
+    const key = opts.key !== undefined ? { key: opts.key } : {}, acts: Action[] = [{ type: "env_send", port, msg, values, ...key }, { type: "deliver", port, ...key }];
+    for (const q of o.sent) if (q.port === port) { s.rt.settle(x, port, q.id); acts.push({ type: "env_receive", port, ...key }); }
+    if (this.commit(s, x, D, was, o, acts) === "room") return "room";
+    this.says(name, o, port);
+    return o;
+  }
+  private says(name: string, o: Pick<Delivery, "sent">, port: string): void {
+    const now = J(o.sent.filter((q) => q.port === port).map((q) => [q.id, q.msg, q.values])), had = this.said.get(name);
+    if (had !== undefined && had !== now) throw new Wrong(`${name} was told ${had}, and its copy is told ${now}`);
+    this.said.set(name, now);
+  }
+  /** the mail of an instance is taken by its peer: a commit that settles something, and says nothing to a log */
+  settle(s: Served, x: string): "ok" | "room" | "none" {
+    const { D, was } = this.read(s, x), q = was?.out[0];
+    if (!q) return "none";
+    this.says(`mail ${q.id}`, { sent: [q] }, q.port);
+    this.point();
+    this.put0(s, x, was);
+    s.rt.settle(x, q.port, q.id);
+    return this.commit(s, x, D, was, { outcome: "ignored", events: [], sent: [] }, [{ type: "env_receive", port: q.port }], { out: was!.out.slice(1) });
+  }
+  /** the timers that are due; one whose step finds no room waits for it in the line of the steps (C3) */
+  timers(s: Served, x: string): boolean {
+    const { was } = this.read(s, x);
+    for (const [, t] of was?.inst.due ?? []) if (t.at <= this.now && this.timer(s, x, t as never)) return true;
+    return false;
+  }
+  private timer(s: Served, x: string, t: { timer: string; generation: number; at: number }): boolean {
+    const who = J([s.name, x, t.timer, t.generation]), { D, was } = this.read(s, x);
+    if (this.waits.has(who)) return false;
+    this.put0(s, x, was);
+    const o = s.rt.fire(x, t.timer, t.generation);
+    if (o.outcome !== "received") return false;
+    if (this.commit(s, x, D, was, o, [{ type: "timer", timer: t.timer }], { who }) === "room") { this.waits.add(who); s.r.waits(who, () => { this.waits.delete(who); this.timer(s, x, t); }); }
+    return true;
+  }
+  /** the timers that wait for room, in this run */
+  private waits = new Set<string>();
+
+  /** everything that there is to do without a client: until nothing is left, and the time goes on where something waits for it */
+  quiet(most = 20_000): this {
+    for (let n = 0; n < most; n++) {
+      const t = this.logs.turn();
+      if (t.did) continue;
+      let did = false;
+      for (const s of this.served) for (const x of s.store.list()) { if (this.timers(s, x)) did = true; for (let r = this.settle(s, x); r !== "none"; r = this.settle(s, x)) did = true; }
+      if (did) continue;
+      const due = this.served.flatMap((s) => s.store.list().flatMap((x) => (this.read(s, x).was?.inst.due ?? []).map(([, d]) => d.at))).filter((at) => at > this.now), at = Math.min(...due, t.at ?? Infinity);
+      if (at === Infinity || (!due.length && this.idle())) return this;
+      this.now = Math.max(at, this.now + 1);
+    }
+    throw new Wrong(`it does not come to rest: ${this.told.slice(-3).join("; ")}`);
+  }
+  /** whether nothing is left that a group has not done */
+  idle(): boolean { return this.served.every((s) => Object.values(s.prog.reads).every((name) => { const log = this.store.log(name)!; return log.groups.every((g) => g.rows.size === 0 || [...g.rows.values()].every((r) => !r.h && !r.m)) && log.groups.every((g) => [...log.pieces[0]!.records.from(g.floors[0]!)].every((e) => this.kit.rules.done(g, e))); })); }
+  /** a run that goes through: it is killed once where the setting says, and another one goes on */
+  all(f: (w: World) => void): this {
+    this.open();
+    try { f(this); } catch (e) { if (!(e instanceof Killed)) throw e; this.waits.clear(); this.open(); f(this); }
+    return this;
+  }
+
+  // -------------------------------- the book
+  /** the store took a commit */
+  private took(logs: readonly { log: string; changes: readonly Change[] }[]): void {
+    if (this.plan && this.no !== undefined) this.refused.add(this.no);
+    this.no = undefined;
+    // (a control is told by what the run comes to, and not here)
+    const plan = this.o.control ? undefined : this.plan, sent = plan?.sends.slice() ?? [];
+    this.plan = undefined;
+    for (const { log, changes } of logs) {
+      const l = this.ever.get(log)!;
+      for (const c of changes) {
+        if (c.do === "leave") l[c.at[3]]!.gone = true;
+        if (c.do !== "append") continue;
+        l.push({ at: [0, 0, 0, l.length], key: c.key, body: c.body });
+        if (!plan) continue;
+        const i = sent.findIndex(([to]) => to === log), s = sent.splice(i, 1)[0];
+        if (i < 0 || J(s) !== J([log, c.key, c.body])) throw new Wrong(`Theorem 3: ${plan.x} appended ${J([log, c.key, c.body])}, and sent ${J(s ?? null)}`);
+      }
+    }
+    if (sent.length) throw new Wrong(`Theorem 3: ${plan!.x} sent ${J(sent)}, and it is in no log`);
+    for (const { log, changes } of logs) for (const c of changes) if (c.do === "row" && c.row?.m && !this.ever.get(log)![c.row.m[3]]!.gone) this.ever.get(log)![c.row.m[3]]!.passed = true;
+    if (plan) { this.model(plan); this.follow(plan, logs); }
+  }
+  /** Theorem 1, second half: of each key everything once and in order, or told as gone */
+  private follow({ p, x, hand, after }: Plan, _logs: unknown): void {
+    for (const [port, log] of Object.entries(p.prog.reads)) {
+      const i = p.prog.service.ports.findIndex((q) => q.name === port), has = new Set((after.state.cv![i] ?? []).filter((c) => c.rd).map((c) => J(c.k)));
+      const of = (key: Key): Given => { const n = J([p.name, port, key]); let g = this.given.get(n); if (!g) this.given.set(n, g = { done: -1 }); return g; };
+      if (hand?.port === port) {
+        const g = of(hand.key), open = this.ever.get(log)!.filter((e) => e.key === hand.key && e.at[3] > g.done), at = hand.at[3];
+        const say = (why: string): never => { throw new Wrong(`Theorem 1: ${x} is given ${hand.mark ? "the marker" : "the record"} ${at} of ${hand.key} ${hand.held ? "again" : "as new"}, and ${why}`); };
+        if (hand.held) { if (g.hand?.at[3] !== at || g.hand.mark !== hand.mark) say(`it had ${J(g.hand ?? null)}`); } else {
+          if (g.hand) say(`it still has ${J(g.hand)}`);
+          if (!open.length || at < open[0]!.at[3]) say("nothing of it is open there");
+          const missing = open.filter((e) => e.at[3] <= at);
+          if (hand.mark ? missing.some((e) => !e.gone && !e.passed) : missing.length !== 1) say(`${J(missing.map((e) => e.at[3]))} are open up to it`);
+        }
+        g.hand = { at: hand.at, mark: hand.mark, told: at };
+      }
+      for (const [n, g] of this.given) { const [c, q, key] = JSON.parse(n) as [string, string, Key]; if (c === p.name && q === port && g.hand && this.holder(p, key) === x && !has.has(key)) { g.done = g.hand.told; delete g.hand; } }
+    }
+  }
+  private holder(p: Served, key: Key): string { return p.prog.component.per ? (JSON.parse(key) as string).slice(1) : "one"; }
+  /** N5: the same step in the model: each action is one that it allows there, and the events and the state are the same */
+  private model({ p, x, acts, answers, events, after }: Plan): void {
+    const id = `${p.name}|${x}`, { service, component } = p.prog;
+    let m = this.models.get(id);
+    if (!m) {
+      const impl = new DslComponent(component, service), sem = new Semantics(service, impl, { ...(component.per ? { per: component.per.type } : {}), timers: component.timers ?? [], entryTimers: entryTimersOf(impl.variables()) });
+      const s = (sem.initial(component.per ? { key: `#${x}` } : {}) as { state: State }).state;
+      this.models.set(id, m = { sem, s });
+      this.acts.set(id, []);
+    }
+    const timed = m.s.now !== undefined, all: string[] = [], seen = (s: State): string => sorted([s.v, s.cv, timed ? s.tm : null, s.mon]);
+    const list = [...(timed && after.state.now! > m.s.now! ? [{ type: "advance", ms: after.state.now! - m.s.now! } as Action] : []), ...acts];
+    const go = (a: Action): void => {
+      let r: ReturnType<Semantics["step"]>;
+      try { r = m.sem.step(m.s, a, a.type === "deliver" || a.type === "timer" ? answers : []); } catch (e) { throw new Wrong(`N5: the model of ${x} does not allow ${J(a)}: ${(e as Error).message}`); }
+      if (r.k !== "ok") throw new Wrong(`N5: the model of ${x} makes ${J(r).slice(0, 300)} of ${J(a)}`);
+      all.push(...r.events.map((e) => J([e.port, e.dir, e.msg, e.values])));
+      m.s = r.state;
+      this.acts.get(id)!.push({ act: a, answers: a.type === "deliver" || a.type === "timer" ? answers : [] });
+    };
+    for (const a of list) go(a);
+    // (the log takes each answer at once)
+    for (const port of Object.keys(p.prog.reads)) { const i = service.ports.findIndex((q) => q.name === port); for (let c = m.s.cv![i].find((y) => y.co.length); c; c = m.s.cv![i].find((y) => y.co.length)) go({ type: "env_receive", port, key: c.k } as Action); }
+    if (J(all) !== J(events)) throw new Wrong(`N5: the events of ${x} are ${events.join(" ")}, and in the model ${all.join(" ")}`);
+    const [one, two] = [seen(after.state), seen(m.s)];
+    if (one !== two) throw new Wrong(`N5: the state of ${x} is\n${one}\nand in the model\n${two}`);
+  }
+  /** At the end: each message is done; the logs are sound; and no runtime keeps an id, a place or a message of a port that reads */
+  end(): void {
+    if (this.o.control) return;
+    for (const s of this.served) {
+      for (const [port, log] of Object.entries(s.prog.reads)) {
+        for (const key of new Set(this.ever.get(log)!.map((e) => e.key))) {
+          const g = this.given.get(J([s.name, port, key])), last = this.ever.get(log)!.filter((e) => e.key === key).at(-1)!.at[3];
+          if (g?.hand || (g?.done ?? -1) < last) throw new Wrong(`the record ${last} of ${key} in ${log} is not done by ${s.prog.component.name}: ${J(g ?? null)}`);
+        }
+        for (const x of s.store.list()) { const { was } = this.read(s, x); if (was!.out.length) throw new Wrong(`${x} still has mail: ${J(was!.out)}`); const found = this.kept(s, was!.inst, port); if (found) throw new Wrong(`${x} keeps ${found}`); }
+      }
+    }
+    const bad = this.logs.sound();
+    if (bad.length) throw new Wrong(bad.join("; "));
+  }
+  private kept(s: Served, d: InstanceData, port: string): string | undefined {
+    const i = s.prog.service.ports.findIndex((p) => p.name === port), of = (qk: string): boolean => qk.startsWith(`${i}|`);
+    if (d.inflight.some(([qk, l]) => of(qk) && l.length)) return `what is on its way: ${J(d.inflight)}`;
+    if (d.seen[i]?.length) return `ids: ${J(d.seen[i])}`;
+    if (d.peer.some(([qk]) => of(qk))) return `a side of the peer: ${J(d.peer)}`;
+    return d.broker ? `a ledger: ${J(d.broker)}` : undefined;
+  }
+  /** what each log has, key by key, and each instance: the same after a run that was killed as after one that was not */
+  result(): string { return sorted([[...this.ever].map(([name, l]) => { const by: Record<string, Json[]> = {}; for (const e of l) (by[e.key] ??= []).push(e.body); return [name, Object.entries(by).sort(([a], [b]) => (a < b ? -1 : 1))]; }), this.served.map((s) => s.store.list().sort().map((x) => [x, this.read(s, x).was!.inst.state.v]))]); }
+}
+export type { Change, Log };

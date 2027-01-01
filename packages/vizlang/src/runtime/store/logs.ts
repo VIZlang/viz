@@ -445,17 +445,18 @@ export class Times {
   private fresh = true;
   /** throws on a clock that is none, that goes back (`least`), or that is not the one of a record of its frame */
   sound(c: Clock | undefined, least: number, parts: readonly TakenPart[]): Clock {
-    const { now, next } = c ?? {};
+    const { now, next, shut } = c ?? {};
     if (!Number.isSafeInteger(now) || !Number.isSafeInteger(next) || next! < now!) throw new TypeError("a commit of a store that has a log puts the clock on record: now, and until when it is there again");
     if (now! < least) throw new Error(`the clock of the store is at ${least}, and does not go back to ${now}`);
     for (const p of parts) for (const a of p.changes) if (a.do === "append" && a.time !== now) throw new Error(`an append has the time ${a.time}, and the clock of its frame is at ${now}`);
-    return { now: now!, next: next! };
+    if (shut !== undefined && !(Number.isSafeInteger(shut) && shut < now!)) throw new TypeError(`the store was not open from ${shut} on, and that is not before ${now}`);
+    return { now: now!, next: next!, ...(shut !== undefined && { shut }) };
   }
   /** a frame of the run that has the store put the clock on record */
   put(c: Clock): void {
-    if (this.fresh && this.clock) this.closings = opened(this.closings, this.clock, c.now);
+    if (this.clock && (this.fresh || c.shut !== undefined)) this.closings = opened(this.closings, this.fresh ? this.clock : { now: this.clock.now, next: c.shut! }, c.now);
     this.fresh = false;
-    this.clock = c;
+    this.clock = { now: c.now, next: c.next };
   }
   /** another run has the store */
   opens(): void { this.fresh = true; }
