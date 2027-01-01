@@ -365,10 +365,10 @@ What is in no such system, and why:
 
 **The runtime** (`test/instances-apart.ts`). Traces of the model are each run alone, and written down to the letter: what each call returned, what it asked of the host, and the whole instance after it. Then two or three are played in one runtime, mixed, and also inside each other's calls. Each has to give what it gave alone.
 
-- `--count 125`, seeds 1 to 125: 830 programs in 3,320 mixed runs, 281,302 calls, 37,933 of them inside another entity's: no difference. In 186 s.
-  Three more random programs are not run, and the test names them: a read has no value in their first state, where `viz run` ends. 30 traces end early: a `new` takes another name than in the model,
+- `--count 125`, seeds 1 to 125: 831 programs in 3,324 mixed runs, 293,210 calls, 40,132 of them inside another entity's: no difference. In 187 s.
+  Three more random programs are not run, and the test names them: a read has no value in their first state, where `viz run` ends. 25 traces end early: a `new` takes another name than in the model,
   where the runtime keeps a record that the model dropped. The calls up to there are played. With the seeds of `npm test` there is none of either, and the test fails if one comes.
-- Eight programs acknowledge a job in a later step than the one that took it (`test/conformance/late-ack.ts`), so that the broker can take the `Ack` after the time of its delivery ended.
+- Nine programs acknowledge a job in a later step than the one that took it (`test/conformance/late-ack.ts`), so that the broker can take the `Ack` after the time of its delivery ended.
 - `--mutations`: eighteen changes of the runtime or the step function. Twelve let instances share something, or write to what none may write. Four are of how the end of an entry is kept (Lemma 9). One is found by the traces with a
   late `Ack` alone, and one by a read that has no value. Then 21 things that a runtime could keep, each added without a row in the tables. Each is found.
 

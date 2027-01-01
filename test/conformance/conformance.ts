@@ -25,14 +25,16 @@ let pairs = 0, ran = 0, failures = 0;
 const missing: string[] = [];
 
 /** What the suite leaves out: each is told, and the suite fails where it is more than `most`. The programs and the seeds are fixed, so more is a change of a generator, of the search or of the adapter */
-const LEFT = { loads: "random pairs that do not load", cut: "searches cut at their budget", here: "programs that run in process only", turn: "traces that have no run over HTTP: a message of their queue waits for the answer to one before it", steps: "protocol transitions of the examples with no trace" };
+const LEFT = { loads: "random pairs that do not load", cut: "searches cut at their budget", here: "programs that run in process only", turn: "traces that have no run over HTTP: a message of their queue waits for the answer to one before it (each peer apart)", steps: "protocol transitions of the examples with no trace" };
 const left: Record<keyof typeof LEFT, number> = { loads: 0, cut: 0, here: 0, turn: 0, steps: 0 };
-const most: typeof left = { loads: 0, cut: 27, here: 6, turn: 4, steps: 10 };
+const most: typeof left = { loads: 0, cut: 27, here: 6, turn: 8, steps: 10 };
 
 /** A way to reach the runtime: one setup per pair, one session (its own entity) per trace, each done before the next begins. */
 type Net = (p: Pair, g: Awaited<ReturnType<typeof loadGenerated>>) => Promise<{ session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }>;
 const nets: [string, Net][] = [["in process", async (p, g) => ({ session: (e) => inProcess(g, p.service, e), close: async () => {} })]];
 if (http) nets.push(["http", (p, g) => overHttp(g, p.service)]);
+/** the programs of late-ack.ts run over this one too: their traces ask the peer for messages out of turn, and keep some without an answer */
+const SLOW: [string, Net] = ["http, a slow peer", (p, g) => overHttp(g, p.service, 20)];
 
 /** the zones of the program's clocks whose wall clock shows again, inside the ranges, what it has shown: by a scan of every
  *  minute, with none of the harness's own reading of the tables */
@@ -72,13 +74,13 @@ async function one(name: string, svc: string, comp: string, what: "example" | "e
   const g = await loadGenerated(pair, tmp, `${pairs}-${name}`);
   const only = nets.length > 1 && inProcessOnly(name, pair.service);
   if (only) left.here++;
-  for (const [netName, make] of only ? nets.slice(0, 1) : nets) {
+  for (const [netName, make] of only ? nets.slice(0, 1) : http && what === "late" ? [...nets, SLOW] : nets) {
     const setup = await make(pair, g);
     let n = 0;
     for (const tr of t.traces) {
       let diff: string | null;
       try { diff = await compare(pair, tr, await setup.session(`t${++n}`)); } catch (e) {
-        if (e instanceof OutOfTurn) { left.turn++; console.log(`  ${name}: the trace to "${tr.target}" has no run over HTTP`); continue; }
+        if (e instanceof OutOfTurn) { left.turn++; console.log(`  ${name} [${netName}]: the trace to "${tr.target}" has no run over HTTP`); continue; }
         diff = `error: ${(e as Error).message}`;
       }
       ran++;
