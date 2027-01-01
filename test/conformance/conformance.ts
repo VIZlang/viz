@@ -148,6 +148,18 @@ async function rightRuns() {
     const pair = load(svc, comp), diff = await compare(pair, { target: name, steps: acts.map((act) => ({ act, externals: [] })) }, inProcess(await loadGenerated(pair, tmp, `right-${name}`), pair.service, "e"));
     if (diff) { failures++; console.log(`FAIL ${name}: ${diff}`); }
   }
+  // the last step of one of them, which the model would answer from its record, made wrong: all of it is compared with what the model makes of the message as new work
+  const name = "a late Ack, dedup", pair = load(of(name)[1], answers), g = await loadGenerated(pair, tmp, "right-wrong");
+  for (const [what, f] of [
+    ["does nothing", async () => ({ outcome: "received", events: [] })], ["says what it did, and does nothing", async () => ({ outcome: "received", events: ["jobs[#1]?Job"] })],
+    ["does it, and says nothing of it", async (made) => ({ ...await made(), events: [] })], ["reports a violation", async (made) => ({ ...await made(), violation: "property p" })],
+  ] as [string, (made: () => Promise<Did>) => Promise<Did>][]) {
+    const net = inProcess(g, pair.service, "e"), { deliver } = net;
+    let last = false;
+    net.step = (k) => { last = k === given.length - 1; };
+    net.deliver = (...a) => (last ? f(() => deliver(...a)) : deliver(...a));
+    if (!await compare(pair, { target: name, steps: given.map((act) => ({ act, externals: [] })) }, net)) { failures++; console.log(`FAIL the last send of a message that was given up, with dedup: the runtime ${what}, and the comparison does not see it`); }
+  }
 }
 await rightRuns();
 

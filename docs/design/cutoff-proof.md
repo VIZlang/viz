@@ -325,7 +325,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
 | `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
-| `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that |
+| `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that. Where the host's file failed it has what the host was told and the file did not take, each with its entity: the file is given these before the next line of any entity, and a file that fails at one of them fails the step of that line, as it would at the line itself |
 
 | Of the modules | Whose |
 |---|---|
@@ -337,7 +337,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `Past.of` | by the list of answers, or of names, of one state |
 | `ownComponents` | the program |
 | `formats`, `data`, `vendored` | the time zones |
-| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP`, `HOST`, `KINDS`, `OUTCOMES`, `APART`, `WATCHES` | the language and the runtime: constants, which nothing writes |
+| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP`, `HOST`, `KINDS`, `OUTCOMES`, `APART`, `WATCHES`, `ofAfter`, `ofStep`, `ofTaken`, `ofEntry` | the language and the runtime: constants, which nothing writes |
 | `ACTS` | a constant: a pattern that is used for replacing alone, which starts at the beginning each time |
 | `more` | a function that keeps one number, which nothing writes |
 | `shareHooks`, `searchHooks` | the tests, which set them. A runtime only reads them, but for a count (`compared`) where the environment asks for that check |
@@ -392,23 +392,9 @@ every one of the 29 forms is still reached with two instances.
 - **O2. The adapters side by side.** The traces over HTTP, and those of the durable runtime, run one entity after the other. To close it: let the two harnesses take two traces at once, as `instances-apart.ts` does in memory.
 - **O3. Lemma 9 is a reading.** The test fails for a new field without a row, and for an object that two instances hold in one of its runs. What is open: that each thing "of the step that runs" is put back on every path; and what the list of names cannot see: what a function of a module keeps in a variable of its own or in a property of itself, and a field that is put on an object from outside its class.
   To close the first: a proof of `exclusive`, `apply` and the source of `new`, with what throws in them. To close the second: freeze what the rows call constants, and the program, in the mixed runs.
-- **O4. `for each` in a `per` component** (section 7.3). A proposal for the owner: a warning with the result, for each property of a `per` component with `for each` over a type that is not the instance's key. The verdict stays. The entry of `warning_codes`, and its text in `warnings`, for the program of section 7.3:
-
-  ```
-  {"code": "warning.for_each_in_one_instance", "values": {"property": "once", "variable": "c", "type": "Card", "component": "X", "instance": "Order"}}
-  property 'once' holds for each c: Card within one instance of 'X', which has one for each Order: it does not compare what two instances do with one c
-  ```
-- **O5. H3 is not in the output.** A proposal for the owner: an entry of `assumes` in every result of a `per` component with a `requires` port, with all those ports, with a key or without:
-
-  ```
-  {"assumption": "instances_apart_at_peer", "ports": ["pay"], "text": "the peer of pay keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there"}
-  ```
-
-  The same holds for a component without `per` that runs for several names (the end of section 6). `viz check` does not know of that, so the spec would say it. Until then a result with a broker has `assumes`, and one with a plain peer says nothing of H3.
-- **O6. A lag of 0 under which time stands still** (Lemma 7 (b)). It is so for one instance as for many, so it is not of this theorem. With `timer lag 0ms`, `on t { start t at now }` and a second timer that sends `Ok` after 5 ms, `never cli!Ok` is `proved`, with no warning: in the model the 5 ms never pass.
-  In the runtime they do. The first firing that comes late is a breach of the lag, which the host is told, and after it the proof promises nothing. To close it, a proposal for the owner: a warning with the result where the search has a state from which time never passes, and that is not at the end of a range of dates, with the name of a timer or timeout that is due there. The verdict stays:
-
-  ```
-  {"code": "warning.time_stands_still", "values": {"timer": "t"}}
-  from some instant on, timer 't' is due again each time it fires, with a lag of 0: no time passes there, and nothing that comes later was checked. Give the timer a lag, or a later instant
-  ```
+- **O4. `for each` in a `per` component** (section 7.3). Closed: `viz check` gives the warning `warning.for_each_in_one_instance`, where two instances that each keep the property can break it together and can have the same value. It does not come for a property that all the instances keep once each does (`never E`, for one), nor where the component makes the values with `new` (`src/check/instances.ts`, `test/assumes.ts`).
+- **O5. H3 in the output.** Closed: `proved` of a `per` component with a `requires` port has the row `instances_apart_at_peer` in `assumes`, with all those ports, with a key or without. The same holds for a component without `per` that runs for several names (the end of section 6): `viz check` does not know of that, so docs/spec.md, "Keys, conversations and instances", says it.
+- **O6. A lag of 0 under which time stands still** (Lemma 7 (b)). Closed for the output: where timers, or contract timeouts of `0ms`, can fire for ever at one instant, `viz check` gives the warning `warning.time_stands_still`, and the verdict stays ([at14-proof.md](at14-proof.md), 5.1; `src/check/standing.ts`, `test/standing.ts`). It is so for one instance as for many, so it is not of this theorem.
+- **O7. A `for each` that is meant for one instance cannot say so.** In a component `per o: Order`, `for each c: cli?Go precedes each pay[c]!Charge` can mean "within one order". Two orders can break it together (two `Go`, then two charges of one card, the second with no `Go` since the first), so the warning of O4 comes, and always. The result is right, and one who means one order reads the same warning with each run.
+  Ways to close it, none chosen: (a) a word in the property for the reach that it has in any case, `for each c within o: …`, which the typechecker takes only for the key of `per`, and which ends the warning. It is the only one that a reader of the program sees, and it is new syntax. (b) A list in the service of the warnings that were read, by code and property. It serves every warning, and one that is out of date has to be told.
+  (c) An option of `viz check` that leaves out a code. The program then does not say it, and each script has to. (d) No warning for a form whose first event does not name `c`, here `cli?Go`. Not right: one who means all the orders writes the same form, and the warning is for them.

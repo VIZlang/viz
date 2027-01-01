@@ -375,7 +375,7 @@
       "code": "runtime.reentrant_export",
       "area": "runtime",
       "rule": "spec.md#the-trace-of-a-run",
-      "summary": "A call of exportTrace from a function of the host that an export of the same runtime is calling (onStoreBreach, say, or the trace's own file); refused, and the export that is going on goes on.",
+      "summary": "A call of exportTrace from a function of the host that an export of the same runtime is calling (onStoreBreach, say, or the trace's own file). It is refused, and appends nothing. The export that is going on goes on where that function catches the error, and ends with it where it does not: nothing is lost, since the next one appends what is left.",
       "values": []
     },
     {
@@ -3020,6 +3020,28 @@
       "values": [
         "port",
         "contract"
+      ]
+    },
+    {
+      "code": "warning.for_each_in_one_instance",
+      "area": "warning",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A property 'for each' value of a key is checked in one instance of a 'per' component at a time: two instances that each keep it can break it together, with the same value.",
+      "values": [
+        "property",
+        "variable",
+        "type",
+        "component",
+        "instance"
+      ]
+    },
+    {
+      "code": "warning.time_stands_still",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "With a lag of 0, timers can fire for ever at one instant, each time due at once: while they do, no time passes, and what would come later in such a run is not checked.",
+      "values": [
+        "timers"
       ]
     },
     {

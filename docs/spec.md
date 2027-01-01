@@ -284,6 +284,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
 | `answer_in_time` | where a handler of a message of the port can send its `Ack`, and with `dedup` where any handler can, since the record gives that `Ack` again in the step that takes the next delivery: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
+| `kept_until_answered` | this one is for whoever runs the broker: a message that it has delivered stays there until it takes the `Ack`, or has made the last delivery of `dead_letter`. It does not remove one before, for its age, for want of space, by a purge or, with no `dead_letter`, after a number of deliveries, unless no other message of its key follows. So the time that the queue keeps a message is longer than a message waits for its `Ack`, and a limit of deliveries is declared as `dead_letter`. Else a property that is proved can fail at the next message of the key: a worker that refused one job then has another, and no run of the model has that |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
@@ -310,15 +311,16 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   on which the component sends such a message, and whose broker may refuse it, declares `loss`; without it `viz check` has no run in which it is lost, and `viz trace check` rejects a trace where it was.
 - *A message that is not an `Ack` or a `Nack` may come twice*, with the same `Message-Id`. Ignore the second one and say so with `copies`; else the runtime counts it, and tells a breach where it comes before a later message of its step.
 - *Before a version adds `redeliver` to a port that is in use, let its queue to the broker run empty.* What an earlier version left there goes to the adapter as it was written: the messages of one step in one request (`POST {base}/v0/{entity}/{port}`), and an answer in it has no `Answers-*`. An adapter that cannot wait for that takes such a request in one commit, or refuses all of it.
+- *Before the `dead_letter`, the `dup`, the `loss` or the order of such a port changes, let the broker's queue run empty.* The state that a program takes over (`runtime.importInstance`) can have messages that the broker sent under the old declaration, and the runtime judges what comes by the new one. So the host can be told a breach that the broker did not make.
 - *It reports what ended without an `Ack`*: `POST {base}/v0/{entity}/{port}/{Msg}/~DeadLetter` (`deadLetter`) with the headers and the body of the delivery. `Reason` is `limit` (it was given up
   after its N sends, also when the header is not there), `expired`, `purged` or `rejected`. With `limit` the event `p~DeadLetter` goes to the monitors, to the goals and to the
   trace, and the answer is 200 `dead_letter`. When it breaks a property the report is stored all the same, since the broker's message is gone: the answer has the names in `violated`, `onViolation` is told (in the durable mode at least once, with the same `id` each time, as a breach is), or without it `onNotice`, or the standard error, and
   the property does not count that event. With another reason the message is forgotten, with a breach, and the answer is 200 `ended`. A repeated report is 200 `ignored`.
-  When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`; the sends that did not come are taken off the port's `loss`, and past it the next message is a breach. It does the same for a message whose `Ack` settled as `unknown`, where the next message
+  When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`; the sends that did not come are taken off the port's `loss`, and past it the next message is a breach. (With a `dup` and no order some of them can still be on their way: the report counts those, and the next message only the ones that the `dup` explains no more.) It does the same for a message whose `Ack` settled as `unknown`, where the next message
   shows that the broker gave it up: the contract lets the broker send nothing after the `Ack` until the component sends more, and lets it send that one at the start. That is only on a queue in order with no `loss`, no `dup` and no timeout of the broker's side, where every send of the message came, its `Ack` was not sent in the step that took a delivery of it, and nothing else can have moved the broker ([f9-redelivery-proof.md](design/f9-redelivery-proof.md), 9.4).
   The event is in the answer to the next message (`inferred`). If the step of that message throws, or is refused for a violation, the notice `dead_letter_inferred` tells of the event too. So it does where the answer leaves `inferred` out, as it leaves out every event with `authenticate` or `cors`, or with a read on a port.
   If you purge a queue by hand, or messages expire, report each removed message with its reason before the next message of its key where you can. (The report tells the runtime what happened. It does not put the run into the model, in which
-  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
+  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key, `kept_until_answered` in the table above.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
 - *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
   has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
   each port of an instance.
@@ -557,6 +559,21 @@ service Orders {
   charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
+- **A `for each` in a `per` component is not a rule on all the instances.** `for each c: at_most 1 pay[c]!Charge`, in a component
+  `per o: Order`, says that no order charges a card twice; two orders with one card may charge it once each. `viz check` warns of such a
+  property (`warning.for_each_in_one_instance`), and no verdict changes. It warns where two instances that each keep the property can
+  break it together, and can have the same value:
+  - There is no warning for `never E`, `A precedes B`, `first A precedes each B` and `A respond B` that compare no value,
+    `B only if C`, and `always` on the `first`, or on the `last`, of the same events: what each instance keeps, all keep together.
+  - There is none for a value that the component makes itself with `new`, if no message that it receives has a field or a sender
+    of that type and no peer opens a conversation with it: no two instances have the same one.
+  - For a rule on all of them, make the value the instance key, or keep the instances in a `map` of one component.
+- **What a proof assumes of a peer.** With `proved` for a `per` component that requires a port, `assumes` has the row
+  `instances_apart_at_peer`, with each such port: its peer keeps the conversations of two instances apart, also where both use the
+  same key, or the port has no key or a hidden one. The checker has one instance, and a peer for it alone. The HTTP adapters name the
+  instance in the path of each request, so a peer that looks at the key alone, or has one conversation for all, is not the one
+  that was checked. A component without `per` that runs under several names needs the same of its peers; `viz check` does not
+  see that it does, so no row says it.
 - Goals are reached in any conversation, and are written without a key.
 
 ### What the checker explores with keys
@@ -777,6 +794,18 @@ component C for S {
 - **Timers.** `timer T` declares one; it needs a handler `on T { … }`. `start T after D` arms it at now + D,
   `start T at E` at the instant E (an instant already past fires at once); arming it again re-arms it, and
   `cancel T` disarms it. A timer fires at some instant in [deadline, deadline + lag].
+  *A lag of 0 and a timer that is due again at once.* With `timer lag 0ms` and `on t { start t at now }`, no time
+  passes in the model while `t` goes on so: it fires again and again at one instant, and another timer that is due
+  5 ms later never fires. `never cli!Ok` is then `proved` though that timer sends `Ok`. The verdict is right for
+  the model and says nothing of what would come later in such a run; in the runtime the clock goes on. `viz check`
+  warns of such a program (`warning.time_stands_still`), with the timers, or the contract timeouts of `0ms`, that
+  can fire for ever at one instant; no verdict changes. It looks for them in the states that the search reached, so
+  a program in which a condition always ends such a run has no warning, and a result that ended the search early
+  (`inconclusive`, or a violation that is not an unreachable goal) has none either. It also warns where an answer
+  of an external or a message would end the run, since nothing says when that comes: what comes after such an end
+  is checked, and a goal there can be reached. Set `timer lag` to 1 ms or more, start one of the timers at a later
+  instant, or give the timeout a longer time. (docs/design/at14-proof.md, 5.1, has the proof that the warning comes
+  for these programs and for no other.)
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
@@ -1682,12 +1711,15 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   (`[{"port", "request", "replies", "else", "within_ms", "property"}]`, with `serve_within_ms` when the port says `serve
   within`), `reads` (`[{"port", "read", "params", "type"}]`, each parameter `{"name", "type"}`) and `senders` (`[{"port",
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
-  A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
+  `assumes` (`[{"assumption", "ports", "text"}]`) lists what the proof rests on and the program does not say: for a service with a port with
+  `redeliver`, the duties of the broker and of its adapter (see "Brokers"), and for a `per` component that requires a port, what its peer
+  does (see "Keys, conversations and instances")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
   to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
   service with a port whose broker can send a message again without end once its window has passed (see "Brokers"; nothing is
-  said of a window that reaches back)
+  said of a window that reaches back), and every result of a `per` component with a property `for each` value that its instances can break
+  together (see "Keys, conversations and instances")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or
@@ -2071,7 +2103,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   that disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
   call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
   `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value leaves
-  unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
+  unchanged. What a settlement finds (`ack_refused`, say: "Brokers") is in the result of no step. `onBreach` has it, without a `delivery`, or else standard error, under both adapters, and `runtime.settle` returns it, as `breach`. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
   list in its response (`breach`), also with the status of a step that threw; for a timer or a timeout it fires itself,
   the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
   durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
@@ -2266,7 +2298,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
 
   All this is for a state put back under its own name in the same adapter. Under another name, in another adapter or in a later process, nothing
   that the state holds goes on by itself: a message it has in flight is not sent, and a timer or a contract timeout it has armed does
-  not fire (a timer that a later step starts again, for another instant, does). `serveDurable` does both after a restart.
+  not fire (a timer that a later step starts again, for another instant, does). `serveDurable` does both after a restart. Where the state comes from a program with another `dead_letter`, `dup`, `loss` or order of a port with a broker, that broker's queue has to be empty first ("Brokers").
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
@@ -2577,7 +2609,12 @@ and changed nothing (a deferral, a copy answered from a record, a timer that was
 import { serveDurable } from "vizlang/runtime/http";
 import { traceFiles } from "vizlang/runtime";
 
-const service = await serveDurable(generated, { folder: "data", peers, trace: traceFiles("traces") });
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone
+  peers,
+  trace: traceFiles("traces"), // a folder that is there
+});
 let timer: ReturnType<typeof setTimeout>;
 const exports = () => {
   let more = false;
@@ -2589,18 +2626,22 @@ void service.ended.then(() => { clearTimeout(timer); });
 ```
 
 - **Where it is.** The entry of a step is in the record of its commit, written with the state and before anything of the step leaves, so no crash can part the two. `exportTrace()` appends the entries that no export has yet to a file, puts them on the disk, and returns how many `entries` they were. It looks only at the instances with something new; in the first export of a run, at all. The process does nothing else meanwhile, so give it a limit, as above: a call then
-  appends so many entries at most, from so many instances at most, and says with `more` whether the next one has to go on. Until then the store keeps
-  them, also over a restart: a run exports what the one before it had not, after `close()` and after a kill. (A service that has ended exports nothing: the call throws.) So a host that never calls it has a folder that grows with each step, and one whose export throws (a full disk, say) loses no entry: the next export has them. An entry may be in the files twice, after a crash between the two: it is the same line, and counts once.
-  One export at a time: a call from a function of the host that an export is calling (`onStoreBreach`, or the trace's own file) throws a `RuntimeError` with the code `runtime.reentrant_export`, and the export that is going on goes on.
-- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it. A run that is killed as it writes leaves the last line of its file cut: a reader leaves that line out, since a later run exports the entry again.
-- **In process** (`serveHttp`, and `Runtime` of `vizlang/runtime`) the option is a function of a line, and `traceFile(path)` makes one for a new file, which writes and syncs each line before its step has any effect. There is nothing to export, and nothing to go on from: the file is the trace of that one run.
-- **A file of the host's own.** `trace` may be any function of these forms: of a line (in process), or of the store's id to an object with `write(line)` and `sync()`. Each returns once it has done it. One that throws stops what it was for (in process the step, which changes nothing; of `exportTrace`, the export), and its error goes to the caller. One that gives a promise is refused so too, since a promise
-  does not say that the line is there.
+  appends so many entries at most, from so many instances at most, and says with `more` whether one made now would append more: the limit cut it, or a step was taken while it went on. Go on while it does. `skipped` has the names of the instances that it may not read: one in quarantine (`onStoreBreach`), and the one whose step calls
+  the function of the host that exports. They are no `more`, since a call made now could not read them either. Nothing of them is lost: the store keeps their entries, and the first export that may read the instance appends them (up to its limit: with more of them than that, the calls after it do the rest). For the one whose step is going on, that is the next call after the step.
+  One in quarantine stays so until the run ends: see to its store, as `onStoreBreach` says, and the next run exports it. Until then the trace of that instance is not whole. The store keeps
+  an entry, also over a restart: a run exports what the one before it left, after `close()` and after a kill. (A service that has ended exports nothing: the call throws. So the last export is before `close()`, or in the next run.) So a host that never calls it has a folder that grows with each step, and one whose export throws (a full disk, say) loses no entry: the next export has them, or the next run (see "The files"). An entry may be in the files twice: the store notes an export with the next step of the instance, and where the run ends before that step, the next run appends the entry again. It is the same line, and counts once.
+  One export at a time: a call from a function of the host that an export is calling (`onStoreBreach`, or the trace's own file) throws a `RuntimeError` with the code `runtime.reentrant_export`, and appends nothing. Where the function catches it, the export that is going on goes on; where it does not, that export ends with it, and the next one appends what is left (where it was the trace's own file that did not catch it, see "A file of the host's own").
+- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there, and closes it once the run has ended. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it. A run that is killed as it writes leaves the last line of its file cut: a reader leaves that line out, since a later run exports the entry again. A write that fails is taken off the file, and the next export goes on with it. Where that fails too (the disk is away), the file may end in half a line, and takes no more: each export of this run throws, and the store keeps the entries. Once the disk is there again, end the run (`close()`) and start another, which exports them to a file of its own.
+- **In process** (`serveHttp`, and `Runtime` of `vizlang/runtime`) the option is a function of a line, and `traceFile(path)` makes one for a new file, which writes and syncs each line before its step has any effect. It is open until you call its `close()`, which you do once the runtime is to take nothing more: a step after that is refused, since its line has nowhere to go. There is nothing to export, and nothing to go on from: the file is the trace of that one run.
+  Where the file fails, the step is not made, and the message may be given again. A refusal that the file does not take is none either: `onViolation` is not called. But a breach that the step found is told to `onBreach` all the same, once, and the file has it with the next line that it takes.
+- **A file of the host's own.** `trace` may be any function of these forms: of a line (in process), or of the store's id to an object with `write(line)` and `sync()`, and with `close()` if it has something to close, which is called once the run has ended. It is the one that the options had as the runtime was made. Each returns once it has done it. One that throws stops what it was for (in process the step, which changes nothing; of `exportTrace`, the export), and its error goes to the caller. One that gives a promise is refused so too, since a promise
+  does not say that the line is there. What a file owes when it throws is that nothing of the line stays in it, since a line after half a line is damage that no reader takes. In process the function sees to that itself: it takes off what it wrote, or throws at each later line. Of an object, `cut()` does it: it is called after a `write` or a `sync` that threw, and takes off everything
+  after the last `sync` that returned; the next export writes those lines again. An object with no `cut`, or one whose `cut` throws, gets no more lines from this run: its exports throw, the store keeps the entries, and the next run exports them to what `trace` gives it then.
 - **What is in it.** The values of the messages and of the state, as they are: a trace with personal data is to be kept as the store itself is.
-- **The form.** A file is lines of JSON. The first is a header: `viz-trace`, the number of its form, 1; the `runtime`, `in-process` or `durable`; the `store`; the SHA-256 of the `service`, of the `component` and of the code that was `generated`; and the `options` that say what the runtime may do. Each line after it is an entry, of `form` 1. Its instance is `x`, and its version there is `v`, which counts from 1 with no gap; `hprev` is the `hstate`
-  of the entry before it, so that one that is missing, or changed, is seen. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
+- **The form.** A file is lines of JSON. The first is a header: `viz-trace`, the number of its form, 1; the `runtime`, `in-process` or `durable`; the `store`, where there is one (not in process); the SHA-256 of the `service`, of the `component` and of the code that was `generated`; and the `options` that say what the runtime may do and how much it keeps (so export until there is no `more` before you start a store with a larger `idHorizon` or `recordHorizon`). Each line after it is an entry, of `form` 1. Its instance is `x`, and its version there is `v`, which counts from 1 with no gap; `hprev` is the `hstate`
+  of the entry before it, so that one that is missing is seen, and one in another's place. In process `hstate` is the SHA-256 of the entry itself, so that one that was changed is seen too. In a store it is that of the state which the step left there: it says nothing of the other fields of its line, and a change of those is seen only where the steps are then none of the component. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
 - **What it costs.** With a trace a step took a tenth to a sixth more processor time, its exports included, on a small service whose entries have 500 bytes; without, nothing that could be measured. The numbers are in section 5 of the document.
-- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). What an earlier run wrote with a trace, and did not export, stays in the store all the same, and takes its room there. To have that room back, run with `trace` again and export until there is no `more`: each instance then lets its own go within the next two steps that it takes (the first one notes the export in the store), and one that takes none keeps them. So give `trace` at the first start of a store whose run is to be checked.
+- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). What an earlier run wrote with a trace, and did not export, stays in the store all the same, and takes its room there. To have that room back, run with `trace` again and export until there is no `more`: each instance that is not `skipped` then lets its own go within the next two steps that it takes (the first one notes the export in the store), and one that takes none keeps them. So give `trace` at the first start of a store whose run is to be checked.
 
 ### Checking a trace
 

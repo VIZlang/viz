@@ -346,8 +346,10 @@ runtime.store_moved
 runtime.store_taken
 runtime.store_taken_ended
 runtime.store_taken_unknown
+warning.time_stands_still
 warning.two_loops
 warning.window_redelivered
+warning.for_each_in_one_instance
 limit.beyond_exact
 limit.trace_states
 trace.copies
