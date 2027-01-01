@@ -33,6 +33,8 @@ export interface EngineFS {
   append(fd: number, data: Uint8Array): void;
   /** `fdatasync`: the file's data and size durable */
   fdatasync(fd: number): void;
+  /** Cuts a file off after `len` bytes, where it is longer: what is before that stays as it is. Nothing is promised of when it is durable, and a file that was cut is never written again (docs/design/log-store.md 6). `ENOENT` if it has no such name */
+  cut(name: string, len: number): void;
   /** `fstat` of an open file: its size and its link count (0 once its last name is removed: FS2) */
   fstat(fd: number): { size: number; nlink: number };
   close(fd: number): void;
@@ -68,8 +70,9 @@ export class RealFS implements EngineFS {
     } finally { fs.closeSync(fd); }
   }
   readAt(name: string, off: number, len: number): Uint8Array {
-    const fd = this.reading.get(name) ?? fs.openSync(this.p(name), "r"), all = Buffer.allocUnsafe(len);
-    this.reading.delete(name); this.reading.set(name, fd);
+    const all = Buffer.allocUnsafe(len), had = this.reading.get(name), fd = had ?? fs.openSync(this.p(name), "r");
+    if (had !== undefined) this.reading.delete(name);
+    try { this.reading.set(name, fd); } catch (e) { fs.closeSync(fd); throw e; }
     if (this.reading.size > READING) this.letGo(this.reading.keys().next().value!);
     let n = 0;
     try { for (let m = 1; m > 0 && n < len; n += m) m = fs.readSync(fd, all, n, len - n, off + n); } catch (e) { this.letGo(name); throw e; }
@@ -79,7 +82,11 @@ export class RealFS implements EngineFS {
     const fd = this.reading.get(name);
     if (this.reading.delete(name)) fs.closeSync(fd!);
   }
-  release(): void { for (const name of [...this.reading.keys()]) this.letGo(name); }
+  release(): void {
+    let first: unknown;
+    for (const name of [...this.reading.keys()]) try { this.letGo(name); } catch (e) { first ??= e; }
+    if (first !== undefined) throw first;
+  }
   exists(name: string): boolean {
     try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; return true; }
   }
@@ -102,6 +109,11 @@ export class RealFS implements EngineFS {
   fdatasync(fd: number): void { fs.fdatasyncSync(fd); }
   fstat(fd: number): { size: number; nlink: number } { const s = fs.fstatSync(fd); return { size: s.size, nlink: s.nlink }; }
   close(fd: number): void { fs.closeSync(fd); }
+  // (by a file of its own: on Windows one that is open to append may not be cut)
+  cut(name: string, len: number): void {
+    const fd = fs.openSync(this.p(name), "r+");
+    try { if (fs.fstatSync(fd).size > len) fs.ftruncateSync(fd, len); } finally { fs.closeSync(fd); }
+  }
   syncDir(): void {
     if (process.platform === "win32") return; // Node.js cannot open a directory on Windows (6.8)
     const fd = fs.openSync(this.dir, "r");
@@ -141,6 +153,7 @@ export class CopyFS implements EngineFS {
   fdatasync(): void { /* nothing to make durable */ }
   fstat(fd: number): { size: number; nlink: number } { return { size: this.fds[fd]?.data.length ?? 0, nlink: 1 }; }
   close(): void { /* no file is open */ }
+  cut(): void { throw new Error("a copy makes no room"); }
   syncDir(): void { /* nothing to make durable */ }
 }
 

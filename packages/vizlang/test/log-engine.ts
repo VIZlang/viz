@@ -9,6 +9,8 @@
 //           all its bodies, and no file that nobody reads; and it goes on from there;
 //   full    the disk full at each part of a frame, and a second error at each operation that follows: the answer is `full`, or the run ends; what is there of the frame is read by nobody, ever;
 //           what makes room is done in the meantime, and once there is room everything is; on a store without a log the run ends;
+//   back    a full disk, and room that could be given back: the rest of a torn frame, a file that a few short bodies hold, one that no body holds, and a log of which nothing is needed: a host that
+//           takes each step that the engine names has it back, and a message is taken again, with no restart; each crashed before every file operation, and each operation failing in its turn;
 //   fence   a run that is stopped at every file operation of its appends, a compaction and the bodies written again, while a later run takes the folder: what it was answered is there, what
 //           comes after is not, and it takes nothing away that the later run reads;
 //   parts   two components of one folder: their instances, programs and stop records; a folder of one that gets a second; a last frame that is damaged, which stops its instance and its
@@ -18,7 +20,7 @@
 //
 //   tsx test/log-engine.ts [--quick] [--real] [--gate NAME] [--mutant NAME | --no-mutants] [--shard K/N]
 //   node --expose-gc --import tsx test/log-engine.ts --measure N     what an opening costs with N records (npm run build first)
-// --shard: the K-th of N parts of the seeds of `model`, of the cases of `full`, and of the mutations, with the other gates in the first; the parts run side by side.
+// --shard: the K-th of N parts of the seeds of `model`, of the cases of `full` and `back`, and of the mutations, with the other gates in the first; the parts run side by side.
 // With --real also `killed`: a process that appends, killed at random moments (SIGKILL; TerminateProcess on Windows). The exit code is 1 when a gate fails on the code, or a mutation
 // passes the gate that its row names, or cannot run.
 import { spawn } from "node:child_process";
@@ -64,11 +66,11 @@ const MUTATIONS: Mutation[] = [
   { name: "name-not-on-record", gate: "crash", what: "the second name is not on the disk before the frame that needs it", file: E, from: "      this.fs.syncDir(); // the name on record before the frame that needs it\n", to: "" },
   { name: "name-not-counted", gate: "edges", what: "a segment that lost its first name is the run's own, since it has the second", file: E, from: "own.named = true; this.links++;", to: "own.named = true;" },
   { name: "name-goes-at-once", gate: "parts", what: "the file of the last reader goes with the frame that ends it, which may yet be damaged", file: E, from: "      this.freed();\n      apply(placesOf(t?.parts ?? [], this.n, r + texts));", to: "      apply(placesOf(t?.parts ?? [], this.n, r + texts));\n      this.freed();" },
-  { name: "name-goes-at-once-moved", gate: "parts", what: "the same of bodies that are written again", file: E, from: "      this.freed();\n      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }", to: "      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }\n      this.freed();" },
+  { name: "name-goes-at-once-moved", gate: "parts", what: "the same of bodies that are written again", file: E, from: "      this.freed();\n      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len, held: 0 }); off += len; }", to: "      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len, held: 0 }); off += len; }\n      this.freed();" },
   { name: "name-goes-early", gate: "crash", what: "a file goes before the frame that takes its last body away", file: E, from: "    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head,", to: "    for (const [n] of this.files) if (n !== this.n && t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\" && c.why === \"age\"))) this.drop(bodyName(n));\n    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head," },
   { name: "name-again-not-on-record", gate: "crash", what: "a second name that a start makes again is not on the disk before the first one goes", file: E, from: "    if (linked) this.fs.syncDir();\n", to: "" },
-  { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { this.files.delete(n); if (n > this.covered) this.logged += b.moved; if (b.named) this.drop(bodyName(n)); }", to: "if (b.count === 0 && n !== this.n) this.files.delete(n);" },
-  { name: "name-stays-start", gate: "crash", what: "a start leaves the names that no body is read by", file: E, from: "    for (const n of nums(names, BODY_RE)) if (!files.has(n) || n === open) this.drop(bodyName(n));\n", to: "" },
+  { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { if (b.named) this.drop(bodyName(n));", to: "if (b.count === 0 && n !== this.n) {" },
+  { name: "name-stays-start", gate: "crash", what: "a start leaves the names that no body is read by", file: E, from: "    for (const n of nums(names, BODY_RE)) if (!files.get(n)?.named) this.drop(bodyName(n));\n", to: "" },
   { name: "name-stays-fenced", gate: "fence", what: "a compaction leaves the name that a run made as it was fenced", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "void k;" },
   { name: "name-of-later-run", gate: "fence", what: "a compaction takes the names away that it does not know, also those of a later run", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "if (!this.files.has(k)) this.drop(bodyName(k));" },
   { name: "name-not-again", gate: "edges", what: "a name that something deleted is not made again while the first one is there", file: E, from: "if (b.named && !names.includes(bodyName(n))) {", to: "if (b.named && !names.includes(bodyName(n)) && !names.includes(segName(n))) {" },
@@ -76,31 +78,38 @@ const MUTATIONS: Mutation[] = [
   { name: "lost-body-unsaid", gate: "edges", what: "the second name of a file of the log that is gone says nothing", file: E, from: "if (B > Math.max(n, M)) return", to: "if (B < 0) return" },
   { name: "body-unchecked", gate: "edges", what: "a body is given as it is on the disk, whatever it is", file: E, from: "if (crypto.createHash(\"sha256\").update(text).digest(\"hex\") !== b.hash) throw", to: "if (text.length !== p.len) throw" },
   // what a compaction is paid with
-  { name: "paid-by-itself", gate: "edges", what: "the first frame that a compaction writes counts for the next one", file: E, from: "this.logged = this.need = 0;", to: "this.need = 0; this.logged = first;" },
-  { name: "paid-by-moves", gate: "edges", what: "the bodies that are written again count for the next compaction", file: E, from: "      this.wrote(was - this.size);\n", to: "" },
-  { name: "moved-dead-uncounted", gate: "edges", what: "what was written again counts for nothing once it has left", file: E, from: "Math.max(0, b.moved - b.bytes)", to: "0" },
-  { name: "room-lost", gate: "edges", what: "on a full disk a compaction takes more room than it gives back", file: E, from: "        if (this.cramped && snap.length + first >= back) return \"later\";\n", to: "" },
+  { name: "paid-by-itself", gate: "edges", what: "the first frame that a compaction writes counts for the next one", file: E, from: "this.files.set(this.n, made(size));", to: "this.files.set(this.n, made(size, { added: size }));" },
+  { name: "paid-by-moves", gate: "edges", what: "the bodies that are written again count for the next compaction", file: E, from: "own.added = was; own.moved += bytes;", to: "own.moved += bytes;" },
+  { name: "moved-dead-uncounted", gate: "edges", what: "what was written again counts for nothing once it has left", file: E, from: "b.added + b.rest + b.moved - b.alive", to: "b.added + b.rest" },
+  { name: "room-lost", gate: "edges", what: "on a full disk a compaction takes more room than it gives back", file: E, from: "        if (more === null) return \"later\";\n", to: "" },
   // the bodies written again
   { name: "moves-not-read", gate: "crash", what: "a recovery does not see that bodies were written again", file: E, from: "{ idx.made(log).move(at, { n: s.n, off, len }); off += len; }\n        } else if (f.type === FT.CLOSE)", to: "{ void log; void at; off += len; }\n        } else if (f.type === FT.CLOSE)" },
   { name: "moves-of-log-alone", gate: "model", what: "a body that is kept aside is not written again with its record", file: "logs.ts", from: "for (const e of [this.record(at), ...(this.aside.get(at.join()) ?? [])]) if (e)", to: "for (const e of [this.record(at)]) if (e)" },
   { name: "sparse-half", gate: "model", what: "a file of which the most is gone stays", file: E, from: "(b.bytes * 2 < b.size || b.size < SIZES.portion)", to: "b.size < SIZES.portion" },
   { name: "sparse-short", gate: "edges", what: "short files stay, one for each start", file: E, from: "(b.bytes * 2 < b.size || b.size < SIZES.portion)", to: "b.bytes * 2 < b.size" },
   { name: "sparse-any", gate: "edges", what: "the bodies of a file are written again that the log needs all the same", file: E, from: "n <= this.covered && b.count > 0", to: "n !== this.n && b.count > 0" },
+  { name: "old-left-open", gate: "edges", what: "an error as the run goes on in its next segment leaves the one before it open", file: E, from: "try { this.shut(\"made\"); } finally { this.shut(\"old\"); }", to: "this.shut(\"made\");" },
+  { name: "old-forgotten", gate: "edges", what: "a run that fences the store again leaves its segment open", file: E, from: "made: -1, old: this.fd, ", to: "made: -1, " },
+  { name: "made-stays", gate: "edges", what: "a start that stops leaves the segment open that it made", file: E, from: "try { this.spares(); } catch {", to: "try { this.g > 0 && this.spares(); } catch {" },
+  { name: "read-not-noted", gate: "edges", what: "a file that is read stays open where an error comes before it is noted", file: "engine/fs.ts", from: "try { this.reading.set(name, fd); } catch (e) { fs.closeSync(fd); throw e; }", to: "this.reading.set(name, fd);" },
+  { name: "read-held", gate: "edges", what: "one file that is not closed keeps the others open", file: "engine/fs.ts", from: "try { this.letGo(name); } catch (e) { first ??= e; }", to: "this.letGo(name);" },
+  { name: "shut-twice", gate: "edges", what: "a file is closed twice, the second time as one that was made for nothing", file: E, from: "this.fd = fd; this.made = -1; this.n++;", to: "this.fd = fd; this.n++;" },
+  { name: "shut-again", gate: "edges", what: "a closing that the disk failed is tried again, by a number that may be another file's", file: E, from: "this[which] = -1; if (fd >= 0) this.fs.close(fd); }", to: "if (fd >= 0) this.fs.close(fd); this[which] = -1; }" },
   { name: "moving-stays", gate: "edges", what: "what was to be written again before a compaction is all that is after it", file: E, from: "this.covered = n; this.moving = [];", to: "this.covered = n;" },
   // a full disk
   { name: "full-ends", gate: "full", what: "a full disk ends the run", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed(at.length, e);", to: "throw e;" },
   { name: "full-of-no-log", gate: "full", what: "a full disk does not end the run on a store without a log", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed(at.length, e);", to: "if (!noRoom(e)) throw e; return this.sealed(at.length, e);" },
   { name: "full-goes-on-behind", gate: "full", what: "the run goes on behind what is there of the frame", file: E, from: "return this.sealed(at.length, e); }", to: "return this.cramped = true, \"full\"; }" },
   { name: "full-no-next-ends", gate: "full", what: "the run ends where there is no room for the next segment either", file: E, from: "      if (this.linked || !noRoom(e)) throw e;\n      this.tries++; // (its", to: "      if (e) throw e;\n      this.tries++; // (its" },
-  { name: "full-next-forgotten", gate: "full", what: "the next frame goes behind a part of one, where there was no room for the next segment", file: E, from: "    if (this.scrap) { const r = this.guard(() => this.rolled()); if (r !== \"ok\") return r; }\n", to: "" },
-  { name: "full-close-behind", gate: "full", what: "a run that stops by itself writes its last frame behind such a part", file: E, from: "if (!this.broken && this.F === this.g && !this.scrap) { this.fs", to: "if (!this.broken && this.F === this.g) { this.fs" },
-  { name: "full-part-strange", gate: "full", what: "the bytes of such a part are taken for those of another run", file: E, from: "if (st.nlink < this.links || st.size !== this.size + this.scrap) return this.fenced();", to: "if (st.nlink < this.links || st.size !== this.size) return this.fenced();" },
-  { name: "full-whole-unsaid", gate: "full", what: "a frame that is whole on the disk, with no seal before it, is answered as not written", file: E, from: "    if (r === \"full\" && this.scrap >= len) throw why;\n", to: "" },
-  { name: "full-not-on-record", gate: "full", what: "the segment after a full disk is not on the disk before a frame in it is answered", file: E, from: "        this.syncNewSegment();\n        this.wrote(this.scrap);", to: "        this.wrote(this.scrap);" },
+  { name: "full-next-forgotten", gate: "full", what: "the next frame goes behind a part of one, where there was no room for the next segment", file: E, from: "    if (this.owed) { const r = this.guard(() => this.rolled()); if (r !== \"ok\") return r; }\n", to: "" },
+  { name: "full-close-behind", gate: "full", what: "a run that stops by itself writes its last frame behind such a part", file: E, from: "if (!this.broken && this.F === this.g && !this.owed) { this.fs", to: "if (!this.broken && this.F === this.g) { this.fs" },
+  { name: "full-part-strange", gate: "back", what: "the bytes of such a part are taken for those of another run", file: E, from: "if (st.nlink < this.links || st.size !== this.size + this.scrap) return this.fenced();", to: "if (st.nlink < this.links || st.size !== this.size) return this.fenced();" },
+  { name: "full-whole-unsaid", gate: "full", what: "a frame that is whole on the disk, with no seal before it, is answered as not written", file: E, from: "      if (this.scrap >= len) throw why;\n", to: "" },
+  { name: "full-not-on-record", gate: "full", what: "the segment after a full disk is not on the disk before a frame in it is answered", file: E, from: "        this.syncNewSegment();\n        const n = this.n, { scrap }", to: "        const n = this.n, { scrap }" },
   { name: "reserve-held-ends", gate: "full", what: "a reserve that another program has open ends the run", file: E, from: "if (held || !(heldUp(e) || codeOf(e) === \"EPERM\" || codeOf(e) === \"EEXIST\")) throw e;", to: "throw e;" },
   { name: "reserve-held-stays", gate: "full", what: "such a reserve is not deleted before the next start", file: E, from: "(TMP_RE.test(name) || ROOM_RE.test(name) || RUN_RE.test(name))", to: "(TMP_RE.test(name) || RUN_RE.test(name))" },
-  { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() };\n    this.linked", to: "seal: this.fs.fstat(this.fd).size, ...this.named() };\n    this.linked" },
-  { name: "reserve-kept", gate: "full", what: "the reserve does not give way", file: E, from: "if (this.room) { const its = this.room; this.room = \"\"; this.drop(its); }\n    const r", to: "const r" },
+  { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() }, first", to: "seal: this.fs.fstat(this.fd).size, ...this.named() }, first" },
+  { name: "reserve-kept", gate: "full", what: "the reserve does not give way", file: E, from: "if (this.room) { const its = this.room; this.room = \"\"; this.drop(its); }\n    let r", to: "let r" },
   { name: "reserve-for-ever-gone", gate: "full", what: "there is no reserve again once there is room", file: E, from: " && !this.guard(() => this.reserve())) return \"full\";", to: ") return \"full\";" },
   { name: "cramped-writes", gate: "full", what: "what is left of the reserve is for any frame", file: E, from: "if (this.cramped && !this.small(x, t) &&", to: "if (this.cramped && false &&" },
   { name: "cramped-nothing-leaves", gate: "full", what: "nothing leaves while the disk is full", file: E, from: "if (this.cramped && !this.small(x, t) &&", to: "if (this.cramped &&" },
@@ -108,6 +117,26 @@ const MUTATIONS: Mutation[] = [
   { name: "cramped-no-clock", gate: "full", what: "the time stands still while the disk is full", file: E, from: "(x === \"\" || t.parts.some(", to: "(t.parts.some(" },
   { name: "start-without-reserve", gate: "full", what: "a start that finds no room for the reserve takes what it has for enough", file: E, from: "    this.cramped = !this.room;\n", to: "    if (this.room) this.cramped = false;\n" },
   { name: "name-full-ends", gate: "full", what: "no room for the second name ends the run", file: E, from: "        if (logs && noRoom(e)) { this.cramped = true; return \"full\"; }\n", to: "" },
+  // what is of no use on a full disk
+  { name: "cut-no-rest", gate: "back", what: "what there was room for of a frame stays in its file for ever", file: E, from: "        this.files.get(n)!.rest = scrap;\n        this.trim(n);\n", to: "" },
+  { name: "cut-not-for-room", gate: "back", what: "it is not cut off to have room for the next segment", file: E, from: "      this.trim(this.n);\n", to: "" },
+  { name: "cut-and-written", gate: "full", what: "a segment that was cut is written again", file: E, from: "if ((this.scrap = this.files.get(this.n)!.rest) === 0) r = this.rolled();", to: "if ((this.scrap = this.files.get(this.n)!.rest) === 0) this.owed = false;" },
+  { name: "cut-too-much", gate: "back", what: "the last frame of a segment is cut with what is behind it", file: E, from: ": bodyName(n), b.size); b.rest = 0;", to: ": bodyName(n), b.size - 1); b.rest = 0;" },
+  { name: "cut-refused-ends", gate: "back", what: "a file that another program has open ends the run that would cut it", file: E, from: "b.rest = 0; else if (!(heldUp(e) || noRoom(e) || codeOf(e) === \"EPERM\")) throw e;", to: "b.rest = 0; else throw e;" },
+  { name: "cut-refused-stays", gate: "back", what: "what could not be cut off is not tried again", file: E, from: "if (had) { for (const n of this.files.keys()) this.trim(n); if", to: "if (had) { if" },
+  { name: "cut-unknown", gate: "back", what: "what is behind a file of bodies that an older run left is not looked for", file: E, from: "made(size, { rest: 1 })", to: "made(size)" },
+  { name: "cut-by-no-start", gate: "back", what: "a start leaves what a killed run has left of a frame", file: E, from: "{ for (const n of files.keys()) this.trim(n, true); this.reserve(); }", to: "{ void 0; }" },
+  { name: "cut-before-fenced", gate: "fence", what: "a start that is fenced cuts a file which the later run has read further", file: E, from: "!this.o.copy && !this.reserve() && this.writerCheck()) {", to: "!this.o.copy && !this.reserve()) {" },
+  { name: "cut-longer", gate: "edges", what: "a cut makes a file longer that is shorter", file: "engine/fs.ts", from: "if (fs.fstatSync(fd).size > len) fs.ftruncateSync", to: "fs.ftruncateSync" },
+  { name: "full-nothing-moved", gate: "back", what: "on a full disk a few short bodies hold a file", file: E, from: "if (this.cramped) { const r = this.cheapest(); if (r) return r; } else this.moving", to: "if (this.cramped) return \"done\"; else this.moving" },
+  { name: "full-held-by-few", gate: "back", what: "such a file counts for nothing", file: E, from: "(!b.count || this.wins(b))", to: "!b.count" },
+  { name: "full-compact-alone", gate: "back", what: "a compaction on a full disk does not see what can be written again after it", file: E, from: "    for (const b of files) { if (back > takes) break; more +=", to: "    for (const b of files.slice(0, 0)) { if (back > takes) break; more +=" },
+  { name: "full-compact-no-room", gate: "back", what: "it is made although there is no room for what has to follow it", file: E, from: "if (more && !this.fits(first + more)) {", to: "if (more && !more) {" },
+  { name: "full-snapshot-short", gate: "back", what: "what a snapshot would be shorter by counts for nothing", file: E, from: "log: Math.max(0, this.based - next) + all", to: "log: all" },
+  { name: "full-last-stays", gate: "back", what: "the file that the last body has left waits for a frame, which the disk is too full for", file: E, from: "this.dead() > FRAME || all", to: "all" },
+  { name: "full-last-after-move", gate: "back", what: "where there is no room to write the bodies of a file again, the ones that are of no use wait too", file: E, from: "    if (this.dead() <= FRAME) return next", to: "    if (next || this.dead() <= FRAME) return next" },
+  { name: "full-not-asked", gate: "back", what: "bodies are written again with no room for all of them, and leave a part of a frame", file: E, from: "if (next && this.fits(this.takes(next[1]))) {", to: "if (next) {" },
+  { name: "full-any-moved", gate: "edges", what: "bodies are written again that are more than what goes with them", file: E, from: ">= Math.max(SIZES.least, takes); }", to: ">= SIZES.least; }" },
   { name: "reserve-of-older-run", gate: "model", what: "the reserve of each run stays", file: E, from: "if (k < h) this.drop(`ROOM-${k}`);", to: "if (k < 0) this.drop(`ROOM-${k}`);" },
   // the components
   { name: "numbers-anew", gate: "parts", what: "each run numbers the components for itself", file: E, from: "had = s.parts ?? []; }", to: "had = []; }" },
@@ -312,6 +341,25 @@ class Two {
   tend(): void {
     this.other("the bodies written again", (e) => { let r = e.tend(); for (let k = 0; r === "more" && k < 500; k++) r = e.tend(); return r; }, "done");
   }
+  /** What a host does once the disk is full (folder.ts, `grown`): each step that gives room back, the cheapest first, until none does, or none has the room that it takes. What it did */
+  wins(): string {
+    const did: string[] = [];
+    for (let k = 0; k < 200; k++) {
+      const { base, log, spare } = this.e.sizes(), what = !this.e.full ? undefined : spare && did.at(-1) !== "tend later" ? "tend" : log > Math.max(base, this.E.SIZES.least) ? "compact" : undefined;
+      if (!what) break;
+      const r = said(() => (what === "tend" ? this.e.tend() : this.e.compact()));
+      did.push(`${what} ${r}`);
+      if (r.startsWith("throws")) break;
+      this.settle(false);
+      // (what is counted, crashed or stopped are the operations of the steps, not of the reading here)
+      const { before, after } = this.emu;
+      this.emu.before = this.emu.after = undefined;
+      const is = this.same(`after ${did.join()}`);
+      Object.assign(this.emu, { before, after });
+      if (!is || r === "fenced" || `${what} ${r}` === "compact later") break;
+    }
+    return did.join();
+  }
   /** what must hold once that is done: no file of bodies is half empty or short, but for the open one */
   dense(): void {
     const own = Math.max(...this.f.list().map((n) => Number(/^log-(\d+)/.exec(n)?.[1] ?? 0))), used = places(this.e);
@@ -459,6 +507,7 @@ function gateCrash(E: Eng, f: Fails): void {
 
 // gate full
 
+const err = (code: string) => Object.assign(new Error(code), { code });
 /** the files, and how long each is */
 const sizes = (f: Real.EngineFS): string => f.list().map((n) => `${n} ${f.read(n).length}`).join(", ");
 /** a store with two logs, some records in an older file and some in the open one */
@@ -472,7 +521,7 @@ function prepared(E: Eng, f: Fails, name: string): Two {
 }
 function gateFull(E: Eng, f: Fails): void {
   Object.assign(E.SIZES, { portion: 1200, room: 4096 });
-  const next = (t: Two) => t.step("A", "x", { L: [app(K1, text(900), t.now)] }), leave = (t: Two, n: number) => t.change("L", [{ do: "leave", at: at(n), why: "age" }]), err = (code: string) => Object.assign(new Error(code), { code });
+  const next = (t: Two) => t.step("A", "x", { L: [app(K1, text(900), t.now)] }), leave = (t: Two, n: number) => t.change("L", [{ do: "leave", at: at(n), why: "age" }]);
   const bounds = quick ? { dirBound: 2, sectorBound: 2, max: 5 } : { dirBound: 4, sectorBound: 3, max: 24 };
   const long = (() => { const t = prepared(E, f, "long"), was = t.emu.used(); next(t); return t.emu.used() - was; })();
   let points = 0, images = 0;
@@ -487,7 +536,7 @@ function gateFull(E: Eng, f: Fails): void {
     t.calm(); t.same("at the end");
     points += t.points; images += t.images;
   };
-  const cuts = [0, 1, 4, 13, 40, 99, 101, 300, 512, 700, long - 44, long - 1].filter((_, i) => !quick || i % 2 === 1 || i === 0).filter((_, i) => mine(i));
+  const cuts = [0, 1, 4, 13, 40, 99, 101, 300, 512, 700, 2000, long - 44, long - 1].filter((_, i) => !quick || i % 2 === 1 || i === 0).filter((_, i) => mine(i));
   for (const cut of cuts) for (const eaten of [false, true]) {
     if (f.list.length) return;
     const t = prepared(E, f, `full at ${cut}${eaten ? ", and the reserve is taken by another program" : ""}, `);
@@ -496,17 +545,27 @@ function gateFull(E: Eng, f: Fails): void {
     t.crashes(bounds, 9);
     const r = next(t);
     if (eaten) {
-      // (no room for the next file either: nothing is written, not even what makes room, and nothing that was answered is changed, until there is some; or until the run is killed so)
-      const was = sizes(t.f), got = [next(t), leave(t, 0), t.tick(), t.step("B", "y", {}), said(() => t.e.compact()), said(() => t.e.current())].join();
-      f.ok(r === "full" && t.e.failure === null && got === "full,full,full,full,later,true" && sizes(t.f) === was, `${t.name}no room for the next file either: ${r}, then ${got}; ${was}; ${sizes(t.f)}`);
+      // (no room for the next file either: nothing is written, not even what makes room, and nothing that was answered is changed, until there is some; or until the run is killed so. What is there of the frame is cut off, and where it was more than
+      // that file takes, there is room for it: then no more than for some of what makes room)
+      const was = sizes(t.f), some = t.f.list().includes(E.segName(3)); f.ok(some === cut > 250, `${t.name}the next file is ${some ? "" : "not "}there: ${was}`);
+      const got = [next(t), leave(t, 0), t.tick(), t.step("B", "y", {}), said(() => t.e.compact()), said(() => t.e.current())].join();
+      f.ok(r === "full" && t.e.failure === null && (some ? got.startsWith("full,") && got.endsWith(",later,true") : got === "full,full,full,full,later,true" && sizes(t.f) === was), `${t.name}no room for the next file either: ${r}, then ${got}; ${was}; ${sizes(t.f)}`);
       t.same("with no room at all");
       // (there is room again before any commit comes: the run stops by itself, and its word of where the log ended is right, or it is killed)
-      if (cut % 3 === 1) { t.emu.room = Infinity; if (cut % 2) { t.e.stop(t.g, "over"); t.e.stop(t.g, "over", "B"); t.e.close(); } t.open(); } else if (cut % 3 === 2) { t.emu.room = t.emu.used() + 1500; f.ok(leave(t, 0) === "ok", `${t.name}with a little room what makes more is done`); }
+      if (cut % 3 === 1) { t.emu.room = Infinity; if (cut % 2) { t.e.stop(t.g, "over"); t.e.stop(t.g, "over", "B"); t.e.close(); } t.open(); } else if (cut % 3 === 2) { t.emu.room = t.emu.used() + 1500; f.ok(leave(t, t.ref.log("L")!.pieces[0]!.start) === "ok", `${t.name}with a little room what makes more is done`); }
       goes(t);
       continue;
     }
     f.ok(r === "full" && t.e.failure === null, `${t.name}it is ${r}`);
     const was = sizes(t.f);
+    // (what is there of the frame has been cut off. Where that is more than the next file takes there is room for the reserve, and the disk is full for a frame as long as that one alone, of which nothing is written now)
+    if (t.emu.room - t.emu.used() >= E.SIZES.room) {
+      const fits = t.emu.room - t.emu.used() > E.SIZES.room + 1500, got = [next(t), t.step("B", "y", {}), next(t)].join();
+      // (the next one is as long but for a few bytes: where all but a few found room it may fit)
+      f.ok((cut > 2500 && got.startsWith("ok,")) || got === `full,${fits ? "ok" : "full"},full` && (!fits || (t.f.list().filter((n) => n.startsWith("log-")).join() === "log-000002.viz,log-000003.viz")), `${t.name}once the part is cut off a short one goes on: ${got}; ${sizes(t.f)}`);
+      t.same("when it is full for a long one"); goes(t, !quick);
+      continue;
+    }
     // (but for what is tried, and is not there afterwards)
     f.ok([next(t), t.step("B", "y", {}), t.change("L", [app(K1, null, t.now)])].join() === "full,full,full" && sizes(t.f) === was, `${t.name}while it is, nothing is written: ${was}; ${sizes(t.f)}`);
     f.ok(t.tick() === "ok" && t.change("M", [make("i-M"), { do: "register", group: group("g2") }]) === "ok" && t.change("M", [{ do: "remove", group: "g2" }]) === "ok", `${t.name}the time goes on, and what is no step and brings no body is done`);
@@ -578,7 +637,7 @@ function gateFull(E: Eng, f: Fails): void {
   t.crashes(bounds, 9);
   t.open();
   // (and the first thing that a run writes is the time: without it nothing leaves by age)
-  { const got = [t.tick(), next(t), t.tick(), leave(t, 0)]; f.ok(!t.f.list().includes(`ROOM-${t.g}`) && got.join() === "ok,full,ok,ok", `${t.name}it serves what makes room alone: ${got.join()}, ${sizes(t.f)}`); }
+  { const got = [t.tick(), t.change("L", [app(K1, null, t.now)]), next(t), t.tick(), leave(t, 0)]; f.ok(!t.f.list().includes(`ROOM-${t.g}`) && got.join() === "ok,full,full,ok,ok", `${t.name}it serves what makes room alone: ${got.join()}, ${sizes(t.f)}`); }
   goes(t);
   // and one that has not even room for that: it is full, and then it is not
   const z = prepared(E, f, "a start on a disk with no room at all, ");
@@ -601,6 +660,199 @@ function gateFull(E: Eng, f: Fails): void {
     f.ok(r.startsWith("throws ENOSPC") && e.failure !== null && emu.list().join() === "log-000001.viz", `a store without a log, ${c}: a full disk ends the run: ${r}, ${sizes(emu)}`);
   }
   f.notes.push(`${points} crash points, ${images} images recovered; a frame of ${long} bytes`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate back
+
+/** A store whose disk is full, with something in it that could be given back; `free`: the bytes that the disk has then; `won`: the least that has to be given back; `did`: by what */
+interface Held { what: string; make: (t: Two) => void; free: number; won: number; did: RegExp }
+function gateBack(E: Eng, f: Fails): void {
+  const bounds = quick ? { dirBound: 2, sectorBound: 2, max: 5 } : { dirBound: 3, sectorBound: 3, max: 16 }, ROOM = 8192;
+  const must = (t: Two, what: string, r: string, want = "ok") => { f.ok(r === want, `${t.name}${what}: ${r}`); };
+  const end = (t: Two): number => t.ref.log("L")!.pieces[0]!.end;
+  /** messages of so many bytes, each in a step: the offset of the first */
+  const put = (t: Two, ...bytes: number[]): number => { const from = end(t); for (const n of bytes) must(t, "a message", t.step("A", "x", { L: [app(K1, text(n), t.now)] })); return from; };
+  const go = (t: Two, from: number, to = end(t)): void => { must(t, "they leave", t.change("L", Array.from({ length: to - from }, (_, k) => ({ do: "leave" as const, at: at(from + k), why: "age" as const })))); };
+  /** the same in a file of bodies alone, which the snapshot covers */
+  const covered = (t: Two, ...bytes: number[]): number => { const from = put(t, ...bytes); t.compact(); return from; };
+  const cases: Held[] = [
+    { what: "a log of which nothing is needed", make: (t) => { go(t, 0); go(t, put(t, 900, 900, 900, 900)); }, free: 6500, won: 9000, did: /^compact ok(,tend more)*(,tend done)?$/ },
+    { what: "a short body in a file with much that is dead", make: (t) => { go(t, 0); const from = put(t, 20, 900, 900, 900, 900, 900); go(t, from + 1); }, free: 7500, won: 9000, did: /^compact ok,tend more,tend more(,tend done)?$/ },
+    { what: "a file of bodies of which most have left", make: (t) => { go(t, 0); const from = covered(t, 300, 900, 900, 900, 900, 900); go(t, from + 1); }, free: 2600, won: 15000, did: /^tend more,tend more$/ },
+    { what: "two such files", make: (t) => { go(t, 0); const a = covered(t, 300, 900, 900, 900, 900, 900), b = covered(t, 900, 900, 900, 900, 900, 900, 900); go(t, a + 1, a + 6); go(t, b + 1); }, free: 2900, won: 30000, did: /^tend more,tend more,tend more$/ },
+    { what: "two such files, and room for the one: once it is gone there is the reserve", make: (t) => { go(t, 0); const a = covered(t, 300, 900, 900, 900, 900, 900), b = covered(t, 900, 900, 900, 900, 900, 900, 900); go(t, a + 1, a + 6); go(t, b + 1); }, free: 2400, won: 18000, did: /^tend more,tend more$/ },
+    { what: "a group of many readers that has gone", make: (t) => { go(t, 0); must(t, "messages that stay", t.change("L", Array.from({ length: 10 }, () => app(K1, text(100), t.now)))); must(t, "rows", t.change("L", Array.from({ length: 60 }, (_, k) => ({ do: "row" as const, group: "g1", key: `"reader ${k}"`, row: { c: at(0) } })))); t.compact(); t.tend(); must(t, "it goes", t.change("L", [{ do: "remove", group: "g1" }])); }, free: 7800, won: 2500, did: /^compact ok(,tend done)?$/ },
+    { what: "a file of bodies that the last one has just left", make: (t) => { go(t, 0); const from = covered(t, 900, 900, 900); go(t, from); }, free: 1500, won: 8000, did: /^tend more$/ },
+  ];
+  let points = 0, images = 0, done = 0;
+  const ready = (c: Held, name: string): Two => {
+    Object.assign(E.SIZES, { portion: 1200, room: ROOM, least: 300 });
+    const t = prepared(E, f, `${c.what}, ${name}`);
+    c.make(t);
+    t.emu.room = t.emu.used() + 10; must(t, "a message on the full disk", t.step("A", "x", { L: [app(K1, text(900), t.now)] }), "full");
+    t.emu.room = t.emu.used() + c.free;
+    return t;
+  };
+  /** the next run on the disk as it is, with so much room at the least once it has made its own first file (what a start takes is another gate's) */
+  const onIt = (t: Two, free: number): void => {
+    const { emu } = t, { room } = emu;
+    emu.room = Infinity; emu.after = (ev) => { if (ev.op === "create" && ev.arg.includes("log-")) { emu.room = Math.max(room, emu.used() + free); emu.after = undefined; } };
+    t.open(); emu.after = undefined;
+  };
+  const goes = (t: Two): void => { t.calm(); t.emu.room = Infinity; put(t, 900); t.open(); put(t, 900); points += t.points; images += t.images; };
+  for (const [i, c] of cases.entries()) if (mine(i)) {
+    const t = ready(c, ""), was = t.emu.used(), { calls } = counted(t.emu);
+    t.crashes(bounds, 7);
+    const did = t.wins();
+    t.calm(); done++;
+    const won = was - (t.emu.used() - (t.e.full ? 0 : ROOM));
+    f.ok(c.did.test(did) && won >= c.won && !t.e.full, `${t.name}${did} give back ${won} bytes, and the disk is ${t.e.full ? "" : "not "}full: ${sizes(t.f)}`);
+    must(t, "and a message is taken", t.step("A", "x", { L: [app(K1, text(200), t.now)] }));
+    const all = calls();
+    goes(t);
+    if (f.list.length) return;
+    // a run that is killed there, and the next one on the disk as it is: what it finds it gives back too
+    for (let k = 0; k < all; k += quick ? 5 : 1) {
+      const u = ready(c, `killed at operation ${k}, `);
+      let n = 0;
+      u.emu.before = () => { if (n++ === k) throw new Error("killed"); };
+      u.wins(); u.calm();
+      onIt(u, c.free);
+      u.wins();
+      f.ok(!u.e.full, `${u.name}the next run is full still: ${sizes(u.f)}`);
+      goes(u);
+      if (f.list.length) return;
+    }
+    // each operation fails in its turn: what it was for is not done, or the run ends, and everything is there
+    for (const code of ["ENOSPC", "EIO", "EBUSY"]) for (let k = 0, n = 0; n >= k && !f.list.length; k += quick ? 3 : 1) {
+      const u = ready(c, `${code} at operation ${k}, `);
+      n = 0;
+      u.emu.before = (ev) => { if (!["close", "list", "exists", "fstat"].includes(ev.op) && n++ === k) throw err(code); };
+      const r = u.wins();
+      u.calm(); n--;
+      if (/throws/.test(r) || u.e.failure) onIt(u, c.free);
+      u.wins();
+      u.same("once one operation has failed");
+      goes(u);
+    }
+  }
+  f.notes.push(`${done} cases, ${points} crash points, ${images} images recovered`);
+  // room for a snapshot, and not for the body that has to be written again after it: nothing is written, since the one without the other gives nothing back
+  if (!f.list.length && mine(0)) {
+    const c = cases[1]!, t = ready(c, "with no room for that body, "), was = sizes(t.f);
+    t.emu.room = t.emu.used() + 2000; t.wins();
+    // (what the snapshot takes with the next file, and a little)
+    const free = t.e.lack + 200;
+    t.e.lack = 0; t.emu.room = t.emu.used() + free;
+    const did = t.wins();
+    f.ok(did === "compact later" && sizes(t.f) === was && t.e.lack > free, `${t.name}${did}, and it lacks ${t.e.lack} of ${free} bytes: ${was}; ${sizes(t.f)}`);
+  }
+  if (!f.list.length) rests(E, f, bounds);
+  if (!f.list.length) walk(E, f);
+}
+/** Random frames on a disk that is full again and again, as a host takes them: once it is, each step that gives room back is made until none does. Then there is the reserve, or a step found no room for itself, or there is nothing of use to nobody that is worth one:
+ *  no file is longer than what is alive in it, or what it takes to write that again, and no rest of a torn frame is left. What was answered is there, with and without a restart */
+function walk(E: Eng, f: Fails): void {
+  let fulls = 0, taken = 0, lacked = 0, none = 0, points = 0, images = 0;
+  const ROOM = 6000;
+  for (let seed = 1; seed <= (quick ? 14 : 160) && !f.list.length; seed++) {
+    if (!mine(seed)) continue;
+    Object.assign(E.SIZES, { portion: 1500, room: ROOM, least: 300 });
+    const rnd = numbers(seed * 6007), emu = new Emu(), t = new Two(E, emu, f, `a full disk ${seed}-`).open();
+    t.change("L", [make("i-L"), { do: "register", group: group("g1") }]);
+    // (in some, a crash before one operation in so many, by numbers of its own, on a disk that has all that was before the frame)
+    const crashes = seed % 7 === 0;
+    if (crashes) { t.crashes({ dirBound: 2, sectorBound: 2, max: 3 }); const { before } = emu, some = numbers(seed); emu.before = (ev) => { if (some(5) === 0) before!(ev); }; }
+    const cut = emu.cut.bind(emu);
+    for (let n = 1; n <= (quick ? 60 : 130) && !f.list.length; n++) {
+      if (crashes) emu.flush();
+      // (a file is open in another program for a while)
+      emu.cut = rnd(3) ? cut : () => { throw err("EBUSY"); };
+      // (somebody else writes on the disk, and deletes; a start has the room of its first records)
+      if (rnd(3) === 0) emu.room = emu.used() + rnd([800, 3000, 9000, 40_000][rnd(4)]!);
+      if (rnd(12) === 0) { const { room } = emu; emu.room = Infinity; emu.after = (ev) => { if (ev.op === "create" && ev.arg.includes("log-")) { emu.room = Math.max(room, emu.used() + 1500); emu.after = undefined; } }; if (rnd(2)) t.e.close(); t.open(); emu.after = undefined; }
+      else {
+        const lists = (): Lists => ({ L: some(t.ref.log("L") as LogOf<unknown>, rnd, t.now, 1 + rnd(6)) }), r = rnd(5) ? t.step(rnd(2) ? "A" : "B", "x", rnd(9) ? lists() : { L: [app(K1, text(crashes ? 3000 : 6000 + rnd(9000)), t.now)] }) : t.change("L", lists().L!);
+        t.now += rnd(20);
+        if (!f.ok(r === "ok" || r === "full", `${t.name}, operation ${n}: ${r}`)) break;
+        if (r === "full") fulls++; else if (t.e.full) taken++;
+      }
+      emu.cut = cut;
+      if (!t.same(`operation ${n}`) || !t.e.full) continue;
+      const was = emu.used(), did = t.wins();
+      if (!f.ok(!/throws|fenced/.test(did), `${t.name}, operation ${n}: ${did}`)) break;
+      if (!t.e.full) continue;
+      const { lack } = t.e;
+      t.e.lack = 0;
+      if (lack) { lacked++; f.ok(emu.room - emu.used() < lack + 2048, `${t.name}, operation ${n}: ${did}: a step lacked ${lack} bytes, and ${emu.room - emu.used()} are free`); continue; }
+      none++;
+      const alive = places(t.e), many = new Map<number, number>(), own = Math.max(...t.f.list().map((x) => Number(/^log-(\d+)/.exec(x)?.[1] ?? 0))), base = Math.max(0, ...t.f.list().map((x) => Number(/^BASE-(\d+)/.exec(x)?.[1] ?? 0)));
+      for (const name of t.e.logs()) for (const { place } of logOf(t.e as unknown as Full, name).things()) if (place) many.set(place.n, (many.get(place.n) ?? 0) + 1);
+      for (const x of t.f.list()) if (/^(log|body)-/.test(x)) { const all = t.f.read(x), end = E.scan(all).frames.at(-1)!.end; f.ok(all.length === end, `${t.name}, operation ${n}: ${all.length - end} bytes of a torn frame are left in ${x}`); }
+      for (const k of bodyFiles(t.f)) if (k !== own && k <= base) {
+        const size = t.f.read(E.bodyName(k)).length, takes = 1024 + (alive.get(k) ?? 0) + 128 * (many.get(k) ?? 0);
+        f.ok(alive.has(k) ? size - takes < Math.max(300, takes) : size <= 1024, `${t.name}, operation ${n}: after ${did || "nothing"} (${was - emu.used()} bytes) ${t.f.list().join()}: of ${size} bytes in ${E.bodyName(k)} ${alive.get(k) ?? 0} are alive`);
+      }
+    }
+    if (f.list.length) return;
+    t.calm(); points += t.points; images += t.images; t.emu.room = Infinity;
+    f.ok(t.step("A", "x", { L: [app(K1, text(900), t.now)] }) === "ok", `${t.name}with room`);
+    t.open(); t.compact(); t.tend(); t.dense(); t.open(); t.same("at the end"); t.end();
+  }
+  f.ok(spread !== null || (fulls > 50 && taken > 20 && lacked > 10 && none > 10), `of each kind: ${[fulls, taken, lacked, none].join()}`);
+  f.notes.push(`random frames on a disk that is full again and again: ${fulls} answers "full", ${taken} frames taken while it was; ${lacked} times a step found no room, and ${none} times nothing was of no use; ${points} crash points, ${images} images recovered`);
+}
+/** how many operations there were since */
+const counted = (emu: Emu): { calls: () => number } => { let n = 0; const { after } = emu; emu.after = (e) => { n++; after?.(e); }; return { calls: () => { emu.after = after; return n; } }; };
+
+/** What is left of a torn frame: it is cut off by the run that met the full disk, or by the next start; and a file that another program has open, later */
+function rests(E: Eng, f: Fails, bounds: { dirBound: number; sectorBound: number; max: number }): void {
+  const ROOM = 4096, next = (t: Two, n = 9000) => t.step("A", "x", { L: [app(K1, text(n), t.now)] }), long = (t: Two, f: string) => t.emu.bytes(f).length;
+  Object.assign(E.SIZES, { portion: 1200, room: ROOM, least: 300 });
+  let points = 0, images = 0;
+  // (`when`: the run is killed before it cuts, before it makes its next segment, or not at all; or its cut is refused)
+  for (const [i, when] of ["cut", "create tmp", "", "refused"].entries()) for (const eaten of [false, true]) if (mine(2 * i + Number(eaten))) {
+    const t = prepared(E, f, `what is left of a long frame, ${when ? `${when === "refused" ? "the file is open in another program" : `killed before "${when}"`}` : "cut"}${eaten ? ", and the reserve is taken by another program" : ""}, `), { emu } = t, cut = emu.cut.bind(emu);
+    emu.room = emu.used() + 7500;
+    if (eaten) emu.after = (ev) => { if (ev.op === "unlink" && ev.arg.startsWith("ROOM-")) { emu.room = emu.used(); emu.after = undefined; } };
+    t.crashes(bounds, 9);
+    const { before } = emu;
+    let torn = false;
+    if (when === "refused") emu.cut = () => { throw err("EBUSY"); };
+    else if (when) emu.before = (ev) => { before!(ev); if (ev.op === "append") torn = true; else if (torn && `${ev.op} ${ev.arg}`.startsWith(when)) throw new Error("killed"); };
+    const r = next(t), name = E.segName(2), all = long(t, name);
+    emu.cut = cut;
+    if (!when) f.ok(r === "full" && all < 3000, `${t.name}${r}, and the file has ${all} bytes: ${sizes(t.f)}`);
+    else f.ok((when === "refused" ? r === "full" : r === "throws killed") && all > 8000 === !(eaten && when === "create tmp" && all < 8000), `${t.name}${r}, and the file has ${all} bytes`);
+    if (r === "full") f.ok(t.e.current(), `${t.name}the run takes itself for fenced`);
+    if (when) {
+      // the next start, on the disk as it is, but for the room of its own first files
+      if (when !== "refused") { emu.before = before; emu.room = Infinity; emu.after = (ev) => { if (ev.op === "create" && ev.arg.includes("log-")) { emu.room = emu.used() + 1500; emu.after = undefined; } }; t.open(); }
+      else if (eaten) { emu.room = emu.used() + 1500; f.ok(t.tick() === "ok", `${t.name}the time`); }
+      if (when === "refused") t.wins();
+      f.ok(long(t, name) < 3000, `${t.name}the file has ${long(t, name)} bytes once it can be cut: ${sizes(t.f)}`);
+    }
+    f.ok(next(t, 200) === "ok" && !t.e.full, `${t.name}then a short message is taken: ${sizes(t.f)}`);
+    t.same("with what was left cut off");
+    t.calm(); emu.room = Infinity;
+    f.ok(next(t) === "ok", `${t.name}and a long one, with more room`); t.compact(); t.tend(); t.open(); t.same("at the end");
+    points += t.points; images += t.images;
+    if (f.list.length) return;
+  }
+  // and where the run that could not cut it is over, the files have been written anew, and the next start met a disk with room: once it is full
+  if (mine(0)) {
+    const t = prepared(E, f, "what an older run has left of a long frame, "), { emu } = t, cut = emu.cut.bind(emu), name = E.bodyName(2);
+    emu.room = emu.used() + 7500; emu.cut = () => { throw err("EBUSY"); };
+    f.ok(next(t) === "full", `${t.name}it is full`);
+    emu.room = Infinity; f.ok(next(t, 20) === "ok" && t.e.compact() === "ok", `${t.name}it goes on`); t.open();
+    emu.cut = cut;
+    const was = long(t, name);
+    emu.room = emu.used() + 10; f.ok(next(t, 900) === "full", `${t.name}it is full again`); emu.room = emu.used() + 1500;
+    const did = t.wins();
+    f.ok(was > 8000 && long(t, name) < 3000, `${t.name}the file had ${was} bytes, and ${long(t, name)} after ${did}: ${sizes(t.f)}`);
+  }
+  f.notes.push(`what is left of a torn frame: ${points} crash points, ${images} images recovered`);
 }
 
 /** What a compaction is paid with (log-store.md 6). A host that asks for one as soon as it may, with no floor: right after one nothing counts for the next, whatever it wrote itself (the programs of all components in the first frame of its segment, and
@@ -646,15 +898,17 @@ function paid(E: Eng, f: Fails): void {
   b.change("L", [{ do: "leave", at: at(its), why: "age" }]);
   const gone = b.e.sizes().log;
   f.ok(still === 0 && gone > 3000 && gone < 4000, `${b.name}${still} bytes count while the body is there, and ${gone} once it has left`);
-  // On a full disk with bodies in the segment that are needed: it stays for them, so a snapshot takes room and gives little back. It is not written, and nobody is told that it found no room. Once the last body has left it is, and there is more room than before
+  // On a full disk with bodies in the segment that are needed, and that are most of it: it stays for them, so a snapshot takes room and gives little back. It is not written, and nobody is told that it found no room. Once the last body has left it is, and there is more room than before
   Object.assign(E.SIZES, { portion: 700, room: 300_000 });
   const t = prepared(E, f, "nothing to win, "), { emu } = t;
-  for (let k = 0; k < 9; k++) t.step("A", "x", { L: [app(K1, text(900), t.now)] });
+  for (let k = 0; k < 9; k++) t.step("A", "x", { L: [app(K1, text(5000), t.now)] });
   emu.room = emu.used();
   f.ok(t.step("A", "x", { L: [app(K1, text(900), t.now)] }) === "full", `${t.name}the disk is full`);
   emu.room = emu.used() + 60_000;
   const leave = (n: number) => t.change("L", [{ do: "leave", at: at(n), why: "age" }]), ends = t.ref.log("L")!.pieces[0]!.records.count, first = t.ref.log("L")!.pieces[0]!.start;
   leave(first); leave(first + 1);
+  const did = t.wins(), { base, log, spare } = t.e.sizes();
+  f.ok(did === "tend more" && t.e.full && log < base && !spare, `${t.name}but for the file that has no body: ${did}, and then ${plain(t.e.sizes())}`);
   const files = sizes(t.f), used = emu.used(), r = t.e.compact();
   f.ok(r === "later" && t.e.hindered === undefined && sizes(t.f) === files && t.e.sizes().need > 0, `${t.name}a compaction is ${r} (${said(() => t.e.hindered)}): ${files}; ${sizes(t.f)}`);
   for (let n = first + 2; n < first + ends; n++) leave(n);
@@ -747,6 +1001,58 @@ function gateFence(E: Eng, f: Fails): void {
   for (let i = setup; i <= ops; i += quick ? 9 : 2) for (let j = (i * 7) % (quick ? 11 : 3); j < turns; j += quick ? 23 : 5) if (!one(i, j)) return;
   f.ok(fenced > 100, `only ${fenced} operations were fenced`);
   f.notes.push(`${ops - setup} operations of the older run, ${turns} of the later one, ${schedules} schedules`);
+  cutting(E, f);
+}
+/** A start on a full disk cuts off what is behind the seals that it makes, and is stopped at each of its operations: the run before it goes on writing, and a third one takes the folder, which may have read that file before the seal was there. What the third
+ *  one has read is there still, whoever cuts */
+function cutting(E: Eng, f: Fails): void {
+  let setup = 0, schedules = 0, cuts = 0;
+  const first = (fsys: ActorFS): void => {
+    const h = new Hand(opened(E, fsys, "a"), "a");
+    h.commit("x", { L: [h.app(K1, 300)] }); setup = fsys.k;
+    for (const n of [400, 20]) h.commit("x", { L: [h.app(K2, n)] });
+  };
+  const start = (name: string, g: number) => (fsys: ActorFS): string => {
+    const e = new E.Engine(fsys, optionsOf(name));
+    if ([e, e.view("B")].some((s) => s.fence(g) !== "ok")) return "fenced";
+    const h = new Hand(e, name), r = h.commit("y", { L: [h.app(K1, 50)] });
+    return r === "ok" || r === "full" ? stateOf(h.s) : r;
+  };
+  /** a store with a file of a run that was killed after a part of a frame, one of a run that is alive, and no room for a reserve */
+  const disk = (): { emu: Emu; ha: Rec[] } => {
+    Object.assign(E.SIZES, { portion: 1000, room: 512 });
+    const emu = new Emu(), h = new Hand(opened(E, emu, "p"), "p"), ha: Rec[] = [];
+    h.change("L", [make("i")]); h.commit("x", { L: [h.app(K1, 300)] });
+    const { append } = emu;
+    emu.append = (fd, data) => { append.call(emu, fd, data.subarray(0, 700)); throw new Error("killed"); };
+    said(() => h.commit("x", { L: [h.app(K1, 2000)] }));
+    emu.append = append;
+    step(emu, "A", first, ha, 0, []);
+    const all: Rec[] = []; step(emu.clone(), "A", first, all, Infinity, []);
+    // (it is stopped where it has found itself the last run, and is about to write its next frame)
+    step(emu, "A", first, ha, all.findIndex((r, i) => i >= setup && r.desc.startsWith("append ")), []);
+    E.SIZES.room = 1_000_000; emu.room = emu.used() + 100_000;
+    return { emu, ha };
+  };
+  const one = (i: number, a: number, j: number): boolean => {
+    schedules++;
+    const { emu, ha } = disk(), hb: Rec[] = [], hc: Rec[] = [], where = `a start stopped at operation ${i}, the run before it ${a} operations later, and the third one at ${j}`, log: Entry[] = [];
+    step(emu, "B", start("b", 3), hb, i, log);
+    step(emu, "A", first, ha, a, log);
+    step(emu, "C", start("c", 4), hc, j, log);
+    const b = step(emu, "B", start("b", 3), hb, Infinity, log), c = step(emu, "C", start("c", 4), hc, Infinity, log);
+    step(emu, "A", first, ha, Infinity, log);
+    cuts += log.filter((e) => e.desc.startsWith("cut ")).length;
+    if (!f.ok(b.status === "done" && c.status === "done", `${where}: ${[b, c].map((r) => (r.status === "error" ? (r.error as Error).message : r.status)).join()}`) || b.status !== "done" || c.status !== "done") return false;
+    const last = c.value === "fenced" ? b.value : c.value;
+    try { const r = opened(E, emu.clone(), "r"); f.ok(stateOf(r as unknown as Full) === last && !checks(r as unknown as Full).length, `${where}: the run after them has ${differ(stateOf(r as unknown as Full), last)}`); }
+    catch (e) { f.ok(false, `${where}: the run after them: ${(e as Error).message}`); }
+    return !f.list.length;
+  };
+  const many = (name: string, g: number): number => { const { emu } = disk(), h: Rec[] = []; step(emu, name, start(name, g), h, Infinity, []); return h.length; }, ops = many("b", 3), turns = many("c", 4);
+  for (let i = 0; i <= ops; i++) for (const a of quick ? [0, 2, Infinity] : [0, 1, 2, 3, 4, 5, 6, Infinity]) for (const j of quick ? [Infinity, (i * 7 + 3) % turns] : [Infinity, ...Array.from({ length: Math.ceil(turns / 4) }, (_, k) => k * 4 + (i % 4))]) if (!one(i, a, j)) return;
+  f.ok(cuts > schedules, `only ${cuts} cuts in ${schedules} schedules`);
+  f.notes.push(`a start that cuts: ${ops} operations, ${schedules} schedules, ${cuts} cuts`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -852,8 +1158,75 @@ function gateParts(E: Eng, f: Fails): void {
 // ---------------------------------------------------------------------------------------------------------------
 // gate edges
 
+/** Where one open file takes the place of another, an error at each call of the file system: one of the engine's own, before the call, as a full stack gives at any; or, where a file is closed, one of the disk, after which its number is no
+ *  file's any more. And one as the next segment is noted (the call 0). Then the run is over, with each file closed, and once; nothing asks for what is not there; and the next start has what was answered */
+function handsOver(E: Eng, f: Fails): void {
+  type Inner = { fd: number; n: number; files: Map<number, unknown> };
+  const ways: [string, (t: Two) => unknown][] = [
+    ["a compaction", (t) => t.e.compact()],
+    ["an append on a full disk", (t) => { t.emu.room = t.emu.used() + 100; return t.step("A", "x", { L: [app(K1, text(900), t.now)] }); }],
+    ["a second fence of a run", (t) => t.e.fence(9)],
+    ["a start", (t) => { t.e = new E.Engine(t.emu, optionsOf("new")); return t.e.fence(9); }],
+  ];
+  for (const [what, go] of ways) for (let k = what === "a second fence of a run" || what === "a start" ? 1 : 0, on = true; on; k++) {
+    const t = prepared(E, f, `${what}, an error at the call ${k}, `), emu = t.emu as unknown as { run: (e: { op: string; arg: string }, go: () => unknown) => unknown }, { run } = emu, open = new Set<number>(), twice: string[] = [];
+    if (what === "a start") t.e.close(); else open.add((t.e as unknown as Inner).fd);
+    let n = 0, hit = "", armed = true;
+    emu.run = (e, its) => {
+      const now = armed && ++n === k;
+      if (now) { hit = e.op; armed = false; }
+      if (now && e.op !== "close") throw new RangeError("the stack is full");
+      if (e.op === "close" && !open.delete(Number(e.arg))) twice.push(e.arg);
+      const r = run.call(t.emu, e, its);
+      if (e.op === "open") open.add(r as number);
+      if (now) throw err("EIO");
+      return r;
+    };
+    const was = (t.e as unknown as Inner).n;
+    if (k === 0) { const { files } = t.e as unknown as Inner, set = files.set; files.set = () => { files.set = set; hit = "set"; throw new RangeError("the stack is full"); }; }
+    const r = said(() => go(t)), its = t.e as unknown as Inner;
+    armed = false; on = k === 0 || hit !== "";
+    if (hit) {
+      f.ok(r.startsWith("throws") && said(() => t.e.compact()).includes("the engine stopped"), `${t.name}${hit}: ${r}, and then ${said(() => t.e.compact())}`);
+      f.ok(!said(() => plain([t.e.sizes(), t.e.full])).startsWith("throws"), `${t.name}${hit}: what counts is asked for, ${said(() => plain(t.e.sizes()))}`);
+      f.ok(what === "a start" ? its.fd >= 0 || !open.size : open.has(its.fd), `${t.name}${hit}: the run's own file is ${its.fd}, and ${[...open].join()} are open`);
+      if (hit === "set") f.ok(its.n === was + 1, `${t.name}the run is in the segment ${its.n}, after ${was}`);
+    } else f.ok(!r.startsWith("throws"), `${t.name}${r}`);
+    said(() => { t.e.close(); return ""; });
+    f.ok(!open.size && !twice.length, `${t.name}${hit}: ${[...open].join()} are open after the end, and ${twice.join()} were closed twice`);
+    emu.run = run; t.emu.room = Infinity;
+    t.open();
+    if (f.list.length) return;
+  }
+}
 function gateEdges(E: Eng, f: Fails): void {
+  // a file of a real folder that is cut, while it is open to append: never longer than it was
+  const on = tmpDir("cut"); fs.mkdirSync(on);
+  const real = new E.RealFS(on), long = (): number => real.read("a").length;
+  real.create("a", Buffer.from("0123456789"));
+  const fd = real.openAppend("a"), lengths = [20, 10, 6].map((n) => { real.cut("a", n); return long(); });
+  f.ok(lengths.join() === "10,10,6" && real.read("a").toString() === "012345" && real.fstat(fd).size === 6, `a file of 10 bytes, cut at 20, 10 and 6, has ${lengths.join()}: ${real.read("a").toString()}`);
+  real.close(fd);
+  // the files that `readAt` keeps open: none is lost where it is not noted, or has no room in the memory, and one that is not closed keeps no other open
+  {
+    const open = new Set<number>(), { openSync, closeSync } = fs, names = ["a", "c", "d"], { reading } = real as unknown as { reading: Map<string, number> };
+    for (const n of names.slice(1)) real.create(n, Buffer.from("0123456789"));
+    fs.openSync = ((...a: Parameters<typeof openSync>) => { const n = openSync(...a); open.add(n); return n; }) as typeof openSync;
+    fs.closeSync = (n) => { closeSync(n); open.delete(n); if (n === bad) throw err("EIO"); };
+    let bad = -1;
+    try {
+      const whys = [said(() => real.readAt("c", 0, 2 ** 53)), (reading.set = () => { throw new RangeError("the stack is full"); }, said(() => real.readAt("c", 0, 3)))];
+      delete (reading as Partial<typeof reading>).set;
+      f.ok(whys.every((w) => w.startsWith("throws")) && !open.size, `a file that is read and not noted: ${whys.join("; ")}, and ${open.size} are open`);
+      for (const n of names) real.readAt(n, 0, 3);
+      bad = [...open][0]!;
+      const r = said(() => { real.release(); return "released"; });
+      f.ok(r.includes("EIO") && !open.size && !reading.size, `three files, and the disk fails as the first is closed: ${r}, and ${open.size} are open`);
+    } finally { Object.assign(fs, { openSync, closeSync }); for (const n of open) closeSync(n); }
+  }
+  const none = said(() => { real.cut("b", 1); return "nothing"; }); f.ok(none.includes("ENOENT"), `a file that is not there is cut: ${none}`);
   Object.assign(E.SIZES, { portion: 700, room: 300 });
+  handsOver(E, f);
   const stops = (what: string, t: Two, why: string) => { const r = said(() => opened(E, t.f, "z")); f.ok(r.startsWith("throws") && r.includes(why), `${what}: ${r}`); };
   // a second name that something else deleted: it is made again while the first one is there, and after that the bodies are gone
   const t = prepared(E, f, "a name is deleted, "), own = (n: number) => E.bodyName(n), [covered, open] = bodyFiles(t.f);
@@ -962,7 +1335,7 @@ function gateForm(E: Eng, f: Fails): void {
 // ---------------------------------------------------------------------------------------------------------------
 
 type Gate = (E: Eng, f: Fails) => void | Promise<void>;
-const GATES: [string, Gate][] = [["model", gateModel], ["crash", gateCrash], ["full", gateFull], ["fence", gateFence], ["parts", gateParts], ["edges", gateEdges], ["form", gateForm]];
+const GATES: [string, Gate][] = [["model", gateModel], ["crash", gateCrash], ["full", gateFull], ["back", gateBack], ["fence", gateFence], ["parts", gateParts], ["edges", gateEdges], ["form", gateForm]];
 const REAL: [string, Gate][] = [["killed", gateKilled]];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1063,7 +1436,7 @@ async function main(): Promise<number> {
   const attempt = async (E: Eng, g: Gate) => { const f = new Fails(); try { await g(E, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack ?? String(e)}`); } return f; };
   if (!one) {
     console.log("the engine's code:");
-    for (const [n, g] of [...GATES, ...(process.argv.includes("--real") || only ? REAL : [])].filter(([n]) => (!only || n === only) && (!spread || spread[0] === 1 || n === "model" || n === "full"))) {
+    for (const [n, g] of [...GATES, ...(process.argv.includes("--real") || only ? REAL : [])].filter(([n]) => (!only || n === only) && (!spread || spread[0] === 1 || ["model", "full", "back"].includes(n)))) {
       const t = performance.now(), f = await attempt(await load(), g);
       console.log(`  ${f.list.length ? "FAIL" : "ok  "} ${n} (~${((performance.now() - t) / 1000).toFixed(1)} s)${(f.list.length ? f.list : f.notes).map((x) => `\n         ${x.slice(0, 1500)}`).join("")}`);
       if (f.list.length) failed++;

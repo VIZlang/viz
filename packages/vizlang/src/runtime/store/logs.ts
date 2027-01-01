@@ -196,6 +196,8 @@ export class LogOf<P> implements LogState {
   record(at: Position): StoredEntry | undefined { const e = this.piece(at)?.records.get(at[3]); return e && same(e.at, at) ? e : undefined; }
   private piece(at: readonly [number, number, number, ...number[]]): PieceOf | undefined { return at[0] === this.life || !this.id ? this.pieces.find((p) => p.layout === at[1] && p.piece === at[2]) : undefined; }
   private group(id: Id): GroupOf | undefined { return this.groups.find((g) => g.id === id); }
+  /** how many things a snapshot has to name, near enough: the records, the rows of the groups, and the last frames of instances */
+  get many(): number { return this.lasts.size + this.pieces.reduce((n, p) => n + p.records.count, 0) + this.groups.reduce((n, g) => n + g.rows.size, 0); }
   /** the time of the last record of each piece, the largest of them; 0: none has one */
   get time(): number { return Math.max(0, ...this.pieces.map((p) => p.records.last?.time ?? 0)); }
   /** the frames on record */

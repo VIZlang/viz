@@ -343,16 +343,23 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
           // the snapshot and not for the reserve
           const Made = E.Engine.prototype, real = Made.compact, limits = { age: 1000, room: { bytes: 1e6, policy: "oldest" as const }, largest: 4000 };
           const size = (n: string) => fs.statSync(path.join(on, n)).size, last = (re: RegExp) => fs.readdirSync(on).filter((n) => re.test(n)).sort().at(-1) ?? "";
-          const filled = async (records: number, free: number): Promise<Run> => {
+          const filled = async (records: number, free: number, before: (h: Run) => void | Promise<void> = () => { /* nothing */ }, more = 300): Promise<Run> => {
             on = fresh(); most = Infinity;
             const h = await open(on, both, { create: true }); begin(h);
             same(change(h, [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits }]), "ok", "a log");
             for (let k = 0; k < records; k += 50) same(change(h, Array.from({ length: Math.min(50, records - k) }, () => put("x".repeat(90)))), "ok", "appends");
-            most = used(on) + 300; same(change(h, [big()]), "full", "the disk is full"); most = used(on) + free;
+            await before(h);
+            most = used(on) + more; same(change(h, [put("y".repeat(3900))]), "full", "the disk is full"); most = used(on) + free;
             return h;
           };
-          let tries = 0;
-          Made.compact = function (this: InstanceType<typeof E.Engine>) { tries++; return real.call(this); };
+          let tries = 0, tends = 0, not = false;
+          const { tend, sizes } = Made;
+          /** each step that makes room has a turn of its own: so many of these, however long they take */
+          const after = async (turns = 30): Promise<void> => { for (let i = 0; i < turns; i++) await new Promise((ok) => setImmediate(ok)); };
+          let its: InstanceType<typeof E.Engine> | undefined;
+          Made.sizes = function (this: InstanceType<typeof E.Engine>) { its = this; return sizes.call(this); };
+          Made.compact = function (this: InstanceType<typeof E.Engine>) { tries++; if (!not) return real.call(this); (this as unknown as { need: number }).need = 9000; return "later"; };
+          Made.tend = function (this: InstanceType<typeof E.Engine>) { tends++; return tend.call(this); };
           try {
             E.SIZES.room = 200_000; COMPACT.full = 500;
             const three = await filled(12, 100_000);
@@ -364,14 +371,75 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
             same([first, tries], [1, 1], "how often the files are written anew while nothing is added");
             three.abandon("over"); three.close();
             // and one that is not made, since it would win nothing or finds no room: not again by the time alone, and not before a part of what it cost was added
-            const four = await filled(400, 20_000), was = used(on);
+            const four = await filled(120, 60_000), was = used(on);
             tries = 0;
-            for (let k = 0; k < 40; k++) { same(change(four, [{ do: "limits", limits: { ...limits, age: 1001 + k } }]), "ok", "what is small"); await wait(2); }
-            const then = tries, added = used(on) - was;
+            for (let k = 0; k < 60; k++) { same(change(four, [{ do: "limits", limits: { ...limits, age: 1001 + k } }]), "ok", "what is small"); await after(3); }
+            const then = tries, added = used(on) - was, { need } = its!.sizes();
             await wait(100);
-            must(!last(/^BASE-/) && then >= 1 && then <= 4 && tries === then, `${then} compactions are tried while ${added} bytes are added, and ${tries - then} while none are`);
+            must(!last(/^BASE-/) && then > 1 && tries === then && (then - 1) * need <= 4 * added, `${then} compactions are tried while ${added} bytes are added, of the ${need} that one takes, and ${tries - then} while none are`);
+            // (nor by what is answered: there is nothing to be won)
+            for (let k = 0; k < 9; k++) { same(change(four, [put("w")]), "full", "an append on the full disk"); await after(3); }
+            same(tries, then, "how often it is tried in nine answers");
             four.abandon("over"); four.close();
-          } finally { Made.compact = real; }
+
+            // What is of no use when the disk becomes full goes in the turns after that answer, or after a start, without any other message: all that is in the log, or all but one short body in a file, or what there was room for of a long message
+            const all = (h: Run, from: number, to: number): void => { same(change(h, Array.from({ length: to - from }, (_, k) => leave(k + from))), "ok", "they leave"); }, free = (): number => most - used(on);
+            E.SIZES.room = 8000; E.SIZES.least = COMPACT.full = 500;
+            const dead = (h: Run): void => { all(h, 0, 60); };
+            for (const [what, before, again] of [["all that is in the log", dead, false], ["all but one body in a file", (h: Run) => { all(h, 1, 60); }, false], ["the same, met by a start", (h: Run) => { all(h, 1, 60); }, true]] as [string, (h: Run) => void, boolean][]) {
+              let h = await filled(60, 8000, before);
+              if (again) { on = killedCopy(on); h.abandon("killed"); h.close(); most = used(on) + 9000; h = await open(on, both); begin(h); }
+              const had = free();
+              await after();
+              must(free() > had + 4000, `${what}: ${free() - had} bytes are given back: ${fs.readdirSync(on).join()}`);
+              same([change(h, [put("w")]), h.view("shop").log!("L")!.pieces[0]!.records.count], ["ok", before === dead ? 1 : 2], `${what}: a message after that`);
+              h.abandon("over"); h.close();
+            }
+            const five = await filled(5, 3000, undefined, 3000);
+            most = used(on) + 8600;
+            same([change(five, [put("w")]), size(last(/^body-/)) < 3000], ["ok", true], "a message after one that was longer than what was free");
+            // (one that is longer than what is free beside the reserve asks for what is of no use too)
+            most = Infinity; for (let i = 0; i < 50; i++) same(change(five, [put("x".repeat(90))]), "ok", "an append"); for (let i = 0; i < 55; i += 11) all(five, i, i + 11);
+            most = used(on) + 2500;
+            const long = [change(five, [put("y".repeat(3900))])]; await after(); long.push(change(five, [put("y".repeat(3900))]));
+            same(long, ["full", "ok"], "a long message, and the same once what is of no use has gone");
+            five.abandon("over"); five.close();
+
+            // Where there is no room for what makes room, it is tried again once the answers have cost as much as it takes, and not by the time alone; where there is none to be won, never
+            const six = await filled(60, 300, dead), again = async (k: number): Promise<number> => { E.SIZES.room = 1000; tries = 0; for (let i = 0; i < k; i++) { same(change(six, [put("w")]), "full", "an append on the full disk"); await after(5); } return tries; };
+            await after(); tries = 0; await after(); await wait(50);
+            const rest = tries, some = await again(30);
+            must(!last(/^BASE-/) && rest === 0 && some >= 2 && some <= 10, `${rest} tries at rest, and ${some} in 30 answers`);
+            E.SIZES.room = 100_000; most = used(on) + 6000;
+            let k = 0; for (; k < 9 && !last(/^BASE-/); k++) { change(six, [put("w")]); await after(); }
+            must(k <= 2, `with room for it, it is made after ${k} answers`);
+            six.abandon("over"); six.close();
+            const seven = await filled(20, 300);
+            E.SIZES.room = 1000;
+            await after(); tries = 0;
+            for (let i = 0; i < 30; i++) { same(change(seven, [put("w")]), "full", "an append on the full disk"); await after(5); }
+            same(tries, 0, "how often it is tried where nothing is of no use");
+            seven.abandon("over"); seven.close();
+
+            // What was of use when nothing could be won, and is not any more: seen at once. And where there is no room for the frame that lets it go: not tried by the time alone, and once there is, after as many answers as cost that much
+            E.SIZES.room = 20_000; COMPACT.full = 1200;
+            const eight = await filled(12, 3000, (h) => {
+              const anew = (): void => { same(real.call(its!), "ok", "the files are written anew"); };
+              anew(); for (const n of [3900, 3800]) { same(change(h, [put("y".repeat(n))]), "ok", "an append"); anew(); } not = true;
+            }), body = (k: number): string => path.join(on, E.bodyName(k)), [, second, third] = fs.readdirSync(on).filter((n) => n.startsWith("body-")).map((n) => Number(/\d+/.exec(n)![0])), least = E.SIZES.least;
+            await after(); must(tries > 0 && third !== undefined && fs.existsSync(body(second!)) && eight.view("shop").log!("L")!.pieces[0]!.records.count === 14, `the case is not the one: ${fs.readdirSync(on).join()}`);
+            COMPACT.full = E.SIZES.least = 20_000;
+            same(change(eight, [leave(12)]), "ok", "one leaves"); await after();
+            same(fs.existsSync(body(second!)), false, "the file of a body that has left");
+            most = used(on) + 900; E.SIZES.room = 1000;
+            same(change(eight, [leave(13)]), "ok", "the other one leaves"); await after(); tends = 0; await after(); await wait(50);
+            same([tends, fs.existsSync(body(third!))], [0, true], "with no room for a frame, at rest");
+            most = used(on) + 900; same(change(eight, [put("w")]), "full", "an append"); most = used(on) + 999;
+            await after(); E.SIZES.room = 1100; most = used(on) + 1090;
+            for (k = 0; k < 9 && fs.existsSync(body(third!)); k++) { same(change(eight, [put("w")]), "full", "an append"); await after(); }
+            must(k > 0 && k <= 2, `with room for it, the file goes after ${k} answers`);
+            E.SIZES.least = least; not = false; eight.abandon("over"); eight.close();
+          } finally { Object.assign(Made, { compact: real, tend, sizes }); }
         });
       } finally { Object.assign(E.SIZES, take); COMPACT.full = full; COMPACT.floor = floor; }
 
@@ -463,18 +531,22 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     probe.abandon("the start failed");
     // (the store of the folder, the engine, its files, its index, and what these are made of)
     const all: [string, object, string[]?][] = [["Watched", Watched], ["Engine", E.Engine.prototype], ["HeldFolder", w.code.folder.HeldFolder.prototype], ["RealFS", E.RealFS.prototype], ["MemoryStore", M], ["Map", Map.prototype, ["get", "set", "delete", "has"]], ["Set", Set.prototype, ["add", "has"]], ["JSON", JSON, ["stringify", "parse"]]];
-    let entry = "commit", armed = false, within = false, count = 0, at = 0, after = false, where = "", io = false, loose = false;
+    let entry = "commit", armed = false, within = false, count = 0, at = 0, after = false, where = "", io = false, loose = false, only = false, hand = false;
+    const twice: unknown[] = [];
     /** the files that the store opened, and did not close (in no set: its calls are cut too) */
     const left: Record<number, true> = {}, back: (() => void)[] = [];
     const cutting = (name: string, f: (...a: unknown[]) => unknown) => function (this: unknown, ...a: unknown[]): unknown {
       const f0 = (its: unknown, a: unknown[]): unknown => { const r = Reflect.apply(f, its, a); if (name === "RealFS.openAppend") left[r as number] = true; if (name === "RealFS.close") delete left[a[0] as number]; return r; };
+      if (name === "RealFS.close" && !left[a[0] as number]) twice[twice.length] = a[0];
       if (!armed || (!within && name !== `Watched.${entry}`)) return f0(this, a);
-      const first = !within, hit = ++count === at, was = io;
+      const first = !within, held = hand, was = io;
+      hand ||= name === "Engine.goesOn";
+      const hit = (!only || hand) && ++count === at;
       io ||= /\.(openAppend|close)$/.test(name);
       if (hit) loose = io;
       within = true;
-      if (hit) { where = name; armed = false; if (!after) { within = false; io = was; throw new RangeError("Maximum call stack size exceeded"); } }
-      try { const r = f0(this, a); if (hit) throw new RangeError("Maximum call stack size exceeded"); return r; } finally { io = was; if (first) armed = within = false; }
+      if (hit) { where = name; armed = false; if (!after) { within = false; io = was; hand = held; throw new RangeError("Maximum call stack size exceeded"); } }
+      try { const r = f0(this, a); if (hit) throw new RangeError("Maximum call stack size exceeded"); return r; } finally { io = was; hand = held; if (first) armed = within = false; }
     };
     for (const [name, on, only] of all) for (const k of only ?? Object.getOwnPropertyNames(on)) {
       const d = Object.getOwnPropertyDescriptor(on, k)!;
@@ -485,9 +557,10 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     try {
       let ended = 0, goes = 0;
       // (until a commit has no such call)
-      for (const [of, by] of [["commit", 1], ["compact", 3], ["stop", 3], ["fence", 9]] as [string, number][]) for (const late of [false, true]) for (let n = 1, on = true; on; n += by) {
+      // (`its`: of a compaction each call as the run goes on in the next segment, where one open file takes the place of another)
+      for (const [of, by, its] of [["commit", 1], ["compact", 3], ["compact", 1, true], ["stop", 3], ["fence", 9]] as [string, number, true?][]) for (const late of [false, true]) for (let n = 1, on = true; on; n += by) {
         const dir = fresh(), breaches: string[] = [], bad = (what: string): string => `an error ${late ? "after" : "before"} the call ${n} of a ${of}, ${where}: ${what}`, more = { onStoreBreach: (x: string) => { breaches.push(x); } };
-        entry = of; w.code.folder.COMPACT.floor = of === "compact" ? 1 : floor;
+        entry = of; only = !!its; w.code.folder.COMPACT.floor = of === "compact" ? 1 : floor;
         const s = await w.serve(dir, more), answered = new Map<string, string | undefined>();
         const send = async (to: string, id: string): Promise<Reply | null> => { let r: Reply; try { r = await add(to, "e", id); } catch { return null; } if (r.status !== 200) return null; if (answered.has(id)) same([r.total, r.replayed], [answered.get(id), true], bad(`the answer of ${id}, sent again`)); answered.set(id, String(r.total)); return r; };
         await send(s.url, "a");
@@ -519,9 +592,10 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         }
         // (where the opening itself is cut, or the closing, the engine cannot close it)
         if (!loose) same(Object.keys(left), [], bad("the files left open"));
+        same(twice, [], bad("the files closed twice"));
         for (const fd of Object.keys(left)) { fs.closeSync(Number(fd)); delete left[Number(fd)]; }
         for (const d of [killed, dir]) fs.rmSync(d, { recursive: true, force: true });
-        if (!where) { on = false; must(count > (of === "stop" ? 10 : 60), `a ${of} makes ${count} calls`); }
+        if (!where) { on = false; must(count > (its ? 3 : of === "stop" ? 10 : 60), `a ${of} makes ${count} calls`); }
         // (between the end of one of these and its caller nothing is called, so no error comes there by itself. One that did would say of a commit that stands that it does not: the
         // runtime then finds a commit that it does not know, and takes no step on the instance until the next start)
         if (!(late && ["Engine.guard", "Engine.commit", "Watched.on", "Watched.commit"].includes(where))) same(breaches, [], bad("the instances taken for damaged"));
@@ -2246,13 +2320,14 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a question of the runtime that finds another folder ends nothing", gate: "moved", edits: [{ from: "stops() { return this.on(() => this.engine.stops()); }", to: "stops() { return this.engine.stops(); }" }] },
   { name: "a name that another folder has not is taken for not there", gate: "moved", edits: [{ from: "catch (e) { this.same(); throw e; } this.same(); return v;", to: "catch (e) { throw e; } this.same(); return v;" }] },
   { name: "a folder that was seen to be another is forgotten", gate: "moved", edits: [{ from: "if (lost) { this.over(\"failed\", lost); throw lost; }", to: "" }] },
-  { name: "a compaction that a later run fenced ends nothing", gate: "idle", edits: [{ from: "if (r === \"fenced\") this.beaten();\n", to: "\n" }] },
+  { name: "a compaction that a later run fenced ends nothing", gate: "idle", edits: [{ from: "\n    if (r === \"fenced\") this.beaten();\n", to: "\n" }] },
   { name: "a start that fails after its lock keeps it", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "try { release(fs, g, o.nonce); }", to: "try { /* kept */ }" }] },
   { name: "a mark with no lock is of the next lock", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "(n.endsWith(\".released\") ? leftover(n) : 0)", to: "0 * n.length" }] },
   { name: "the index of a commit that is on the disk is made outside the panic", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "      this.idx.apply(x, t); // step 6\n", to: "" }, { file: "store/engine/engine.ts", from: "    return ok ? \"ok\" : \"fenced\";", to: "    if (ok) this.idx.apply(x, t);\n    return ok ? \"ok\" : \"fenced\";" }] },
   // (the texts of an object are several calls of `JSON.stringify` in a row, and the gate has an error at each third call of a compaction. A number makes none)
-  { name: "the segment of a compaction is this run's before its size", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "this.fd = fd; this.n++; this.size = this.acked = size;", to: "this.fd = fd; this.n++; this.size = this.acked = encodeFrame(FT.SEG, \"\", { g: this.g, nonce: this.o.nonce, store: this.storeId }).length > 0 ? size : 0;" }] },
-  { name: "a compaction that stops leaves its segment open", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "if (this.made >= 0 && this.made !== this.fd) try", to: "if (this.made >= 0 && this.g === 0) try" }] },
+  { name: "the segment of a compaction is this run's before its size", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "this.made = -1; this.n++; this.size = this.acked = size;", to: "this.made = -1; this.n++; this.size = this.acked = encodeFrame(FT.SEG, \"\", { g: this.g, nonce: this.o.nonce, store: this.storeId }).length > 0 ? size : 0;" }] },
+  { name: "a compaction that stops leaves its segment open", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "try { this.shut(\"made\"); } finally { this.shut(\"old\"); }", to: "this.shut(\"old\");" }] },
+  { name: "an error once the next segment is the run's own leaves the one before it open", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "try { this.shut(\"made\"); } finally { this.shut(\"old\"); }", to: "this.shut(\"made\");" }] },
   { name: "an error after a commit that stands is that of the commit", gate: "cut", edits: [{ from: "if (r === \"ok\" || r === \"full\") try { this.after(r, of); } catch { /* the next commit asks again */ }", to: "if (r === \"ok\" || r === \"full\") this.after(r, of);" }] },
   { name: "the folders of the system are known by their case", gate: "first", edits: [{ from: "SYSTEMS.has(x.toLowerCase())", to: "[\"lost+found\", \"System Volume Information\", \"$RECYCLE.BIN\"].includes(x)" }] },
   { name: "a file with the name of a folder of the system is none of others", gate: "first", edits: [{ from: "SYSTEMS.has(x.toLowerCase()) && isFolder(x)", to: "SYSTEMS.has(x.toLowerCase())" }] },
@@ -2290,8 +2365,8 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a trial that another run disturbs says that the folder is no good", gate: "unusable", edits: [{ from: 'if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8)', to: 'if (codeOf(e) !== "ENOENT" || k === 8)' }] },
   { name: "one link that is refused says that there are none", gate: "unusable", edits: [{ from: "if (k < 2 && why?.includes(NO_LINK)) continue;", to: "" }] },
   { name: "a link count that says nothing", gate: "unusable", edits: [{ from: "nlink === 0 ? null", to: "nlink >= 0 ? null" }] },
-  { name: "no compaction", gate: "compact", edits: [{ from: 'if (this.due === undefined && log >', to: 'if (this.due !== undefined && log >' }] },
-  { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.head = first; this.logged = this.need = 0;", to: "this.based = this.logged;" }] },
+  { name: "no compaction", gate: "compact", edits: [{ from: 'if (log > Math.max(this.floor, base, full ? 0 : this.wait)) this.due', to: 'if (log < 0) this.due' }] },
+  { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.files.set(this.n, made(size));", to: "this.files.set(this.n, made(size, { added: [...this.files.values()].reduce((n, b) => n + b.added, 0) }));" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: reader.last()", to: "above: 0" }] },
   { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, `${peer ? `; ${why}` : ""}${more}`, peer);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'else if (its !== undefined && its !== null) this.stopped(', to: 'else if (!this) this.stopped(' }] },
@@ -2299,7 +2374,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
   { name: "a name is changed in a folder that nobody looked at", gate: "moved", edits: [{ from: "this.told(() => { this.same(); return f(); })", to: "this.told(() => f())" }] },
   { name: "no room for a compaction ends the run", gate: "room", edits: [{ file: "store/engine/engine.ts", from: "if (this.linked || !noRoom(e)) throw e;\n        this.drop(tmp);", to: "throw e;" }] },
-  { name: "a compaction that found no room is tried at each step", gate: "room", edits: [{ from: "this.wait = log + Math.max(this.floor, base, need) / 4;", to: "" }] },
+  { name: "a compaction that found no room is tried at each step", gate: "room", edits: [{ from: "if (this.engine.full) this.idles(more); else this.wait = more;", to: "void more;" }] },
   { name: "the part of a file that found no room stays", gate: "room", edits: [{ file: "store/engine/fs.ts", from: "if (!made) try", to: "if (made && !made) try" }, { file: "store/engine/engine.ts", from: "        this.drop(tmp);\n        this.twin", to: "        this.twin" }] },
   { name: "what a killed run left stays until the fence", gate: "room", edits: [{ from: "    await sweep(files, alive);\n", to: "" }] },
   { name: "a file that is held ends the run", gate: "held", edits: [{ file: "store/engine/fs.ts", from: '["EBUSY", "EACCES"].includes', to: '["held"].includes' }] },
@@ -2352,9 +2427,17 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "the room that a start needs is not said", gate: "components", edits: [{ from: "[\"ENOSPC\", \"EDQUOT\"].includes(codeOf(e) ?? \"\")", to: "!codeOf(e)" }] },
   { name: "the room that a start needs is said without its programs", gate: "components", edits: [{ from: "    kb = LEAST + Math.ceil(", to: "    void Math.ceil(" }] },
   { name: "on a full disk the files wait for as much as on another", gate: "components", edits: [{ from: "this.engine.full ? COMPACT.full : COMPACT.floor", to: "COMPACT.floor" }] },
-  { name: "the files of bodies that are of no use count for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.cramped && !b.count && b.named ? b.size : 0;", to: "0;" }] },
-  { name: "on a full disk the files are written anew again and again, with nothing added", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.logged = this.need = 0;", to: "this.need = 0; this.logged = first;" }] },
+  { name: "the files of bodies that are of no use count for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "k <= this.covered && b.named && !b.count ? b.size + b.rest : 0", to: "0" }] },
+  { name: "on a full disk the files are written anew again and again, with nothing added", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.files.set(this.n, made(size));", to: "this.files.set(this.n, made(size, { added: size }));" }] },
   { name: "what a compaction cost that was not made says nothing of the next try", gate: "components", edits: [{ from: "Math.max(this.floor, base, need) / 4", to: "Math.max(this.floor, base) / 4" }] },
+  { name: "an answer that the disk is full asks for nothing that makes room", gate: "components", edits: [{ from: "if (r === \"full\") { this.grown(); return; }", to: "if (r === \"full\") return;" }] },
+  { name: "a start on a full disk asks for nothing that makes room", gate: "components", edits: [{ from: " if (r === \"ok\" && this.engine.full) this.grown();", to: "" }] },
+  { name: "a long message that finds no room beside the reserve asks for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "{ this.cramped = true; return \"full\"; } this.long = Infinity;", to: "return \"full\"; this.long = Infinity;" }] },
+  { name: "what found no room is tried again at each answer", gate: "components", edits: [{ from: "if (full && !tight && this.engine.vain < this.idle &&", to: "if (full && !tight && this.idle < 0 &&" }] },
+  { name: "what found no room is never tried again", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = Infinity;" }] },
+  { name: "what there is not to be won is tried again at the next answer", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = vain + lack;" }] },
+  { name: "what comes to be of no use later is not seen", gate: "components", edits: [{ from: "&& (this.had || !spare)) return;", to: ") return;" }] },
+  { name: "a step that found no room is tried at once, for ever", gate: "components", edits: [{ from: "this.grown(r === \"later\");", to: "this.grown();" }] },
   { name: "a pause is told at each compaction", gate: "components", edits: [{ from: "|| all < 2 * this.slow) return;", to: ") return;" }] },
   { name: "a short pause is told", gate: "components", edits: [{ from: "if (ms < PAUSE.ms || !all", to: "if (!all" }] },
   { name: "a start without a record is told", gate: "components", edits: [{ from: "|| !all || all < 2", to: "|| all < 2" }] },

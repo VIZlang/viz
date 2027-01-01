@@ -80,7 +80,7 @@ jobs:
           name: judged-broker-${{ matrix.machine }}
           path: judged
 
-  # The store under the log: every seed, every place at which a disk can be full, and a process that is killed. On a busy laptop, in minutes: log-store 6, log-engine 11, killed 2.
+  # The store under the log: every seed, every place at which a disk can be full, and a process that is killed. On a busy laptop, in minutes: log-store 6, log-engine 15, killed 2.
   # And the components on it, killed more often than in the CI while orders come in: log-serve 8, order-log 4
   logs:
     name: The store under the log

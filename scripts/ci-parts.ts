@@ -14,7 +14,7 @@
 // test/broker-units.ts 17, so the first is split too, and the others are beside its parts. Two days later (2026-12-30) the mutations of
 // test/broker-units.ts took 50 minutes there, and the part `general` 55, of a run of 77: so that test is split in four, and the longest
 // tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. The tests of the native log
-// (2027-01-01) have four parts of their own, of less than five minutes each on a laptop: a fourth of test/log-engine.ts --quick takes 1.3
+// (2027-01-01) have four parts of their own, of six minutes at the most each on a laptop: a fourth of test/log-engine.ts --quick takes 1.8 to 3.3
 // there, test/log-store.ts --quick 1.7, log-bind.ts 1, log-rules.ts 1.3, test/examples/order-log.ts 1.4, log-host.ts 1.7, log-serve.ts 2.6 and
 // log-programs.ts 2.2. The full forms are in .github/workflows/sweep.yml. Each run of a part ends with the time of each test, to choose the
 // numbers and the lists again.
