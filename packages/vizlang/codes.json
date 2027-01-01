@@ -339,7 +339,7 @@
       "code": "runtime.log_place",
       "area": "runtime",
       "rule": "spec.md#components-and-logs-in-one-folder",
-      "summary": "A read from a place that the log has not ('why'): it is none by its 'form'; it is of another 'life' of the log, before its folder was put back from a copy, or of another log; or it is after the 'end', which an older copy of the folder has when nobody said that it is one.",
+      "summary": "A read from a place that the log has not ('why'): it is none by its 'form'; it is of another 'life' of the log, before its folder was put back from a copy, or of another log; or it is after the 'end', which an older copy of the folder has when nobody said that it is one, and a log of which the disk lost the end.",
       "values": [
         "log",
         "place",

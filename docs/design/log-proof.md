@@ -59,7 +59,8 @@ interface Piece {
   layout: number; piece: number;
   /** The offset that the next record gets. */
   end: number;
-  /** 1 + the largest offset that left by age or for room; 0 if none did. A reader without a group starts here. */
+  /** 1 + the largest offset that left by age or for room; 0 if none did. On the wire a reader without a
+   *  group starts here. */
   start: number;
   /** In the order of their offsets. There can be holes. The bodies are not here: the store has them by position. */
   records: Records;
@@ -203,9 +204,10 @@ function register(log: Log, ask: {
 function remove(log: Log, group: Id): Change[];
 
 /** For a reader without a group: what the piece has from `offset` on, whole records, one at least and up to `most`
- *  bytes, and where it goes on; or the start, if `offset` is below it; or the end, if it is past it. */
+ *  bytes, and where it goes on: after the last of them, or at the end if there is no more. An offset before that
+ *  place without a record has left, and the reader is told so. Or the end, if `offset` is past it. */
 function read(log: Log, piece: number, offset: number, most: number):
-  { records: Entry[]; to: number } | { start: number } | { end: number };
+  { records: Entry[]; to: number } | { end: number };
 /** Records and bytes, the kept bodies apart, start and end; and for each group what it has not done (records, bytes,
  *  the first one with its key and time), its markers, what it has in hand, and `began`. */
 function report(log: Log): Report;

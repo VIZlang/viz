@@ -183,7 +183,7 @@ function checkLog(R: Rules, s: State, i: number): void {
     const got = R.read(log, 0, o, most), at = l.filter((x) => x >= o);
     let n = 0;
     const first = at.filter((x, j) => { n += b.all[x]!.size; return j === 0 || n <= most; });
-    const want = o < start ? { start } : o > p.end ? { end: p.end } : { records: first, to: at[first.length] ?? p.end };
+    const want = o > p.end ? { end: p.end } : { records: first, to: first.length < at.length ? first.at(-1)! + 1 : p.end };
     must(J("records" in got ? { ...got, records: got.records.map((e) => e.at[3]) } : got) === J(want), "read", () => `a read of ${name} from ${o}, ${most} bytes, gives ${J(got)}, and not ${J(want)}`);
   }
   mine.forEach((r, q) => checkGroup(R, s, b, log.groups[q]!, r));

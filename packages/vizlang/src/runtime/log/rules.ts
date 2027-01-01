@@ -9,6 +9,7 @@
 // This version has logs of one layout with one piece, groups that read by key, and no compaction. The state has a place for more
 // (1.6), and each rule refuses a state that has it, rather than serve it by half.
 import { plain } from "../store/plain.js";
+import { Heap } from "./heap.js";
 import type { Change, Clock, Closing, Entry, Group, GroupRecord, Id, Json, Key, Limits, Log, Piece, Position, Row } from "../store/types.js";
 
 /** Whether p is before q: life, then layout, then offset. For two records of one key, which are in one piece whenever they are in
@@ -132,15 +133,16 @@ export function pass(log: Log, group: Group, key: Key): Change[] {
   return [{ do: "row", group: group.id, key, row: marked(r, e.at) }];
 }
 
-/** For a reader without a group: what the piece has from `offset` on, whole records, one at least and up to `most` bytes, and where it
- *  goes on; or the start, if `offset` is below it; or the end, if it is past it. */
-export function read(log: Log, of: number, offset: number, most: number): { records: Entry[]; to: number } | { start: number } | { end: number } {
+/** For a reader without a group: what the piece has from `offset` on, whole records, one at least and up to `most` bytes, and where it goes on:
+ *  after the last of them, or at the end if there is no more. An offset before that place whose record is not among them has left, from wherever in
+ *  the piece; the reader is to be told of it. Or the end alone, if `offset` is past it. (The wire has one way to say that something has left, and
+ *  compares `offset` with the start of the piece first: 6.1 of 0.4-log.md.) */
+export function read(log: Log, of: number, offset: number, most: number): { records: Entry[]; to: number } | { end: number } {
   const p = piece(log), records: Entry[] = [];
   let n = 0;
   if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));
-  if (offset < p.start) return { start: p.start };
   if (offset > p.end) return { end: p.end };
-  for (const e of p.records.from(offset)) { if (records.length && n + e.size > most) return { records, to: e.at[3] }; records.push(e); n += e.size; }
+  for (const e of p.records.from(offset)) { if (records.length && n + e.size > most) return { records, to: records.at(-1)!.at[3] + 1 }; records.push(e); n += e.size; }
   return { records, to: p.end };
 }
 
@@ -240,18 +242,28 @@ function makeRoom(draft: Draft, room: { bytes: number; policy: "refuse" | "oldes
 
 /** How many records the walk below looks at for each row of a group, before it goes by the rows: one by its key costs about three times as much. */
 const LOOK = 4;
+/** After how many that leave it walks again: taken by the rows one costs up to five times as much, and where so many leave, or could, they are not far apart. */
+const MANY = 1000;
 /** The records that every group has done, in the order of the log. A log that has no room is full of what some group has not done, and asks this
  *  at each frame while a step waits: so the walk from the start ends soon after the lowest floor, and goes on by the rows of the group of that
  *  floor. None is left out: what this group has done at or above its floor is of a key of which it has a row, with what the step itself ends; and
- *  from any place on it is the first of that key (Lemma 2 (a)), so the first one that some group has not done ends the key. */
+ *  from any place on it is the first of that key (Lemma 2 (a)), so the first one that some group has not done ends the key. Of each key one is
+ *  looked at, and the next one when that leaves: behind a message that does not go on there can be very many that are done, and one is enough. */
 function* spent(draft: Draft): Iterable<Entry> {
   const { log: { groups }, piece: { records } } = draft, last = lowest(groups);
   if (!last) return;
-  const floor = last.floors[0]!, own = draft.rows.get(last) ?? new Map<Key, Row>(), all = (e: Entry): boolean => groups.every((g) => draft.done(g, e)), more: Entry[] = [];
+  const floor = last.floors[0]!, own = draft.rows.get(last) ?? new Map<Key, Row>(), all = (e: Entry): boolean => groups.every((g) => draft.done(g, e));
   let look = LOOK * (last.rows.size + own.size), from = Infinity;
   for (const e of records) { if (e.at[3] >= floor && look-- === 0) { from = e.at[3]; break; } if (all(e)) yield e; }
-  if (from < Infinity) for (const key of new Set([...last.rows.keys(), ...own.keys()])) for (const e of records.of(key, from)) { if (!all(e)) break; more.push(e); }
-  yield* more.sort((e, f) => e.at[3] - f.at[3]);
+  if (from === Infinity) return;
+  const heads = new Heap<{ e: Entry; then: Iterator<Entry> }>((a, b) => a.e.at[3] < b.e.at[3]), add = (then: Iterator<Entry>): void => { const r = then.next(); if (!r.done && all(r.value)) heads.push({ e: r.value, then }); };
+  for (const key of new Set([...last.rows.keys(), ...own.keys()])) add(records.of(key, from)[Symbol.iterator]());
+  let many = MANY;
+  for (let h = heads.pop(); h; h = heads.pop()) {
+    if (many-- === 0) { for (const e of records.from(h.e.at[3])) if (all(e)) yield e; return; }
+    yield h.e;
+    add(h.then);
+  }
 }
 const lowest = (groups: readonly Group[]): Group | undefined => groups.reduce<Group | undefined>((l, g) => (l && l.floors[0]! <= g.floors[0]! ? l : g), undefined);
 

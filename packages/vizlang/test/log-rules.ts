@@ -340,17 +340,25 @@ function room(R: Rules, n: number): string | null {
     const want = JSON.stringify(stay + asked <= limit ? { leave } : { full: [{ log: "log", asked, free: Math.max(0, limit - stay), ...way }] }), got = JSON.stringify(ask(log, rows, sizes));
     if (got !== want) return `log ${seed}: ${got}, and not ${want}`;
   }
-  // 3,000 records of 1,000 keys. One group has done them all, and the other one ...
-  const all = (count: number): Entry[] => Array.from({ length: count }, (_, o) => ({ at: at(9000 + o), key: `"k${o % 1000}"`, size: 1, time: 0 })), other = (count: number) => ({ floor: 9000 + count, rows: new Map<Key, Row>() }), some = (k: number, n: number, r: (o: number) => Row) => new Map(Array.from({ length: n }, (_, i): [Key, Row] => [`"k${k + i}"`, r(k + i)]));
-  const COSTS: [what: string, count: number, rows: Map<Key, Row>, most: number][] = [
-    ["has done none", 3000, new Map(), 2],
-    ["has done the first one of 10 keys", 3000, some(5, 10, (o) => ({ c: at(9000 + o) })), 100],
-    ["has done none of the 5 that are there, and has markers for 3,000 keys", 5, some(0, 3000, (o) => ({ m: at(o) })), 20],
-    ["has done all but those of the first key", 3000, some(1, 999, (o) => ({ c: at(11_000 + o) })), 10],
+  // 3,000 records, of 1,000 keys if it does not say another number, and before them those of a key that does not go on. One group has done what it says; the other one has done all, or nothing
+  type Case = { what: string; most: number; count?: number; keys?: number; stuck?: number; none?: true; room?: number; rows: (last: Map<Key, number>) => Map<Key, Row>; leaves: number };
+  const some = (k: number, n: number, r: (i: number) => Row) => new Map(Array.from({ length: n }, (_, i): [Key, Row] => [`"k${k + i}"`, r(k + i)])), its = (last: Map<Key, number>) => new Map([...last].filter(([k]) => k !== '"s"').map(([k, o]): [Key, Row] => [k, { c: at(o) }]));
+  const COSTS: Case[] = [
+    { what: "a group has done none", most: 2, rows: () => new Map(), leaves: 0 },
+    { what: "a group has done the first one of 10 keys", most: 100, rows: () => some(5, 10, (i) => ({ c: at(9000 + i) })), leaves: 1 },
+    { what: "a group has done none of the 5 that are there, and has markers for 3,000 keys", most: 20, count: 5, rows: () => some(0, 3000, (i) => ({ m: at(i) })), leaves: 0 },
+    { what: "a group has done all but those of the first key", most: 10, rows: (last) => { const r = its(last); r.delete('"k0"'); return r; }, leaves: 1 },
+    { what: "50 of a key that does not go on are before 3,000 of 10 keys that are done", most: 80, keys: 10, stuck: 50, rows: its, leaves: 1 },
+    { what: "the same, but for the last ones of one key, and the room was made less by 1,500", most: 3200, keys: 10, stuck: 50, room: 1550, rows: (last) => its(last).set('"k3"', { c: at(9053 + 1200) }), leaves: 1501 },
+    { what: "the same, and the room was made less than those of the first key need", most: 3200, keys: 10, stuck: 50, room: 40, rows: its, leaves: 0 },
+    { what: "50 of a key that does not go on are before 3,000 of 10 keys that one of two groups has done", most: 80, keys: 10, stuck: 50, none: true, rows: its, leaves: 0 },
   ];
-  for (const [what, count, rows, most] of COSTS) {
-    const log = refusing(all(count), 9000 + count, [{ floor: 9000, rows }, other(count)], count), got = JSON.stringify(ask(log, [], [1]));
-    if (log.records.looked > most) return `where a group ${what}, ${log.records.looked} looks are needed to see what leaves: ${got.slice(0, 200)}`;
+  for (const { what, most, count = 3000, keys = 1000, stuck = 0, none, room: bytes, rows, leaves } of COSTS) {
+    const l = Array.from({ length: stuck + count }, (_, o): Entry => ({ at: at(9000 + o), key: o < stuck ? '"s"' : `"k${(o - stuck) % keys}"`, size: 1, time: 0 })), end = 9000 + l.length;
+    const its = rows(new Map(l.map((e) => [e.key, e.at[3]]))), log = refusing(l, end, [{ floor: 9000, rows: its }, { floor: none ? 9000 : end, rows: new Map() }], bytes ?? l.length), got = ask(log, [], [1]) as { leave?: number[] }, text = JSON.stringify(got).slice(0, 200);
+    const first = l.filter((e) => e.at[3] <= (its.get(e.key)?.c?.[3] ?? -1)).slice(0, leaves).map((e) => e.at[3]);
+    if (JSON.stringify(got.leave ?? []) !== JSON.stringify(first)) return `where ${what}, ${leaves} leave, the first that are done, and not ${text}`;
+    if (log.records.looked > most) return `where ${what}, ${log.records.looked} looks are needed to see what leaves: ${text}`;
   }
   return null;
 }
@@ -389,13 +397,13 @@ const BROKEN: Broken[] = [
   ["with the marker of a record that is there the cursor goes", "row: marked(r, e.at) }];", "row: { m: e.at } }];", { runs: ["one that cannot be taken, behind another key"] }],
   ["a marker for a group that cannot be told, in the place of a record", "  if (!group.tells) throw new Error(plain(`the port", "  if (group.by !== \"key\") throw new Error(plain(`the port", { runs: ["two groups without Truncated, refuse"] }],
   // a read without a group
-  ["a read below the start goes on", "  if (offset < p.start) return { start: p.start };\n", "", { runs: ["room for 2, the oldest go, two keys"] }],
-  ["a read at the start is below it", "if (offset < p.start)", "if (offset <= p.start)", { runs: ["two keys"] }],
+  ["a read below the last hole goes on after it", "for (const e of p.records.from(offset)) {", "for (const e of p.records.from(Math.max(offset, p.start))) {", { runs: ["room for 2, refuse, a key that never gets its Ack"] }],
   ["a read past the end goes on", "  if (offset > p.end) return { end: p.end };\n", "", { runs: ["one that was refused waits for its time"] }],
   ["a read of the end is past it", "if (offset > p.end)", "if (offset >= p.end)", { runs: ["two keys"] }],
   ["a read can give no record", "if (records.length && n + e.size > most)", "if (n + e.size > most)", { runs: ["records of 1 to 3 bytes, refuse"] }],
   ["a read gives a byte less", "n + e.size > most) return", "n + e.size >= most) return", { runs: ["records of 1 to 3 bytes, refuse"] }],
-  ["a read goes on after the next one", "return { records, to: e.at[3] }; records.push", "return { records, to: e.at[3] + 1 }; records.push", { runs: ["one that was refused waits for its time"] }],
+  ["a read goes on after the next one", "to: records.at(-1)!.at[3] + 1 }", "to: e.at[3] + 1 }", { runs: ["one that was refused waits for its time"] }],
+  ["a read that is cut goes on after what has left", "to: records.at(-1)!.at[3] + 1 }", "to: e.at[3] }", { runs: ["room for 2, refuse, a key that never gets its Ack"] }],
   // the answers of a step
   ["an Ack covers what the marker stands for now", "{ c: at, ...(r.m && before(at, r.m) && { m: r.m }) }", "{ c: r.m && before(at, r.m) ? r.m : at }", { runs: ["room for 2, the oldest go"] }],
   ["the marker stays after its Ack", "...(r.m && before(at, r.m) && { m: r.m })", "...(r.m && { m: r.m })", { runs: ["an age and room, the oldest go"] }],
@@ -454,9 +462,14 @@ const BROKEN: Broken[] = [
   ["room is made before the answer", "    for (const { of, ...t } of took) {", "    const answers = (): void => { for (const { of, ...t } of took) {", { runs: ["a step appends to the log that it reads, refuse, room for 1"] }, ["{ again: end.from }) } });\n    }", "{ again: end.from }) } });\n    } };"], ["    if (no) { full.push(no); continue; }", "    if (no) { full.push(no); continue; }\n    answers();"]],
   ["room without a group", "  if (!last) return;\n", "  if (!last) { yield* records; return; }\n", { runs: ["no group, refuse, room for 2"] }],
   ["room is made below the first that is not done", "if (all(e)) yield e; }", "if (!all(e)) return; yield e; }", { runs: ["room for 2, refuse, a key that never gets its Ack"] }],
-  ["what is done is not looked for beyond the walk", "  yield* more.sort((", "  if (!more) yield* more.sort((", { room: [] }],
-  ["what is done beyond the walk leaves key by key", "yield* more.sort((e, f) => e.at[3] - f.at[3]);", "yield* more;", { room: [] }],
-  ["what the group of the lowest floor has done leaves, though another one has not", "if (!all(e)) break; more.push(e);", "if (!draft.done(last, e)) break; more.push(e);", { room: [] }],
+  ["what is done is not looked for beyond the walk", "  if (from === Infinity) return;\n", "  if (from <= Infinity) return;\n", { room: [] }],
+  ["what is done beyond the walk leaves key by key", "(a, b) => a.e.at[3] < b.e.at[3]", "() => false", { room: [] }],
+  ["of each key one leaves, and no more", "    yield h.e;\n    add(h.then);\n", "    yield h.e;\n", { room: [] }],
+  ["all that is done is looked for, where one leaves", "    yield h.e;\n    add(h.then);\n  }", "    l.push(h.e);\n    add(h.then);\n  }\n  yield* l;", { room: [] }, ["  let many = MANY;\n", "  let many = Infinity;\n  const l: Entry[] = [];\n"]],
+  ["where very many leave the last of them are left out", "if (many-- === 0) { for (const e of records.from(h.e.at[3])) if (all(e)) yield e; return; }", "if (many-- === 0) return;", { room: [] }],
+  ["where very many leave one of them is left out", "records.from(h.e.at[3])) if", "records.from(h.e.at[3] + 1)) if", { room: [] }],
+  ["where very many leave others go as well", "records.from(h.e.at[3])) if (all(e)) yield e;", "records.from(h.e.at[3])) yield e;", { room: [] }],
+  ["what the group of the lowest floor has done leaves, though another one has not", "if (!r.done && all(r.value)) heads", "if (!r.done && draft.done(last, r.value)) heads", { room: [] }],
   ["what the step itself ends does not leave for it", "new Set([...last.rows.keys(), ...own.keys()])", "last.rows.keys()", { room: [] }],
   ["beyond the walk one is left out", "records.of(key, from)", "records.of(key, from + 1)", { room: [] }],
   ["the walk ends below the lowest floor", "e.at[3] >= floor && look-- === 0", "look-- === 0", { room: [] }],
@@ -468,6 +481,8 @@ const BROKEN: Broken[] = [
   ["there is room of less than nothing", "free: Math.max(0, room.bytes - stay)", "free: room.bytes - stay", { runs: ["less room, refuse"] }],
   ["the newest go", "for (const e of refuse ? spent(draft) : records) {", "for (const e of [...(refuse ? spent(draft) : records)].reverse()) {", { runs: ["room for 2, refuse"] }],
   ["the appends come before what leaves", "if (list.length) changes.set(name, list);", "if (list.length) changes.set(name, list.reverse());", { runs: ["records of 1 to 3 bytes, the oldest go"] }],
+  ["the heap: one that comes later goes before none", "this.before(x, list[up]!)", "false", { room: [] }],
+  ["the heap: where the first one has gone the last one is the first", "if (least === i) return first;", "if (least >= i) return first;", { room: [] }],
   // what leaves
   ["a marker for one group alone", "    for (const g of this.log.groups) {\n      if (this.done(g, e)) continue;", "    for (const g of this.log.groups.slice(0, 1)) {\n      if (this.done(g, e)) continue;", { runs: ["two groups, by age"] }],
   ["a marker for what is done", "      if (this.done(g, e)) continue;\n      const r", "      const r", { runs: ["room for 2, refuse"] }],
@@ -559,7 +574,7 @@ const BROKEN: Broken[] = [
   ["a second piece is not seen", "log.pieces.length !== 1 || ", "", { calls: [] }],
   ["a second layout is not seen", " || log.layouts.length !== 1)", ")", { calls: [] }],
   ["the floor of any piece is that of the first", "  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));\n  draft.settle", "  draft.settle", { calls: [] }],
-  ["a read of any piece is of the first", "  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));\n  if (offset < p.start)", "  if (offset < p.start)", { calls: [] }],
+  ["a read of any piece is of the first", "  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));\n  if (offset > p.end)", "  if (offset > p.end)", { calls: [] }],
   ["a body that is not there is kept", "      if (size === undefined || body === undefined) throw new", "      if (size === null) throw new", { calls: [] }],
 ];
 
@@ -583,7 +598,7 @@ if (!FIND && !process.argv.includes("--mutations")) {
 if (!ALL) {
   const t = Date.now(), by = new Map(BROKEN.map(([name, , , b]) => [name, b]));
   let found = 0;
-  await eachMutant(BROKEN.filter(([, , , b]) => !FIND || !Object.keys(b).length).map(([name, from, to, , ...also]): Mutation => ({ name, file: "runtime/log/rules.ts", from, to, also: also.map(([a, b]) => [a, b]) })), async (m, _, load) => {
+  await eachMutant(BROKEN.filter(([, , , b]) => !FIND || !Object.keys(b).length).map(([name, from, to, , ...also]): Mutation => ({ name, file: name.startsWith("the heap: ") ? "runtime/log/heap.ts" : "runtime/log/rules.ts", from, to, also: also.map(([a, b]) => [a, b]) })), async (m, _, load) => {
     const r = foundBy(m.name, FIND ? { runs: [], calls: [], time: [], held: [], room: [], chance: [] } : by.get(m.name)!, gates((await load("runtime/log/rules.ts")) as Rules), FIND);
     if (r.ok) found++;
     if (!r.ok || FIND || process.env.VIZ_SHOW) say(r.ok, r.text);

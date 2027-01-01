@@ -180,6 +180,12 @@ export const stories: Story[] = [
     two.holds("out", "h1"); put(two, "out", "z", "0"); put(two, "out", "z", "1");
     ["w1", "w2", "1", "2"].forEach((body, n) => { put(two, "in", "abcd"[n]!, body); until(two, t + n + 1); });
     same(two.logs.delayed().map((d) => [d.key, d.for, d.since - t]), [['"#c"', "room", 2], ['"#c"', "place", 2], ['"#d"', "room", 3], ['"#d"', "place", 3]], "of two that read the log, the one that has waited longest is first");
+    // a step that is made waits no more, also where it ends with a Nack: it notes that in the one log, comes again, and then finds no room in the other one
+    const three = open(kit, [copy], { again: 2_000, limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } }, tries: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), u = three.now, waits = (): unknown[] => three.logs.delayed().map((d) => [d.key, d.for, d.since - u]);
+    for (const log of ["out", "tries"]) { three.holds(log, "h1"); put(three, log, "z", "0"); put(three, log, "z", "1"); }
+    put(three, "in", "a", "n"); until(three, u + 1_000); same([waits(), three.logs.queued("tries")], [[['"#a"', "room", 0]], { count: 1, since: u }], "its Nack needs room");
+    three.frees("tries", "h1", 1); until(three, u + 1_500); same([three.order, waits()], [["copy jobs a 0"], []], "it has some");
+    until(three, u + 5_000); same(waits(), [['"#a"', "room", 3_000]], "it came again, and waits since then");
   } },
   { name: "RD6: a client gets no place before a step that waits, is told so, and has none itself", run(kit, { copy }) {
     const w = open(kit, [copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), s = w.served[0]!;

@@ -197,6 +197,10 @@ yourself, ask the log: `service.logs.orders.report()`. For each component that r
 The log itself has a `waits` too: how many steps wait for room to write to it. So you can go from one to the next: if the
 parcels wait for room, look who reads the log `parcels`, and what is in its `stalled`.
 
+To see the messages themselves, read the log: `read(place)` gives what is there from that place on, the place of a notice
+or a report too, and `read()` begins at the beginning. Look at `gone` in the answer: so many messages have left in
+between, and are not in it.
+
 A report can have `damaged`. Then the disk lost something of that log, or may have, and nothing is done on it. The notice
 `log_damaged` says what was found, at each start. `read` gives an error meanwhile, so that no program takes what is left
 for the whole. To look at what is there, call `read(undefined, { damaged: true })`.

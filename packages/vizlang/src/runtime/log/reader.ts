@@ -17,6 +17,7 @@ import { plain } from "../store/plain.js";
 import type { StepSpec } from "../store/rule.js";
 import type { Change, Clock, Closing, CommitId, CommitResult, FrameName, Group, Id, Key, Log, LogState, Position, Snapshot, Store } from "../store/types.js";
 import type { Later } from "./native.js";
+import { Heap } from "./heap.js";
 import { type Append, type Full, type Took, beat, done, due, floor, next, opened, pass, retain, step } from "./rules.js";
 
 export const TRUNCATED = "Truncated";
@@ -80,7 +81,7 @@ export interface Did { ends: End[]; appends: Omit<Append, "time">[]; rest: Outbo
 export type Part = Pick<StepSpec, "logs"> & { clock: Clock; who?: string };
 /** A step that ends what it has not any more: another instance was given the same key (log-proof.md, section 3). It is not committed, and not made again: what is wrong, for the host */
 export interface Broken { stale: string[] }
-/** A message whose step waits, for room or for a place of `max` on its port: as it is now, so where it left meanwhile it is the marker. `since`: when it first had to wait in this run, for the one or the other */
+/** A message whose step waits, for room or for a place of `max` on its port: as it is now, so where it left meanwhile it is the marker. `since`: from when on it has waited without a break, for the one or the other */
 export interface Delayed { component?: string; port: string; log: string; key: Key; at: Position; mark?: true; for: "room" | "place"; since: number }
 /** A time in which the store was not open, though a run had it, and `open` is when the run found that. `lasted`, in ms: how much of it the clock for durations has seen: all of it, where the process stood still; nothing, where the clock of the host was put on */
 export interface Shut { shut: number; open: number; lasted: number }
@@ -98,7 +99,7 @@ class Line {
   readonly ready = new Set<Key>();
   /** the keys whose next message waits for a time: what it is, and from when on. `heap` has the same in the order of the times, and some that hold no more */
   private readonly holds = new Map<Key, Given & { from: number }>();
-  private readonly heap: { from: number; key: Key }[] = [];
+  private readonly heap = new Heap<{ from: number; key: Key }>((a, b) => a.from < b.from);
   /** by instance, the keys that found no place on the port, each with since when, in the order in which they came. The first one is tried again when there may be one, and the others after it. (One that waits for room is not
    *  among them: `Logs.ask` keeps its place) */
   private readonly parked = new Map<string, Map<Key, number>>();
@@ -126,33 +127,21 @@ class Line {
     if (n) this.ready.add(key); else this.ready.delete(key);
   }
   hold(key: Key, { at, mark }: Given, from: number): void {
-    const had = this.holds.get(key), { heap } = this;
+    const had = this.holds.get(key);
     this.ready.delete(key);
     if (had?.from === from && same(had, { at, mark })) return;
     this.holds.set(key, { at, mark, from });
-    let i = heap.push({ from, key }) - 1;
-    for (let up = (i - 1) >> 1; i > 0 && heap[up]!.from > heap[i]!.from; i = up, up = (i - 1) >> 1) [heap[i], heap[up]] = [heap[up]!, heap[i]!];
+    this.heap.push({ from, key });
   }
   /** the first time at which a key comes back; those before it that hold no more go */
   soonest(): number | undefined {
     const { heap } = this;
-    while (heap.length && this.holds.get(heap[0]!.key)?.from !== heap[0]!.from) this.pop();
-    return heap[0]?.from;
-  }
-  private pop(): void {
-    const { heap } = this, last = heap.pop()!;
-    if (!heap.length) return;
-    heap[0] = last;
-    for (let i = 0; ;) {
-      const l = 2 * i + 1, r = l + 1, least = [l, r].reduce((m, k) => (k < heap.length && heap[k]!.from < heap[m]!.from ? k : m), i);
-      if (least === i) return;
-      [heap[i], heap[least]] = [heap[least]!, heap[i]!];
-      i = least;
-    }
+    while (heap.first && this.holds.get(heap.first.key)?.from !== heap.first.from) heap.pop();
+    return heap.first?.from;
   }
   /** the key whose turn it is */
   take(now: number): Key | undefined {
-    for (let t = this.soonest(); t !== undefined && t <= now; t = this.soonest()) { const { key } = this.heap[0]!; this.holds.delete(key); this.pop(); this.ready.add(key); }
+    for (let t = this.soonest(); t !== undefined && t <= now; t = this.soonest()) { const { key } = this.heap.pop()!; this.holds.delete(key); this.ready.add(key); }
     const key = first(this.ready);
     if (key !== undefined) this.ready.delete(key);
     return key;

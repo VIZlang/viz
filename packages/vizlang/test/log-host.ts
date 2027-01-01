@@ -174,6 +174,8 @@ async function starts(H: Hosting): Promise<string | null> {
       const shutTo = await caught(() => h.logs.orders!.read()), page = await h.logs.orders!.read(undefined, { damaged: true }), fine = await h.logs.sent!.read(undefined, { damaged: true });
       if (shutTo?.message !== `${e!.message}. A read with damaged: true gives what is there`) return `a read of a log that the store doubts: ${shutTo?.message}`;
       if (page.damaged !== why || page.records.length || !page.end || "damaged" in fine || "damaged" in (await h.logs.sent!.read())) return `a read that says damaged: true: ${J(page)}, and of a log that is well: ${J(fine)}`;
+      const past = await caught(() => h.logs.orders!.read(`${f.log("orders").id}:3`, { damaged: true }));
+      if (codeOf(past) !== "runtime.log_place" || past!.coded!.values!.why !== "end" || /restored/.test(past!.message) || !past!.message.includes(`ends at ${f.log("orders").id}:0, before the place`) || !past!.message.includes(why)) return `a place after the end of a log that is damaged: ${codeOf(past)} ${past?.message}`;
       if (h.logs.orders!.report().damaged !== why || "damaged" in h.logs.sent!.report()) return `the reports of the two: ${J([h.logs.orders!.report(), h.logs.sent!.report()])}`;
       if ((await h.logs.sent!.append("Entry", "#k", { b: "#" })).outcome !== "appended") return "another log of the folder takes nothing";
       h.close();
@@ -236,40 +238,49 @@ async function starts(H: Hosting): Promise<string | null> {
 // ---------------------------------------------------------------- from outside
 
 async function outside(H: Hosting): Promise<string | null> {
-  const pick = numbers(3);
-  let gone = 0;
-  for (let run = 0; run < 25; run++) {
-    const f = new Folder(binding), { h } = start(H, f, { create, components: { shop: A("orders"), mail: T("orders") }, logs: { orders: { age: HOUR } } }), log = h.logs.orders!, book: { at: string; key: Json; message: string; fields: Record<string, Json>; time: number }[] = [];
-    let place: string | undefined, seen = 0;
+  const pick = numbers(3), met = { before: 0, between: 0, after: 0, full: 0, named: 0 };
+  for (let run = 0; run < 40; run++) {
+    // what leaves does so by age; or for room, and from any place: the key k0 does not go on, and what is done of the others leaves
+    const f = new Folder(binding), aged = run % 2 === 0, { h } = start(H, f, { create, components: { shop: A("orders"), mail: aged ? T("orders") : { service: mail, logs: { jobs: { log: "orders", retryDelay: HOUR } } } }, logs: { orders: aged ? { age: HOUR } : { largest: 300, room: { bytes: 1500, policy: "refuse" } } } }), log = h.logs.orders!;
+    const book: { at: string; key: Json; message: string; fields: Record<string, Json>; time: number }[] = [], id = f.log("orders").id, offset = (place: string): number => Number(place.slice(id.length + 1));
+    if (!aged) new Worker(h, "mail", f.gen, (m) => (m.key === "#k0" ? "nack" : "ack"));
+    // one that reads on from `next` each time: what it has got, and what it was told of
+    let on: string | undefined, got = 0, left = 0;
+    const page = async (from: string | undefined, most?: number): Promise<string | Awaited<ReturnType<typeof log.read>>> => {
+      const r = await log.read(from, most === undefined ? {} : { most }), begin = from === undefined ? 0 : offset(from), there = entries(f.log("orders")).filter((e) => e.at[3] >= begin), its = there.slice(0, r.records.length), end = f.log("orders").pieces[0]!.end, last = its.at(-1)?.at[3];
+      const size = its.reduce((a, e) => a + e.size, 0), more = there[its.length];
+      if (most !== undefined && its.length > 1 && size > most) return `a read of at most ${most} bytes gives ${size}`;
+      if (more && (!its.length || most === undefined || size + more.size <= most)) return `a read from ${begin} ends before it is full: ${J(r)}`;
+      const gaps = its.map((e, i) => e.at[3] - (i ? its[i - 1]!.at[3] + 1 : begin)), next = more ? last! + 1 : end;
+      const want = { records: its.map((e, i) => ({ ...book[e.at[3]]!, ...(gaps[i] && { gone: gaps[i] }) })), next: `${id}:${next}`, end: !more, gone: next - begin - its.length };
+      if (J(r) !== J(want)) return `a read from ${begin} gives ${J(r)}, and not ${J(want)}`;
+      if (gaps[0]) met.before++;
+      if (gaps.slice(1).some((n) => n)) met.between++;
+      if (!more && end > (last ?? begin - 1) + 1) met.after++;
+      if (more) met.full++;
+      return r;
+    };
     for (let i = 0; i < 60; i++) {
-      const k = pick(10);
+      const k = pick(10), most = pick(2) ? undefined : 1 + pick(1500);
       if (k < 5) {
         const key = `#k${pick(3)}`, b = `#${"b".repeat(pick(60))}`, r = await log.append("Entry", key, { b });
-        if (r.outcome !== "appended") return `an append to a log with an age was answered ${J(r)}`;
-        book.push({ at: r.at, key, message: "Entry", fields: { b }, time: f.now });
-      } else if (k < 6) passes(f, h, pick(90) * MIN); else {
-        if (pick(6) === 0) place = undefined;
-        const most = pick(2) ? undefined : 1 + pick(1500), r = await log.read(place, most === undefined ? {} : { most }), start = f.log("orders").pieces[0]!.start;
-        if (r.gone) {
-          if (r.records.length || place === undefined || start <= seen) return `a read from ${place}: ${J(r)}, and the log has all from ${start} on`;
-          gone++;
-          seen = start;
-        } else {
-          if (place !== undefined && start > seen) return `a read from ${place} says nothing of the messages before ${start}, which have left`;
-          if (place === undefined) seen = start;
-          const want = book.slice(seen, seen + r.records.length), size = entries(f.log("orders")).filter((e) => e.at[3] >= seen).slice(0, r.records.length + 1).map((e) => e.size), took = size.slice(0, r.records.length).reduce((a, b) => a + b, 0);
-          if (J(r.records) !== J(want)) return `a read from ${place} gives ${J(r.records)}, and not ${J(want)}`;
-          if (most !== undefined && r.records.length > 1 && took > most) return `a read of at most ${most} bytes gives ${took}`;
-          if (!r.end && (most === undefined || !r.records.length || took + size.at(-1)! <= most)) return `a read from ${place} ends before it is full`;
-          seen += r.records.length;
-        }
-        place = r.next;
-        if (r.end !== (seen === book.length)) return `a read says ${r.end ? "that there is nothing more" : "that there is more"}, and it has ${seen} of ${book.length}`;
+        if (r.outcome === "appended") book.push({ at: r.at, key, message: "Entry", fields: { b }, time: f.now }); else if (aged) return `an append to a log with an age was answered ${J(r)}`;
+        if (!aged) drain(h);
+      } else if (k < 6) passes(f, h, pick(90) * MIN); else if (k < 8) {
+        const r = await page(on, most);
+        if (typeof r === "string") return r;
+        on = r.next; got += r.records.length; left += r.gone;
+        if (got + left !== offset(on)) return `one that reads on from the place it was given has ${got} messages, was told of ${left} that have left, and is at ${on}`;
+      } else {
+        // from the beginning; from the place of any message, also of one that has left; and from each place that the report names: what is there is given
+        const r = await page(pick(3) ? book[pick(book.length)]?.at : undefined, most), { first, stalled } = log.report().groups[0]!;
+        if (typeof r === "string") return r;
+        for (const { at } of [...(first ? [first] : []), ...stalled]) { const one = await page(at, 1); if (typeof one === "string") return one; if (one.records[0]?.at !== at) return `the report names the message at ${at}, and a read from there gives ${J(one)}`; met.named++; }
       }
     }
     h.close();
   }
-  if (gone < 10) return `only ${gone} times a reader was told that messages have left`;
+  if (Object.values(met).some((n) => n < 20)) return `what is to be told came too seldom: ${J(met)}`;
   // what is no message, and no place
   const f = new Folder(binding), { h } = start(H, f, { create, components: { shop: A("orders"), mail: R("orders"), post: A("other") }, logs: { orders: { largest: 20 } } }), { orders, other } = h.logs as Record<string, NonNullable<Host["logs"][string]>>;
   const NO: [string, unknown, unknown, RegExp][] = [["Put", "#k", { b: "#" }, /takes Entry\(b: Body\), and no Put/], ["Truncated", "#k", {}, /only the log itself/], ["Entry", "#k", {}, /field 'b' of Entry is missing/], ["Entry", "#k", { b: 5 }, /'b'/], ["Entry", "#k", { b: `#${"b".repeat(20)}` }, /text of 23 bytes/], ["Entry", "k", { b: "#" }, /key/], ["Entry", "#k", undefined, /field 'b' of Entry is missing/]];
@@ -710,12 +721,15 @@ const MUTATIONS: Mutation[] = [
   { name: "place-life", gate: "outside", what: "a place of another life of the log is read", from: "if (id !== log.id) throw no(", to: "if (false) throw no(" },
   { name: "place-form", gate: "outside", what: "a place with a zero in front is one", from: "(0|[1-9][0-9]{0,14})$/", to: "([0-9]{1,15})$/" },
   { name: "place-end", gate: "outside", what: "a place after the end is the end", from: "if (\"end\" in r) throw refused(", to: "if (\"end\" in r) return { records: [], next: placeAt(log, end), end: true }; if (false) throw refused(" },
-  { name: "read-gone", gate: "outside", what: "a reader is not told that messages have left", from: "end: start === end, gone: true, ...damaged };", to: "end: start === end, ...damaged };" },
-  { name: "read-gone-end", gate: "outside", what: "where all has left there is more to come", from: "end: start === end, gone", to: "end: false, gone" },
-  { name: "read-start", gate: "outside", what: "a first read begins where messages have left", from: "from === undefined ? start : ", to: "from === undefined ? 0 : " },
-  { name: "read-more", gate: "outside", what: "a read says that there is nothing more", from: "next: placeAt(log, r.to), end: r.to === end, ...damaged };", to: "next: placeAt(log, r.to), end: true, ...damaged };" },
+  { name: "read-gone", gate: "outside", what: "a page does not say that messages have left", from: "gone: r.to - begin - records.length", to: "gone: 0" },
+  { name: "read-gone-where", gate: "outside", what: "a message does not say that the ones before it have left", from: "...(gone && { gone })", to: "" },
+  { name: "read-gone-after", gate: "outside", what: "what has left after the last message is not told", from: "gone: r.to - begin - records.length", to: "gone: records.reduce((n, m) => n + (m.gone ?? 0), 0)" },
+  { name: "read-gone-first", gate: "outside", what: "the first message of a page says how many have left since the start of the log", from: "let next = begin;", to: "let next = 0;" },
+  { name: "read-start", gate: "outside", what: "a first read says nothing of what has left before its first message", from: "from === undefined ? 0 : ", to: "from === undefined ? log.pieces[0]!.records[Symbol.iterator]().next().value?.at[3] ?? log.pieces[0]!.end : " },
+  { name: "read-end-damaged", gate: "start", what: "a place after the end of a damaged log is taken for one of an older copy", from: "throw refused(\"runtime.log_place\", damaged ? ", to: "throw refused(\"runtime.log_place\", false ? " },
+  { name: "read-more", gate: "outside", what: "a read says that there is nothing more", from: "next: placeAt(log, r.to), end: r.to === end, gone", to: "next: placeAt(log, r.to), end: true, gone" },
   { name: "read-shut", gate: "start", what: "a log on which nothing is done is read as any other", from: "if (damaged && !anyway) throw", to: "if (damaged && most < 0) throw" },
-  { name: "read-shut-untold", gate: "start", what: "a read of what is there says nothing of the damage", from: "end: r.to === end, ...damaged };", to: "end: r.to === end };" },
+  { name: "read-shut-untold", gate: "start", what: "a read of what is there says nothing of the damage", from: "records.length, ...damaged };", to: "records.length };" },
   { name: "report-shut", gate: "start", what: "the report says nothing of the damage", from: "...(why !== undefined && { damaged: why }),", to: "" },
   { name: "read-most", gate: "outside", what: "a read of no bytes", from: "if (!(Number.isSafeInteger(most) && most > 0)) throw", to: "if (false) throw" },
   { name: "most-plain", gate: "outside", what: "a text that the caller gave is in an error as it is", from: "throw new TypeError(plain(`read: most is a whole number of bytes above 0, not ${String(most)}`));", to: "throw new TypeError(`read: most is a whole number of bytes above 0, not ${String(most)}`);" },

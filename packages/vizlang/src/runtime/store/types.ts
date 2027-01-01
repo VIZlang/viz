@@ -230,7 +230,7 @@ export interface Piece {
   layout: number; piece: number;
   /** the offset that the next record gets */
   end: number;
-  /** 1 + the largest offset that left by age or for room; 0 if none did. A reader without a group starts here */
+  /** 1 + the largest offset that left by age or for room; 0 if none did. On the wire a reader without a group starts here */
   start: number;
   records: Records;
 }
