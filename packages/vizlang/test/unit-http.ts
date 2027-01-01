@@ -3,6 +3,7 @@
 // callers apart; a unit whose answer is lost is answered again, and runs once; and nothing changes for a client that is no durable runtime.
 //
 //   npx tsx test/unit-http.ts   the checks, and then the mutations: each must fail its check
+import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import nodeHttp from "node:http";
 import net, { type AddressInfo } from "node:net";
@@ -402,7 +403,7 @@ async function ends(code: Code, provides: boolean, how: How, cuts: Cut[], o: Rec
   to = await served(code, how, await program(`pair-to-${k}`, ...p.to), { peers: provides ? {} : { c: back.url }, retryDelay: 15, ...o });
   const flight = () => Object.values(from.rt.snapshot("e").in_flight as Record<string, string[]>).flat().length;
   return { from, to, tries: there.tries, flight, go: () => (provides ? from : to).ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}"),
-    done: async () => { for (let k = 0; k < 400 && (!there.tries() || flight() > 0); k++) await new Promise((w) => { setTimeout(w, 10); }); }, close: async () => { await from.close(); await to.close(); await there.close(); await back.close(); } };
+    done: async () => { await until(() => there.tries() > 0 && flight() === 0); }, close: async () => { await from.close(); await to.close(); await there.close(); await back.close(); } };
 }
 async function cut(code: Code, f: Fails): Promise<void> {
   let n = 0;
@@ -445,7 +446,7 @@ async function apart(code: Code, f: Fails): Promise<void> {
     const s = await served(code, "serveDurable", await program(`apart-${String(several)}`, service, several ? component : component.replace("  send c!N", "")), { peers: { c: `http://127.0.0.1:${(peer.address() as AddressInfo).port}` }, retryDelay: 5 });
     try {
       await s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
-      for (let k = 0; k < 400 && !s.told.length; k++) await new Promise((w) => { setTimeout(w, 10); });
+      await until(() => s.told.length > 0);
       const why = several && status !== 400, what = `${status} to ${several ? "a unit of two messages" : "a message alone"}`;
       f.ok(asked === 3 && s.told.length === 1 && s.told[0].includes(`is settled lost, no receiver having taken it: the last answer ${status}`) && s.told[0].includes("takes one message in each request") === why, () => `${what}: ${asked} requests, and the host is told ${json(s.told)}`);
       if (why) f.said = s.told[0] ?? "";
@@ -456,7 +457,7 @@ async function apart(code: Code, f: Fails): Promise<void> {
 /** A unit whose second message is on record at its receiver, and not the first: nothing of it runs (`records`), and no later answer says more. Its sender keeps it, hands it no more in its run, whatever wakes it,
  *  and tells its host once how the wait ends. `other`: a 500 that does not say so is no reason to hold the unit */
 async function held(code: Code, f: Fails): Promise<void> {
-  const { from: mine, to: its } = PAIR(true), pause = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); });
+  const { from: mine, to: its } = PAIR(true);
   for (const front of [false, true]) for (const other of [false, true]) {
     const to = await served(code, "serveHttp", await program("held-to", ...its), front ? { authenticate: () => "SA" } : {}), what = `${front ? "a host that tells its callers apart" : "a plain host"}${other ? ", another 500 first" : ""}`;
     let asked = 0;
@@ -472,7 +473,7 @@ async function held(code: Code, f: Fails): Promise<void> {
     const flight = () => Object.values(from.rt.snapshot("e").in_flight as Record<string, string[]>).flat().length;
     try {
       await from.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
-      for (let k = 0; k < 400 && asked < 2; k++) await pause(10);
+      await until(() => asked > 1 && (other ? flight() === 0 : from.told.length > 0));
       await pause(150); // (some thirty hand-offs, for a sender that made one after each `retryDelay`)
       from.rt.wake("e");
       await pause(30);
@@ -498,7 +499,10 @@ async function stub(on: (n: number, ms: { id: string }[], size: number, key: str
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked: () => asked, close: () => new Promise<void>((go) => { server.closeAllConnections(); server.close(() => { go(); }); }) };
 }
 const pause = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); });
-const until = async (is: () => boolean): Promise<boolean> => { for (let k = 0; k < 800 && !is(); k++) await pause(5); return is(); };
+/** what a test waits for before its next act. (A fixed `pause` is there only to see that nothing more comes: what it stands for is not known to have come on a slow machine. It looks a number of times, so a stall of the machine does not end it) */
+const until = async (is: () => boolean): Promise<boolean> => { const t = performance.now(); for (let k = 0; !is() && (k < 300 || performance.now() - t < 5_000); k++) await pause(5); return is(); };
+/** whether the sender has read an answer that turned away the unit it has in flight: its hand-off says so (`HandOff.away`), and waits for its next try from then on */
+const readAway = (s: Served): boolean => [...(s.rt as { mems: Map<string, { pubs: Map<string, { h?: { away?: unknown } }> }> }).mems.values()].some((m) => [...m.pubs.values()].some((p) => p.h?.away !== undefined));
 const inFlight = (s: Served): number => Object.values(s.rt.snapshot("e").in_flight as Record<string, string[]>).flat().length;
 const tookAll = (ms: { id: string }[]): string => json(ms.length > 1 ? { outcome: "taken", deliveries: ms.map(() => ({ outcome: "received" })) } : { outcome: "received" });
 
@@ -630,11 +634,23 @@ async function read(code: Code, f: Fails): Promise<void> {
     const s = await served(code, "serveDurable", await program(`read-${String(several)}`, service, several ? component : component.replace("  send c!N", "")), { peers: { c: peer.url }, retryDelay: 5, maxBody }, { onUnknown: () => { unknown++; } });
     try {
       await s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
-      await until(() => inFlight(s) === 0);
+      await until(() => inFlight(s) === 0 && (told === "nothing" || s.told.length > 0));
       await pause(20);
       const is = told === "nothing" ? !s.told.length : s.told.length === 1 && (told === "the rejection" ? /its receiver did not take the message 'e#0'.*it is late/.test(s.told[0]) : s.told[0].includes(`200 of more than ${reads!(asked)} bytes`) && s.told[0].includes("(2 messages, the last 'e#0')"));
       f.ok(is && unknown === 0 && inFlight(s) === 0 && peer.asked() === (late ? 3 : 1), () => `${what}: ${peer.asked()} requests of ${asked} bytes, ${unknown} times unknown, ${inFlight(s)} in flight, and the host is told ${json(s.told).slice(0, 600)}, and not ${told}`);
       if (reads) f.said = s.told[0] ?? "";
+    } finally { await s.close(); await peer.close(); }
+  }
+  // with keys: an answer with none of the fencing headers has nothing to verify, so it settles the unit as without keys, where the port is not bound; one that has them cannot be verified unless it is read whole, and is none
+  const mine = generateKeyPairSync("ed25519").privateKey, its = generateKeyPairSync("ed25519").publicKey, big = json({ outcome: "taken", pad: "x".repeat(70_000) });
+  for (const [what, ports, headers] of [["on a port declared \"outside\"", { c: "outside" }, {}], ["on a port of which nothing is declared", undefined, {}], ["with the fencing headers of a VIZ receiver", undefined, { "viz-store": "R", "viz-generation": "1", "viz-signature": "x" }]] as [string, object | undefined, Record<string, string>][]) {
+    const peer = await stub(() => ({ body: big, headers })), none = "viz-store" in headers;
+    const s = await served(code, "serveDurable", await program("read-true", service, component), { peers: { c: peer.url }, retryDelay: 5, maxBody: 700, peerAuth: { key: mine, peers: { R: its }, ...(ports ? { ports } : {}) } }, { copies: () => true });
+    try {
+      await s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
+      await until(() => (none ? s.told.length > 1 : inFlight(s) === 0 && s.told.length > 0));
+      await pause(20);
+      f.ok(none ? inFlight(s) === 2 && peer.asked() > 1 && s.told.filter((x) => x.includes("asserts nothing") && x.includes("so its signature cannot be verified")).length > 1 && !s.told.some((x) => x.includes("is settled")) : inFlight(s) === 0 && peer.asked() === 1 && s.told.length === 1 && s.told[0].includes("is settled as taken, and what became of each message"), () => `with keys, a 200 of more than is read, ${what}: ${peer.asked()} requests, ${inFlight(s)} in flight, and the host is told ${json(s.told.map((x) => x.slice(0, 240)))}`);
     } finally { await s.close(); await peer.close(); }
   }
 }
@@ -691,22 +707,22 @@ async function over(code: Code, f: Fails): Promise<void> {
     const s = await served(code, "serveDurable", g, { peers: { c: peer.url }, retryDelay: 5, maxBody: 700 }, { copies: () => false });
     try {
       await s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
-      await until(() => peer.asked() > 0 && (inFlight(s) === 0 || s.told.length > 0));
-      await pause(60);
       // (without that message the host is told of three of them, so there is something to leave out)
       const tells = !first && !what.includes("refused");
+      await until(() => peer.asked() > 0 && (tells ? s.told.length > 0 : inFlight(s) === 0));
+      await pause(60);
       f.ok(s.told.length === (tells ? 1 : 0) && (!first || (inFlight(s) === 0 && peer.asked() === 1)), () => `${what}${first ? ", settled by the peer's message before it" : ""}: ${peer.asked()} requests, ${inFlight(s)} in flight, and the host is told ${json(s.told).slice(0, 500)}`);
     } finally { await s.close(); await peer.close(); }
   }
-  // the message comes while the unit waits for its next try: each try was refused, so the peer says two things, and the host is told so, as after a deferral
+  // the message comes while the unit waits for its next try, an hour after the first: each try was refused, so the peer says two things, and the host is told so, as after a deferral
   const peer = await stub(() => ({ status: 500, body: REFUSED }));
-  const s = await served(code, "serveDurable", g, { peers: { c: peer.url }, retryDelay: 60 }, { copies: () => false });
+  const s = await served(code, "serveDurable", g, { peers: { c: peer.url }, retryDelay: 3_600_000 }, { copies: () => false });
   try {
     await s.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
-    await until(() => peer.asked() === 1);
-    await pause(20);
+    await until(() => readAway(s));
     s.rt.receive("e", "c", "X", [], { id: "x", ack: () => {} });
-    await pause(120);
+    await until(() => s.told.length > 0);
+    await pause(60); // (the wait is over with the unit: a hand-off that went on would ask at once)
     f.ok(s.told.length === 1 && s.told[0].includes("did not take 2 of its messages") && s.told[0].includes("the last answer 500, its step refused") && inFlight(s) === 0 && peer.asked() === 1, () => `a unit whose step serveHttp refused, settled by the peer's message before its next try: ${peer.asked()} requests, ${inFlight(s)} in flight, and the host is told ${json(s.told).slice(0, 500)}`);
   } finally { await s.close(); await peer.close(); }
 }
@@ -792,6 +808,8 @@ const MUTATIONS: Mu[] = [
   mu("read", "http.ts", "an answer as large as may be is not read", "if (size <= cap) chunks.push(c); else chunks.length = 0; });", "if (size < cap) chunks.push(c); else chunks.length = 0; });"),
   mu("read", "http.ts", "the host is not told that an answer was not read", "h.unread = true;", ""),
   mu("read", "http.ts", "it is told so of a message alone", "if (r.unread !== undefined && several) {", "if (r.unread !== undefined) {"),
+  mu("read", "http.ts", "with keys, a larger answer with no fencing headers is none", "if (bare) { end({ status, body, ...unread, bare, ...retryAfter }); return; }", "if (bare && body) { end({ status, body, ...unread, bare, ...retryAfter }); return; }"),
+  mu("read", "http.ts", "with keys, a larger answer of a VIZ receiver is taken without its signature", "        if (!body) { bad(", "        if (!body) { end({ status, body, ...unread, bare, from, ...retryAfter }); return; }\n        if (!body) { bad("),
   mu("judged", "http.ts", "it is told so before the answer is judged", "h.unread = true;", "if (h.live()) notice(`${where}: its unit (${h.messages.length} messages, the last '${h.messages.at(-1)!.id}') is settled as taken, and what became of each message of it was not read: the answer is a 200 of more than ${r.unread} bytes`);"),
   { by: "judged", name: "it is told that the receiver took none of them", file: "runtime/durable/index.ts", from: "(blind ? { unread: true as const } :", to: "(false ? { unread: true as const } :" },
   mu("over", "http.ts", "it is told so of a unit that was settled before", "h.unread = true;", "notice(`${where}: its unit is settled as taken, by an answer of more than ${r.unread} bytes`);"),

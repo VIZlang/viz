@@ -248,8 +248,8 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   2. the component never sends in the initial state;
   3. each `Ack` leads to the initial state or to an end, which is a state that nothing leaves: no transition, and no timeout (`S after D ...`) either.
 
-  With any other contract a search that finds no failure ends `inconclusive`, with the code `limit.broker_client_side`; the reason names the port, the contract and the
-  transition. A larger budget does not change it. The model does not follow everything that a client may still send once the broker is done with its message, so such a
+  With any other contract a search that comes to its end and finds no failure is `inconclusive`, with the code `limit.broker_client_side`; the reason names the port, the contract and the
+  transition. A larger budget does not change it. (A search that runs out of states first has the code `limit.state_budget`, as with any contract.) The model does not follow everything that a client may still send once the broker is done with its message, so such a
   search can miss a run. A `violation` is reported as on any port. It is a run of this model, which can also leave out a send that the contract allows: a `deadlock` on such
   a port can be one where a real client goes on. `viz run` has the same model. The runtime is not changed by this rule. *What to do:*
   send the `Ack` when the work is done, as the last message of the conversation; and give a message that the client sends later a conversation of its own, on another port or under another key.
@@ -2173,8 +2173,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     after its tries, and tells its host with `onNotice`. So give a receiver a `maxBody` above the largest unit that a step of its peer can send, not only above the largest message.
     The answer to a unit that is taken has what each message did, with the values, so it can be larger than the unit. A durable sender reads an answer up to its own `maxBody`, or up to 64 KiB more than the body of its request, where that is more. So it
     reads each answer of a unit that was turned away, unless what the last delivery says is itself larger than that. Of a larger 200 the status settles the unit as taken, and `onNotice` tells the host, once it is settled, that what became of each message was not read (of a message alone,
-    such an answer says that it was taken): a larger `maxBody` of the sender reads it. With `peerAuth` keys an answer that is not read whole cannot be verified, so it is none: the unit is handed again, and
-    `onNotice` tells each such answer. (What is left open, and the way to close it: docs/design/durable-l0.md, L0-F27, "Its size".)
+    such an answer says that it was taken): a larger `maxBody` of the sender reads it. With `peerAuth` keys the answer of a VIZ receiver, which has the fencing headers, cannot be verified unless it is read whole, so a larger one is none: the unit is handed again, and
+    `onNotice` tells each such answer. An answer with none of these headers has nothing to verify: on a port that is not bound to a VIZ peer, such as one that `ports` declares `"outside"`, a larger 200 settles the unit by its status, with keys too. (What is left open, and the way to close it: docs/design/durable-l0.md, L0-F27, "Its size".)
     *What bounds the memory.* The sender has one request under way for each queue that has a message to send, and keeps of its answer no more than that: whatever a receiver sends, the answers take at most `maxBody` for each such queue, or 64 KiB more than the sender itself sent there.
   - A port with `dead_letter` takes none (404: a unit has no place for the count of each delivery).
 - **A message of a durable runtime**, which its headers `Viz-Store` and `Viz-Generation` show, is answered 200 with what became of it in the

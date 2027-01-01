@@ -74,7 +74,7 @@ the proof of 0.1 could be false.
 | A component `per` key that never answers, with `redeliver` and `dead_letter 1` | `deadlock` | proved | the broker gives the job up, and sends the next. Ask for the answer: `after p?Job respond p!Ack or p!Nack` |
 | `queue_full` on a port with `redeliver`, in a component that answers in a later step | violation | proved, or another violation | it came from a job sent again after its `Ack`. The broker is then done with the job |
 | A rule that breaks only when another job comes under the key of one that had a `Nack` | violation | proved, or another result | after a `Nack` the broker sends the same job again, with the same fields |
-| A contract that the first table has with `limit.broker_client_side` | violation | that code, if no violation is found | the model does not follow all that such a client may still send |
+| A contract that the first table has with `limit.broker_client_side` | violation | that code, if the search comes to its end and finds no violation; `limit.state_budget`, if its states run out first | the model does not follow all that such a client may still send |
 | Any other program with `redeliver` | violation | can be `inconclusive`, `limit.state_budget` | where that violation is gone, the search goes on. Raise `--max-states` |
 | A `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the broker sends again after a lost `Ack` |
 | An enum value named as a member of JavaScript objects, such as `toString`, assigned or compared | violation `runtime_error`, or a `deadlock` that is not there | its real result | the name was read as a variable |

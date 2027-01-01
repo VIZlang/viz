@@ -66,7 +66,7 @@ import { handedOf } from "../left.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, takesNotices } from "../hooks.js";
+import { HookError, asked, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, ofHost, optionsOver, ownError, plain, say, textsOf, rejected, writtenTo, sayNotice } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, namedOf, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1449,13 +1449,14 @@ export class DurableRuntime {
     } catch (e) { if (ownError(e)) m.reported.delete(b.id); throw e; }
   }
   /** a notice, on standard error where the host takes none */
-  private says(text: string): void { if (takesNotices(this.opts)) giveNotice(this.opts, text); else line(() => `viz runtime: ${text}`); }
+  private says(text: string): void { sayNotice(this.opts, text); }
   /** F9': a notice, or what a dead letter broke, kept with the commit it is about. With no hook for one of these nobody would ever take it: it is said, and not kept */
   private tellKept(x: string, b: PendingBreach): void {
     if (b.notice !== undefined) { this.says(`'${x}': ${b.notice}`); return; }
     if (!b.violation) return;
     const { v, d } = b.violation;
-    if (this.opts.onViolation) this.opts.onViolation(x, v, d, b.id);
+    const tell = this.opts.onViolation;
+    if (tell) tell.call(this.opts, x, v, d, b.id);
     else this.says(brokenBy(x, v));
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */

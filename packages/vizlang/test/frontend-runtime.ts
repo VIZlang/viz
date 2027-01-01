@@ -1169,7 +1169,7 @@ const USED = `    // item 9, RR-K: an opening with a used key, which no peer of 
 `;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "the last field of a reply named 'from' is taken for the sender", file: RT, from: 'const fields = p.from && p.contract.msgDir.get(msg) === "?" ?', to: 'const fields = p.from && m.fields.at(-1)?.name === SENDER ?' },
-  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, entity, v,", to: "this.holds.delete(entity); tell.call(this.opts, entity, v," },
+  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, entity, v, { outcome:", to: "this.holds.delete(entity); tell.call(this.opts, entity, v, { outcome:" },
   { gate: null, name: "none", file: RT, from: "const keep = this.opts.retention;", to: "const keep = this.opts.retention;" },
   { gate: "exchange", name: "no record is looked up", file: RT, from: "const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);", to: "const again = null as Delivery | null;" },
   { gate: "exchange", name: "a request that waits is not said to", file: RT, from: "{ outcome: \"pending\", ...none };", to: "{ outcome: \"replayed\", ...none };" },

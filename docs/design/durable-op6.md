@@ -1277,8 +1277,8 @@ and settles nothing until the operator declares it `"outside"` in `ports` (under
 for its receiver (O3). A choice where the decision is silent: the sender sends its fencing headers in every mode, signed
 when it has a key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides
 rather than the sender being taken silently for a client outside VIZ. The sender keeps an answer's body up to its own
-`maxBody` to verify it, or up to 64 KiB more than the body of its request, where that is more (durable-l0.md, L0-F27, "Its size"); a larger one cannot be verified, and is taken as one whose signature
-does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
+`maxBody` to verify it, or up to 64 KiB more than the body of its request, where that is more (durable-l0.md, L0-F27, "Its size"); a larger one with fencing headers cannot be verified, and is taken as one whose signature
+does not verify (one with none of these headers has nothing to verify, and is taken by its status where the port is not bound). A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
 parser drops, a control character, or a character beyond Latin-1, U+00FF, which no header value can hold) is never sent:
 a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
 not written (the try is unwritten, as one whose request cannot be built, and reported with its cause and the ids of its

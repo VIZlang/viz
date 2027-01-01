@@ -820,7 +820,9 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   success, and says so of that message, and it is no receipt for the monitors of 4.7. If a delivery of the unit is
   deferred, or its step is refused for a violation or throws, nothing of the unit is committed (what its
   attempt observed is, by an observation commit) and the
-  request is not answered with success; of the deliveries before that one the answer has the outcome alone (durable-l0.md, L0-F27, "Its size"). A deferral counts what was there before the unit, never what its own messages
+  request is not answered with success. Where a delivery is deferred, or its step is refused for a violation, the answer has that
+  delivery, and of each before it the outcome alone (durable-l0.md, L0-F27, "Its size"). Where a step throws, the answer is 500
+  `"error"`, with no `deliveries` (item9-proof.md 3.6). A deferral counts what was there before the unit, never what its own messages
   leave (durable-l0.md, 6.7). A
   unit whose ids are partly in the response index (some seen, some not) is not one the sending publisher makes: it is
   reported as a breach, not run. A unit of one message is a unit: taken whole in its commit (a unit's commit record),

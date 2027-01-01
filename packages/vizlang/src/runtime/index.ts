@@ -61,7 +61,7 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, takesNotices, toStderr, refusing } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, sayNotice, toStderr, refusing } from "./hooks.js";
 import { bare } from "./store/plain.js";
 import { VERSION } from "../version.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
@@ -1342,7 +1342,7 @@ export class Runtime {
         onOccurrences: (x: string, ids: (string | null)[]) => { made.found.push(...ids); tells("onOccurrences", [x], () => { host.onOccurrences?.(x, ids); }); },
         onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
         // (a late response is noted as told only where there is a hook to tell: `passTime`)
-        get onViolation() { return host.onViolation && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { host.onViolation?.(x, v, d); }); }); },
+        get onViolation() { const tell = host.onViolation; return tell && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { tell.call(host, x, v, d); }); }); },
         onNotice: (text: string) => { tells("onNotice", [text], () => { giveNotice(host, text); }); },
         // (these two are of a step that is made, and so of a unit that is taken)
         onNoted: (x: string, text: string) => { step(() => { this.sayOne(x, text); }); },
@@ -2632,8 +2632,7 @@ export class Runtime {
       const tell = this.opts.onNoted;
       if (tell) { tell.call(this.opts, entity, text); return; }
     } catch (e) { line(() => `viz runtime: ${new HookError("onNoted", [entity, text], e).message}`); return; }
-    if (takesNotices(this.opts)) giveNotice(this.opts, `'${entity}': ${text}`);
-    else line(() => `viz runtime: '${entity}': ${text}`);
+    sayNotice(this.opts, `'${entity}': ${text}`);
   }
   /** `n` sends of a message reached no step: each spends the first `loss` budget of the port that is not spent. The number of those that
    *  found none; with `spend` they are taken off */
@@ -3053,8 +3052,7 @@ export class Runtime {
       const tell = this.opts.onViolation;
       if (tell) { tell.call(this.opts, entity, v, d); return; }
     } catch (e) { met.push({ hook, args: [entity, v, d], e }); return; }
-    if (takesNotices(this.opts)) giveNotice(this.opts, brokenBy(entity, v));
-    else line(() => `viz runtime: ${brokenBy(entity, v)}`);
+    sayNotice(this.opts, brokenBy(entity, v));
   }
   /** The state from which a fact starts: time passes up to the clock (`read`: where the entry has read it), but not outside the ranges of the
    *  date clocks. It comes before any change of the ledger: a clock or a hook that throws here leaves the fact to be told again, whole */

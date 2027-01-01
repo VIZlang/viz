@@ -101,7 +101,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { UNIT_PATH, answerOf as stepOf, boundary, contentOf, fromDurable, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, toldOf, unitAnswered, unitNames, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, takesNotices, toStderr, unkeyed, refusing } from "./hooks.js";
+import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
@@ -465,7 +465,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   rt = calledSafely(rt);
   opts = calledSafely(opts);
   const attempts = opts.attempts ?? Infinity, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
-  const notice = (text: string) => { if (takesNotices(rt)) giveNotice(rt, text); else line(() => `viz runtime: ${text}`); };
+  const notice = (text: string) => { sayNotice(rt, text); };
   /** the messages being sent, by id: `word`, what the operator said of one, `cut`, which ends its try, and `req`, its request; `ended` ends its wait */
   const turns = new Map<string, { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void }>();
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
@@ -1154,7 +1154,7 @@ export function scheduledName(t: Scheduled): string {
 //     the publisher, which counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries
 //     short: nothing stays armed. Of an answer at most `maxBody` is kept, or 64 KiB more than the request has, where that is
 //     more. A larger 200 to a unit of several takes it by its status, and the host is told, once it is settled so, that what became of each message was not
-//     read (`HandOff.unread`); with keys it cannot be verified, and is no answer (L0-F27, "Its size").
+//     read (`HandOff.unread`); with keys, one that has fencing headers cannot be verified, and is no answer (L0-F27, "Its size").
 //   - Breaches (PO11). Every breach goes to the runtime's onBreach: the host's, or, when the host gives none, the
 //     adapter's own, which writes it to standard error with its id. So every breach a commit records is reported, and
 //     marked reported, and none waits in the payload for a later run with a hook (pending breaches never pile up), and
@@ -1497,7 +1497,7 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
   if (create !== undefined && typeof create !== "boolean") throw new TypeError("create is true, for the first start of a service, or false");
   if (replaces !== undefined && typeof replaces !== "string") throw new TypeError("replaces is the id of a program, a string");
   checkModuleVersion(generated);
-  const tell = (text: () => string) => { if (takesNotices(opts)) giveNotice(calledSafely(opts), text); else line(() => `viz runtime: ${text()}`); };
+  const tell = (text: () => string) => { sayNotice(calledSafely(opts), text); };
   const held = await openFolder(folder, generated, { replaces, create }, undefined, (text) => { tell(() => text); });
   let served: StoreHttp;
   try {
@@ -1549,7 +1549,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   opts = calledSafely(opts);
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the most that the sender reads of the answer to a request of `asked` bytes (durable-l0.md, L0-F27, "Its size"): its own maxBody, as for a request's body, or `ANSWER_ROOM` more than it asked, where that is more: a VIZ receiver
-   *  that turned the unit away says no more than that, unless it says it of the last message alone. Of a larger answer it has the status and the headers alone; with keys its signature cannot be verified, and it is taken as one whose signature does not verify */
+   *  that turned the unit away says no more than that, unless it says it of the last message alone. Of a larger answer it has the status and the headers alone; with keys, the signature of one that has fencing headers cannot be verified, and it is taken as one whose signature does not verify */
   const answerCap = (asked: number): number => Math.max(maxBody, asked + ANSWER_ROOM);
   checkModuleVersion(generated);
   let closed = false;
@@ -1563,8 +1563,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
    *  a promise that rejects, is ignored */
   const notice = (text: string, more?: string) => {
     // (`more`, lines of the runtime's own making, as they are)
-    if (!takesNotices(opts)) { toStderr(() => `${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
-    giveNotice(opts, more !== undefined ? `${text}\n${more}` : text);
+    giveNotice(opts, more !== undefined ? `${text}\n${more}` : text, () => { toStderr(() => `${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); });
   };
   /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares
    *  "outside" (one `ports` binds to a store is bound whatever is learned); the runtime judges it when a hand-off
