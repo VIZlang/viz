@@ -461,6 +461,77 @@ reaches. If the search has explored all that it stored, it has found every one t
 
 A violation is also replayed: the checker solves its trace for the instants, and `viz run` takes the steps.
 
+### 5.1 Timers that fire for ever at one instant
+
+With a lag of 0 a deadline that is due lets no time pass. Call a *still run* from (q, a) an endless run of firings of
+timers and of contract timeouts alone, in which no time passes. `viz check` gives the warning
+`warning.time_stands_still` when some concrete run reaches a state with a still run, and for no other program, once
+the search has explored all that it stored (`src/check/standing.ts`). A state from which time never passes, whatever
+happens, has one or leads to one: while time cannot pass a deadline is due, and a run that takes only firings meets no
+state without one. (A date that has no next unit lets no time pass either. There nothing is done at all, so it is not
+this.) With a lag above 0 there is nothing to look for: what is started again is not at its limit, so a run that lets
+each deadline fire at its limit goes on in time.
+
+The *names* are the timers, those of the entries of a map by the map, and the contract timeouts of 0 ms.
+
+**Lemma J (the chain of a still run).** *A still run has an endless chain of firings in which the handler of each
+starts the deadline of the next, due at once, and that deadline stays due until it fires.*
+
+*Proof.* A deadline fires once for each time that it is started: by `start`, or by a `send` that takes a conversation
+into a state with a timeout. So every firing of the run is of a deadline that was there at the beginning, or that an
+earlier firing of the run started; call that one its parent. A deadline that fires in the run is due at its one
+instant, so a timeout of more than 0 ms has no parent, nor has a timer started `after D` or `at now + D` with D > 0.
+Finitely many are there at the beginning, and a handler starts finitely many. So the firings make finitely many trees,
+each with finitely many branches at each node. There are infinitely many firings, so one tree has an endless branch.
+Between a parent and its child the deadline is not started again, or the later start would be the parent, and not
+cancelled, or it would not fire. ∎
+
+**By the text** (`rounds`). Let name u follow name t when a `start` of the handler of t can make u due at once, or a
+`send` in it is on the port of u. Keep the names that lead round to themselves, and those that such a one leads to.
+*Every other name fires finitely often in a still run.* Its parents, back to the beginning, are not kept either, since
+what follows a kept name is kept. No name comes twice among them, or it would lead round to itself. So these firings
+are at most as deep in their trees as there are names, and there are finitely many. So some endless rest of the run
+fires kept names only, and a still run that is the rest of another is as good. If no name is kept there is none, and
+the search is not asked. A periodic timer, `on hb { start hb after 1s }`, is not kept, and its firings beside another
+deadline are not looked at.
+
+**By the graph of the search** (`Chain`). Its nodes are pairs of a stored state and a kept name, one that is due
+there. When the search takes from a stored state the firing of a kept t, into the zone Z″ that the stored state i has
+or contains, it gets for each kept u that Z″ allows to be due: an edge to (i, u) from (the state, u), if u was due
+there; and a *marked* edge to (i, u) from (the state, t), if u follows t. *If a concrete run reaches a still run, some
+strongly connected part has a marked edge inside.* Take the rest of the run that fires kept names only. By soundness
+each of its states lies in a stored one, and the next one in the stored state that the edge leads to. With the name
+that the chain of Lemma J waits for, this is an endless walk in the graph, and each firing of the chain is a marked
+edge. The graph is finite, so from some point on the walk stays in one part, and takes marked edges there. With
+`--accelerate`, a successor that is not stored has no kept name due: it is pass-through, so nothing but its own cycle
+can happen, whose period is above 0 ([item7-proof.md](item7-proof.md), section 7).
+
+**Lemma K (the look is exact).** *Start from the stored states of these parts, and take the firings of kept names
+without a delay, with zones split and normalized as in the search, in the discrete states of these parts. A concrete
+run reaches a state with a still run iff a way from a start comes back to the discrete state and the zone of a place
+on it.*
+
+*Proof.* If there is a still run, the rest that was taken above, from where it stays in its part, begins in a start
+and goes through such places. There are finitely many (termination, above), so one comes again. `wayBack` does not go
+into a place inside one that it is done with: by Lemma G what the smaller one leads to is inside what the larger one
+leads to, so an endless way from it gives one from the larger, where none was. Conversely, let a way lead from a place
+(q, Z) back to it. By Lemma 2 each v in Z is equivalent to one that a step leads to from the place before it, so, back
+round the way, from some v′ in Z by at least one firing, up to ≈. Going back so for ever, a class of ≈ comes again,
+since there are finitely many. So from a valuation of that class firings without a delay lead to one of the same
+class, and by Lemma 1, whose discrete steps have no delay, the same can be done from there, for ever. Back along the
+way from the start, that class comes in the same manner from a valuation of a stored zone. As in the theorem, a
+concrete run reaches one that is equivalent to it, and by Lemma 1 it goes on to that class. ∎
+
+*The numbers.* Lemma K is for a look that goes to its end. A sum that is not exact (4.2), or a step with too many
+runs, ends it: there is no warning then, and the result of the search stands (A2, section 7).
+
+*What the two filters are for.* The look alone would be right, from every stored state where a deadline is due. It
+would look again at much of the search of a program with no such run: a periodic timer that fires beside another that
+is due, or a timer that tries again at once three times and then waits. Both lead back to a discrete state, and
+neither goes round. A coarser form of the two (is there any kept name; do the discrete states come back) took 20 to 55
+% more time on such programs, and this one 2 to 6 % (`docs/changelog-0.2-details.md`). `test/standing.ts` holds the
+whole against a search over concrete instants, and has a mutation for each part.
+
 ## 6. What the tests check
 
 - `test/extrapolation.ts` checks the lemmas on the code: `Zone`, `splitDiagonal` and `normalize`. What a zone holds, the test
@@ -534,7 +605,7 @@ any one of these the search says `proved`, which is wrong, and each has a mutati
   it on one where x is at 3·B, for which M = 3·B − 1 gives a wrong `proved`. The checker keeps the constants: leaving them out
   would change the counts of such programs.
 
-## 7. For the reviewer, and an open item
+## 7. For the reviewer, and two open items
 
 To review first:
 1. Lemma F: the three cases for i in L, and the three for i not in L; and that the rule of 4.3 is that of `extrapolate`.
@@ -555,3 +626,14 @@ To review first:
   beyond 2^53 ticks needs the clock of `viz run` on BigInt too.
 
 (b) closes the item. (a) is less work, and enough where all durations are, for example, whole hours.
+
+**A2 (open): the look of 5.1 may stop before its end.** It takes the steps of the search again, from the same
+discrete states and from zones inside those that the search took with the delay. The search met no sum there that is
+not exact, or it would have stopped. That a zone inside has none either is not proved, and no program is known where
+it has one. Three ways:
+- *(a) Prove it.* A bound of the zone inside is a sum of bounds of the program and of the zone that was stored, as
+  those of the zone with the delay are; what is missing is that none of these sums is larger than one that the search
+  made.
+- *(b) Say it.* A warning that the look ended, in place of none. It takes one line, and a test that makes the look
+  end, which there is (`test/standing.ts`, "the look stops").
+- *(c) The zones on integers of any size* of A1 (b), for the look too.

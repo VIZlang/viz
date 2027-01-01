@@ -153,6 +153,27 @@ test("the runner process returns what check() returns", () => {
   assert.deepEqual(JSON.parse(out), JSON.parse(JSON.stringify(check(svc, comp, { maxStates: 1000000 }))));
 });
 
+test("what a proof rests on, and the warnings, with the property that one names", () => {
+  const svc = "type Order = opaque\ntype Card = opaque\ncontract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }\ncontract Pay { key c: Card  message Charge  protocol { initial I  I ? Charge -> I } }\nservice S {\n  provides cli: Cli  requires pay: Pay max 1\n  property once: for each c: at_most 1 pay[c]!Charge\n}\n";
+  const comp = "component X for S per o: Order {\n  var done: bool\n  on cli?Pay(c) { if not done { done = true  send pay[c]!Charge } }\n}\n";
+  const res = check(svc, comp, { maxStates: 1000000 });
+  assert.equal(res.result, "proved");
+  const rests = a.assumed(res), warned = a.warningsOf(res, svc);
+  assert.equal(rests.length, 1);
+  assert.match(rests[0], /^the peer of pay keeps the conversations of two instances/);
+  assert.deepEqual(warned.map((w) => w.code), ["warning.for_each_in_one_instance"]);
+  assert.match(warned[0].message, /^property 'once' is checked for each c: Card in one instance of 'X' at a time/);
+  assert.deepEqual(warned[0].related.map((r) => [r.file, r.message, textOf(svc, r.range)]), [["service", "property once", "property once"]]);
+  const text = a.formatResult(res).split("\n");
+  assert.ok(text.includes(`assuming: ${rests[0]}`) && text.includes(`warning [${warned[0].code}]: ${warned[0].message}`));
+  // none of them: no line, and nothing to place
+  const plain = check(read("room-booking", "service.viz"), read("room-booking", "component-fixed.viz"), { maxStates: 1000000 });
+  assert.deepEqual([a.assumed(plain), a.warningsOf(plain, svc)], [[], []]);
+  assert.ok(!/assuming|warning/.test(a.formatResult(plain)));
+  // a warning that names no property is of the component alone
+  assert.deepEqual(a.warningsOf({ warnings: ["w"], warning_codes: [{ code: "warning.x", values: { port: "p" } }] }, svc), [{ message: "w", code: "warning.x", related: [] }]);
+});
+
 test("the budget stops a search without a verdict", () => {
   const res = check(read("room-booking", "service.viz"), read("room-booking", "component-fixed.viz"), { maxStates: 5 });
   assert.equal(res.result, "inconclusive");
