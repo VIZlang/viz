@@ -5,8 +5,8 @@
 //
 // A bound is one number: 2c + 1 for "<= c", 2c for "< c", Infinity for no bound. Bounds compare as numbers, and
 // constants are whole milliseconds, at most 2^47. A bound is a sum of constants along a path of clocks, so with constants
-// near the largest a zone of eight clocks can have one beyond 2^53, where the last bit, which says whether a bound is
-// strict, is lost. No zone holds such a number: a sum that is kept is `exact`, or the search stops with `BeyondExact`
+// near the largest a zone of eight clocks can have one at or beyond 2^53, where the last bit, which says whether a
+// bound is strict, is lost. No zone holds such a number: a sum that is kept is `exact`, or the search stops with `BeyondExact`
 // (docs/design/at14-proof.md, 4.2).
 //
 // Each clock carries a handle: the number by which the step function's state refers to it (see src/run/step.ts,

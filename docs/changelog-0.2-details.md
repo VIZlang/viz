@@ -27,10 +27,10 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 ### Fixed
 
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
-  durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be beyond 2^53, where a double
+  durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of
   2^47 ms, or 22 of 2^46 ms, a violation that `viz run` reaches was not found. Now each sum is checked before it is kept, and the search stops there: `inconclusive`, exit
-  code 3, with the new code `limit.beyond_exact`, and a reason that says what to do. A violation whose counterexample has an instant beyond 2^53 ms was an
+  code 3, with the new code `limit.beyond_exact`, and a reason that says what to do. A violation whose counterexample has an instant at or beyond 2^53 ms was an
   internal error (exit code 4), and has that code too. On a timeline, a violation whose values span more than 2^53, with a counter that stays below it, was an internal error,
   and is now given with its counterexample. No other program changes: neither result nor count.
 - **Two messages of one step were lost where their receiver was served by `serveHttp`.** `serveDurable` hands the messages that one step sends on one queue in one request, `POST {base}/v0/{entity}/{port}`. `serveHttp` answered it 404, so the

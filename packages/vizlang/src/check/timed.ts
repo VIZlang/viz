@@ -104,13 +104,26 @@ export function eachDuration(service: RService, component: RComponent, see: (ms:
     if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d, `the bound of ${name}`);
   }
   component.vars.forEach((v) => type(v.type, v.name));
+  eachNode(component, (o) => { if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler"); });
+}
+
+/** Every statement and expression of the handlers */
+function eachNode(component: RComponent, see: (o: Record<string, unknown>) => void): void {
   const walk = (x: unknown) => {
     if (!x || typeof x !== "object") return;
-    const o = x as Record<string, unknown>;
-    if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler");
-    for (const y of Object.values(o)) walk(y);
+    see(x as Record<string, unknown>);
+    for (const y of Object.values(x)) walk(y);
   };
   for (const h of component.handlers.values()) walk(h.body);
+}
+
+/** Whether the durations of a program (`eachDuration`) may all be divided by a common factor, with the same result
+ *  (docs/design/at14-proof.md, Lemma S): no clock of dates, whose units and range stay as they are, and no duration added to a
+ *  date, where it is a number of units. */
+export function dividable(component: RComponent): boolean {
+  let all = !component.clocks?.length;
+  eachNode(component, (o) => { if (o.unit !== undefined) all = false; });
+  return all;
 }
 
 /** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the

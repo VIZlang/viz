@@ -54,14 +54,14 @@ steps that it gave without an argument, and rests on nothing outside this docume
 |---|---|---|
 | H1 | every constant is whole (or all are multiples of one unit, which is the same) | Lemmas A, B, 1, C and F: a region decides the comparisons with whole constants only |
 | H2 | every clock, shifted, is never negative | Lemma F: a clock at most M is at most M more than any other, and the bounds −x ≤ c are never dropped |
-| H3a | M ≥ K | Lemma 1: a guard on a clock beyond M |
+| H3a | M ≥ K | Lemma 1: a guard on a clock beyond M; Lemma I: the bound of an invariant |
 | H3b | M ≥ R | Lemma 1: a new clock is one that the region describes |
 | H3c | M ≥ R + D, when C is not empty | Lemma 1, one case: an atom between a new clock and one beyond M |
 | H4 | the sums of the zones are exact numbers | Lemma E, for the code (4.2) |
 
-No lemma of section 4 uses H3: the extrapolation stays inside the region closure for every whole M ≥ 0. H3 is what
-makes the regions up to M, with the atoms, a bisimulation. The M of the checker satisfies H3a, H3b and H3c, by the
-bounds on K, R and D above.
+The extrapolation stays inside the region closure for every whole M ≥ 0, without H3 (Lemmas F and 2). In section 4 only Lemma I
+uses H3, and of it H3a. H3 is what makes the regions up to M, with the atoms, a bisimulation. The M of the checker satisfies
+H3a, H3b and H3c, by the bounds on K, R and D above.
 
 ## 2. The relation ≈
 
@@ -218,7 +218,7 @@ operations of the step give from those of the zone before it.
 
 In the code a bound (c, ≤) is the number 2c + 1, and (c, <) is 2c. The sum of two is 2(c + c′), plus 1 if both have ≤. A
 double holds every whole number up to 2^53. Durations are at most 2^47 ms, and a bound of a zone is a sum of them along a
-path of clocks. So with durations near the largest, a few clocks are enough for a bound beyond 2^53. There the last
+path of clocks. So with durations near the largest, a few clocks are enough for a bound at or beyond 2^53. There the last
 bit, which says whether the bound is strict, is lost: a zone can come out empty that is not, and a violation is missed.
 Before the check below, the search said `proved` of a program with 11 instants of 2^47 ms, or 22 of 2^46 ms, and a
 violation that `viz run` reaches. `test/exact-zones.ts` has them, and one with seven instants and a timer, the fewest that we
@@ -253,7 +253,7 @@ induction on the operations:
 
 So a search that ends with a result satisfies H4 in all its zones. The same `exact` guards the integer zones of the
 timelines (docs/design/f6b-proof.md), beside their own limit of 2^50. It also guards the instants of a counterexample, which
-are sums of durations too: a violation whose counterexample needs an instant beyond 2^53 ticks is `inconclusive` with the
+are sums of durations too: a violation whose counterexample needs an instant at or beyond 2^53 ticks is `inconclusive` with the
 same code, and the reason names the violation. So is one whose counterexample takes a timeline's counter there. The counters
 and the values of a timeline are found as distances from a source (`solveLines`), and each distance passes `exact`. They are the
 greatest solution at or below the source. So any solution, moved until its largest number is at the source, is at or below
@@ -278,6 +278,20 @@ been lowered once, by another entry and the constant. That is at most 3(N + 1) +
 constant below 2^52 in size is a number below 2^53. ∎
 
 With durations of up to a year, M + S ≤ 6·B is below 2^38, and it takes thousands of clocks to reach the limit.
+
+**Lemma S (a common factor).** Let the component have no clock of dates and add no duration to a date. Let k > 0, and let each
+duration of the program (`eachDuration`, src/check/timed.ts) be a whole number of ms when multiplied by k. In exact numbers,
+the program with all of them multiplied by k has the same result, the same states and the same transitions.
+
+*Proof.* Such a program uses an instant only to compare the difference of two instants with a sum of these durations, to make
+another whose distance from it is between two such sums, and to let time pass up to a bound that is one. So v ↦ k·v takes each
+run to a run of the other program with the same steps, and 1/k takes it back. In the search every bound is multiplied by k:
+the constants, B, S, M and C are linear in the durations, and a sum, a minimum and a comparison of bounds go with a factor. ∎
+
+So the reason of a stop says to divide all durations by a common factor, where the lemma holds (`dividable`,
+src/check/timed.ts). It does not say so for the others. The units and the range of a clock of dates are constants too, and stay
+as they are: in a range of two days a timer of 60 h never fires, and one of 30 h can. A duration added to a date is a number
+of its units. And the numbers of a timeline are whole: see "A correction to AT16" in f6b-proof.md.
 
 ### 4.3 Extra_M stays inside the region closure
 
@@ -466,7 +480,8 @@ A violation is also replayed: the checker solves its trace for the instants, and
     proof.
 - `test/exact-zones.ts` checks 4.2: the zones, and the counters of a timeline, against the same operations on integers of any
   size; programs at the two sides of the limit; 250 random programs of up to 12 instants, each with all its durations multiplied by
-  one factor, up to 2^47 ms, which give the result, the counts and the steps of the program itself, or stop; and 18 mutations.
+  one factor, up to 2^47 ms, which give the result, the counts and the steps of the program itself, or stop;
+  four programs on the two sides of Lemma S, with what the reason of a stop says; and 21 mutations.
 - `test/solve-trace.ts` checks the solver of the instants against a direct one on integers of any size, also near 2^53.
 - `test/differential/run-timed.ts`: on 3,000 random timed programs with constants up to 3 ms, about half of them
   comparing two stored instants after each kind of update (a constant reset, a copy, an instant from a message
@@ -530,10 +545,10 @@ To review first:
 
 **A1 (open): a result where the search now stops with `limit.beyond_exact`.** Two ways:
 - *(a) Divide by a common factor.* H1 asks for a common unit only: with every constant divided by the greatest common
-  divisor g of all of them, the zones are the same, divided by g, and so are the result and the counts. It takes: g, over
-  the constants of `timeConstants` and the units of the clocks of dates; the durations of the step function divided when the
-  search reads them; and the instants of a counterexample multiplied by g again. Used only when a search has stopped, it
-  costs the others nothing. It does not help a program with durations of both 2^47 ms and 1 ms.
+  divisor g of all of them, the zones are the same, divided by g, and so are the result and the counts, as in Lemma S. It takes:
+  g, over the constants of `timeConstants` and, with a clock of dates, the distances between the ends of its units and of its
+  range, which the checker can divide too; the durations of the step function divided when the search reads them; and the
+  instants of a counterexample multiplied by g again. Used only when a search has stopped, it costs the others nothing. It does not help a program with durations of both 2^47 ms and 1 ms.
 - *(b) Zones on integers of any size, for such a program alone*: the search starts again, after a stop, with a `Zone` on
   BigInt. It takes: a second form of the operations of dbm.ts, of the store and of the solver of the instants, and a
   differential test of the two. It is slower, and only there. It gives a result for every such program; a counterexample

@@ -29,7 +29,7 @@ import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, Ste
 import { comesBack, MISSES, realRun } from "./waiting.js";
 import { run as runTrace } from "../run/run.js";
 import { BeyondExact, EXACT, Zone, ZoneTable, le } from "./dbm.js";
-import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
+import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, dividable, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_RUNS, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
@@ -1268,8 +1268,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const beyond = (what: string, count: number): Inconclusive => ({
     result: "inconclusive",
     reason: `${what}; this is a limit of the numbers, not a verdict: ` +
-      (timed ? "make the durations of the program smaller (all of them, the timer lag included, divided by a common factor give the same result), or hold fewer instants and timers at once"
-        : "make the windows and the offsets of the timelines smaller, or hold fewer of their values at once"),
+      (!timed ? "make the windows and the offsets of the timelines smaller, or hold fewer of their values at once"
+        : dividable(decl) ? "make the durations of the program smaller (all of them, the timer lag included, divided by a common factor give the same result), or hold fewer instants and timers at once"
+          : "hold fewer instants and timers at once (the dates of the program stay as they are, so with its durations divided by a common factor the result can be another)"),
     states: count,
     max_states: maxStates, code: "limit.beyond_exact" as const,
     ...ms(),
@@ -1792,7 +1793,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const was = transitions, f = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over));
     firstCut = keepCut ?? cutHere;
     const tooMany = (e: StepRuns | BeyondExact) => stopped(e instanceof BeyondExact
-      ? beyond(`after a step from state ${id + 1} of the search, a bound between two ${timed ? "instants" : "values of a timeline"} is a number beyond 2^53, where whole numbers are not exact any more`, before)
+      ? beyond(`after a step from state ${id + 1} of the search, a bound between two ${timed ? "instants" : "values of a timeline"} is a number at or beyond 2^53, where whole numbers are not exact any more`, before)
       : { result: "inconclusive", reason: runsReason(e), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
     if (f instanceof StepRuns || f instanceof BeyondExact) return tooMany(f);
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }

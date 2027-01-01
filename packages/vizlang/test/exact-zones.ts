@@ -81,8 +81,9 @@ function zones(Z: typeof Zone, stop: typeof BeyondExact, seed: number, runs: num
         if (got === "ok" && exactly && !b.empty()) got = step("a lower bound", () => { z.constrain(0, at, le(-(c - 1))); }, () => b.constrain(0, at, -2n * BigInt(c - 1) + 1n));
       } else if (rnd() < 0.3) got = step("a clock less", () => { z = z.restrict(z.ids.filter((_h, x) => x !== 0 && x !== i)); }, () => b.drop(i));
       else got = step("the extrapolation", () => { z.extrapolate(4 * large, large); }, () => b.extrapolate(4 * large, large));
+      // what is wrong first: a zone that the code does not see to be empty is empty here
+      if (got !== "ok" && got !== "stop") return { bad: got, same, stopped };
       if (got === "stop" || b.empty()) break;
-      if (got !== "ok") return { bad: got, same, stopped };
     }
   }
   return { bad: "", same, stopped };
@@ -323,7 +324,43 @@ for (const c of cases) {
 }
 {
   const reason = (name: string) => { const c = cases.find((x) => x.name === name)!; return both(check, c.make, c.P).reason; }, r = reason("11 instants, 2^47 ms"), v = reason("64 periods of 2^47 ms");
-  line(/^after a step from state \d+ of the search, a bound between two instants is a number beyond 2\^53/.test(r) && /this is a limit of the numbers, not a verdict/.test(r) && /divided by a common factor give the same result/.test(r) && /^the search found a violation \(property of p\), and an instant of its counterexample, .* is beyond the numbers that are exact/.test(v), `the reason says what was found and what to do: ${r}`);
+  line(/^after a step from state \d+ of the search, a bound between two instants is a number at or beyond 2\^53, /.test(r) && /this is a limit of the numbers, not a verdict/.test(r) && /divided by a common factor give the same result/.test(r) && /^the search found a violation \(property of p\), and an instant of its counterexample, .* is beyond the numbers that are exact/.test(v), `the reason says what was found and what to do: ${r}`);
+}
+
+// Whether all durations divided by a common factor give the same result (Lemma S): not where the program has dates that they meet. Each
+// with a program whose result changes, if it is one of those, and a program that stops, whose reason says what to do.
+const range = (type: string, [s, c]: [string, string], ...edits: [from: string, to: string][]): [string, string] => [`type Day = date ${type} zone +00:00\n${s}`, edits.reduce((t, [from, to]) => t.replace(from, () => to), c)];
+const hours = (h: number, body: string): [string, string] => [chain(1, 1, 1, 0, "send cli!Ok")[0], `
+component W for S {
+  timer a
+  var d: Day
+  on cli?Go { ${body}  start a after ${h}h }
+  on a { if d == @2027-01-05 { send cli!Bad } else { send cli!Ok } }
+}
+`];
+const advice: { name: string; divide: boolean; make: (h: number) => [string, string]; want: [whole: string, half: string]; stops: [string, string] }[] = [
+  { name: "no dates", divide: true, make: (h) => chain(h * 3_600_000, 2), want: ["violation", "violation"], stops: chain(2 ** 47, 11) },
+  { name: "a date that no duration meets", divide: true, make: (h) => range("1d in @2027-01-01 .. @2027-01-09", hours(h, "d = @2027-01-01  d = d + 4")), want: ["violation", "violation"],
+    stops: range("1d in @2027-01-01 .. @2027-01-09", chain(2 ** 47, 11), ["  timer a\n", "  timer a\n  var d: Day\n"], ["k = 1 ", "k = 1  d = @2027-01-01  d = d + 1 "]) },
+  { name: "a duration added to a date", divide: false, make: (h) => range("1d in @2027-01-01 .. @2027-01-09", hours(h, `d = @2027-01-01  d = d + ${h}h`)), want: ["violation", "proved"],
+    stops: range("1d in @2027-01-01 .. @2027-01-09", chain(2 ** 47, 11), ["  timer a\n", "  timer a\n  var d: Day\n"], ["k = 1 ", "k = 1  d = @2027-01-01  d = d + 24h "]) },
+  // the run ends with the range, before the timer of the larger program
+  { name: "a clock of dates", divide: false, make: (h) => range("1d in @2027-01-01 .. @2027-01-03", hours(h, "d = now(Day)"), ["if d == @2027-01-05 { send cli!Bad } else { send cli!Ok }", "send cli!Bad"]), want: ["proved", "violation"],
+    stops: range("365000d in @2000-01-01 .. @4998-01-03", between(Math.floor(1.6 * 2 ** 46), 99), ["  var n: ", "  var d: Day\n  var n: "], ["n = 1 }", "n = 1  d = now(Day) }"]) },
+];
+const DIVIDE = /: make the durations of the program smaller \(all of them, the timer lag included, divided by a common factor give the same result\), or hold fewer instants and timers at once$/;
+const FEWER = /: hold fewer instants and timers at once \(the dates of the program stay as they are, so with its durations divided by a common factor the result can be another\)$/;
+/** what the reason of a program that stops says, if it is not what it should, or null */
+const advised = (check: Check, x: string): string | null => {
+  const a = advice.find((y) => y.name === x)!;
+  let r: R;
+  try { r = check(...a.stops) as unknown as R; } catch (e) { return (e as Error).message; }
+  return text(r) === "inconclusive limit.beyond_exact" && (a.divide ? DIVIDE : FEWER).test(r.reason!) ? null : `${text(r)}: ${r.reason}`;
+};
+console.log("[whether the durations may be divided by a common factor]");
+for (const a of advice) {
+  const result = (h: number) => { try { return text(check(...a.make(h)) as unknown as R); } catch (e) { return (e as Error).message; } }, got = [result(96), result(48)], why = advised(check, a.name);
+  line(String(got) === String(a.want) && why === null, `${a.name}: ${got[0]}, and with half of each duration ${got[1]}; ${why ?? `the reason of a program that stops ${a.divide ? "says to divide them" : "says to hold fewer instants, and not to divide them"}`}`);
 }
 
 /** A random program that holds up to 12 instants at once, with constants of 1 to 3 ms: each round of a timer stores one, now or near
@@ -387,11 +424,13 @@ console.log("[random programs, and the same with every duration multiplied by on
 console.log("[mutations]");
 const DBM = "check/dbm.ts", TIMED = "check/timed.ts", KEYED = "check/keyed.ts", LINES = "check/lines.ts", STEP = "run/step.ts";
 const SIGN = "    for (const [i, j, b] of piece) if (!this.allows(i, j, b)) return false;\n", MADE = "    const z = this.copy();\n    for (const [i, j, b] of piece) { z.constrain(i, j, b); if (z.empty()) return false; }\n", PASSES = "e instanceof ClockStop || ";
-type Gate = "zones" | "counts" | "programs" | "scaled";
+type Gate = "zones" | "counts" | "programs" | "scaled" | "advice";
 const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "the closure keeps a sum that lost a bit", file: DBM, from: "if (v < this.at(i, j)) this.set(i, j, exact(v));", to: "if (v < this.at(i, j)) this.set(i, j, v);", by: { zones: [] } },
   { name: "a guard keeps one", file: DBM, from: "if (v < this.at(k, l)) this.set(k, l, exact(v));", to: "if (v < this.at(k, l)) this.set(k, l, v);", by: { zones: [] } },
   { name: "a guard adds to one", file: DBM, from: "const kj = exact(add(ki, b));", to: "const kj = add(ki, b);", by: { zones: [] } },
+  // the zones of `single` have five indices at most
+  { name: "a guard that cannot hold is left out of a zone of more than five indices", file: DBM, from: "    if (b >= this.at(i, j)) return this;\n    this.set(i, j, b);", to: "    if (b >= this.at(i, j) || (this.n > 5 && !this.allows(i, j, b))) return this;\n    this.set(i, j, b);", by: { zones: [] } },
   { name: "a new clock has one", file: DBM, from: "m[j * n2 + n] = exact(add(this.at(j, 0), le(-lo)));", to: "m[j * n2 + n] = add(this.at(j, 0), le(-lo));", by: { zones: [] } },
   { name: "no sum is looked at", file: DBM, from: "  if ((v < EXACT && v > -EXACT) || v === INF) return v;", to: "  if (v === v) return v;", by: { zones: [], programs: ["11 instants, 2^47 ms"] } },
   { name: "negative sums are not looked at", file: DBM, from: "(v < EXACT && v > -EXACT)", to: "v < EXACT", by: { zones: [] } },
@@ -404,6 +443,8 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "a stop inside a handler is an error of the program", file: STEP, from: PASSES, to: "", by: { programs: ["34 instants behind guards of the handler, 2^47 ms"] } },
   { name: "a piece is made to see whether it has a point", file: DBM, from: SIGN, to: MADE, by: { zones: [], programs: ["4 instants, 2^47 ms, and a guard that fails by all of them"] } },
   { name: "both: a guard that fails by far is an error of the program", file: DBM, from: SIGN, to: MADE, also: [[PASSES, "", STEP]], by: { scaled: [] } },
+  { name: "with a clock of dates, the reason says to divide the durations", file: TIMED, from: "let all = !component.clocks?.length;", to: "let all = true;", by: { advice: ["a clock of dates"] } },
+  { name: "with a duration added to a date, it does", file: TIMED, from: "if (o.unit !== undefined) all = false;", to: "", by: { advice: ["a duration added to a date"] } },
   { name: "the distances of a timeline start at 0", file: LINES, from: "fill(EXACT - 1)", to: "fill(0)", by: { counts: [], programs: ["a timeline whose values span more than 2^53, with a counter below it"] } },
   { name: "a distance of a timeline that lost a bit is taken", file: LINES, from: "d[u] = exact(d[v] + c);", to: "d[u] = d[v] + c;", by: { counts: [] } },
   { name: "a move that lost a bit is taken", file: LINES, from: "exact(d[j + 1] - d[j])", to: "d[j + 1] - d[j]", by: { counts: [] } },
@@ -415,6 +456,7 @@ await eachMutant(mutations, async (m, mutated, load) => {
     counts: { bad: () => counts(l.solveLines, d.BeyondExact, 11, 1000).bad || null },
     scaled: { bad: () => scaled(mutated as Check, 5000, 5010).bad || null },
     zones: { bad: () => zones(d.Zone, d.BeyondExact, 5, 400, 2 ** 48, 10).bad || single(d.Zone, d.BeyondExact, 7, 60_000).bad || null },
+    advice: { programs: () => advice.map((a) => a.name), bad: (x) => advised(mutated as Check, x as string) },
     programs: { programs: () => cases.map((c) => c.name), bad: (x) => { const c = cases.find((y) => y.name === x)!, r = both(mutated as Check, c.make, c.P); return r.big === c.want ? null : r.big; } },
   };
   const r = foundBy(m.name, (m as (typeof mutations)[number]).by, gates);
