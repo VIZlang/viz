@@ -23,6 +23,7 @@ import { DurableRuntime, StoreBreach } from "../src/runtime/durable/index.js";
 import { serveDurable, serveHttp } from "../src/runtime/http-store.js";
 import { Runtime, type Delivery, type Generated } from "../src/runtime/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
+import { wellFormed } from "../src/runtime/trace.js";
 import { playNew } from "./differential/play-new.js";
 import { referenceKeyed } from "./differential/reference.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -205,7 +206,7 @@ service S { provides timer: Ask  provides timeout: Key max 2  external fine(v: T
 type Served = { serveHttp: typeof serveHttp; serveDurable: typeof serveDurable; StoreBreach: typeof StoreBreach };
 /** The step of a timer and of a contract's timeout for which the host's source gives a value that the instance has, over both adapters, in a time of the test's own: what the adapter does then, as the
  *  entries that it makes, each with the instant and the generation, and what the host is told. Each `retryDelay` is 100 ms */
-async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach: Breach }: Served, g: Generated): Promise<Record<string, string | null>> {
+async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach: Breach }: Served, g: Generated, sem: Semantics): Promise<Record<string, string | null>> {
   type Sends = (msg: "Go" | "Stop") => void;
   /** `bad`: how many of the first values the instance has; `until`: how long the time goes on; `then`: what the host does once the step was refused, and `told` as it is told of it; `late`: the step comes after the
    *  lag, and `breaks`, an `onBreach` that throws; `hears`: it has `onViolation`; `own`: and a `schedule`; `again`: the service is started again; `want`: what comes of it (`durable`: over `serveDurable`) */
@@ -229,13 +230,16 @@ async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach
     now = 0;
     due.clear();
     let k = 0, generation = 0, armed: { timer: string; port: string; msg: string; generation: number; key?: string } | undefined;
-    const store = new MemoryStore(), calls: [at: number, what: string][] = [], told: string[] = [];
+    // (`lines`: the trace of each start. The runs of one store are one trace)
+    const store = new MemoryStore(), calls: [at: number, what: string][] = [], told: string[] = [], lines: string[][] = [];
     const host = {
       clock: () => now + (c.late && now >= 20 ? 120_000 : 0), retryDelay: 100, peers: {}, onNotice: () => {}, fresh: () => (k++ < (c.bad ?? 1) ? "#x" : `#own-${k}`), externals: { fine: () => true }, onError: (e: Error) => { told.push(e.name); c.told?.(send); },
       ...(c.hears ? { onViolation: () => { told.push("onViolation"); } } : {}), ...(c.own ? { schedule: (t: typeof armed) => { armed = t; } } : {}), ...(c.breaks ? { onBreach: () => { throw new Breach("another", { verdict: "breach", failed: ["of another instance"] } as never); } } : {}), ...c.options,
     };
     const start = async () => {
-      const s = await (durable ? overStore(g, { ...host, store, generation: ++generation, peerAuth: "none" } as never) : overHttp(g, host as never, host as never)), rt = s.runtime as unknown as Record<"fire" | "timeout", (...a: unknown[]) => Delivery>;
+      const its: string[] = [], write = (line: string): void => { its.push(line); }, traced = { ...host, trace: durable ? () => ({ write, sync: () => {} }) : write };
+      lines.push(its);
+      const s = await (durable ? overStore(g, { ...traced, store, generation: ++generation, peerAuth: "none" } as never) : overHttp(g, traced as never, traced as never)), rt = s.runtime as unknown as Record<"fire" | "timeout", (...a: unknown[]) => Delivery>;
       for (const how of ["fire", "timeout"] as const) {
         const f = rt[how].bind(rt);
         rt[how] = (...a) => {
@@ -245,14 +249,20 @@ async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach
       }
       return s;
     };
-    let s = await start(), m = 0;
+    let s = await start(), m = 0, over = false;
+    const close = async (): Promise<void> => { if (durable && !over) (s.runtime as unknown as { exportTrace(): unknown }).exportTrace(); over = true; await s.close(); };
     const send = (msg: "Go" | "Stop"): void => { s.runtime.receive("e", port, msg, msg === "Go" ? ["#x"] : [], { id: `m${++m}`, ...(port === "timeout" ? { key: "#k" } : {}) }); };
     send("Go");
     await goesTo(20);
-    await c.then?.({ send, close: () => s.close(), fire: () => { const t = armed!; if (port === "timer") s.runtime.fire("e", t.timer, t.generation); else s.runtime.timeout("e", t.port, t.msg, t.generation, t.key); } });
-    if (c.again) { await s.close(); calls.push([now, "started again"]); s = await start(); }
+    await c.then?.({ send, close, fire: () => { const t = armed!; if (port === "timer") s.runtime.fire("e", t.timer, t.generation); else s.runtime.timeout("e", t.port, t.msg, t.generation, t.key); } });
+    if (c.again) { await close(); calls.push([now, "started again"]); s = await start(); over = false; }
     await goesTo(c.until ?? 1000);
-    await s.close();
+    await close();
+    // (each try that was refused is in the trace, with its cause. A start that makes no step writes nothing, and the next run of a store may export an entry again, as the same line)
+    for (const part of durable ? [lines] : lines.filter((l) => l.length).map((l) => [l])) { const w = wellFormed(part, { sem }); if (!w.ok) return `the trace breaks ${w.rule}: ${w.why}`; }
+    const cause = (l: string) => (JSON.parse(l) as { refusal?: { violation: { code?: string } } }).refusal?.violation.code;
+    const refused = [...new Set(lines.flat())].filter((l) => cause(l) === "runtime.new_not_fresh").length, tried = calls.filter(([, x]) => /new_not_fresh|throws StoreBreach/.test(x)).length;
+    if (refused !== tried) return `${tried} tries were refused, and the trace has ${refused}`;
     const gaps = [...new Set(calls.slice(1).map(([at], i) => at - calls[i]![0]))];
     return `${calls.length > 5 ? `${calls.length} times, each ${gaps.join(" or ")} ms after the last: ${[...new Set(calls.map(([, x]) => x))].join()}` : calls.map(([at, x]) => `${at}: ${x}`).join(", ")}; told ${told.length > 5 ? `${told.length} times` : told.join() || "nothing"}`;
   };
@@ -494,10 +504,10 @@ try {
     const went = all({ ...((await from("runtime/index.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Code), missed = (m as (typeof CHECKS)[number]).finds.filter((name) => went[name] === null);
     line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
   }, false, false);
-  const timers = await loadGenerated(load(...TIMED), tmp, "timed");
-  for (const [name, went] of Object.entries(await timed({ serveHttp, serveDurable, StoreBreach }, timers))) line(went === null, `the step of a timer that \`fresh\` has refused: ${name}${went === null ? "" : `: ${went}`}`);
+  const timing = load(...TIMED), timers = await loadGenerated(timing, tmp, "timed"), timersSem = semantics(timing, undefined, true);
+  for (const [name, went] of Object.entries(await timed({ serveHttp, serveDurable, StoreBreach }, timers, timersSem))) line(went === null, `the step of a timer that \`fresh\` has refused: ${name}${went === null ? "" : `: ${went}`}`);
   await eachMutant(ADAPTERS, async (m, _check, from) => {
-    const went = await timed({ ...((await from("runtime/http-store.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Served, timers), { finds, on } = m as (typeof ADAPTERS)[number], missed = finds.filter((name) => !went[name]?.includes(`${on}, a timer`) || !went[name].includes(`${on}, a timeout`));
+    const went = await timed({ ...((await from("runtime/http-store.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Served, timers, timersSem), { finds, on } = m as (typeof ADAPTERS)[number], missed = finds.filter((name) => !went[name]?.includes(`${on}, a timer`) || !went[name].includes(`${on}, a timeout`));
     line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
   }, false, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); disposeWorkers(); }

@@ -14,6 +14,9 @@
 // what an instance can be told apart by is its own: its clock, its counters and its externals' answers are those of its
 // own trace, so a runtime that kept one of them for two instances would fail here.
 //
+// Half of the runs keep a trace (`RuntimeOptions.trace`), and its lines are among what is compared: all but the number of the line, which
+// counts those of all instances, and the hashes made of it. Each has to go on from the line of the same entity before it.
+//
 //   npx tsx test/instances-apart.ts [--count N] [--from SEED] [--verbose]
 //   npx tsx test/instances-apart.ts --mutations    the mutations: each must be found
 import fs from "node:fs";
@@ -59,7 +62,7 @@ class Stage {
   between: () => void = () => {};
   /** is told of each call of the host, with its answer (`at`: the messages that the handler had sent) */
   heard: (name: string, args: unknown[], result: unknown, at: number) => void = () => {};
-  constructor(R: Runtimes, g: source.Generated, pair: Pair) {
+  constructor(R: Runtimes, g: source.Generated, pair: Pair, traced: boolean) {
     const top = () => this.on[this.on.length - 1], w = watchSends(g), pure = new Set(pair.service.pure ?? []);
     const told = (name: string, answer: (args: unknown[]) => unknown = () => undefined) => (...args: unknown[]) => {
       const me = top(), at = w.sends();
@@ -69,7 +72,10 @@ class Stage {
       this.heard(name, args, result, at);
       return result;
     };
+    const line = told("trace");
     this.rt = new R.Runtime(w.generated, {
+      // (the header comes once, before the first line of whichever entity)
+      ...(traced ? { trace: (text: string) => { const e = JSON.parse(text) as Record<string, unknown>; if (!e["viz-trace"]) line(top().p.goesOn(e)); } } : {}),
       externals: Object.fromEntries([...pair.service.externals.keys()].map((name) => [name, told(name, (args) => {
         // (a pure one answers a call again as it did in this player's trace: another's answer is the other's)
         const me = top(), k = JSON.stringify([name, args]), had = me.p.known.get(k);
@@ -110,7 +116,15 @@ class Stage {
 class Player {
   readonly known = new Map<string, boolean>();
   private ids: string[] = [];
+  /** the hash of the last line of this entity's trace */
+  private chain: unknown = null;
   constructor(readonly entity: string) {}
+  /** a line of the trace, without what depends on the lines of other entities, and with whether it goes on from this entity's last one */
+  goesOn({ c: _c, hprev, hstate, breach, ...e }: Record<string, unknown>): unknown {
+    const after = hprev === this.chain;
+    this.chain = hstate;
+    return { ...e, ...(breach ? { breach: (breach as { breach: unknown }[]).map((b) => b.breach) } : {}), after };
+  }
   /** what a call gave, as text, with the ids of this entity's messages by their order */
   text(x: unknown, run: string): string {
     const t = JSON.stringify(x, (_k, v) => (Object.is(v, -0) ? "-0" : v)), e = JSON.stringify(this.entity).slice(1, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -129,8 +143,8 @@ class Player {
 const keyOf = (entity: string) => `#1@${NAMES.indexOf(entity)}`;
 
 /** Runs a trace alone, on entity `entity` of a runtime of its own, held to `viz run`: the calls it made of the runtime. */
-async function alone(R: Runtimes, pair: Pair, g: source.Generated, trace: Trace, entity: string): Promise<{ calls: Call[]; why: string | null }> {
-  const st = new Stage(R, g, pair), p = new Player(entity), calls: Call[] = [], key = keyOf(entity), per = !!pair.component.per;
+async function alone(R: Runtimes, pair: Pair, g: source.Generated, trace: Trace, entity: string, traced = false): Promise<{ calls: Call[]; why: string | null }> {
+  const st = new Stage(R, g, pair, traced), p = new Player(entity), calls: Call[] = [], key = keyOf(entity), per = !!pair.component.per;
   const base = dateBase(g.component.clocks), env = { now: base, lines: {} as Record<string, number> };
   // the host's side, for the harness: the messages sent, the generations asked for, and the calls of the externals
   const out: source.Outbound[] = [], gens = new Map<string, number>(), asked: { name: string; args: Value[]; at: number; result: boolean }[] = [];
@@ -172,8 +186,8 @@ async function alone(R: Runtimes, pair: Pair, g: source.Generated, trace: Trace,
 
 /** Plays the calls of each trace in one runtime, in an order that `rnd` chooses, some inside others: the first that gives
  *  something else than it gave alone, or null. */
-function together(R: Runtimes, pair: Pair, g: source.Generated, lists: { entity: string; calls: Call[] }[], rnd: () => number): { why: string | null; nested: number } {
-  const st = new Stage(R, g, pair), all = lists.map((l) => ({ p: new Player(l.entity), calls: l.calls, at: 0 }));
+function together(R: Runtimes, pair: Pair, g: source.Generated, lists: { entity: string; calls: Call[] }[], rnd: () => number, traced: boolean): { why: string | null; nested: number } {
+  const st = new Stage(R, g, pair, traced), all = lists.map((l) => ({ p: new Player(l.entity), calls: l.calls, at: 0 }));
   let why: string | null = null;
   const turn = (): boolean => {
     const may = all.filter((x) => x.at < x.calls.length && !st.busy(x.p));
@@ -216,16 +230,16 @@ async function program(R: Runtimes, name: string, svc: string, comp: string, tmp
   for (let r = 0; r < rounds; r++) {
     const names = [...NAMES].sort(() => rnd() - 0.5).slice(0, rnd() < 0.5 ? 2 : 3);
     // the longest traces half of the time: the others end soon
-    const lists: { entity: string; calls: Call[] }[] = [];
+    const lists: { entity: string; calls: Call[] }[] = [], traced = r % 2 === 1;
     for (const entity of names) {
-      const trace = all[Math.floor((rnd() < 0.5 ? rnd() * 0.2 : rnd()) * all.length)], a = await alone(R, pair, g, trace, entity);
+      const trace = all[Math.floor((rnd() < 0.5 ? rnd() * 0.2 : rnd()) * all.length)], a = await alone(R, pair, g, trace, entity, traced);
       // (a trace that the conformance suite does not hold may part from `viz run`: a `new` takes another name where the runtime keeps a record that
       // the model dropped, and then the rest of the trace names a value that is not there. The calls up to there are played all the same)
       if (a.why && /\bnew\b/.test(pair.componentSrc)) { t.cut++; if (verbose) console.log(`  (${name}, the trace to "${trace.target}", ends early: ${a.why})`); }
       else if (a.why) { t.failures.push(`${name}, alone, the trace to "${trace.target}": ${a.why}`); return; }
       lists.push({ entity, calls: a.calls });
     }
-    const got = together(R, pair, g, lists, rnd);
+    const got = together(R, pair, g, lists, rnd, traced);
     t.rounds++; t.calls += lists.reduce((n, l) => n + l.calls.length, 0); t.nested += got.nested;
     if (got.why) { t.failures.push(`${name}, round ${r + 1}: ${got.why}`); return; }
   }
@@ -301,6 +315,7 @@ const MUTATIONS: (Mutation & { on: string[]; by?: "ends" | "a late Ack" })[] = [
   { name: "the messages in flight are one table for all instances", file: "runtime/index.ts", from: "return { state, inflight: new Map(),", to: "return { state, inflight: ((this as any).all ??= new Map()),", on: ["two new around an external"] },
   { name: "the generations are one table for all instances", file: "runtime/index.ts", from: "exch: this.sem.ports.map(() => null), gen: new Map(),", to: "exch: this.sem.ports.map(() => null), gen: ((this as any).all ??= new Map()),", on: ["a timer around an external"] },
   { name: "the peers' sides are one table for all instances", file: "runtime/index.ts", from: "late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(thi", to: "late: new Set(), lagged: new Set(), peer: ((this as any).all ??= new Map()), replies: new Map(), ...(thi", on: ["two new around an external"] },
+  { name: "the chain of the trace is one for all instances", file: "runtime/trace.ts", from: "at = this.chain.get(x) ?? { v: 0, h: null }", to: "at = [...this.chain.values()].at(-1) ?? { v: 0, h: null }", on: ["two new around an external"] },
   { name: "the clock of the runtime is that of its latest step", file: "runtime/index.ts", from: "    return t;\n  }\n  /** the error of the clock", to: "    return ((this as any).top = Math.max((this as any).top ?? t, t));\n  }\n  /** the error of the clock", on: ["a timer around an external"] },
   { name: "one entry at a time in the runtime, not on each entity", file: "runtime/index.ts", from: "      was = this.holding(entity);", to: "      was = this.holding(entity) ?? [...this.holds.values()].at(-1);", on: ["two new around an external"] },
   { name: "the memo of the pure externals is one for all instances", file: "run/step.ts", from: "const memo: readonly Memo[] = n.px ?? [], added: Memo[] = [];", to: "const memo: readonly Memo[] = ((this as any).all = [...(this as any).all ?? [], ...n.px ?? []]), added: Memo[] = [];", on: ["two new around an external"] },

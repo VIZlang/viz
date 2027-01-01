@@ -182,6 +182,9 @@ serves a folder; set whatever runs yours not to start it again on exit code 2. A
 error says what to mend first. More is in the
 [language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md), "A service that keeps its state in a folder".
 
+To have a trace of the run, give `trace: traceFiles("traces")` (from `vizlang/runtime`) and call `service.runtime.exportTrace(50)` from time
+to time, and again at once where it returns `more`: each step is then in a file with what it read and what came of it. It is in the same reference, "The trace of a run".
+
 `viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the service. Both adapters refuse a contract with
 `request`, for now: such a component runs in process, with `Runtime` of `vizlang/runtime`.
 

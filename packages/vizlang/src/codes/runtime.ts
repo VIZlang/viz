@@ -26,6 +26,8 @@ export const RUNTIME = {
   // not a step's error either: the entry (receive, fire, timeout, tick or settle) throws it before it changes
   // anything; an adapter's answer that throws it refuses that adapter's step as any adapter's error does
   "runtime.reentrant_delivery": { rule: "spec.md#generating-code-and-running-it", summary: "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.", values: ["entity", "entry"] },
+  // not a step's error: `exportTrace` of the durable runtime throws it
+  "runtime.reentrant_export": { rule: "spec.md#the-trace-of-a-run", summary: "A call of exportTrace from a function of the host that an export of the same runtime is calling (onStoreBreach, say, or the trace's own file). It is refused, and appends nothing. The export that is going on goes on where that function catches the error, and ends with it where it does not: nothing is lost, since the next one appends what is left.", values: [] },
   // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
   "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded." },

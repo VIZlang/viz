@@ -172,9 +172,13 @@ are this document's.
   asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
-  PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
+  PO4, section 8); `hprev`, the SHA-256 of the state record it replaced, taken with the hash of the commit record
+  that wrote it in that commit's own `live` entry left empty (item2-proof.md I2-F5, decision (a), built in M6b), so
+  that `hprev` is the `hstate` of the commit that wrote the record replaced; `hstate`, the SHA-256 of the state record it
   wrote, taken with the hash of this commit record in its own `live` entry (2.2) left empty: that entry holds the
-  commit record's hash, which holds `hstate`, so neither hash can cover the other.
+  commit record's hash, which holds `hstate`, so neither hash can cover the other. Both are one function of a state
+  record (`stateHash`, `src/runtime/store/rule.ts`), so a chain of commit records links `hprev` to the predecessor's
+  `hstate` and can be verified from the records alone (the log's rule W2, item2-proof.md 2.4).
 - **The outbox entries** `O(x, v, c, j)`, `j = 1..n`: the messages the commit sent, in order: the `Outbound` of
   `index.ts` (entity, port, message, values, id, key) and the queue it belongs to (port and conversation).
 
@@ -187,14 +191,17 @@ commit of the runtime deletes one.
 
 `man` of a state record of version `v` written by commit `c`:
 - `v` and `c`;
-- `hprev`: the SHA-256 of the state record it replaced (as the design asks; section 5.6 says what it is used for);
+- `hprev`: the SHA-256 of the state record it replaced, its writer's own `live` entry left empty: the `hstate` of the
+  commit that wrote it (2.1; section 5.6 says what it is used for);
 - `input`: the ids of its input (one, or a unit's messages for a unit receipt, 3.7), or none;
 - `n` and `hout`: the number of its outbox entries and the SHA-256 of their sequence;
 - `live`: the set of keys, each with the SHA-256 of its record, of every commit record and outbox entry the instance
   must hold after this commit, each outbox entry with its status, `unsettled` or `settled`, and each commit record
   that has an input with the input's id and its status, `pending` (its acknowledgement may have been given, and its
-  executor has not marked it since) or `acknowledged` (section 3.4). A status is a field of the manifest, not of the
-  record: changing it changes no record and no record's hash.
+  executor has not marked it since) or `acknowledged` (section 3.4), and, with an export (item2-proof.md 2.3, M6b),
+  each commit record marked `exported` once the exporter has appended its entry and synced the export file (the
+  deletion rule's clause D3 releases a commit record only once so marked). A status is a field of the manifest, not
+  of the record: changing it changes no record and no record's hash.
 
 `live` extends the design's manifest. It is what lets one state record name the records of earlier versions that are
 still kept (an outbox entry waits in its queue across many commits, a commit record waits out its response
@@ -901,8 +908,10 @@ an earlier version may have left it (shown: a step cut at the capture), and a re
 it is handed over by nobody, and on a queue in order the next settlement clears it. Where it fills its queue there is none (shown: every later send was refused, `queue_full`), so the operator settles it by its id (`settleUnit`), as `lost` alone:
 a run hands a message from its entry only, so no receiver took it, and none will (OU). A refused step whose undoing, or the report of whose breaches, such an error cuts commits no observation either, nor does a taken one whose report is cut, so the next attempt finds the breach again and it is told
 (`untold`; both checked by `strayTorn`). An answer of the
-transport that such an error cuts before its settlement has begun marks `x` too, and its unit is handed again as one whose outcome is unknown. The end of an entry frees its instance by a plain write, so an error there keeps it from nobody.
-The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. A try of a hand-off that throws is told so too, for each unit. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer of the transport, cut at each internal call of the two runtimes.)
+transport that such an error cuts before its settlement has begun marks `x` too, and its unit is handed again as one whose outcome is unknown. So does such an error once the host is told of a unit in flight with no attempt under way (its outcome unknown, nothing of it sent, or deferred):
+the host's pause for it may not have begun, or the unit be held for a pause that nobody ends, so it is held no more, and the wake is the mark's (shown: a unit that stayed in flight for the rest of the run, as the
+adapter's pause was cut). The end of an entry frees its instance by a plain write, so an error there keeps it from nobody.
+The HTTP adapter gives `onError` the first such error of a firing, and every 32nd after it, each counted by its text; the mark is told each time. A try of a hand-off that throws is told so too, for each unit. (Checked by `owedTorn` of `test/broker-torn.ts`: a firing, a timeout, a message and an answer of the transport, cut at each internal call of the two runtimes, up to the start of the adapter's pause for a unit that it is to hand again; and an answer cut twice, the second time there.)
 
 Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark, also when an entry
 taken meanwhile has paid, since the queue the error cut may have had its turn: the wake the host was asked for hands it.
@@ -1606,7 +1615,8 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    otherwise (EA2), and `α` changes as the rule changes the state (durable-l0.md, case T13); before that take, the
    early sends of lemma F that `ρ`'s lineage made before it (messages that arrive later), each an `env_send` that
    waits in the queue to the component and changes nothing of `α` (4.4).
-8. **A step refused as a violation.** It commits nothing (or an observation commit, which changes no component part).
+8. **A step refused as a violation.** It commits nothing of the step: only its refusal entry (item2-proof.md, Q3), an
+   observation commit, which changes no component part.
    For a violation that the step function gave (T11 of durable-l0.md), by L0 the model's step from `α(K)` is the same
    violation (`ρ` chosen, as `E` ends there, with `G` empty on the step's queues: lemma F), so `ρ` followed by that step
    ends in the violation; the observation of `E` records the refusal at that point, as `viz run` records the violation.
@@ -2079,9 +2089,11 @@ with fencing, outside W-ext and W-peer, and, with R6, at all.
   Evidence: gates `texts` of `packages/vizlang/test/durable-store.ts` and `durable-engine.ts` (both functions written a second time, a chain
   whose bytes are those of the version before the change, each way to change a value, how often a long text is written, strings cut at every
   place of a pair, texts not canonical and damaged) and their mutations.
-- **`hprev`**, the hash of the replaced state record, cannot be checked by K0 to K5: the record it names is gone once
-  replaced. It is kept for the audit of the engine's log (every state record is in the log until compaction, so a
-  tool can verify the chain from the log), and for N4 in 0.4. PO2 does not use it; the design's manifest keeps it.
+- **`hprev`**, the hash of the replaced state record (its writer's own `live` entry left empty, I2-F5 (a)), cannot be
+  checked by K0 to K5: the record it names is gone once replaced. It equals the `hstate` of the commit that wrote that
+  record, which its commit record keeps: so the chain of an instance's commit records (and of the log's entries,
+  item2-proof.md W2) is verified from the records alone, with no state record but the head. It is kept for that
+  audit, for the audit of the engine's log, and for N4 in 0.4. PO2 does not use it; the design's manifest keeps it.
 - **NU, nonce uniqueness.** A commit id is (the run's nonce, a counter). Two runs with one nonce could write the same
   keys, and P2's lost-update witness needs distinct keys. The nonce is 128 bits from `crypto.randomBytes`; the
   probability that two of n runs share one is below n²/2^129. A durable counter of runs would not do: two processes
