@@ -15,7 +15,7 @@ import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import { commitId, newNonce, type Change, type Clock, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
 import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType, type Plan } from "./bind.js";
-import { Logs, TRUNCATED, doubts, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
+import { LogShut, Logs, TRUNCATED, doubts, type Delayed, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
 import { beat, before, done, opened, read, remove, report, step, type Count, type Full } from "./rules.js";
 
 // ---------------------------------------------------------------- what a host has
@@ -28,16 +28,19 @@ export interface Appended { outcome: "appended"; at: PlaceOf }
 export interface NoRoom { outcome: "full"; free: number; group?: string; key?: Json }
 /** A message that is in the log. `key` and `fields` as on the wire; `time`: of its append, in ms */
 export interface Message { at: PlaceOf; key: Json; message: string; fields: Record<string, Json>; time: number }
-/** `next`: the place to go on from. `end`: there is nothing more for now. `gone`: messages at the place that was asked for, or after it, have left. None is given then, and `next` is the first place after which none has left */
-export interface Read { records: Message[]; next: PlaceOf; end: boolean; gone?: true }
+/** `next`: the place to go on from. `end`: there is nothing more for now. `gone`: messages at the place that was asked for, or after it, have left. None is given then, and `next` is the first place after which none has left. `damaged`: nothing is done on the log in this run, and why:
+ *  messages can be missing, without a word at their place. Only who asked for it (`damaged: true`) gets that */
+export interface Read { records: Message[]; next: PlaceOf; end: boolean; gone?: true; damaged?: string }
 /** A group in a report. `left`: what it has not done of what is in the log, and `first` the first of it. `marks`: the keys for which it will be told `Truncated`. `held`: the instances that have a message in hand, each once for each.
- *  `stalled`: the messages that do not go on in this run, how often each came, and since when */
+ *  `stalled`: the messages that do not go on in this run, how often each came, and since when. `waits`: those whose step waits, for room in a log or on the disk, or for a place of `max` on the port, what has waited longest first, and since when it first had to.
+ *  `mark`: it is the `Truncated` that stands for the missing messages of its key up to that place */
 export interface GroupReport {
   name: string; component: string;
   began: { place: GroupRecord["began"]["place"]; gone: number };
   left: Count; first?: { at: PlaceOf; key: Json; time: number };
   marks: number; held: string[]; kept: Count;
-  stalled: { at: PlaceOf; key: Json; why: Stalled["why"]; times: number; since: number }[];
+  stalled: { at: PlaceOf; key: Json; mark?: true; why: Stalled["why"]; times: number; since: number }[];
+  waits: { at: PlaceOf; key: Json; mark?: true; for: Delayed["for"]; since: number }[];
 }
 export interface LogReport {
   name: string; id: string;
@@ -47,6 +50,10 @@ export interface LogReport {
   start: number; end: number;
   /** what is in the log; and the bodies that are kept for a group that has the message in hand, though it left */
   records: Count; kept: Count;
+  /** how many steps wait for room to append to it, those of timers too, and since when the one that has waited longest does */
+  waits: { count: number; since?: number };
+  /** nothing is done on the log in this run, and why */
+  damaged?: string;
   groups: GroupReport[];
 }
 /** A log, for a program outside the components */
@@ -54,8 +61,9 @@ export interface LogHandle {
   readonly name: string;
   /** One message, at the end of the log. An append that got no answer (a crash) may be there, and made again it is there twice: what has to be there once comes in by a port of a component */
   append(message: string, key: Json, fields?: Readonly<Record<string, unknown>>): Promise<Appended | NoRoom>;
-  /** The messages from a place on, or from the start of the log: whole ones, of `most` bytes together (1 MiB), and one at least if there is one. The log keeps nothing of who read: that is the caller's place */
-  read(from?: PlaceOf, o?: { most?: number }): Promise<Read>;
+  /** The messages from a place on, or from the start of the log: whole ones, of `most` bytes together (1 MiB), and one at least if there is one. The log keeps nothing of who read: that is the caller's place. A log on which nothing
+   *  is done in this run is not read, since a message can be missing there: with `damaged: true` what is there is given, and the answer says so */
+  read(from?: PlaceOf, o?: { most?: number; damaged?: boolean }): Promise<Read>;
   report(): LogReport;
 }
 
@@ -191,7 +199,7 @@ export class Host {
     for (const f of plan.frames) this.frame(now, f.log, f.changes);
     if (!plan.frames.length && names().length) this.frame(now);
     for (const text of plan.notices) this.tell(text);
-    for (const { log, why } of doubted) this.tell(`log_damaged: the log ${log}: ${why}. No message of it is handed over, and a step that appends to it is not made. What does not touch it goes on`);
+    for (const { log, why } of doubted) this.tell(`log_damaged: the log ${log}: ${why}. No message of it is handed over, a step that appends to it is not made, and a read from outside is refused if it does not say damaged: true. What does not touch it goes on`);
     if (least - own > MINUTE) this.tell(`log_clock: the clock of this machine is ${span(least - own)} behind the last time that is on record in the folder. The time of the logs goes on from there, and never back, so each message has a time that is so much ahead. If that clock was ahead before, this is all; if it is behind now, set it right`);
     // (a host with a clock of its own has one clock: it does not stand still for its timers alone)
     this.run = new Logs({
@@ -297,7 +305,7 @@ export class Host {
     return Object.freeze({
       name,
       append: async (message: string, key: Json, fields: Readonly<Record<string, unknown>> = {}) => { await undefined; this.live(); return this.append(log(), message, key, fields); },
-      read: async (from?: PlaceOf, { most = MOST }: { most?: number } = {}) => { await undefined; this.live(); return this.read(log(), from, most); },
+      read: async (from?: PlaceOf, { most = MOST, damaged = false }: { most?: number; damaged?: boolean } = {}) => { await undefined; this.live(); return this.read(log(), from, most, damaged); },
       report: () => { this.live(); return this.report(log()); },
     });
   }
@@ -312,12 +320,14 @@ export class Host {
     return { outcome: "full", free, ...(group !== undefined && { group }), ...(way !== undefined && { key: valueOf(way) }) };
   }
 
-  private read(log: Log, from: PlaceOf | undefined, most: number): Read {
+  private read(log: Log, from: PlaceOf | undefined, most: number, anyway: boolean): Read {
     if (!(Number.isSafeInteger(most) && most > 0)) throw new TypeError(plain(`read: most is a whole number of bytes above 0, not ${String(most)}`));
+    const why = this.run.why(log.name), damaged = why !== undefined && { damaged: why };
+    if (damaged && !anyway) throw new LogShut(log.name, `${why}. A read with damaged: true gives what is there`);
     const { start, end } = log.pieces[0]!, r = read(log, 0, from === undefined ? start : this.offsetOf(log, from), most), type = typeOf(log);
-    if ("start" in r) return { records: [], next: placeAt(log, start), end: start === end, gone: true };
+    if ("start" in r) return { records: [], next: placeAt(log, start), end: start === end, gone: true, ...damaged };
     if ("end" in r) throw refused("runtime.log_place", `the place ${from!} is after the end of the log ${log.name}, ${placeAt(log, end)}: this folder does not have what was before that place. So it is an older copy of the folder that gave it, and nobody said so. Start the service with restored: true, once`, { log: log.name, place: from!, why: "end" });
-    return { records: r.records.map((e): Message => ({ at: placeAt(log, e.at[3]), key: valueOf(e.key), ...fieldsOf(type, this.bodyAt(log, e.at)), time: e.time })), next: placeAt(log, r.to), end: r.to === end };
+    return { records: r.records.map((e): Message => ({ at: placeAt(log, e.at[3]), key: valueOf(e.key), ...fieldsOf(type, this.bodyAt(log, e.at)), time: e.time })), next: placeAt(log, r.to), end: r.to === end, ...damaged };
   }
   private bodyAt(log: Log, at: Position): Json {
     const body = this.store.body(log.name, at);
@@ -333,14 +343,17 @@ export class Host {
   }
 
   private report(log: Log): LogReport {
-    const r = report(log), type = typeOf(log), stalled = this.run.stalled().filter((s) => s.log === log.name), { age, room } = log.limits;
+    const r = report(log), type = typeOf(log), why = this.run.why(log.name), { age, room } = log.limits, stalled = this.run.stalled(), waits = this.run.delayed();
+    const of = <T extends Stalled | Delayed>(all: readonly T[], group: string): T[] => all.filter((s) => s.log === log.name && groupName(s.component ?? "", s.port) === group);
+    const what = (s: Stalled | Delayed) => ({ at: placeAt(log, s.at[3]), key: valueOf(s.key), ...(s.mark && { mark: s.mark }) });
     return {
       name: r.name, id: r.id, limits: { ...(age !== undefined && { age }), ...(room && { room: { ...room } }), largest: type.text }, takes: type.messages.map((m) => m.name),
-      start: r.start, end: r.end, records: r.records, kept: r.kept,
+      start: r.start, end: r.end, records: r.records, kept: r.kept, waits: this.run.queued(log.name), ...(why !== undefined && { damaged: why }),
       groups: r.groups.map(({ name, component, began, left, first, marks, kept }, i): GroupReport => ({
         name, component, began: { place: began.place, gone: began.gone }, left, ...(first && { first: { at: placeAt(log, first.at[3]), key: valueOf(first.key), time: first.time } }),
         marks, held: [...log.groups[i]!.rows.values()].flatMap(({ h }) => (h ? [h.by] : [])), kept,
-        stalled: stalled.filter((s) => groupName(s.component ?? "", s.port) === name).map((s) => ({ at: placeAt(log, s.at[3]), key: valueOf(s.key), why: s.why, times: s.times, since: s.since })),
+        stalled: of(stalled, name).map((s) => ({ ...what(s), why: s.why, times: s.times, since: s.since })),
+        waits: of(waits, name).map((s) => ({ ...what(s), for: s.for, since: s.since })),
       })),
     };
   }

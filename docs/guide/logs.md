@@ -182,6 +182,25 @@ seven days there are two million: too many. With an `age` of eight hours there a
 longer belongs in the state of a component that reads the log, where it takes the room of what is known, and not of
 everything that happened.
 
+## When something does not go on
+
+`onNotice` tells of most of it: a log without room, a reader that is behind, a message that is given again and again.
+Each notice has its name first, and [the spec](../spec.md#components-and-logs-in-one-folder) has them all. To look for
+yourself, ask the log: `service.logs.orders.report()`. For each component that reads it you find
+
+- `left` and `first`: how much it has not done, and the first message of that;
+- `stalled`: the messages that do not go on, how often each was given, and why;
+- `waits`: the messages whose step waits, and since when. `for: "room"` means that a log it writes to is full, or the
+  disk is. `for: "place"` means that the component works on as many keys as its port allows (`max`), or that the last
+  place is kept for an older step that waits for room.
+
+The log itself has a `waits` too: how many steps wait for room to write to it. So you can go from one to the next: if the
+parcels wait for room, look who reads the log `parcels`, and what is in its `stalled`.
+
+A report can have `damaged`. Then the disk lost something of that log, or may have, and nothing is done on it. The notice
+`log_damaged` says what was found, at each start. `read` gives an error meanwhile, so that no program takes what is left
+for the whole. To look at what is there, call `read(undefined, { damaged: true })`.
+
 ## When the program changes
 
 A component keeps something for each of its ports, properties, variables and timers. So a program in which one of these is

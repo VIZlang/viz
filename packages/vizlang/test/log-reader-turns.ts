@@ -163,6 +163,24 @@ export const stories: Story[] = [
     same(w.order.slice(1).sort(), ["some jobs a 0 gap", "some jobs c 3 gap"], "what is given when they have left by age");
     w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); w.end();
   } },
+  { name: "a report: what waits, for what, and since when, as what it is now", run(kit, { some, copy }) {
+    const w = open(kit, [some], { limits: { in: { age: HOUR }, out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), from = w.now, all = (): unknown[] => w.logs.delayed().map((d) => [d.key, d.at[3], d.for, d.since - from, ...(d.mark ? ["gap"] : [])]), go = (): void => { w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); };
+    w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");
+    put(w, "in", "a", "w1"); put(w, "in", "b", "w2"); until(w, from + 1); same(all(), [], "two have the two places, and nothing waits");
+    put(w, "in", "c", "1"); until(w, from + 2); put(w, "in", "d", "w3"); until(w, from + 3); put(w, "in", "e", "w4"); until(w, from + 4);
+    same([all(), w.logs.queued("out")], [[['"#c"', 2, "place", 1], ['"#d"', 3, "place", 2], ['"#e"', 4, "place", 3]], { count: 0 }], "no place is free");
+    go(); put(w, "in", "f", "1"); until(w, from + 5);
+    same([all(), w.logs.queued("out"), w.logs.queued("in")], [[['"#c"', 2, "room", 1], ['"#e"', 4, "place", 3], ['"#f"', 5, "room", 4]], { count: 2, since: from + 1 }, { count: 0 }], "both places are free again: `d` has one, and the other is for `c` when it has room. Each waits since it first had to");
+    until(w, from + HOUR + 10);
+    same([w.order.slice(3), all()], [["some jobs c 2 gap", "some jobs e 4"], [['"#f"', 5, "place", 4, "gap"]]], "`c` has left by age, so it needs no place for long, and `e` has it; then `f` has left: its marker needs no room, and waits for a place");
+    put(w, "in", "g", "1"); until(w, from + 2 * HOUR + 20);
+    same(all(), [['"#f"', 5, "place", 4, "gap"], ['"#g"', 6, "place", HOUR + 10, "gap"]], "and one that left while it waited for a place waits since then");
+    go(); w.end();
+    const two = open(kit, [some, copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), t = two.now;
+    two.holds("out", "h1"); put(two, "out", "z", "0"); put(two, "out", "z", "1");
+    ["w1", "w2", "1", "2"].forEach((body, n) => { put(two, "in", "abcd"[n]!, body); until(two, t + n + 1); });
+    same(two.logs.delayed().map((d) => [d.key, d.for, d.since - t]), [['"#c"', "room", 2], ['"#c"', "place", 2], ['"#d"', "room", 3], ['"#d"', "place", 3]], "of two that read the log, the one that has waited longest is first");
+  } },
   { name: "RD6: a client gets no place before a step that waits, is told so, and has none itself", run(kit, { copy }) {
     const w = open(kit, [copy], { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), s = w.served[0]!;
     w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");

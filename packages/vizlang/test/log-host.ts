@@ -171,6 +171,10 @@ async function starts(H: Hosting): Promise<string | null> {
       const { h, notices } = start(H, f, { ...asks, create: false }, { as }), e = await caught(() => h.logs.orders!.append("Entry", "#k", { b: "#" }));
       if (notices.length !== 1 || !notices[0]!.startsWith(`log_damaged: the log orders: ${why}. `)) return `a log that the store doubts: the host is told ${J(notices)}`;
       if (!/^nothing is done on the log orders/.test(e?.message ?? "")) return `an append to a log that the store doubts: ${codeOf(e)}`;
+      const shutTo = await caught(() => h.logs.orders!.read()), page = await h.logs.orders!.read(undefined, { damaged: true }), fine = await h.logs.sent!.read(undefined, { damaged: true });
+      if (shutTo?.message !== `${e!.message}. A read with damaged: true gives what is there`) return `a read of a log that the store doubts: ${shutTo?.message}`;
+      if (page.damaged !== why || page.records.length || !page.end || "damaged" in fine || "damaged" in (await h.logs.sent!.read())) return `a read that says damaged: true: ${J(page)}, and of a log that is well: ${J(fine)}`;
+      if (h.logs.orders!.report().damaged !== why || "damaged" in h.logs.sent!.report()) return `the reports of the two: ${J([h.logs.orders!.report(), h.logs.sent!.report()])}`;
       if ((await h.logs.sent!.append("Entry", "#k", { b: "#" })).outcome !== "appended") return "another log of the folder takes nothing";
       h.close();
     }
@@ -179,6 +183,17 @@ async function starts(H: Hosting): Promise<string | null> {
     const other = start(H, f, wider("sent"), { as });
     if (f.log("sent").limits.age !== 5 * HOUR) return "the limits of another log are not changed";
     other.h.close();
+  }
+  {
+    // the same as the run goes on, and a read is the first to ask: nobody gets a page that lacks a message for a whole one
+    let part = false;
+    const f = new Folder(binding), as = (s: MemoryStore) => butFor(s, { log: ((name: string) => { const l = s.log(name); return l && name === "orders" && part ? (Object.assign(Object.create(l) as typeof l, { found: () => "0".repeat(64) })) : l; }) as never }), { h } = start(H, f, asks, { as });
+    await h.logs.orders!.append("Entry", "#k", { b: "#" });
+    const whole = await h.logs.orders!.read();
+    part = true;
+    const e = await caught(() => h.logs.orders!.read());
+    if (whole.records.length !== 1 || !/^nothing is done on the log orders in this run: its check found: L1.*A read with damaged: true gives what is there$/.test(e?.message ?? "")) return `a read that finds a log that lost a part: ${J(whole)}, ${e?.message}`;
+    h.close();
   }
   {
     // A store that did a part of a frame: the sum of a log is not the one on record. The opening asks it of every log, before it changes one, and a run before it computes the next frame on one, also an append from outside
@@ -194,6 +209,8 @@ async function starts(H: Hosting): Promise<string | null> {
     const two = start(H, f, { ...asks, create: false }, { as }), before = await append(two.h, "orders");
     part = true;
     const after = [await append(two.h, "orders"), (part = false, await append(two.h, "orders"))];
+    const left = await two.h.logs.orders!.read(undefined, { damaged: true }), ended = two.h.logs.orders!.report();
+    if (left.records.length !== 1 || !left.damaged?.startsWith("its check found: L1") || ended.damaged !== left.damaged) return `what is there of a log whose check found something: ${J(left)}, ${J(ended.damaged)}`;
     if (before !== null || !after.every((e) => shut.test(e?.message ?? "")) || (await append(two.h, "sent")) !== null) return `a check that finds something as the run goes on: ${J([before, ...after].map((e) => e?.message))}`;
     two.h.close();
   }
@@ -312,8 +329,8 @@ async function room(H: Hosting): Promise<string | null> {
   drain(h);
   const l = f.log("orders"), at = entries(l).find((e) => e.key === '"#k0"')!, rep = log.report(), left = entries(l).filter((e) => !done(l.groups[0]!, e)), sum = (es: readonly { size: number }[]) => ({ count: es.length, bytes: es.reduce((a, e) => a + e.size, 0) });
   const want = {
-    name: "orders", id, limits: { room: { bytes: limit, policy: "refuse" }, largest: 20 }, takes: ["Entry"], start: l.pieces[0]!.start, end: l.pieces[0]!.end, records: sum(entries(l)), kept: { count: 0, bytes: 0 },
-    groups: [{ name: "mail.jobs", component: "mail", began: { place: "beginning", gone: 0 }, left: sum(left), first: { at: `${id}:${left[0]!.at[3]}`, key: JSON.parse(left[0]!.key) as Json, time: left[0]!.time }, marks: 0, held: [`k${n}`, "k0"], kept: { count: 0, bytes: 0 }, stalled: [{ at: `${id}:${at.at[3]}`, key: "#k0", why: "again", times: 1, since: f.now }] }],
+    name: "orders", id, limits: { room: { bytes: limit, policy: "refuse" }, largest: 20 }, takes: ["Entry"], start: l.pieces[0]!.start, end: l.pieces[0]!.end, records: sum(entries(l)), kept: { count: 0, bytes: 0 }, waits: { count: 0 },
+    groups: [{ name: "mail.jobs", component: "mail", began: { place: "beginning", gone: 0 }, left: sum(left), first: { at: `${id}:${left[0]!.at[3]}`, key: JSON.parse(left[0]!.key) as Json, time: left[0]!.time }, marks: 0, held: [`k${n}`, "k0"], kept: { count: 0, bytes: 0 }, stalled: [{ at: `${id}:${at.at[3]}`, key: "#k0", why: "again", times: 1, since: f.now }], waits: [] }],
   };
   if (J(rep) !== J(want)) return `the report is\n${J(rep)}\nand not\n${J(want)}`;
   h.close();
@@ -339,6 +356,12 @@ async function room(H: Hosting): Promise<string | null> {
     const all = named(two.notices, "log_full");
     if (all.length !== n || !all.at(-1)!.includes(how) || !all.at(-1)!.includes(": a step of pass waits for 4")) return `a step that waits on for ${how || "less than that"}: the host is told ${J(all)}`;
   }
+  // and the report: whose step waits, for what, and since when
+  await two.h.logs.orders!.append("Entry", "#e", { b: "#" });
+  drain(two.h);
+  const ahead = two.h.logs.orders!.report(), there = two.h.logs.sent!.report(), ids = e.log("orders").id;
+  if (J(ahead.groups[0]!.waits) !== J([["#c", 2, 2 * MIN], ["#e", 3, 0]].map(([key, n, ms]) => ({ at: `${ids}:${n}`, key, for: "room", since: e.now - (ms as number) })))) return `the steps that wait for room are in the report as ${J(ahead.groups[0]!.waits)}`;
+  if (J([ahead.waits, there.waits, there.groups[0]!.waits]) !== J([{ count: 0 }, { count: 2, since: e.now - 2 * MIN }, []])) return `and the two logs say ${J([ahead.waits, there.waits, there.groups[0]!.waits])}`;
   two.h.close();
   return null;
 }
@@ -538,6 +561,7 @@ async function turns(H: Hosting): Promise<string | null> {
     if (!one?.includes(` does not go on with the message ${at} of the log orders: it was ended without an Ack each time.`)) return `of a message that is refused each time the host is told ${J(one)}`;
     const { groups: [g] } = h.logs.orders!.report();
     if (more.length || !two?.includes(` does not go on with the Truncated that stands for the missing messages of its key up to ${g!.stalled[0]?.at} of the log orders: it was ended without an Ack each time.`)) return `and of the marker for those that left: ${J(two)}, ${J(more)}, ${J(g)}`;
+    if (g!.stalled.length !== 1 || g!.stalled[0]!.mark !== true) return `the report has the marker as ${J(g!.stalled)}`;
     h.close();
   }
   {
@@ -679,17 +703,20 @@ const MUTATIONS: Mutation[] = [
   { name: "start-beat", gate: "start", what: "the clock is on record for a minute, whatever ages there are", from: "next: now + beat(ages)", to: "next: now + 2 * MINUTE" },
   { name: "start-unchecked", gate: "start", what: "an opening asks no log what its check finds", from: "const doubted = doubts(this.store);", to: "const doubted = this.store.doubted?.() ?? [];" },
   { name: "start-unchecked-run", gate: "start", what: "the host and its run take the word of the store for it, and ask no check", from: "?? found(checkLog(log, store.log(log)))", to: "", reader: true },
-  { name: "append-unchecked", gate: "start", what: "an append from outside is computed from a log that no check has passed", from: "?? this.wrong(log); if", to: "; if", reader: true },
+  { name: "append-unchecked", gate: "start", what: "an append from outside is computed from a log that no check has passed", from: "return this.shut.get(log) ?? this.wrong(log); }", to: "return this.shut.get(log); }", reader: true },
   { name: "append-checked-once", gate: "start", what: "a log whose check has found something is used again when it finds nothing", from: "if (why !== undefined) this.shut.set(log, why); return why; }", to: "return why; }", reader: true },
   { name: "start-full-clock", gate: "start", what: "a start that has nothing to change is refused on a full disk", from: "    if (r === \"full\" && name === undefined) return;\n", to: "" },
   { name: "start-full", gate: "start", what: "a full disk at a start is another run", from: "if (r === \"full\") throw refused(", to: "if (false) throw refused(" },
   { name: "place-life", gate: "outside", what: "a place of another life of the log is read", from: "if (id !== log.id) throw no(", to: "if (false) throw no(" },
   { name: "place-form", gate: "outside", what: "a place with a zero in front is one", from: "(0|[1-9][0-9]{0,14})$/", to: "([0-9]{1,15})$/" },
   { name: "place-end", gate: "outside", what: "a place after the end is the end", from: "if (\"end\" in r) throw refused(", to: "if (\"end\" in r) return { records: [], next: placeAt(log, end), end: true }; if (false) throw refused(" },
-  { name: "read-gone", gate: "outside", what: "a reader is not told that messages have left", from: "end: start === end, gone: true };", to: "end: start === end };" },
+  { name: "read-gone", gate: "outside", what: "a reader is not told that messages have left", from: "end: start === end, gone: true, ...damaged };", to: "end: start === end, ...damaged };" },
   { name: "read-gone-end", gate: "outside", what: "where all has left there is more to come", from: "end: start === end, gone", to: "end: false, gone" },
   { name: "read-start", gate: "outside", what: "a first read begins where messages have left", from: "from === undefined ? start : ", to: "from === undefined ? 0 : " },
-  { name: "read-more", gate: "outside", what: "a read says that there is nothing more", from: "next: placeAt(log, r.to), end: r.to === end };", to: "next: placeAt(log, r.to), end: true };" },
+  { name: "read-more", gate: "outside", what: "a read says that there is nothing more", from: "next: placeAt(log, r.to), end: r.to === end, ...damaged };", to: "next: placeAt(log, r.to), end: true, ...damaged };" },
+  { name: "read-shut", gate: "start", what: "a log on which nothing is done is read as any other", from: "if (damaged && !anyway) throw", to: "if (damaged && most < 0) throw" },
+  { name: "read-shut-untold", gate: "start", what: "a read of what is there says nothing of the damage", from: "end: r.to === end, ...damaged };", to: "end: r.to === end };" },
+  { name: "report-shut", gate: "start", what: "the report says nothing of the damage", from: "...(why !== undefined && { damaged: why }),", to: "" },
   { name: "read-most", gate: "outside", what: "a read of no bytes", from: "if (!(Number.isSafeInteger(most) && most > 0)) throw", to: "if (false) throw" },
   { name: "most-plain", gate: "outside", what: "a text that the caller gave is in an error as it is", from: "throw new TypeError(plain(`read: most is a whole number of bytes above 0, not ${String(most)}`));", to: "throw new TypeError(`read: most is a whole number of bytes above 0, not ${String(most)}`);" },
   { name: "append-any", gate: "outside", what: "what is refused has another code", from: "throw refused(\"runtime.log_record\"", to: "throw refused(\"runtime.log_type\"" },
@@ -708,7 +735,10 @@ const MUTATIONS: Mutation[] = [
   { name: "full-who", gate: "room", what: "a step that waits is taken for an append from outside", from: "who.startsWith(\"[\")", to: "false" },
   { name: "full-open", gate: "room", what: "where an older step waits nothing is free", from: "log.limits.room.bytes - log.pieces[0]!.records.bytes : Infinity", to: "0 : Infinity" },
   { name: "report-held", gate: "room", what: "the report does not say who has a message in hand", from: "flatMap(({ h }) => (h ? [h.by] : []))", to: "flatMap(() => [])" },
-  { name: "report-stalled", gate: "room", what: "the report has what stands still in every group", from: ".filter((s) => groupName(s.component ?? \"\", s.port) === name)", to: ".filter(() => false)" },
+  { name: "report-stalled", gate: "room", what: "the report has what stands still in every group", from: "all.filter((s) => s.log === log.name && groupName(s.component ?? \"\", s.port) === group);", to: "[...all];" },
+  { name: "report-marker", gate: "turns", what: "the report has the marker that does not go on as the message at its place", from: "...(s.mark && { mark: s.mark })", to: "" },
+  { name: "report-waits", gate: "room", what: "the report has the steps that wait, but for the first", from: "waits = this.run.delayed();", to: "waits = this.run.delayed().slice(1);" },
+  { name: "report-queued", gate: "room", what: "a log does not say who waits to append to it", from: "waits: this.run.queued(log.name)", to: "waits: { count: 0 }" },
   { name: "lost-done", gate: "left", what: "a message that was done counts as lost", from: " && !done(g, e) && r.h", to: " && r.h" },
   { name: "lost-held", gate: "left", what: "a message that is in hand counts as lost", from: " && r.h?.at[3] !== at[3]; }).length;", to: "; }).length;" },
   { name: "lost-acked", gate: "left", what: "a message that the frame itself ends, and lets leave, counts as lost", from: " && !(r.c && !before(r.c, at))", to: "" },
