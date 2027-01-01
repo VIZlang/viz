@@ -284,6 +284,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
 | `answer_in_time` | where a handler of a message of the port can send its `Ack`, and with `dedup` where any handler can, since the record gives that `Ack` again in the step that takes the next delivery: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
+| `kept_until_answered` | this one is for whoever runs the broker: a message that it has delivered stays there until it takes the `Ack`, or has made the last delivery of `dead_letter`. It does not remove one before, for its age, for want of space, by a purge or, with no `dead_letter`, after a number of deliveries, unless no other message of its key follows. So the time that the queue keeps a message is longer than a message waits for its `Ack`, and a limit of deliveries is declared as `dead_letter`. Else a property that is proved can fail at the next message of the key: a worker that refused one job then has another, and no run of the model has that |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
@@ -316,7 +317,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   shows that the broker gave it up: the contract lets the broker send nothing after the `Ack` until the component sends more, and lets it send that one at the start. That is only on a queue in order with no `loss`, no `dup` and no timeout of the broker's side, where every send of the message came, its `Ack` was not sent in the step that took a delivery of it, and nothing else can have moved the broker ([f9-redelivery-proof.md](design/f9-redelivery-proof.md), 9.4).
   The event is in the answer to the next message (`inferred`). If the step of that message throws, or is refused for a violation, the notice `dead_letter_inferred` tells of the event too. So it does where the answer leaves `inferred` out, as it leaves out every event with `authenticate` or `cors`, or with a read on a port.
   If you purge a queue by hand, or messages expire, report each removed message with its reason before the next message of its key where you can. (The report tells the runtime what happened. It does not put the run into the model, in which
-  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
+  a broker keeps a message that it delivered until the `Ack` or the last delivery: a property that is proved can fail at the next message of the key, `kept_until_answered` in the table above.) If the next one comes first, the runtime can take the removed message for one that was given up: the event `p~DeadLetter` is made, no notice says that it was a purge, and the report `purged` that comes later is `ignored`. That happens after a last `Nack` or with no `Ack`, or where a later step sent the `Ack`.
 - *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
   has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
   each port of an instance.
@@ -558,6 +559,21 @@ service Orders {
   charge the same card once.
 - **`first`** before the first event of `precedes each`: `first A(v) precedes each B(v)` keeps the values of
   the first A; a later A does not re-arm the monitor.
+- **A `for each` in a `per` component is not a rule on all the instances.** `for each c: at_most 1 pay[c]!Charge`, in a component
+  `per o: Order`, says that no order charges a card twice; two orders with one card may charge it once each. `viz check` warns of such a
+  property (`warning.for_each_in_one_instance`), and no verdict changes. It warns where two instances that each keep the property can
+  break it together, and can have the same value:
+  - There is no warning for `never E`, `A precedes B`, `first A precedes each B` and `A respond B` that compare no value,
+    `B only if C`, and `always` on the `first`, or on the `last`, of the same events: what each instance keeps, all keep together.
+  - There is none for a value that the component makes itself with `new`, if no message that it receives has a field or a sender
+    of that type and no peer opens a conversation with it: no two instances have the same one.
+  - For a rule on all of them, make the value the instance key, or keep the instances in a `map` of one component.
+- **What a proof assumes of a peer.** With `proved` for a `per` component that requires a port, `assumes` has the row
+  `instances_apart_at_peer`, with each such port: its peer keeps the conversations of two instances apart, also where both use the
+  same key, or the port has no key or a hidden one. The checker has one instance, and a peer for it alone. The HTTP adapters name the
+  instance in the path of each request, so a peer that looks at the key alone, or has one conversation for all, is not the one
+  that was checked. A component without `per` that runs under several names needs the same of its peers; `viz check` does not
+  see that it does, so no row says it.
 - Goals are reached in any conversation, and are written without a key.
 
 ### What the checker explores with keys
@@ -778,6 +794,18 @@ component C for S {
 - **Timers.** `timer T` declares one; it needs a handler `on T { … }`. `start T after D` arms it at now + D,
   `start T at E` at the instant E (an instant already past fires at once); arming it again re-arms it, and
   `cancel T` disarms it. A timer fires at some instant in [deadline, deadline + lag].
+  *A lag of 0 and a timer that is due again at once.* With `timer lag 0ms` and `on t { start t at now }`, no time
+  passes in the model while `t` goes on so: it fires again and again at one instant, and another timer that is due
+  5 ms later never fires. `never cli!Ok` is then `proved` though that timer sends `Ok`. The verdict is right for
+  the model and says nothing of what would come later in such a run; in the runtime the clock goes on. `viz check`
+  warns of such a program (`warning.time_stands_still`), with the timers, or the contract timeouts of `0ms`, that
+  can fire for ever at one instant; no verdict changes. It looks for them in the states that the search reached, so
+  a program in which a condition always ends such a run has no warning, and a result that ended the search early
+  (`inconclusive`, or a violation that is not an unreachable goal) has none either. It also warns where an answer
+  of an external or a message would end the run, since nothing says when that comes: what comes after such an end
+  is checked, and a goal there can be reached. Set `timer lag` to 1 ms or more, start one of the timers at a later
+  instant, or give the timeout a longer time. (docs/design/at14-proof.md, 5.1, has the proof that the warning comes
+  for these programs and for no other.)
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
@@ -1679,12 +1707,15 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   (`[{"port", "request", "replies", "else", "within_ms", "property"}]`, with `serve_within_ms` when the port says `serve
   within`), `reads` (`[{"port", "read", "params", "type"}]`, each parameter `{"name", "type"}`) and `senders` (`[{"port",
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty.
-  A service with a port with `redeliver` adds `assumes` (`[{"assumption", "ports", "text"}]`), the duties of the broker's adapter (see "Brokers")
+  `assumes` (`[{"assumption", "ports", "text"}]`) lists what the proof rests on and the program does not say: for a service with a port with
+  `redeliver`, the duties of the broker and of its adapter (see "Brokers"), and for a `per` component that requires a port, what its peer
+  does (see "Keys, conversations and instances")
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services"), and so has every result of a service where `viz check` found, from a contract, that two services can come
   to wait for each other (see "Contract timeouts" in "Time"; no warning is no proof that they cannot), and every result of a
   service with a port whose broker can send a message again without end once its window has passed (see "Brokers"; nothing is
-  said of a window that reaches back)
+  said of a window that reaches back), and every result of a `per` component with a property `for each` value that its instances can break
+  together (see "Keys, conversations and instances")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
   `kind` is one of `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error`,
   `too_many_conversations` (0.1, see "Keys, conversations and instances"), `deadlock`, `obligation` or

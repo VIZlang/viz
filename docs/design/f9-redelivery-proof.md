@@ -778,9 +778,9 @@ Of the programs of `test/broker-ledger-programs.ts` one is `proved` that was a d
 The other way, from `proved` to a violation, is one program written for it ("rule 12: the Ack comes behind a message that was sent after it", section 4.2).
 A11 is listed where a component answers in a later step on such a port, which it was not. *The other form of the rule* takes the time of a repeated `Ack` to end as that of the late one does. It lists A11 as before; but a broker that refuses the repeat each time is in the search then, so the programs above that were a deadlock stay one. It was tried on the same programs, and has no other verdict that differs.
 
-## 6. What the proof assumes of the adapter
+## 6. What the proof assumes of the adapter and of the broker
 
-`viz check` lists these with `proved`, in `assumes`: they are for whoever writes the adapter between the broker and the component.
+`viz check` lists these with `proved`, in `assumes`: they are for whoever writes the adapter between the broker and the component, and A12 for whoever runs the broker.
 - **A1, `broker_places`.** The adapter takes from the broker no more messages than the port has places for. Else a message could
   be refused for want of a place, and the broker would count a delivery that the component never saw.
 - **A5, `one_state_per_key`.** Every delivery of a message meets the state that the deliveries before it left: with several
@@ -805,6 +805,10 @@ A11 is listed where a component answers in a later step on such a port, which it
   It is listed for a port where a handler of one of its messages can send `Ack` there; and with `dedup`, where any handler of the component can, since the step that takes a later delivery sends that `Ack` again (rule 12)
   (of a component that is not of the language nothing is known, so it is listed), with any budget of `loss` and `dup`. It was first listed with `dead_letter` alone, and not with `loss any`; four programs whose proof rests on it, and did not say so, are in `test/broker-ledger-programs.ts` ("answer_in_time: ...").
   With a budget of `loss` the runtime names no breach of it: a dead letter may be the work of that budget, and the runtime cannot tell. So on such a port a dead letter that the proof excludes is told as the property that it breaks, and the assumption is not named beside it.
+- **A12, `kept_until_answered`.** The broker keeps a message that it delivered until it takes the `Ack`, or has made its last delivery with `dead_letter`. It does not remove one before: for its age, for want of space, by a purge or, without
+  `dead_letter`, after a number of deliveries. This is rule 1 of the ledger, which sends no other message of the key before. If no other message of the key follows, the run is one of the model all the same, of a broker that does not send the message again. If one follows, it is not:
+  a worker that refused job a then has job b, and a property that is proved can fail there (`test/assumes.ts` has the program and the run). `loss` does not cover it: with any budget the message that was lost stays at the broker, which sends no other of its key.
+  The runtime tells it, where it is told of it or sees the next message of the key: `message_dropped`, `message_replaced` (9.4, 9.5).
 
 A7 to A10 are the duties of 9.7, which the runtime cannot see kept, or not each time. They change no verdict: the model is the same, and `assumes` says what a proof already rested on.
 
@@ -1723,7 +1727,7 @@ it, on a contract whose last `Nack` leads to another state than the start.
 
 - **Proved by hand:** what `viz check` says of a program is true of the model of the broker. Left out: programs with time, `--workers`, `--accelerate` (J11), and one shortcut of the search with `dedup` and `dup` (J10).
 - **Argued and tested, not proved:** that the running program does only what that model allows (B16), and that a message kept from before an upgrade has the right count (Lemma V).
-- **Assumed:** the duties of the broker's adapter (A1, A5 to A11, section 6), that no more than 256 later messages end before a late send or report (HR1), that a report comes before the next message of its key (HR8), and that the broker behaves as declared.
+- **Assumed:** the duties of the broker's adapter and of the broker (A1, A5 to A12, section 6), that no more than 256 later messages end before a late send or report (HR1), that a report comes before the next message of its key (HR8), and that the broker behaves as declared.
 
 **After the approval below, on the same day, the owner approved six changes,** each from a program that showed a fault: what a send of a `presumed` message is, and the duty of one request of a key at a time (9.6, 9.7); a message whose last sends were lost is given up when the next one comes (L3); a report of a
 message whose `Ack` was sent, after the next message, is a notice and no event (9.5); an answer that is sent again is not counted as a `dup` (9.7); and one id for two messages is a breach (9.6). Two more came from the walks with an operator: a held message that comes again with a smaller count is a new one, and a second report that can be of a new enqueue is a notice (9.6). Point 5 below is to be read with 9.6.
@@ -1844,7 +1848,7 @@ after a delivery and before its `Ack`, for its age or for space, is covered at t
 follows: it is a broker that does not redeliver. With a later one it is not (this section said that it is, until 2026-12-30): by rule 1 of the
 ledger the broker keeps the message until its `Ack` or its last delivery, and sends no other of the key before. A worker that
 refused job a and then has job b sees a run that the model does not have, and a property can be proved and fail there; the runtime
-tells it as a breach, `message_dropped` or `message_replaced`. A native queue therefore keeps a message that was delivered once, or needs a rule for this too.
+tells it as a breach, `message_dropped` or `message_replaced`, and a proof lists it as what it assumes (A12, section 6). A native queue therefore keeps a message that was delivered once, or needs a rule for this too.
 A message removed or expired *before its first delivery* needs a rule as well. The consumer's safety does not need it, for the same reason as above, but no property can
 speak of it: the producer had `Accepted`, and the message never comes, which between the two is a loss that no `loss` budget
 declares. It needs an event of the broker (`~Expired` for the time, and one of the same kind for the space, with the message's

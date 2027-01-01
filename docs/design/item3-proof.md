@@ -728,7 +728,7 @@ The rows item 3 adds to the design's ledger, and how they change existing ones:
 | the code of the native search follows sections 3 and 9 | proven for the design; the code checked by G1 to G5 | as for every change under PO18: the theorem is about the algorithm, the gates tie the code to it (section 14) |
 | a real broker behaves like its row of the spec | assumed, named | unchanged from 0.1 (F9); 0.4's N5 makes it a theorem for VIZ's own queue |
 | a real broker's redelivery after a lost `Ack` | in the model (F9', Q8 (b)) | `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
-| the adapter keeps its eight duties (it asks only for messages that have a place, keeps one state for each key, reports the dead letters, and so on) | assumed, named in `assumes` of the result where the port needs them | section 6 of f9-redelivery-proof.md (A1, A5 to A11) |
+| the adapter keeps its eight duties (it asks only for messages that have a place, keeps one state for each key, reports the dead letters, and so on), and the broker keeps a message until its `Ack` or its last delivery | assumed, named in `assumes` of the result where the port needs them | section 6 of f9-redelivery-proof.md (A1, A5 to A12) |
 | the broker's take of a reply is observed by no property | proven | Lemma C1 (iii): `env_receive` has no event |
 
 Every verdict in native mode carries these rows; the reference mode carries only the third and the fourth, as 0.1.

@@ -2923,6 +2923,28 @@
       ]
     },
     {
+      "code": "warning.for_each_in_one_instance",
+      "area": "warning",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A property 'for each' value of a key is checked in one instance of a 'per' component at a time: two instances that each keep it can break it together, with the same value.",
+      "values": [
+        "property",
+        "variable",
+        "type",
+        "component",
+        "instance"
+      ]
+    },
+    {
+      "code": "warning.time_stands_still",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "With a lag of 0, timers can fire for ever at one instant, each time due at once: while they do, no time passes, and what would come later in such a run is not checked.",
+      "values": [
+        "timers"
+      ]
+    },
+    {
       "code": "warning.two_loops",
       "area": "warning",
       "rule": "spec.md#time-01",
