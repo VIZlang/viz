@@ -1,7 +1,7 @@
 // Small random `per` programs with the forms that the other generators do not put in one, for the test of several instances
 // (run-instances.ts): `pure` externals asked about the instance's key, about a value that the instance keeps, and about one that it
 // let go and may get again; `only if` and outcome events; a port it requires keyed by a value of its client, which two instances may both hold;
-// and timelines, with moves back, windows and stored values.
+// timelines, with moves back, windows and stored values; and timers that are due again at the instant at which they fire, so that no time passes.
 import { rng } from "./generate-timed.js";
 
 interface Prog { service: string; component: string }
@@ -41,6 +41,41 @@ ${some(0.3) ? `  goal g: reach ${choose(["cli!Bad", "cli!Yes, cli!No", "cli!No"]
   var had: bool
 ${up ? "  var n: int[0..1]\n" : ""}  on cli?Go(v) { ${up && some(0.7) ? `if n == 0 { n = 1  ${some(0.5) ? "if ok(v) { send up[v]!Ask(v) }" : "send up[v]!Ask(v)"} }  ` : ""}${onGo} }
 ${up ? `  on up[c]?Ans { ${choose(["n = 0", "if ok(c) { last = c }  n = 0", "last = c"])} }\n` : ""}}
+`,
+  };
+}
+
+/** a timer that is due again each time it fires, with a lag of 0: for ever, or until the program lets it go. While it is, no time passes, for its instance and for those that share the clock with it: what `u` does
+ *  later comes in no such run, and comes in those where nobody armed the timer, or where it was let go */
+export function generateStill(seed: number): Prog {
+  const rnd = rng(seed * 19 + 5), choose = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)], some = (p: number) => rnd() < p;
+  const two = some(0.3), again = two ? "start v at now" : "start t at now", done = choose(["cancel u  send cli!Ok", "b = false"]);
+  const onT = choose([again, again, `if b { ${again} } else { ${done} }`, `if n == 1 { n = 0  ${done} } else { n = n + 1  ${again} }`]);
+  const props = ["never cli!Late", "never cli!Ok", "at_most 1 cli!Late", `after cli?Go respond cli!Ok or cli!Late within ${choose([1, 2])}ms`, "cli!Ok precedes cli!Late"].filter(() => some(0.3)), goal = some(0.4);
+  return {
+    service: `type K = opaque
+contract C {
+  key k: K
+  message Go(x: bool)
+  message Ok
+  message Late
+  queue 1
+  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Late -> ${choose(["I", "E"])} }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+${(props.length || goal ? props : ["never cli!Late"]).map((p, i) => `  property p${i}: ${p}\n`).join("")}${goal ? `  goal g: reach ${choose(["cli!Late", "cli!Ok", "cli!Late"])}\n` : ""}}
+`,
+    component: `component X for S per id: K {
+  var b: bool
+  var n: int[0..1]
+  timer t
+  timer u
+${two ? "  timer v\n" : ""}  on cli?Go(x) { b = x  ${choose(["start t at now", "start t at now", "if x { start t at now }"])}  start u after ${choose([1, 2])}ms }
+  on t { ${onT} }
+${two ? "  on v { start t at now }\n" : ""}  on u { send cli!Late }
+}
 `,
   };
 }

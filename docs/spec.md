@@ -579,8 +579,10 @@ breadth-first search (`src/check/keyed.ts`):
   (`"cli[#1]": "Busy"`); `in_flight` names queues as `'cli[#1]'`.
 - **Cutoff.** For a `per` component the verdict of one instance is the verdict of any number of them: the
   instances share no variable and no queue, and a property is per instance. They may share the clock, the counters of
-  timelines, the fault budgets and the function behind a `pure` external, and the verdict is the same. The proof, with what it
-  asks of the peers, is [docs/design/cutoff-proof.md](design/cutoff-proof.md). Two differential tests (`test/differential/run-keyed.ts` and
+  timelines, the fault budgets and the function behind a `pure` external, and the verdict is the same. This asks
+  one thing of the peer of each `requires` port: it keeps the conversations of two instances apart, also where both use the
+  same key or the port has no key. The HTTP adapter gives it the entity in the path of each request, and the peer must use it.
+  The proof is [docs/design/cutoff-proof.md](design/cutoff-proof.md) (H3 is the peer). Two differential tests (`test/differential/run-keyed.ts` and
   `test/differential/run-instances.ts`) check the checker's verdict against 1, 2 and 3 instances on random programs, and
   `test/instances-apart.ts` checks that two instances of one runtime do what each does alone.
 

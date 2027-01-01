@@ -52,7 +52,7 @@ const PARTS = {
 } satisfies Record<string, (x: State, its: State, sem: Semantics) => Partial<State>>;
 export const BROKEN: readonly Broken[] = ["max", "queue", "idle", ...Object.keys(PARTS) as (keyof typeof PARTS)[]];
 export interface SharedOptions { instances: number; maxStates: number; target?: { kind: string; property?: string }; broken?: Broken }
-/** `bounded`: a timeline's counter was held at its highest value of the search (`TOP`), so that a `proved` is one of these runs only */
+/** `bounded`: a timeline's counter was held at its highest value of the search (`TOP`): what was found is there, and what was not found may be past it */
 export type SharedResult = RefResult & { bounded?: boolean };
 /** how far the counter of a timeline moves, and by what */
 const TOP = 7, FORWARD = [1, 2];
@@ -201,7 +201,8 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
           if (stops[j]?.length && succ.length === had && failures.length === before && !dead && !ended(s, reg)) throw new Error(`instance ${j + 1} stops time for good: ${stops[j]!.map((x) => x.what).join(", ")} in ${JSON.stringify(s)}`);
         }
       }
-      if (failures.length > before) continue;
+      // (the level of the first violation: finish it, add nothing new. So no budget ends the search with a violation found and not told)
+      if (failures.length) continue;
       for (const x of succ) { const nx = norm(x); if (!seen.has(nx.key)) { seen.add(nx.key); nextLevel.push(nx); } }
     }
     if (failures.length) return { result: "violation", kind: failures[0].kind, failures, level: depth, states: seen.size, ...(bounded ? { bounded } : {}) };

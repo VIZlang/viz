@@ -742,6 +742,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const want = steps[k + 1];
     let got: Omit<Did, "outcome"> & { outcome?: string } = { events: [] };
     let request: string | undefined;
+    // (the step that is a violation is refused, so the runtime has this state after it too)
+    const was = k === trace.steps.length - 1 && ir.result === "violation" ? strictText(await net.snapshot()) : undefined;
     switch (act.type) {
       case "advance": {
         clock += act.ms;
@@ -789,7 +791,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         const over = before[k] && crossed(sem, before[k], act) ? strictText(await net.snapshot()) : undefined;
         got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, over === undefined ? trace.steps[k].externals : [], key, from, f.nth);
         if (over !== undefined) {
-          const said = got.outcome !== "ignored" || got.events.length || (await net.calls()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)}` : strictText(await net.snapshot()) !== over ? "ignored, and the instance changed" : null;
+          const said = got.violation ? `the violation ${got.violation}` : got.outcome !== "ignored" || got.events.length || got.replies?.length || got.copy || (await net.calls()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)} and the replies ${JSON.stringify(got.replies ?? [])}`
+            : strictText(await net.snapshot()) !== over ? "ignored, and the instance changed" : null;
           if (said === null && k < trace.steps.length - 1) return `step ${k + 1} (${JSON.stringify(act)}): the runtime makes no step of a send that the Ack crossed, and the trace goes on`;
           return said && `step ${k + 1} (${JSON.stringify(act)}): a send that the Ack crossed is ${said}`;
         }
@@ -858,7 +861,16 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
           if (!strictEqual(v, theirs[key])) return `step ${k + 1} (${JSON.stringify(act)}): the runtime_error's ${key} is ${strictText(v)} in the runtime, ${strictText(theirs[key])} in viz run`;
         }
       }
-      return null; // a refused step: the runtime keeps its state, the interpreter shows the partial one
+      // a refused step: the runtime says so, and keeps its state (the interpreter shows the partial one). It tells the events up to the violation: viz run shows the send that was refused
+      // too, and none of a step whose message it could not show. (Time that passes is no step of the runtime. A dead letter cannot be refused: that step stands, and all of it is compared below)
+      if (got.outcome !== undefined && got.outcome !== "dead_letter") {
+        const theirs = want.events ?? [], sent = ["queue_full", "send_outside_protocol", "too_many_conversations"].includes(ir.kind!) && got.events.length === theirs.length - 1, all = ir.kind === "runtime_error" && !theirs.length ? got.events.slice(0, 1) : theirs;
+        if (got.outcome !== "violation" || got.replies?.length) return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${w}, and says ${got.outcome}, with the replies ${JSON.stringify(got.replies ?? [])}`;
+        if (JSON.stringify(got.events) !== JSON.stringify(sent ? theirs.slice(0, -1) : all)) return `step ${k + 1} (${JSON.stringify(act)}): up to ${w} the events ${JSON.stringify(got.events)}, viz run ${JSON.stringify(theirs)}`;
+        const is = strictText(await net.snapshot());
+        if (is !== was) return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${w}, and the instance changed: ${was}, then ${is}`;
+      }
+      if (got.outcome !== "dead_letter") return null;
     } else if (got.violation) {
       return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${got.violation}, viz run does not`;
     }

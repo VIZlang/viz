@@ -24,7 +24,8 @@ service's `faults` allow (docs/spec.md, "Semantics", rules 1 to 8, and "Brokers"
 direction: the contract of a port is the only thing the component assumes about the other side.
 
 For a `per k: K` component, the per-instance cutoff (docs/design/0.1-language.md, "The per-instance cutoff theorem";
-the proof is docs/design/cutoff-proof.md) makes the check of one instance exact for any number of instances.
+the proof is docs/design/cutoff-proof.md) makes the check of one instance exact for any number of instances,
+where the peers keep the conversations of two instances apart (H3 there).
 Its restrictions R1 to R5 say that instances share nothing, and R5 says that properties and goals are per instance.
 
 ### 1.2 The model of a system

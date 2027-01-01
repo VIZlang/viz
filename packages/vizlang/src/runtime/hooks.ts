@@ -148,7 +148,7 @@ const CALLED = new Set<PropertyKey>(Object.keys({
   clock: true, schedule: true, unschedule: true, output: true, transport: true, instanceKey: true, copies: true, outside: true, binds: true, hook: true, observe: true,
 } satisfies Record<Exclude<Called<RuntimeOptions> | Called<DurableOptions> | Called<HttpOptions>, "authenticate">, true>));
 /** what stands for a value of the host that is no function where one is called: a place that has read it into a variable of its own would say only that the variable is none */
-const noFunction = (name: string) => (): never => { throw new TypeError(`${name} is not a function`); };
+const noFunction = (name: string) => (): never => { throw new TypeError(plain(`${name} is not a function`)); };
 /** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
 export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
   set: (_o, k, v) => Reflect.set(to, k, v), defineProperty: (_o, k, d) => Reflect.defineProperty(to, k, d), deleteProperty: (_o, k) => Reflect.deleteProperty(to, k),

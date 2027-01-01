@@ -425,7 +425,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       }
       // a step shares with its state what it does not change, and changes nothing of it (looked at in one state of four)
       if (rules && ++left % 4 === 0 && !key.startsWith(`${JSON.stringify(s)}|`)) obeyed("a step changes the state it is taken from");
-      if (failures.length > before) continue;
+      if (failures.length) continue; // the level of the first violation: finish it, add nothing new (so no budget ends the search with a violation found and not told)
       for (const x of succ) {
         const nx = norm(x.s, x.reg);
         if (seen.has(nx.key)) continue;

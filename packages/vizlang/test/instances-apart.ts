@@ -257,7 +257,7 @@ service S { provides cli: C  property small: always last(cli@N(x): x) <= 0 }`,
 
 const argv = process.argv.slice(2), num = (name: string, d: number) => { const i = argv.indexOf(name); return i < 0 ? d : Number(argv[i + 1]); };
 const count = num("--count", 30), from = num("--from", 1), verbose = argv.includes("--verbose");
-if (!(count >= 1)) { console.log(`instances-apart FAILED: --count takes at least one program`); process.exit(1); }
+if (!(Number.isSafeInteger(count) && count >= 1 && Number.isSafeInteger(from))) { console.log(`instances-apart FAILED: --count takes at least one program, and --from a whole seed`); process.exit(1); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-instances-apart-")), t0 = Date.now();
 const fresh = (): Tally => ({ programs: 0, rounds: 0, calls: 0, nested: 0, cut: 0, still: [], forms: new Map(), failures: [] });
 const RANDOM: [string, (seed: number) => { service: string; component: string } | null][] = [

@@ -13,7 +13,7 @@ import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { REPO_ROOT } from "../lib/run.js";
 import { OutOfTurn, overHttp } from "./http.js";
 import { LATE_ACK } from "./late-ack.js";
-import { Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
+import { Did, Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
 
 const args = process.argv.slice(2);
 const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 100);
@@ -105,6 +105,30 @@ async function one(name: string, svc: string, comp: string, what: "example" | "e
       `${miss.length ? `${miss.length} protocol transition(s) not reached` : "every protocol transition reached"}`);
   }
 }
+
+/** `compare` ends at a delivery that the `Ack` crossed, and at a violation; a dead letter that is one stands. It must look at all that the runtime reports of that last step: here each is made wrong, one at a time */
+async function wrongEnds() {
+  const of = (name: string) => ["service.viz", "component.viz"].map((f) => read(path.join(REPO_ROOT, "test", "conformance", "cases", name, f))), WRONG: [what: string, f: (d: Did) => Did][] = [
+    ["a violation", (d) => ({ ...d, violation: d.violation ? "deadlock" : "property p" })], ["an outcome", (d) => ({ ...d, outcome: "deferred" })], ["an event", (d) => ({ ...d, events: [...d.events, "jobs!Ack"] })],
+    ["a reply", (d) => ({ ...d, replies: [["r", JSON.stringify({ port: "p", reply: { message: "M", fields: {} } })]] })], ["the state", (d) => d],
+  ];
+  for (const [target, svc, comp] of [["deliver jobs: crossed by the Ack", LATE_ACK[0][1], LATE_ACK[0][2]], ["violation property spent", ...of("always")], ["violation property handled", ...of("broker")]]) {
+    const pair = load(svc, comp), trace = traces(pair).traces.find((t) => t.target === target), g = await loadGenerated(pair, tmp, `wrong-${target}`);
+    if (!trace) { failures++; console.log(`FAIL no trace to "${target}"`); continue; }
+    for (const [what, f] of [["nothing", (d: Did) => d] as const, ...WRONG]) {
+      const net = inProcess(g, pair.service, "e"), { deliver, dead, snapshot } = net;
+      let last = false, over = false;
+      net.step = (k) => { last = k === trace.steps.length - 1; };
+      const spoils = (d: Did) => { over = last; return last ? f(d) : d; };
+      net.deliver = async (...a) => spoils(await deliver(...a));
+      net.dead = async (...a) => spoils(await dead!(...a));
+      net.snapshot = async () => { const s = await snapshot(); return over && what === "the state" ? { ...s, variables: { spoilt: true } } : s; };
+      const diff = await compare(pair, trace, net);
+      if ((diff === null) !== (what === "nothing")) { failures++; console.log(`FAIL the trace to "${target}" with ${what} wrong at its end: ${diff ?? "the comparison does not see it"}`); }
+    }
+  }
+}
+await wrongEnds();
 
 const ex = path.join(REPO_ROOT, "examples");
 for (const d of fs.readdirSync(ex).sort()) {

@@ -9,21 +9,23 @@
 //   tsx packages/vizlang/test/differential/run-instances.ts [--count N] [--from SEED] [--family F] [--verbose]
 //   tsx packages/vizlang/test/differential/run-instances.ts --broken     something more is shared: each must be found
 import { check } from "../../src/check/oracle.js";
-import { eachMutant } from "../mutant.js";
+import { type Mutation, eachMutant } from "../mutant.js";
 import { generateBroker } from "../broker-random.js";
 import { generate } from "./generate.js";
 import { generateClock } from "./generate-clock.js";
 import { generateCollections } from "./generate-collections.js";
 import { generateFrontend } from "./generate-frontend.js";
 import { generateKeyed } from "./generate-keyed.js";
-import { generateAsked, generateLines } from "./generate-per.js";
+import { generateAsked, generateLines, generateStill } from "./generate-per.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateTimedReorder } from "./generate-timed-reorder.js";
+import { referenceTimed } from "./regions.js";
 import { BROKEN, type Broken, type SharedResult, perOf, referenceShared } from "./shared.js";
 
-const args = process.argv.slice(2), opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const count = Number(opt("--count") ?? 40), from = Number(opt("--from") ?? 1), verbose = args.includes("--verbose"), t0 = Date.now();
-if (!(count >= 1)) { console.log("instances differential test FAILED: a run takes at least one program"); process.exit(1); }
+const args = process.argv.slice(2), opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? "" : undefined; };
+const count = Number(opt("--count") ?? 40), from = Number(opt("--from") ?? 1), only = opt("--family"), verbose = args.includes("--verbose"), t0 = Date.now();
+const refused = (why: string) => { console.log(`instances differential test FAILED: ${why}`); process.exit(1); };
+if (!(Number.isSafeInteger(count) && count >= 1 && Number.isSafeInteger(from))) refused(`a run takes at least one program, from a whole seed: --count ${opt("--count") ?? count}, --from ${opt("--from") ?? from}`);
 
 interface Prog { service: string; component: string }
 const FAMILIES: Record<string, (seed: number) => Prog | null> = {
@@ -36,12 +38,15 @@ const FAMILIES: Record<string, (seed: number) => Prog | null> = {
   clock: (s) => perOf(generateClock(s)),
   asked: generateAsked,
   lines: generateLines,
+  still: generateStill,
   frontend: (s) => { const g = generateFrontend(s); return perOf(g) ?? (/ per \w+: /.test(g.component) ? g : null); },
 };
+// (a family that there is not would compare nothing, and pass)
+if (only !== undefined && !Object.hasOwn(FAMILIES, only)) refused(`no family '${only}': there are ${Object.keys(FAMILIES).join(", ")}`);
 const CHECKER = 30_000, REFERENCE = 20_000, FITS = [Infinity, 130, 24];
 /** the forms, each of which enough programs compared with two instances must have */
 const FORMS: [string, RegExp][] = [
-  ["a timer", /^  timer |\btimer tm\b/m], ["an instant in a message", /time\[/], ["a timed property", /within \d+ms|for \d+ms:/], ["a contract timeout", /after \d+ms !/], ["a clock of dates", /= date /], ["a timeline", /= timeline/],
+  ["a timer", /^  timer |\btimer tm\b/m], ["a timer due again as it fires, with a lag of 0", /timer lag 0ms[^]*\n  on t \{[^\n]* start [tv] at now/], ["an instant in a message", /time\[/], ["a timed property", /within \d+ms|for \d+ms:/], ["a contract timeout", /after \d+ms !/], ["a clock of dates", /= date /], ["a timeline", /= timeline/],
   ["a timeline that moves back", /= timeline back/], ["a pure external", /external pure/], ["an external that is not pure", /external (?!pure)/], ["only if", /only if/], ["redeliver", /redeliver on/], ["dead_letter", /dead_letter \d/],
   ["dedup", /\bdedup\b/], ["loss", /loss 1/], ["dup", /dup 1/], ["reorder", /reorder 1/], ["order none", /order none/], ["a request clause", /  request /], ["a read", /^  read /m], ["a sender", /provides \w+: \w+ from/], ["key fresh", /key fresh/],
   ["key exchange", /key exchange/], ["a required port with max", /requires \w+: \w+ max/], ["new", /= new\b/], ["a map", /: map /], ["a set", /: set /], ["a goal", /  goal /], ["always", /: always /],
@@ -58,13 +63,18 @@ function against(g: Prog, main: ReturnType<typeof check>, n: number, broken?: Br
   const mine = said(main as { result: string }), theirs = said(r.result === "violation" ? { result: "violation", ...r.failures![0] } : r);
   if (main.result === "proved" ? r.result === "proved" : main.result === "violation" && main.kind === "unreachable_goal" ? r.result === "unreachable_goal"
     : r.result === "violation" && r.failures.some((f) => main.result === "violation" && f.kind === main.kind && f.property === main.property)) return { why: "", states: r.states };
+  // a checker that found no violation: one of the system is against it, however little of the system was searched, and so is a goal reached that it has as unreachable
+  const none = main.result === "proved" || (main.result === "violation" && main.kind === "unreachable_goal");
+  if (none && (r.result === "violation" || r.result === "proved")) return { why: `viz check says ${mine}, the system of ${n} ${theirs}`, states: r.states };
+  let bounded = r.bounded;
   // (the two searches may meet another violation first: the system looks for that of the checker alone)
   if (main.result === "violation" && r.result === "violation") {
-    const alone = referenceShared(g.service, g.component, { ...o, maxStates: 3 * REFERENCE, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } });
+    const alone: SharedResult = referenceShared(g.service, g.component, { ...o, maxStates: 3 * REFERENCE, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } });
     if (alone.result === "violation") return { why: "", states: r.states };
     if (alone.result === "inconclusive") return { why: null, states: r.states };
+    bounded ||= "bounded" in alone && alone.bounded;
   }
-  if (r.bounded) return { why: null, states: r.states };
+  if (bounded) return { why: null, states: r.states };
   return { why: `viz check says ${mine}, the system of ${n} ${theirs}`, states: r.states };
 }
 
@@ -77,6 +87,11 @@ const LAG: Prog = {
   service: "type K = opaque\ncontract C { key k: K  message Req  message Ok  message Late  queue 1  protocol { initial I  I ? Req -> W  W ! Ok -> I  W ! Late -> I } }\nservice S { provides cli: C  time { timer lag 1ms }  property p: never cli!Late }\n",
   component: "component X for S per id: K { var t: time  timer tm  on cli?Req { t = now  start tm after 1ms }  on tm { if now > t + 1ms { send cli!Late } else { send cli!Ok } } }\n",
 };
+// what comes only after the counter moved by 3: the search of the system holds the counter at a highest value before it finds that
+const line = (end: string): Prog => ({
+  service: `type K = opaque\ntype H = timeline\ncontract C { key k: K  message Set(x: H[0..0])  message Ask  message Ok  message Bad  queue 1  protocol { initial I  I ? Set -> I  I ? Ask -> W  W ! Ok -> I  W ! Bad -> I } }\nservice S { provides cli: C  ${end} }\n`,
+  component: "component X for S per id: K { var a: H  on cli?Set(x) { a = x }  on cli?Ask { if a != none and now(H) >= a + 3 { send cli!Bad } else { send cli!Ok } } }\n",
+});
 const prog = (per: string, service: string, component: string): Prog => ({ service: `type K = opaque\ntype D = opaque\n${service}\n`, component: `component X for S per id: ${per} { ${component} }\n` });
 const CLI = (fields = "") => `contract Cli { key k: K  message Go${fields}  message Done  queue 1  protocol { initial I  I ? Go -> W  W ! Done -> I } }\n`;
 const JOBS = "contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial I  I ? Job -> W  W ! Ack -> E  W ! Nack -> I } }\n";
@@ -105,19 +120,33 @@ if (args.includes("--broken")) {
     if (!ok) bad++;
     console.log(`  ${ok ? "ok  " : "FAIL"} two instances that share ${b === "idle" ? "time, which one with nothing due holds back" : b}: ${two || "NOT FOUND"}${ok ? "" : ` (${JSON.stringify([whole, one])})`}`);
   }
-  // a checker whose time does not pass the deadline of a timer, whatever the lag: it proves what no number of instances has
-  await eachMutant([{ name: "the checker gives a timer no lag", file: "run/step.ts", from: "out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'`", to: "out.push({ h, b: 0, what: `timer '${this.timers[k]}'`" }], (m, mutated) => {
-    const g = LAG, [was, now] = [check, mutated].map((run) => { const main = run(g.service, g.component); return [1, 2].map((n) => against(g, main, n).why); });
-    const ok = was!.every((w) => w === "") && now!.every((w) => !!w);
-    if (!ok) bad++;
-    console.log(`  ${ok ? "ok  " : "FAIL"} ${m.name}: ${now![1] || "NOT FOUND"}`);
+  // a checker whose time does not pass the deadline of a timer, whatever the lag: it proves what no number of instances has. And one whose counters never move forward: it misses a violation
+  // and a goal, and the search of the system that has them is bounded. (Two instances that reach the goal are over the budget)
+  const missed: [Prog, number[]][][] = [[[LAG, [1, 2]]], [[line("property p: never cli!Bad"), [1, 2]], [line("goal g: reach cli!Bad"), [1]]]];
+  const CHECKERS: Mutation[] = [
+    { name: "the checker gives a timer no lag", file: "run/step.ts", from: "out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'`", to: "out.push({ h, b: 0, what: `timer '${this.timers[k]}'`" },
+    { name: "the checker's counters do not move forward", file: "check/lines.ts", from: "forward() { this.zone.up(); this.log.push({ k: \"forward\" }); }", to: "forward() { }" },
+  ];
+  await eachMutant(CHECKERS, (m, mutated) => {
+    for (const [g, ns] of missed[CHECKERS.indexOf(m)]) {
+      const [was, now] = [check, mutated].map((run) => { const main = run(g.service, g.component); return ns.map((n) => against(g, main, n).why); });
+      const ok = was!.every((w) => w === "") && now!.every((w) => !!w);
+      if (!ok) bad++;
+      console.log(`  ${ok ? "ok  " : "FAIL"} ${m.name}: ${now!.at(-1) || "NOT FOUND"}`);
+    }
   });
-  console.log(`instances differential test ${bad ? `FAILED: ${bad}` : `PASSED: each of the ${BROKEN.length} broken systems is found, and the broken checker`} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  // a violation that was found is told, also where the budget ends in its level: the search adds no state after it, so the least budget that gives the verdict is the number of states told with it
+  for (const [what, search] of [["several instances", (maxStates: number) => referenceShared(LAG.service, LAG.component, { instances: 2, maxStates })], ["run-timed.ts", (maxStates: number) => referenceTimed(LAG.service, LAG.component, { maxStates })]] as const) {
+    const r = search(REFERENCE), n = r.result === "violation" ? r.states : 0, ok = n > 0 && search(n).result === "violation" && search(n - 1).result === "inconclusive";
+    if (!ok) bad++;
+    console.log(`  ${ok ? "ok  " : "FAIL"} the search of ${what} adds no state after a violation (${r.result}, ${n} states)`);
+  }
+  console.log(`instances differential test ${bad ? `FAILED: ${bad}` : `PASSED: each of the ${BROKEN.length} broken systems is found, and each of the ${CHECKERS.length} broken checkers`} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   process.exit(bad ? 1 : 0);
 }
 
 for (const [family, make] of Object.entries(FAMILIES)) {
-  if (opt("--family") && opt("--family") !== family) continue;
+  if (only !== undefined && only !== family) continue;
   const t1 = Date.now();
   for (let seed = from; seed < from + count; seed++) {
     const g = make(seed);
@@ -141,20 +170,20 @@ for (const [family, make] of Object.entries(FAMILIES)) {
 }
 if (verbose) for (const [k, v] of [...tally].sort()) if (!k.startsWith("with two")) console.log(`  ${k}: ${v}`);
 // what is not compared, by why, over the families; and by the number of instances, at the count of `npm test` no more than is today
-const why = new Map<string, number>(), programs = (opt("--family") ? 1 : Object.keys(FAMILIES).length) * count;
+const why = new Map<string, number>(), programs = (only !== undefined ? 1 : Object.keys(FAMILIES).length) * count;
 for (const [k, v] of tally) if (!/^with two|: agree with/.test(k)) { const w = k.slice(k.indexOf(": ") + 2); why.set(w, (why.get(w) ?? 0) + v); }
 console.log(`  not compared: ${[...why].sort().map(([k, v]) => `${k}: ${v}`).join("; ") || "none"}`);
 const all = (n: number, what: string) => [...tally].filter(([k]) => k.endsWith(`agree with ${n} (${what})`)).reduce((a, [, v]) => a + v, 0);
 for (const n of [1, 2, 3]) {
-  const left = programs - all(n, "proved") - all(n, "violation"), most = !opt("--family") && from === 1 && count === 20 ? [26, 89, 128][n - 1] : Infinity;
+  const left = programs - all(n, "proved") - all(n, "violation"), most = only === undefined && from === 1 && count === 20 ? [26, 89, 129][n - 1] : Infinity;
   console.log(`  the verdict of viz check is that of ${n} instance(s): ${all(n, "proved")} proofs, ${all(n, "violation")} violations; ${left} of ${programs} programs are not compared`);
   if (left > most) { bad++; console.log(`  FAIL ${left} programs are not compared with ${n} instance(s), and ${most} are recorded`); }
 }
 for (const [what] of FORMS) console.log(`    with two instances, ${what}: ${tally.get(`with two instances, ${what}`) ?? 0}`);
-if (!opt("--family") && count >= 20) {
+if (only === undefined && count >= 20) {
   const none = FORMS.filter(([what]) => !tally.get(`with two instances, ${what}`)).map(([what]) => what);
   if (none.length) { bad++; console.log(`  FAIL no program with two instances has: ${none.join(", ")}`); }
   if (all(2, "proved") < count / 2 || all(3, "proved") < count / 8 || all(2, "violation") < count) { bad++; console.log("  FAIL too few programs are compared with two or three instances"); }
 }
-console.log(`instances differential test ${bad ? `FAILED: ${bad}` : "PASSED: one instance has the verdict of several"} (${Object.keys(FAMILIES).length} families of ${count} programs, seeds ${from}..${from + count - 1}, ${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+console.log(`instances differential test ${bad ? `FAILED: ${bad}` : "PASSED: one instance has the verdict of several"} (${only ?? `${Object.keys(FAMILIES).length} families`} of ${count} programs, seeds ${from}..${from + count - 1}, ${((Date.now() - t0) / 1000).toFixed(1)} s)`);
 if (bad) process.exit(1);

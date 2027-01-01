@@ -7,7 +7,7 @@ externals, `new`, brokers, `dedup`, request clauses, reads and senders. It repla
 
 **What it rests on.** It starts from the system of one instance as the step function defines it (`Semantics` in
 `packages/vizlang/src/run/step.ts`). That `viz check` searches this system exactly (names, zones, brokers, faults) is proved
-elsewhere: [item4-proof.md](item4-proof.md), [f6b-proof.md](f6b-proof.md), [item9-proof.md](item9-proof.md),
+elsewhere: [at14-proof.md](at14-proof.md), [item4-proof.md](item4-proof.md), [f6b-proof.md](f6b-proof.md), [item9-proof.md](item9-proof.md),
 [f9-redelivery-proof.md](f9-redelivery-proof.md), [reorder-takes.md](reorder-takes.md), [item3-proof.md](item3-proof.md). This document
 adds the step from one to many, and nothing else.
 
@@ -22,7 +22,7 @@ after them are lines at the time of writing: look for the name.
   that were the only system. The runtime counts some of them for each instance. Section 2 takes the loosest and the tightest system, and proves
   the theorem for all between them.
 - It said that a reply finds its instance "by a hidden exchange id". That is so for `key exchange` only. On every other `requires` port, the
-  peer has to tell two instances apart: where both use the same key, and where the port has no key. This is a hypothesis on the peer (H3), which the HTTP adapter meets.
+  peer has to tell two instances apart: where both use the same key, and where the port has no key. This is a hypothesis on the peer (H3). The HTTP adapter gives it the instance with each request. Nothing in VIZ can make it use that.
 - It said nothing of an idle instance with time. Lemma 7 does.
 - **A property says something of one instance.** That is also so of `for each c:` over a type that is not the instance's key. Two instances may
   each do once what `at_most 1` allows once (section 7.3, with a program).
@@ -122,7 +122,7 @@ These are all its fields. `test/instances-apart.ts` reads the text of the class,
 - **H2. New names are new.** A value of `new`, the id of a message and the key of an exchange are never given twice. In the runtime the first is a random UUID, and the other two
   have the instance's name, a random text of the run and a count. A host that gives its own source of values has to keep this.
 - **H3. The peer of every `requires` port of a `per` component keeps the conversations of two instances apart,** also where both use the same key, and where the port has no key. To a peer, a conversation is an
-  instance, a port and, if the port has one, a key. On a port without a key, the peer of `n` instances holds `n` sessions by the contract, one with each. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions.
+  instance, a port and, if the port has one, a key. On a port without a key, the peer of `n` instances holds `n` sessions by the contract, one with each. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions. So the adapter supplies what tells two instances apart, and the peer has to honour it: VIZ neither checks that nor can.
   A peer that looks at the key alone, or that has one session for all, is another system (section 9 has a program for each). [n8-composition.md](n8-composition.md) (4.1, P3) has the same point for two components.
 - **H4. What is declared holds for each instance:** its messages see no more faults than the budgets, its counters move back no more than declared, and each `pure` external is a function.
 - **H5. The host's promises hold for each instance:** the lag of its timers and timeouts, and what a broker's adapter has to do (`assumes` in the result). These are the
@@ -200,20 +200,24 @@ A date clock shows a function of the clock (`Clocks.at`), and each end of a unit
 Before its first message it is idle, and by Lemma 7 (a) nothing of its own happens.
 
 Each move of a counter that `j` shares is a move for `j`. There are at most `N` back, each by at most `R`, so `j` has no more than its budget. In the runtime `j` sees the counter only at its own steps, as one rise or fall from its last reading. It counts the fewest moves that
-can give what it read, which are no more than there were ([f6b-proof.md](f6b-proof.md), Lemma 5). So a counter that keeps to its declaration is a breach for no instance. ∎ *Proved. That zones are exact for the one instance is in item4-proof.md and f6b-proof.md.*
+can give what it read, which are no more than there were ([f6b-proof.md](f6b-proof.md), Lemma 5). So a counter that keeps to its declaration is a breach for no instance. ∎ *Proved. That zones are exact for the one instance is in at14-proof.md, item4-proof.md and f6b-proof.md.*
 
-### Lemma 7 (nobody stops time for the others)
+### Lemma 7 (time and deadlines)
 
-*(a) An idle instance has no deadline of its own. (b) An instance at a deadline can take a step that removes it, so no instance stops time for good.*
+*(a) An idle instance has no deadline of its own. (b) An instance at a deadline has a step of its own there. With a lag above 0, finitely many such steps let time pass. With a lag of 0 a program can be written for which none do.*
 
 Proof. (a) `invariants` lists: armed timers (`tm`, and timers of map entries), the timeouts of conversations (`te` in `cv`), and the ends of date units. At the start every timer is off, every map is empty and there is no conversation (`initial`). Only a step of the instance
 changes that. A timer that waits for a date (`dk.ta`) is set by a handler too. A contract with a timeout has a key (`type.timeout_needs_key`), so a timeout is always of a conversation. What is left is the end of a unit. That is the same instant for every instance with the same start, and `tick` is allowed then.
 An idle instance owes no response, so it has no alarm.
 
 (b) At the deadline of a timer, `enabled` lists its firing, whatever the rest of the state is. The same holds for a timeout in the state that has it. At the end of a unit it is the tick. At the end of the range of a date clock nobody goes on: that is where time ends
-in `S_1` too, and no violation. A firing may be a violation of that instance: then the theorem speaks of it. ∎ *Proved. Checked by running: `shared.ts` fails if an instance holds time back and has no step.*
+in `S_1` too, and no violation. A firing may be a violation of that instance: then the theorem speaks of it.
+The step takes its deadline away. What its handler arms is due now at the earliest, and may be late by the lag. So with a lag above 0 time can pass once each thing that was due has had its step, and there are finitely many.
+With a lag of 0 the handler can make something due at once again: `on t { start t at now }`, or a new conversation opened at each timeout, with a timeout of `0ms`. From there on no time passes in that run, for the instance and for all that share its clock. ∎
+*Proved. Checked by running: `shared.ts` fails if an instance holds time back and has no step.*
 
-(b) is not needed for the theorem. It says that the theorem is not empty: others do not cut the runs of `j` short.
+The theorem uses (a) alone. From one to many, all the other instances are idle. From many to one, the projection keeps the time that passed in the run, however little. So an instance that holds time cuts the runs of the others short where it does, and takes no violation
+from them: each has a run in which the others are idle. *Checked by running: the family `still` of `run-instances.ts` has such timers, and one, two and three instances have the verdict of `viz check`.*
 
 ### Lemma 8 (the checks are of one instance)
 
@@ -255,10 +259,10 @@ So "nothing else can happen" is judged for the instance. In a system of many ins
 | `runtime_error` | the same. In an initial value every instance has it when it is made, and so has `S_1`. In a read: Lemma 8 |
 | `unreachable_goal` | the theorem's second sentence. No instance of any number reaches the goal if and only if `S_1` does not. The goal is of one instance: two that reach half of it each do not reach it |
 | `proved` | no violation in `S_1`, so none in any instance, for any number |
-| `inconclusive` | says nothing of one instance, so nothing of many |
+| `inconclusive` | says nothing of one instance, so nothing of many, whatever stopped the search: its budget, or a number at or beyond 2^53, where those of the checker are not exact (`limit.beyond_exact`) |
 
-**Time that cannot pass** is not a result of `viz check`. `viz run` refuses an `advance` beyond a deadline (the timer has to fire first) and beyond the range of a date clock. Lemma 7 (b) says that the first is never for good.
-In the runtime the clock does not wait: a deadline that passed is a breach of the lag, and a step outside a date range is refused. Each is of one instance.
+**Time that cannot pass** is not a result of `viz check`. `viz run` refuses an `advance` beyond a deadline (the timer has to fire first) and beyond the range of a date clock. By Lemma 7 (b) the first is not for good if the lag is above 0.
+With a lag of 0 it can be: then no run goes past that instant, with one instance as with many, and the verdict is about what comes before (O6). In the runtime the clock does not wait: a deadline that passed is a breach of the lag, and a step outside a date range is refused. Each is of one instance.
 
 ### 7.2 What comes with a result
 
@@ -347,10 +351,10 @@ The runtime never removes an instance by itself. A host that does (`importInstan
 ## 9. What was run
 
 **The system of several instances** (`test/differential/run-instances.ts`, `shared.ts`). `shared.ts` searches `T_n`: each instance is stepped by the step function, and the budgets, the clock (as a region of all instants), the dates, the counters and one memo are shared. The verdict of `viz check` is compared with that of `T_1`, `T_2` and `T_3`.
-The programs come from ten families: those of the other generators, each written as a `per` component (`perOf`), and two new ones (`generate-per.ts`) for `pure` externals and timelines. A list of 28 forms of the language (every fault, broker, clock, collection, clause) has to be reached with two instances, or the test fails.
+The programs come from eleven families: those of the other generators, each written as a `per` component (`perOf`), and three new ones (`generate-per.ts`), for `pure` externals, for timelines, and for timers that are due again as they fire, with a lag of 0. A list of 29 forms of the language (every fault, broker, clock, collection, clause) has to be reached with two instances, or the test fails.
 
-- 150 programs in each family (seeds 5000 to 5149): no disagreement. Compared with two instances: 202 proofs and 702 violations. With three: 100 and 471. In 299 s.
-- `--broken`: twelve systems that share something more, and a checker that gives a timer no lag. Each of the thirteen is found, by a program where one instance still has the verdict of `viz check`. What is shared:
+- 150 programs in each family (seeds 5000 to 5149): no disagreement. Compared with two instances: 262 proofs and 809 violations. With three: 158 and 580. In 342 s.
+- `--broken`: twelve systems that share something more, and two checkers: one gives a timer no lag, and in one a counter never moves forward. Each of the fourteen is found. In each of the systems it is by a program where one instance still has the verdict of `viz check`. What is shared:
   - a part of the state: the variables, the monitors, the goals, the timers, the records of `dedup`, the instants of the timeouts of a port, the count of a broker's sends;
   - with a peer (H3): one session for all on a port without a key, and one conversation for each key, whichever instance uses it;
   - `max` and the length of the queues, over all instances; and time, which an instance with nothing due holds back.
@@ -374,10 +378,10 @@ What is in no such system, and why:
 
 **The older one,** `run-keyed.ts`, compares `viz check` with one, two and three instances that share a fault budget, on programs with keys and the faults of 0.1. It has no time, brokers, timelines or `pure` externals. All three step an instance by the step function itself, so none of them tests that function: this is for the differential tests of one instance and the conformance suite.
 
-**What they cost in `npm test`:** `run-instances.ts --count 20` 39 s, `--broken` 6 s, `instances-apart.ts --count 8` 29 s, `--mutations` 41 s, one after the other, with another program running on the machine. With 20 programs in each family
-every one of the 28 forms is still reached with two instances.
+**What they cost in `npm test`:** `run-instances.ts --count 20` 43 s, `--broken` 6 s, `instances-apart.ts --count 8` 29 s, `--mutations` 41 s, one after the other, with another program running on the machine. With 20 programs in each family
+every one of the 29 forms is still reached with two instances.
 
-**What these tests do not show.** They take small programs, and two or three instances. In `shared.ts` a counter goes up to 7. A disagreement that needs more would not be seen. That is what the proof is for.
+**What these tests do not show.** They take small programs, and two or three instances. In `shared.ts` a counter goes up to 7: a violation found below that counts as any other, and a disagreement that needs more would not be seen. That is what the proof is for.
 
 ## 10. Open items
 
@@ -398,3 +402,10 @@ every one of the 28 forms is still reached with two instances.
   ```
 
   The same holds for a component without `per` that runs for several names (the end of section 6). `viz check` does not know of that, so the spec would say it. Until then a result with a broker has `assumes`, and one with a plain peer says nothing of H3.
+- **O6. A lag of 0 under which time stands still** (Lemma 7 (b)). It is so for one instance as for many, so it is not of this theorem. With `timer lag 0ms`, `on t { start t at now }` and a second timer that sends `Ok` after 5 ms, `never cli!Ok` is `proved`, with no warning: in the model the 5 ms never pass.
+  In the runtime they do. The first firing that comes late is a breach of the lag, which the host is told, and after it the proof promises nothing. To close it, a proposal for the owner: a warning with the result where the search has a state from which time never passes, and that is not at the end of a range of dates, with the name of a timer or timeout that is due there. The verdict stays:
+
+  ```
+  {"code": "warning.time_stands_still", "values": {"timer": "t"}}
+  from some instant on, timer 't' is due again each time it fires, with a lag of 0: no time passes there, and nothing that comes later was checked. Give the timer a lag, or a later instant
+  ```
