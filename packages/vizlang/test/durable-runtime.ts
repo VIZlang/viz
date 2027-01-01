@@ -6498,6 +6498,30 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(u === "refused" && first === 0 && r.got.length === 1 && /moved back from 15 to 14, more than the 1 time\(s\) of 'back 6 max 1'/.test(r.got[0].text),
       `[${b}] 'back 6 max 1', the one move back spent by a refused unit: the next one is a breach (${String(u)}; ${first}; ${JSON.stringify(r.got)})`);
   }
+  // a fall of two moves between two readings takes both from what is left, in a refused unit too, and over a restart
+  {
+    const g = await generatedFor(mod, load(`type H = timeline back 6 max 3\n${FRONT}service S { provides cli: Front }\n`,
+      "component C for S {\n  var h: H\n  on cli?Ping { h = now(H) }\n  on cli?Arm { }\n  on cli?Go { }\n  on cli?Nope { }  on cli?Over { send cli!Zed }\n}\n"), "kept-least");
+    const be = backendOf(mod, b), told: string[] = [], left: (number | undefined)[] = [];
+    let hv = 30;
+    const start = (generation: number) => {
+      const d = new mod.D.DurableRuntime(g, { store: be.forRun(), generation, transport: () => {}, schedule: () => {}, counters: { H: () => hv }, onBreach: (_x, br) => { told.push(...br); } });
+      d.start();
+      return d;
+    };
+    const note = (d: DurT.DurableRuntime) => left.push(d.payload("e")?.inst?.state.tl?.r[0]);
+    const d1 = start(1);
+    d1.receive("e", "cli", "Ping", [], { id: "a", ack: () => {} });
+    hv = 20;
+    const u = unit(d1, "e", "u", ["Ping", "Over"]);
+    note(d1);
+    const d2 = start(2);
+    hv = 14; d2.receive("e", "cli", "Ping", [], { id: "b", ack: () => {} }); note(d2);
+    const before = told.length;
+    hv = 13; d2.receive("e", "cli", "Ping", [], { id: "c", ack: () => {} });
+    f.ok(u === "refused" && left.join() === "1,0" && before === 0 && told.length === 1 && /moved back from 14 to 13, more than the 3 time\(s\) of 'back 6 max 3'/.test(told[0]!),
+      `[${b}] 'back 6 max 3', a fall by 10 read by a refused unit, a restart, a fall by 6: no breach, and the next fall is one (${String(u)}; ${left.join()}; ${before}; ${JSON.stringify(told)})`);
+  }
   // a unit refused because its member is deferred keeps the counter it read
   {
     const g = await generatedFor(mod, load("type H = timeline\ntype K = opaque\ncontract Front {\n  message Ping\n  protocol { initial I  I ? Ping -> I }\n}\ncontract Side {\n  key k: K\n  message Req\n  message Ok\n  protocol { initial Idle  Idle ? Req -> Busy  Busy ! Ok -> Done }\n}\nservice S {\n  provides cli: Front\n  provides side: Side max 1\n}\n",

@@ -101,7 +101,7 @@ engine (O1; section 6).
 ### 1.2 Terms
 
 - **Instance** `x`: one entity of one component, as in 0.1 (routing per entity identifier). Instances share nothing;
-  every statement below is per instance, and the cutoff theorem of 0.1 carries it to many.
+  every statement below is per instance, and the cutoff theorem (docs/design/cutoff-proof.md) carries it to many.
 - **Executor**: the code that runs the steps of an instance. **Step**: one attempt at one action on an instance (a
   delivery, a timer, a contract timeout, a settlement). **Commit**: the store operation that makes a step durable.
 - **Effect**: what leaves the runtime toward the world: a **hand-off** of a sent message to the transport, and the
@@ -1848,7 +1848,7 @@ without them, the runtime refuses a step that the model takes, and the run fails
 - **Liveness.** The model has no fairness; a message delayed forever is a run of the model. Nothing here says that an
   input is eventually taken or an output eventually delivered. EA3's sender retries, the publisher's retries, and
   the restart make it so in practice.
-- **Steps on other instances.** Each instance is its own model (0.1's cutoff). The durable runtime adds no shared
+- **Steps on other instances.** Each instance is its own model (docs/design/cutoff-proof.md). The durable runtime adds no shared
   state between instances; the store's operations are per instance.
 - **The acknowledgement's content.** The ack is outside the model; the runtime gives the same response again for a
   retry within the response horizon (from the commit record, kept by the deletion rule, Q8), which is the adapter's
