@@ -231,7 +231,7 @@ export interface RuntimeOptions {
   /** called for every refused step, besides the returned Delivery */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
   /** the values of `new`: a function of the opaque type's name, whose values must never repeat (default: "#" and a
-   *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state), for
+   *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
    *  does not (a test harness knows them). */

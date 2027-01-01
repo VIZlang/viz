@@ -6,13 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During 0.x, minor versions may contain
 breaking changes.
 
-## [Unreleased]
-
 ## [0.1.4] - 2026-12-30
 
 **Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
 such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
 though the sender tried again.
+
+**Check again if a handler of yours makes a `new`.** In all releases before this one `viz check` could say `proved` of a program with a violation, or find a
+violation that is none, when a handler compares a `new` with a value that it holds. Your program is concerned only if a handler makes a `new`, and
+that value then meets one that came in by the same step (a field or the key of the message, or the key of a conversation that timed out): in a comparison, of that step or of a
+later one; as keys of one map, set or port; or in a property. Check such programs again with this version. Any other program keeps its verdict, its states and its
+transitions; a counterexample with a `new` can have other names.
 
 **Check again if an enum value of yours is named `constructor`, `toString`, or as another member that every object of JavaScript has.** `viz check` could say
 `proved` of a program with a violation that uses such a value.
@@ -23,6 +27,14 @@ this release too, when its contract does not have the three properties that "Bro
 
 ### Fixed
 
+- **`new` could be equal to a value that the handler holds.** docs/spec.md says that it is a value never seen before, and the runtime makes a random
+  one. The search and `viz run` took the smallest `#n` that is nowhere in the state while the handler runs. By then the message has left its
+  queue, and a conversation whose timeout fires is closed, so `new` could be a field of the message (on a port that the component requires, and on one that it provides when the client has
+  sent its next message already) or the key of the conversation. With `mine = new  if mine == v { … } else { … }` the search took
+  the first branch, which the runtime never takes, and could miss the second. Now `new` avoids every value of the state *before* the step, and those
+  made before in the same step; docs/design/0.1-language.md, Lemma 3, has the reason that this is right, in each step and over a whole run. The runtime, its modules and
+  its default values are as they were. Tested by `test/new-values.ts`, with four mutations, and by `test/differential/run-new.ts`, on random programs against a reference
+  whose `new` never repeats and against the runtime with random values.
 - **`viz check` could say `proved` of a program with a violation, when an enum value has the name of a member of `Object.prototype`:** `constructor`, `toString`,
   `toLocaleString`, `valueOf`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, or `__defineGetter__` and the like. The checker read the value as the function of that name, in the search, with `--engine bdd` and in `viz run`. The function is equal
   to no value, so the branch of `if x == constructor { … }` was never explored: a deadlock or a broken property behind it was not found. An assignment of such a value was a
