@@ -8,9 +8,10 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
   the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
   folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
-  (`runtime.component_missing`). Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
+  (`runtime.component_missing`). A start reads every record that is still in the logs, and no step is taken while the files are written anew: where one of them takes more than a second, the host is told,
+  with the number of the records. Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
   check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
-  `test/store-folder.ts`.
+  `test/store-folder.ts`. What a loss of power can do that a kill cannot is argued in section 5 of the document, and not tested.
 - **The rules of the native log, as functions of its state** (`src/runtime/log/rules.ts`; docs/design/0.4-log.md, and section 1 of
   docs/design/log-proof.md). They say what a group is given next of each key, what of a log a step commits (cursors, floors, appends), what has
   to leave for an append or by age and how a group that has not done it is told (`Truncated`), how a group is registered and removed, which

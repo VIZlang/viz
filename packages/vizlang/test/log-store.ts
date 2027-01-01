@@ -84,17 +84,18 @@ const MUTATIONS: Mutation[] = [
   { name: "closing-open-run", gate: "clock", what: "a clock that is put on while the run goes on is no closing", file: "logs.ts", from: "if (this.clock && (this.fresh || shut !== undefined))", to: "if (this.clock && this.fresh)" },
   { name: "closing-before-record", gate: "clock", what: "a closing may begin before the clock that is on record", file: "logs.ts", from: "shut < (this.clock?.now ?? 0) || ", to: "" },
   { name: "closing-twice", gate: "clock", what: "the closing of a run that goes on stays with the clock", file: "logs.ts", from: "    this.clock = { now, next };\n", to: "    this.clock = { now, next, ...(shut !== undefined && { shut }) };\n" },
-  { name: "closing-open-long", gate: "clock", what: "after a crash the store takes itself to have been open until the next opening", file: "logs.ts", from: "shut: Math.min(clock.next, open), open }]", to: "shut: open, open }]" },
+  { name: "closing-open-long", gate: "clock", what: "after a crash the store takes itself to have been open until the next opening", file: "../log/rules.ts", from: "shut: Math.min(clock.next, open), open }]", to: "shut: open, open }]" },
   { name: "closing-each-frame", gate: "clock", what: "each frame of a run tells of a closing", file: "logs.ts", from: "    this.fresh = false;\n", to: "" },
-  { name: "closing-for-ever", gate: "clock", what: "a closing stays on record for ever", file: "logs.ts", from: "i >= 0 && counted < GRACE; i--) { out", to: "i >= 0; i--) { out" },
+  { name: "closing-for-ever", gate: "clock", what: "a closing stays on record for ever", file: "../log/rules.ts", from: "i >= 0 && counted < GRACE; i--) { out", to: "i >= 0; i--) { out" },
 ];
 
 let tmpRoot: string | null = null; // made at the first mutation, removed in main's finally
 async function load(mu?: Mutation): Promise<M> {
   if (!mu) return await import("../src/runtime/store/index.js");
   tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-store-"));
-  const dir = path.join(tmpRoot, mu.name);
+  const dir = path.join(tmpRoot, mu.name, "store");
   fs.cpSync(storeDir, dir, { recursive: true });
+  fs.cpSync(path.join(storeDir, "..", "log"), path.join(dir, "..", "log"), { recursive: true });
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8"), n = src.split(mu.from).length - 1;
   if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
   checkNames(mu.name, mu.file, src, src.replace(mu.from, () => mu.to));
