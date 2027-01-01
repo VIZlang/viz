@@ -314,6 +314,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.key_reuse` | A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-02](spec.md#requests-reads-and-senders-02) |
+| `runtime.log_unsettled` | Runtime.importInstance was given an instance with messages on the queue of a port that appends to a log: a program without 'log on' that port sent them, and nothing would settle them. Nothing is changed. | `entity`, `port` | [logs-02](spec.md#logs-02) |
 | `runtime.log_unsupported` | serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet. | `port` | [logs-02](spec.md#logs-02) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
@@ -379,6 +380,7 @@ In `"warning_codes"`, one for each text of `"warnings"`, in the same order.
 | `warning.durable_no_dup` | A port of a durable service has no 'dup' budget. | `port` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.durable_no_idempotent` | The contract of a 'requires' port of a durable service declares no 'idempotent' message. | `port`, `contract` | [durable-services-01](spec.md#durable-services-01) |
 | `warning.two_loops` | Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it. | `port`, `contract`, `timeout`, `at`, `provides`, `requires`, `add_timeouts` | [time-01](spec.md#time-01) |
+| `warning.window_ack_later` | On a port that reads a log the Ack of a message with a window can come in a later step than the one that took the message: with a log of somebody else, whose reader sends it again after a time, its key can stop for ever. | `port`, `fields` | [logs-02](spec.md#logs-02) |
 | `warning.window_redelivered` | A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'. | `port`, `fields` | [brokers-01](spec.md#brokers-01) |
 
 ## Stops

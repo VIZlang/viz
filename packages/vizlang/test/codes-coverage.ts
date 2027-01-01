@@ -595,6 +595,12 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     got = undefined;
     try { await (await serveHttp(appends, {}, { peers: {} })).close(); } catch (e) { got = e; }
     expect("runtime.log_unsupported", "serveHttp of a program that appends to a log", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const queued = await loadGenerated(load("type K = opaque\ncontract In { key k: K  message Do  queue 1  protocol { initial I  I ? Do -> I } }\ncontract Out { key k: K  message Put  queue 1  protocol { initial I  I ? Put -> I } }\nservice S {\n  provides in: In max 1\n  requires out: Out max 1\n}\n", "component C for S {\n  on in[k]?Do { send out[k]!Put }\n}\n"), dir, `case${++k}`);
+    got = undefined;
+    const before = new Runtime(queued, { output: () => {} });
+    before.receive("e", "in", "Do", [], { id: "1", key: "#a" });
+    try { new Runtime(appends, { output: () => {} }).importInstance("e", before.exportInstance("e")!); } catch (e) { got = e; }
+    expect("runtime.log_unsettled", "importInstance of an instance of a program without the word, with a message on its way", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
     const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
     try {
@@ -981,6 +987,10 @@ service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for
 contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
   expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
+  const late = check(`type K = opaque
+contract Jobs { key k: K  message Job(by: time[0s..1h])  message Truncated  message Ack  queue 1  protocol { initial R  R ? Job -> W  R ? Truncated -> W  W ! Ack -> D } }
+service S { provides jobs: Jobs  time { timer lag 1s }  faults { log on jobs } }`, "component C for S per k: K { timer t  on jobs?Job(_) { start t after 1s }  on jobs?Truncated { send jobs!Ack }  on t { send jobs!Ack } }") as typeof r;
+  expect("warning.window_ack_later", "a message with an instant whose Ack a timer sends, at a log", (late.warning_codes ?? [])[0]);
   line(two.warnings?.length === 1 && two.warnings[0].includes("port 'cli': two VIZ services on contract 'Cli'"), `its text is the only one, of a service that is not durable: ${(two.warnings ?? []).join(" | ").slice(0, 90)}`);
 }
 

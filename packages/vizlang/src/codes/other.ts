@@ -24,6 +24,7 @@ export const WARNING = {
   "warning.durable_no_dedup": { rule: "spec.md#durable-services-01", summary: "A 'provides' port of a durable service has no 'dedup'.", values: ["port"] },
   "warning.durable_no_idempotent": { rule: "spec.md#durable-services-01", summary: "The contract of a 'requires' port of a durable service declares no 'idempotent' message.", values: ["port", "contract"] },
   "warning.window_redelivered": { rule: "spec.md#brokers-01", summary: "A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'.", values: ["port", "fields"] },
+  "warning.window_ack_later": { rule: "spec.md#logs-02", summary: "On a port that reads a log the Ack of a message with a window can come in a later step than the one that took the message: with a log of somebody else, whose reader sends it again after a time, its key can stop for ever.", values: ["port", "fields"] },
   "warning.two_loops": { rule: "spec.md#time-01", summary: "Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it.", values: ["port", "contract", "timeout", "at", "provides", "requires", "add_timeouts"] },
 } as const satisfies Record<string, CodeInfo>;
 

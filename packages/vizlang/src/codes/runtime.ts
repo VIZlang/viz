@@ -36,6 +36,7 @@ export const RUNTIME = {
   // adapter answers it with 503
   "runtime.tz_stored_mismatch": { rule: "spec.md#named-zones", summary: "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.", values: ["entity", "zone", "stored", "module"] },
   "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-02", summary: "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.", values: ["port"] },
+  "runtime.log_unsettled": { rule: "spec.md#logs-02", summary: "Runtime.importInstance was given an instance with messages on the queue of a port that appends to a log: a program without 'log on' that port sent them, and nothing would settle them. Nothing is changed.", values: ["entity", "port"] },
   "runtime.log_unsupported": { rule: "spec.md#logs-02", summary: "serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet.", values: ["port"] },
   "runtime.rr_needs_durable": { rule: "spec.md#requests-reads-and-senders-02", summary: "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.", values: ["port"] },
   // not a step's error, like the two after it: an answer of serveHttp to a request, before anything of the instance is read

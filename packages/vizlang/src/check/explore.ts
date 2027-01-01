@@ -5,7 +5,7 @@ import { RPort, RService, RType, TRUNCATED, Value, answeredName, isFinal, newFor
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
-import { answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
+import { acksLater, answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
@@ -101,11 +101,11 @@ function logAssumptions(service: RService): Assumption[] {
   const told = names(read.filter((p) => p.contract.messages.has(TRUNCATED))), whole = names(read.filter((p) => !p.contract.messages.has(TRUNCATED))), out = names(service.ports.filter((p) => p.append));
   const own = "VIZ's own log does this by itself; with another log, its adapter has to";
   return [
-    ...(read.length ? [{ assumption: "log_in_order" as const, ports: names(read), text: `the reader of the log behind ${names(read).join(", ")} hands over the messages of a key in their order, each one that fits the contract, and the next only after the Ack of the one before. A message that the component has had is kept until its Ack, also when the log removes it, and nothing else of its key comes before: after a Nack, a deferral, a restart, a change of reader, or a time without an Ack, it is that message that comes again. An answer counts only for the last delivery of its message: once the reader has sent a message again, an answer to an earlier delivery changes nothing, and settles as lost. The proof rests on this. ${own}` },
+    ...(read.length ? [{ assumption: "log_in_order" as const, ports: names(read), text: `the reader of the log behind ${names(read).join(", ")} hands over the messages of a key in their order, each one that fits the contract, and the next only after the Ack of the one before. A message that the component has had is kept until its Ack, also when the log removes it, and nothing else of its key comes before: after a Nack, a deferral, a restart, a change of reader, or a time without an Ack, it is that message that comes again. An answer counts only for the last delivery that the component has had: once it has had a message again, an answer to an earlier delivery changes nothing, and settles as lost. A delivery that was rejected or deferred is none. The proof rests on this. ${own}` },
       { assumption: "log_gap_told" as const, ports: names(read), text: `the reader of the log behind ${names(read).join(", ")} passes no message over, takes none as done without its Ack, and lets no key wait for another. ${[
         ...(told.length ? [`On ${told.join(", ")}, where messages of a key are missing, or one cannot be taken, it hands over ${TRUNCATED} in their place, once, and only for messages that the component has not had`] : []),
         ...(whole.length ? [`The log behind ${whole.join(", ")}, whose contract has no ${TRUNCATED}, removes no message that the component has not had`] : [])].join(". ")}. No property rests on this; without it a message can be missing, come twice or wait for ever. ${own}` }] : []),
-    ...(out.length ? [{ assumption: "append_taken" as const, ports: out, text: `the log behind ${out.join(", ")} takes each message that the component sends there, once, and those of a key in their order; until then there is room for what waits, and the proof looks for no failure that only the wait makes: a full queue there, too many conversations that are over and wait to be taken, and a message that begins a key's next conversation in the step in which the last one ended. No property rests on this; without it a message can be missing or come twice. VIZ's own log in the same store takes it in the commit of the step; with one in another store, or another log, whoever connects it keeps the message until it is taken` }] : []),
+    ...(out.length ? [{ assumption: "append_taken" as const, ports: out, text: `the log behind ${out.join(", ")} takes each message that the component sends there, once, and those of a key in their order; until then there is room for what waits, and the proof looks for no failure that only the wait makes: a full queue there, too many conversations that are over and wait to be taken, and a message that begins a key's next conversation in the step in which the last one ended. ${service.time ? "Only what is proved of a time rests on this: while there is no room the step that appends waits, and a `within` can be broken and a timer be later than its lag, which the runtime tells" : "No property rests on this"}; without it a message can be missing or come twice. VIZ's own log in the same store takes it in the commit of the step; with one in another store, or another log, whoever connects it keeps the message until it is taken` }] : []),
   ];
 }
 
@@ -278,7 +278,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   // (the check took the search of the warnings too, where there is one: a contract with a timeout)
-  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...windowWarnings(service), ...loopWarnings(service)];
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...windowWarnings(service), ...lateAckWarnings(service, impl), ...loopWarnings(service)];
   if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
@@ -304,6 +304,12 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
   return out;
 }
 
+/** the fields of the client's messages whose value can have passed its window when the message comes again; `back`: those with a window that reaches back too */
+function passing(ct: RPort["contract"], back: boolean): { msg: string; field: string; instant: boolean }[] {
+  const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
+  return [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && (back || t.win.lo >= 0)) ? [{ msg: m, field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+}
+
 /** J13 (docs/design/f9-redelivery-proof.md): the ports whose broker sends a message again without end, though the runtime rejects it each time, once a value
  *  that it carries has passed its window. A date or a value of a timeline whose window reaches back is left out: its author chose how old a message may be. Not with
  *  `log`: there such a message has its `Ack` as the only end (`type.log_window`), and one that is too old before the component has it is a gap. */
@@ -312,13 +318,24 @@ export function windowWarnings(service: RService): { text: string; code: Warning
     const b = service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined;
     if (b?.log) return [];
     if (!b?.redeliver || b.deadLetter !== undefined) return [];
-    const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
-    const all = [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && t.win.lo >= 0) ? [{ field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+    const all = passing(ct, false);
     if (!all.length) return [];
     // (no window of an instant reaches back, so where there is one only `dead_letter` ends the message)
     const back = all.every((x) => !x.instant) ? `, or give ${all.length > 1 ? "each of them" : "it"} a window that reaches back as far as the broker keeps a message` : "";
     return [{ code: "warning.window_redelivered" as const, values: { port: name, fields: all.map((x) => x.field) },
       text: `port '${name}': a message that comes again keeps its value of ${all.map((x) => `'${x.field}'`).join(", ")}. Once that has passed its window each delivery is rejected, without end, and the later messages of its key wait (faults { dead_letter N on ${name} }${back})` }];
+  });
+}
+
+/** `log on p`: the ports where the `Ack` of a message with a window can come in a later step, one that reaches back too: also that ends while the component works. A reader of a log of somebody else may have sent the message again by then. Each delivery is rejected once the value has passed its window, and
+ *  the `Ack` ends the message only if that reader counts no delivery that was rejected (docs/spec.md, "Logs"). VIZ's own log has nothing to send while the component has the message (`next` in docs/design/log-proof.md, 1.4). */
+export function lateAckWarnings(service: RService, impl: ComponentImpl): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  return service.ports.flatMap(({ name, contract: ct }) => {
+    if (!service.broker || !Object.hasOwn(service.broker, name) || !service.broker[name].log) return [];
+    const all = passing(ct, true), fields = all.map((x) => x.field);
+    if (!all.length || !acksLater(impl, name, all.map((x) => x.msg))) return [];
+    return [{ code: "warning.window_ack_later" as const, values: { port: name, fields },
+      text: `port '${name}': the Ack of a message with ${fields.map((x) => `'${x}'`).join(", ")} can come in a later step than the one that took the message. The reader of a log of somebody else can have sent the message again by then, and each delivery is rejected once that value has passed its window. If the reader takes the Ack for one to an earlier delivery, it settles it as lost, and the key stops for ever. Let such a reader count no delivery that was rejected, or let the component send the Ack in the step that takes the message. VIZ's own log does not send a message again while the component has it` }];
   });
 }
 

@@ -389,6 +389,14 @@ its place, so all that "Brokers" says of `redeliver` holds. Beside it:
   part of a conversation has to end with an `Ack` and with nothing else: no `Nack` that leads to the start or to an end, no timeout of
   the contract, and no message of the client. After any of these the same message comes again, when its time can be over, and its key
   would stop for ever. Else it is the error `type.log_window`. To try again later, keep the message and start a timer.
+  - The `Ack` then comes in a later step than the message. VIZ's own log does not send a message again while the component has it. The reader of
+    a log of somebody else does so after a time, and each delivery is rejected once the window has ended. If that reader takes the
+    `Ack` for one to an earlier delivery, it settles it as `lost`, and the key stops for ever. Nothing tells it: the host sees no breach, and
+    the reader `rejected` alone. `viz check` warns of such a program (`warning.window_ack_later`), and no verdict changes. It reads the
+    statements and not their conditions, so it can warn of a program that never does this.
+  - What helps is a rule of the reader: a delivery that was rejected is none (below, "A log of somebody else"). To wait longer than the component
+    takes saves most of these deliveries, and does not replace the rule. In the component the `Ack` in the step that takes the message
+    helps, but the next message of the key can then come before the work on this one is done.
 
 **Where the component appends.**
 
@@ -404,7 +412,18 @@ its place, so all that "Brokers" says of `redeliver` holds. Beside it:
   same step; on a port without the word it is `send_outside_protocol` there. Where a state lies between, as in `Open ? Head -> In`, `In ? Line -> In`,
   `In ? End -> Open`, `max N` says how many of these can be open, and one more is `too_many_conversations`.
 - A log that has no room for what a step appends holds the step back. That is a delay, as a store without room is, and not a part of
-  the model.
+  the model. What is proved of a time does not hold meanwhile: where the step of a timer is held back, a `within` can be broken and the timer
+  be later than its lag. The runtime tells both.
+- **One writer for each key.** `viz check` looks at one instance. Two instances of a `per` component, or two services, that append to the same key
+  of a log come in any order between each other: `Head`, `Head`, `End`, `End`, which the contract does not allow, and the reader of that log
+  gets it so. Where a state lies between, append under the key of the instance (`out[m]` in a component `per m`), or let one component
+  without `per` do it. Where every message leads back to the start, as in `Append`, any order is allowed.
+- **In process, an append can be missing.** `output` is called after the step has committed. If it throws on an append, the step stands, and its
+  other messages still go out, the `Ack` too. The call throws the first such error at its end, and each further one is on standard error, with the id
+  of its message ("A function of the host that fails"). So let the host's `output` keep each append until the log has it, append it again, and hand
+  the `Ack` of the step on only then.
+- An instance that was exported by a program without the word can have messages on the queue of the port. Nothing would settle them, so
+  `importInstance` refuses it (`runtime.log_unsettled`): settle them in that program, and export it again.
 - For a log of somebody else that can refuse a message later, the contract with an answer is the right one (`Publish` of
   `std/broker.viz`), without this word.
 
@@ -413,9 +432,9 @@ bound to, and these after them:
 
 | `assumption` | What it says | What rests on it |
 |---|---|---|
-| `log_in_order` | The reader of the log hands over the messages of a key in their order, each one that fits the contract, and the next only after the `Ack` of the one before. A message that the component has had is kept until its `Ack`, also when the log removes it, and nothing else of its key comes before: after a `Nack`, a deferral, a restart, a change of reader, or a time without an `Ack`, it is that message that comes again. An answer counts only for the last delivery of its message: once the reader has sent a message again, an answer to an earlier delivery changes nothing, and settles as `lost` | **the verdict**, as on the rows of a broker. A reader that puts `Truncated` in the place of a message that the component had and refused can break a property that is proved |
+| `log_in_order` | The reader of the log hands over the messages of a key in their order, each one that fits the contract, and the next only after the `Ack` of the one before. A message that the component has had is kept until its `Ack`, also when the log removes it, and nothing else of its key comes before: after a `Nack`, a deferral, a restart, a change of reader, or a time without an `Ack`, it is that message that comes again. An answer counts only for the last delivery that the component has had: once it has had a message again, an answer to an earlier delivery changes nothing, and settles as `lost`. A delivery that was rejected or deferred is none | **the verdict**, as on the rows of a broker. A reader that puts `Truncated` in the place of a message that the component had and refused can break a property that is proved |
 | `log_gap_told` | The reader passes no message over, takes none as done without its `Ack`, and lets no key wait for another. Where messages of a key are missing, or one cannot be taken, it hands over `Truncated` in their place, once, and only for messages that the component has not had | nothing that is proved. Without it a message can be missing, come twice or wait for ever, and no property of the component can say so |
-| `append_taken` | The log takes each message that the component sends, once, and those of a key in their order. Until then there is room for what waits: the proof looks for no failure that only the wait makes. There are three: a full queue (`queue_full`), conversations that are over and hold a place of `max` until they are taken (`too_many_conversations`), and a message that begins a key's next conversation in the step in which the last one ended (`send_outside_protocol`) | nothing that is proved. Without it a message can be missing or come twice |
+| `append_taken` | The log takes each message that the component sends, once, and those of a key in their order. Until then there is room for what waits: the proof looks for no failure that only the wait makes. There are three: a full queue (`queue_full`), conversations that are over and hold a place of `max` until they are taken (`too_many_conversations`), and a message that begins a key's next conversation in the step in which the last one ended (`send_outside_protocol`) | only what is proved of a time: while there is no room the step that appends waits, so a `within` can be broken and a timer be later than its lag, which the runtime tells. Without it a message can also be missing or come twice |
 
 **What runs a program with `log`.** `viz check`, `viz run` and `viz gen` take it, and so does `new Runtime`, in process. What a step appends
 comes to `output` with the other messages of the step, in the order of the sends. It is on no queue, so it needs no `settle`: to put it into the
@@ -439,8 +458,11 @@ does, for each key:
   request and its answer can take.
 - After a `Nack`, a deferral (503), a restart, and a time without an `Ack`, it goes back to the first message of the key without an `Ack` and
   hands that one over again. Without the time, a message that was taken and never answered would not come again, since nothing else asks for it.
-- It looks at the delivery that each answer names. Once it has sent a message again, it says `lost` to an answer for an earlier delivery, and does
-  not count it.
+- It looks at the delivery that each answer names. Once the component has had a message again, it says `lost` to an answer for an earlier delivery, and
+  does not count it. **A delivery that was rejected or deferred is none**: the runtime rejects each one while the component works on the message, and each
+  one after its window. A reader that counts them says `lost` to the only `Ack` there is. Then work that takes longer than the
+  reader waits may never be done, and with a window the key stops for ever. It keeps the number of the last delivery that the component has had over a restart
+  too, and settles no answer before it knows what became of the delivery that it sent last.
 - It commits an offset only when every message before it has its `Ack`, or was answered `ignored`. Of the messages with an `Ack` that come
   again after a restart the runtime knows the last 256 of the port by their id (200 `ignored`). An older one runs again, and nothing tells it.
 - One key does not stop another. A partition that stops whole is right only where it has one key.
