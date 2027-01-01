@@ -386,6 +386,8 @@ export class Logs {
   }
   /** nothing is done any more: another run has the store, or a frame was refused, or the host stopped it */
   get ended(): boolean { return this.over; }
+  /** whether the step of this name waits for room still */
+  inLine(who: string): boolean { return this.waiting.has(who); }
   known(name: string): FrameName | null { return this.frames.get(name) ?? null; }
   /** what is wrong with a log: nothing, if all is well */
   sound(): string[] { return [...this.frames.keys()].filter((name) => !this.shut.has(name)).flatMap((name) => checkLog(name, this.store.log(name), this.known(name))); }

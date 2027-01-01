@@ -15,7 +15,7 @@
 // test/broker-units.ts took 50 minutes there, and the part `general` 55, of a run of 77: so that test is split in four, and the longest
 // tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. The tests of the native log
 // (2027-01-01) have four parts of their own, of less than five minutes each on a laptop: a fourth of test/log-engine.ts --quick takes 1.3
-// there, test/log-store.ts --quick 1.7, log-bind.ts 1, log-rules.ts 1.3, test/examples/order-log.ts 1.4, log-host.ts 1.5, log-serve.ts 1.4 and
+// there, test/log-store.ts --quick 1.7, log-bind.ts 1, log-rules.ts 1.3, test/examples/order-log.ts 1.4, log-host.ts 1.7, log-serve.ts 2.6 and
 // log-programs.ts 2.2. The full forms are in .github/workflows/sweep.yml. Each run of a part ends with the time of each test, to choose the
 // numbers and the lists again.
 import { spawnSync } from "node:child_process";
@@ -44,9 +44,9 @@ export const BESIDE: Readonly<Record<string, readonly string[]>> = {
   "broker-units-2": ["test/request-faults.ts", "test/host-hooks.ts"],
   "broker-units-3": ["test/timeline-zones.ts", "test/frontend-durable.ts", "test/frontend-http.ts", "test/http-sender.ts"],
   "broker-units-4": ["test/parallel.ts", "test/encode-timed.ts"],
-  "log-engine-1": ["test/log-store.ts", "test/log-bind.ts"],
-  "log-engine-2": ["test/log-rules.ts", "test/examples/order-log.ts"],
-  "log-engine-3": ["test/log-host.ts", "test/log-serve.ts"],
+  "log-engine-1": ["test/log-store.ts", "test/log-host.ts"],
+  "log-engine-2": ["test/log-rules.ts", "test/examples/order-log.ts", "test/log-bind.ts"],
+  "log-engine-3": ["test/log-serve.ts"],
   "log-engine-4": ["test/log-programs.ts"],
 };
 

@@ -13,7 +13,7 @@ import type { RuntimeCode } from "../../codes/index.js";
 import { say, sayNotice } from "../hooks.js";
 import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
-import { commitId, newNonce, type Change, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
+import { commitId, newNonce, type Change, type Clock, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
 import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType, type Plan } from "./bind.js";
 import { Logs, doubts, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
 import { beat, before, done, opened, read, remove, report, step, type Count, type Full } from "./rules.js";
@@ -69,6 +69,8 @@ const SHARE = 0.8;
 const MINUTE = 60_000;
 /** so many turns that an error cut, each less than a minute after the one before, end the run */
 const CUTS = 3;
+/** ms: a log that had no room has some again once there was room for so long, and nobody was refused. Before that it is the same want of room: where a reader is slower than who appends there is room for a moment, again and again */
+const FREE = MINUTE;
 /** ms: the longest that a timer of the platform waits */
 const MAX_TIMER = 2 ** 31 - 1;
 
@@ -78,6 +80,11 @@ const span = (ms: number): string => { const [of, what] = ms >= 2 * 86_400_000 ?
 const placeAt = (log: Log, offset: number): PlaceOf => `${log.id}:${offset}`;
 const typeOf = (log: Log): LogType => log.layouts.at(-1)!.type as unknown as LogType;
 const valueOf = (key: string): Json => JSON.parse(key) as Json;
+/** what refuses an append of `asked` bytes to the log, if there is no room for it */
+function noneFor(log: Log, asked: number): Full | undefined {
+  const { largest } = log.limits, r = step(new Map([[log.name, log]]), { rows: [], appends: Array.from({ length: Math.ceil(asked / largest) }, (_, k) => ({ log: log.name, key: '""', body: null, size: Math.min(largest, asked - k * largest), time: 0 })) });
+  return "full" in r ? r.full[0] : undefined;
+}
 /** the first message in the log that the group has not done */
 function firstOf(log: Log, g: Group): Entry | undefined {
   for (const e of log.pieces[0]!.records.from(g.floors[0]!)) if (!done(g, e)) return e;
@@ -87,15 +94,15 @@ function firstOf(log: Log, g: Group): Entry | undefined {
 // ---------------------------------------------------------------- what the frames do
 
 /** What a frame did to a log: whether it appended; and for each group, how many messages left that it had not done. (What it has in hand is kept for it, and is not lost) */
-interface Done { log: string; appended: boolean; lost: { group: string; n: number; why: "age" | "room" }[] }
-function doneBy(log: Log, changes: readonly Change[]): Done {
+interface Done { log: string; /** the time of the frame */ now: number; appended: boolean; lost: { group: string; n: number; why: "age" | "room" }[] }
+function doneBy(log: Log, changes: readonly Change[], now: number): Done {
   const leaves = changes.flatMap((c) => (c.do === "leave" ? [c] : [])), { records } = log.pieces[0]!;
   const lost = leaves.length ? log.groups.flatMap((g) => {
     const rows = new Map(changes.flatMap((c) => (c.do === "row" && c.group === g.id ? [[c.key, c.row ?? {}] as const] : [])));
     const n = leaves.filter(({ at }) => { const e = records.get(at[3])!, r = rows.get(e.key); return !!r?.m && !before(r.m, at) && !(r.c && !before(r.c, at)) && !done(g, e) && r.h?.at[3] !== at[3]; }).length;
     return n ? [{ group: g.name, n, why: leaves[0]!.why }] : [];
   }) : [];
-  return { log: log.name, appended: changes.some((c) => c.do === "append"), lost };
+  return { log: log.name, now, appended: changes.some((c) => c.do === "append"), lost };
 }
 /** The same store, but for what is its `own` */
 export function storeOver<S extends Store>(store: S, its: Partial<Store>): S {
@@ -112,14 +119,14 @@ export function storeOver<S extends Store>(store: S, its: Partial<Store>): S {
 }
 /** The same store, and what each of its frames did to the logs is heard once it is on record. (The rules say what leaves. Whether a group had done it is known by the log as it was before the frame, and for what this very frame ends, by its cursor) */
 function heard<S extends Store>(store: S, hear: (d: Done) => void): S {
-  const through = <R>(parts: readonly LogPart[], commit: () => R): R => {
-    const all = parts.flatMap((p) => { const log = store.log!(p.log); return log ? [doneBy(log, p.changes)] : []; }), r = commit();
+  const through = <R>(parts: readonly LogPart[], clock: Clock | undefined, commit: () => R): R => {
+    const all = parts.flatMap((p) => { const log = store.log!(p.log); return log ? [doneBy(log, p.changes, clock!.now)] : []; }), r = commit();
     if (r === "ok") all.forEach(hear);
     return r;
   };
   return storeOver(store, {
-    commit: (x, expect, g, T) => through(T.logs ?? [], () => store.commit(x, expect, g, T)),
-    change: (g, T) => through(T.log ? [T.log] : [], () => store.change!(g, T)),
+    commit: (x, expect, g, T) => through(T.logs ?? [], T.clock, () => store.commit(x, expect, g, T)),
+    change: (g, T) => through(T.log ? [T.log] : [], T.clock, () => store.change!(g, T)),
     ...(store.view && { view: (component: string) => heard(store.view!(component), hear) }),
   });
 }
@@ -167,8 +174,8 @@ export class Host {
   private readonly told = new Map<string, number>();
   /** by log and group: what left, and when that was told last */
   private readonly left = new Map<string, { log: string; group: string; n: number; why: Set<string>; told?: number }>();
-  /** by log: since when it has no room */
-  private readonly full = new Map<string, number>();
+  /** By log that has no room: since when, and how long it had lasted when the host was told last; `free`: since when there is room, `again`: not for the first time; `step`: the one that came last of those that wait for room there, and what it asks for */
+  private readonly full = new Map<string, { since: number; told?: number; free?: number | undefined; again?: true; step?: { who: string; asked: number } }>();
 
   /** Throws what the binding refuses, and then nothing is changed */
   constructor(private readonly o: HostOptions) {
@@ -242,7 +249,13 @@ export class Host {
   /** The host ends the run. The clock is put on record: from then on the store counts as closed. Nothing is appended, read or removed any more. `stop: false`: as a crash, so nothing is put on record */
   close({ stop = true }: { stop?: boolean } = {}): void {
     if (this.ended !== undefined) return;
-    try { if (stop) this.run.stop(); } finally { this.end("the service was closed"); }
+    try { if (stop) this.stops(); } finally { this.end("the service was closed"); }
+  }
+  private stops(): void {
+    this.run.stop();
+    const { clock } = this.store.times();
+    // (the last clock says when the next one comes, but for that of a stop)
+    if (this.ended === undefined && clock && clock.next !== clock.now) throw new Error(plain(`the disk has no room for it. So the next start takes the folder to have been open for ${span(clock.next - clock.now)} from the last time on record on`));
   }
   private live(): void { if (this.ended !== undefined) throw new Error(plain(`the logs of the folder ${JSON.stringify(this.o.folder)} are not served any more: ${this.ended}`)); }
 
@@ -270,7 +283,11 @@ export class Host {
     if (this.bound.has(component)) throw new Error(plain(`remove: ${component} is served. Start without it in 'components', and then remove it`));
     if (!its.length) throw new Error(plain(`remove: no log has a group of ${String(component)}${others.length ? `. Not served, and with a group: ${others.join(", ")}` : ""}`));
     this.run.open(its.map(({ log }) => log));
-    for (const { log, id } of its) { this.run.change(log, (l) => remove(l, id)); this.live(); }
+    for (const [n, { log, group, id }] of its.entries()) {
+      const ended = this.run.change(log, (l) => remove(l, id));
+      this.live();
+      if (!ended) throw refused("runtime.store_unusable", `remove: the disk of the folder ${JSON.stringify(this.o.folder)} has no room for the end of the group ${group} of the log ${log}${n ? `. Ended are ${its.slice(0, n).map((g) => `${g.group} of ${g.log}`).join(", ")}` : ", and nothing is changed"}. Make room on the disk, and call it again: it goes on with what is left`, { folder: this.o.folder, why: "the disk is full" });
+    }
     return its.map(({ log, group }) => ({ log, group }));
   }
 
@@ -344,6 +361,10 @@ export class Host {
   private look(): void {
     this.go(0);
     const now = this.run.time();
+    for (const [name, its] of this.full) {
+      const waits = its.step && this.run.inLine(its.step.who) ? its.step : undefined, log = this.store.log(name)!, f = noneFor(log, waits?.asked ?? log.limits.largest);
+      if (!f) its.free ??= now; else if (waits) this.noRoom(f, waits.who);
+    }
     for (const log of this.store.logs().map((name) => this.store.log(name)!)) for (const g of log.groups) {
       const e = firstOf(log, g), old = e ? now - e.time : 0, { room, age } = log.limits, { records } = log.pieces[0]!, most = room ? room.bytes * SHARE : Infinity;
       if (this.news(`lag ${g.id}`, old, this.lagOf(log))) this.tell(`log_lag: ${g.name} is ${span(old)} behind in the log ${log.name}. The first message that it has not done is ${placeAt(log, e!.at[3])}${age !== undefined ? `; done or not, a message leaves after ${span(age)}` : ""}`);
@@ -353,8 +374,9 @@ export class Host {
     }
     this.flush(false);
   }
-  private hear({ log, appended, lost }: Done): void {
-    if (appended) { this.full.delete(log); this.told.delete(`full ${log}`); }
+  private hear({ log, now, appended, lost }: Done): void {
+    const none = appended && this.full.get(log);
+    if (none) none.free ??= now;
     for (const { group, n, why } of lost) {
       const k = `${log} ${group}`, its = this.left.get(k) ?? { log, group, n: 0, why: new Set<string>() };
       its.n += n;
@@ -372,15 +394,20 @@ export class Host {
       Object.assign(its, { n: 0, why: new Set<string>(), told: now });
     }
   }
-  /** A log has no room, told when that begins, and again when it has lasted twice as long, from a minute on. `who`: a step of a component, or an append from outside (`Logs.append`) */
+  /** A log has no room, told when that begins; and while it goes on, after a minute, and then each time that it has lasted twice as long. It is over once there was room for a while (`FREE`). `who`: a step of a component, or an append from outside (`Logs.append`) */
   private noRoom(f: Full, who = "outside"): void {
-    const log = this.store.log(f.log)!, now = this.run.time(), since = this.full.get(f.log) ?? now, g = log.groups.find((x) => x.name === f.group), e = g && firstOf(log, g), [component, , port] = who.startsWith("[") ? (valueOf(who) as [string | null, string, string]) : [];
-    this.full.set(f.log, since);
-    if (!this.news(`full ${f.log}`, MINUTE + now - since, MINUTE)) return;
-    this.tell(`log_full: the log ${f.log} has no room${now > since ? ` for ${span(now - since)} now` : ""}: ${port !== undefined ? `a step of ${component ?? "the component"} waits for` : "an append from outside was refused, of"} ${many(f.asked, "byte")}, and of its ${log.limits.room!.bytes} there can be ${f.free} free. ${e ? `In the way is ${g!.name}, which has not done the message ${placeAt(log, e.at[3])}` : log.groups.length ? "What is in the way is done by now" : "No group reads it, and nothing leaves that nobody has read"}`);
+    const log = this.store.log(f.log)!, now = this.run.time(), g = log.groups.find((x) => x.name === f.group), e = g && firstOf(log, g), [component, , port] = who.startsWith("[") ? (valueOf(who) as [string | null, string, string]) : [];
+    let its = this.full.get(f.log);
+    if (!its || (its.free !== undefined && now - its.free >= FREE)) this.full.set(f.log, its = { since: now });
+    if (its.free !== undefined) { its.again = true; its.free = undefined; }
+    if (port !== undefined) its.step = { who, asked: f.asked };
+    const lasted = now - its.since;
+    if (its.told !== undefined && lasted < Math.max(MINUTE, 2 * its.told)) return;
+    its.told = lasted;
+    this.tell(`log_full: the log ${f.log} has no room${its.again ? " again and again" : ""}${lasted ? ` for ${span(lasted)} now` : ""}: ${port !== undefined ? `a step of ${component ?? "the component"} waits for` : "an append from outside was refused, of"} ${many(f.asked, "byte")}, and of its ${log.limits.room!.bytes} there can be ${f.free} free. ${e ? `In the way is ${g!.name}, which has not done the message ${placeAt(log, e.at[3])}` : log.groups.length ? "What is in the way is done by now" : "No group reads it, and nothing leaves that nobody has read"}`);
   }
   private stalls(s: Stalled): void {
-    const log = this.store.log(s.log), why = { refused: "its step broke a property, or a function of the host threw, and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
+    const log = this.store.log(s.log), why = { refused: "its step broke a property or threw, or its body cannot be read (the notice before this one says which), and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
     this.tell(`log_stalled: ${groupName(s.component ?? "", s.port)} does not go on with the message ${log ? placeAt(log, s.at[3]) : s.at.join(".")} of the log ${s.log}: ${why}. It was given ${many(s.times, "time")} so far, and comes again. What is behind it of the same key waits; the other keys go on`);
   }
   private shut({ shut, open, lasted }: Shut): void {

@@ -289,15 +289,25 @@ async function room(H: Hosting): Promise<string | null> {
   if (full().length !== 1 || !full()[0]!.includes(`of ${size} bytes, and of its ${limit} there can be ${limit - n * size} free. In the way is mail.jobs, which has not done the message ${id}:0`)) return `the host is told ${J(full())}`;
   f.now += MIN - 1; await put(n); if (full().length !== 1) return "the host is told again before a minute";
   f.now += 1; await put(n); if (full().length !== 2 || !full()[1]!.includes("has no room for 60 seconds now")) return `after a minute without room the host has ${J(full())}`;
-  f.now += MIN; await put(n); if (full().length !== 2) return "the host is told again before it has lasted twice as long";
-  const w = new Worker(h, "mail", f.gen, () => "ack");
+  f.now += MIN - 1; await put(n); if (full().length !== 2) return "the host is told again before it has lasted twice as long";
+  f.now += 1; await put(n); if (full().length !== 3 || !full()[2]!.includes("has no room for 2 minutes now")) return `after two minutes without room the host has ${J(full())}`;
+  const w = new Worker(h, "mail", f.gen, () => "ack"), fill = async (k: number): Promise<void> => { while ((await put(k)).outcome === "appended"); };
   drain(h);
   if (w.got.length !== n || (await put(n)).outcome !== "appended") return `after all was done an append is ${J(await put(n))}`;
+  // a reader that is slower than who appends: again and again there is room for a moment, and nobody is without it for a minute. That is one want of room, and not a new one each time
+  for (let m = 0; m < 20; m++) { await fill(0); f.now += MIN / 4; drain(h); await put(0); }
+  if (full().length !== 4 || !full()[3]!.includes("has no room again and again for 4 minutes now")) return `a log that for 5 minutes is full and has room in turns: the host is told ${J(full().slice(3))}`;
+  // (there is room since just now. It is over when that was a minute ago, and not before)
+  f.now += MIN / 2; await put(0); f.now += MIN / 2 - 1; await fill(0);
+  if (full().length !== 4) return `there was room for a minute but a moment, and the host is told ${J(full().slice(4))}`;
+  drain(h); look(h); f.now += MIN; await fill(0);
+  if (full().length !== 5 || /again|now:/.test(full()[4]!.slice(0, 60))) return `there was room for a minute, and then none: the host is told ${J(full().slice(4))}`;
+  drain(h); await put(n); await put(0); f.now += MIN;
   const held: Worker["act"] = (m) => (m.key === "#k0" ? "nack" : "open");
   (w as { act: Worker["act"] }).act = held;
   drain(h);
-  while ((await put(0)).outcome === "appended");
-  if (full().length !== 3 || full()[2]!.includes(" now:")) return `where there is no room anew the host is told ${J(full().slice(2))}`;
+  await fill(0);
+  if (full().length !== 6) return `where there is no room anew the host is told ${J(full().slice(5))}`;
   // the report: what is in the log, what is open, in whose hand, and what does not go on
   drain(h);
   const l = f.log("orders"), at = entries(l).find((e) => e.key === '"#k0"')!, rep = log.report(), left = entries(l).filter((e) => !done(l.groups[0]!, e)), sum = (es: readonly { size: number }[]) => ({ count: es.length, bytes: es.reduce((a, e) => a + e.size, 0) });
@@ -323,6 +333,12 @@ async function room(H: Hosting): Promise<string | null> {
   const told2 = named(two.notices, "log_full"), behind = await two.h.logs.sent!.append("Entry", "#d", { b: "#" });
   if (told2.length !== 1 || !/: a step of pass waits for 4\d\d bytes, .* In the way is mail\.jobs/.test(told2[0]!)) return `a step that waits for room is told so: ${J(told2)}`;
   if (behind.outcome !== "full" || behind.free < small || behind.group !== undefined) return `an append behind a step that waits is answered ${J(behind)}`;
+  // (it waits on, and nobody else asks: the host is told of that too)
+  for (const [ms, n, how] of [[MIN - 1, 1, ""], [1, 2, "for 60 seconds"], [MIN - 1, 2, ""], [1, 3, "for 2 minutes"]] as const) {
+    e.now += ms; look(two.h);
+    const all = named(two.notices, "log_full");
+    if (all.length !== n || !all.at(-1)!.includes(how) || !all.at(-1)!.includes(": a step of pass waits for 4")) return `a step that waits on for ${how || "less than that"}: the host is told ${J(all)}`;
+  }
   two.h.close();
   return null;
 }
@@ -432,6 +448,33 @@ async function removes(H: Hosting): Promise<string | null> {
     if (!/^nothing is done on the log parcels/.test(e?.message ?? "") || groups(f) !== was) return `a removal from a log that the store doubts: ${codeOf(e)}; ${groups(f)}`;
     h.close();
   }
+  // the disk has no room for its first frame, or for its second: that is no removal, and the one who asks is told. What has ended has, and a second call ends the rest
+  for (const had of [0, 1]) {
+    const f = new Folder(binding);
+    start(H, f, first).h.close();
+    let left = Infinity;
+    const { h } = start(H, f, without, { as: (s) => butFor(s, { change: (g, x) => (left-- > 0 ? s.change(g, x) : "full") }) });
+    left = had;
+    const e = await caught(() => h.remove("mail")), is = groups(f), want = ["orders: mail.jobs,stay.jobs; parcels: mail.other", "orders: stay.jobs; parcels: mail.other"][had]!;
+    if (codeOf(e) !== "runtime.store_unusable" || e!.coded!.values!.why !== "the disk is full" || !e!.message.includes(had ? "of the group mail.other of the log parcels. Ended are mail.jobs of orders. Make room" : "of the group mail.jobs of the log orders, and nothing is changed. Make room") || is !== want) return `a removal on a disk without room for its frame ${had + 1}: ${e?.message ?? "it is done"}; ${is}`;
+    left = Infinity;
+    const r = await h.remove("mail"), all = [{ log: "orders", group: "mail.jobs" }, { log: "parcels", group: "mail.other" }];
+    if (J(r) !== J(all.slice(had)) || groups(f) !== "orders: stay.jobs; parcels: ") return `the removal once more, with room: ${J(r)}; ${groups(f)}`;
+    // (and the end of the run: the time of it is on record, or who ends it is told that it is not)
+    left = had;
+    const end = await caught(async () => { h.close(); }), { clock } = f.store.times();
+    if ((end === null) !== (had === 1) || (had === 0 && !/the disk has no room for it\. So the next start takes/.test(end!.message)) || (clock!.next === clock!.now) !== (had === 1)) return `the end of a run on a disk ${had ? "with" : "without"} room: ${codeOf(end)}, and on record is ${J(clock)}`;
+  }
+  {
+    // (the end of a run that a later one has cut off, and that hears of it only then: the folder is the later one's, and its disk is not full)
+    const f = new Folder(binding);
+    start(H, f, first).h.close();
+    let later = false;
+    const { h, over } = start(H, f, without, { as: (s) => butFor(s, { change: (g, x) => (later ? "fenced" : s.change(g, x)) }) });
+    later = true;
+    const end = await caught(async () => { h.close(); });
+    if (end || over.length !== 1) return `the end of a run that a later one has cut off: ${end?.message ?? "no error"}, and the host is told ${J(over)}`;
+  }
   return null;
 }
 
@@ -461,7 +504,7 @@ async function turns(H: Hosting): Promise<string | null> {
     h.close();
     await new Promise((ok) => setTimeout(ok, 30));
   }
-  for (const [act, why] of [["breaks", /its step broke a property, or a function of the host threw/], ["throws", /its step broke a property, or a function of the host threw/]] as const) {
+  for (const [act, why] of [["breaks", /its step broke a property or threw, or its body cannot be read/], ["throws", /its step broke a property or threw, or its body cannot be read/]] as const) {
     const f = new Folder(binding), { h, notices } = start(H, f, asks({ stalledAfter: 9 }), { own: true });
     new Worker(h, "pass", f.gen, () => act);
     await h.logs.orders!.append("Entry", "#k", { b: "#" });
@@ -625,9 +668,16 @@ const MUTATIONS: Mutation[] = [
   { name: "append-any", gate: "outside", what: "what is refused has another code", from: "throw refused(\"runtime.log_record\"", to: "throw refused(\"runtime.log_type\"" },
   { name: "ended-used", gate: "outside", what: "the logs are used after the end", from: "private live(): void { if (this.ended !== undefined) throw", to: "private live(): void { if (false) throw" },
   { name: "full-way", gate: "room", what: "the key in the way is not said", from: "...(way !== undefined && { key: valueOf(way) })", to: "" },
-  { name: "full-again", gate: "room", what: "the host is told of each append that is refused", from: "if (!this.news(`full ${f.log}`, MINUTE + now - since, MINUTE)) return;", to: "" },
-  { name: "full-once", gate: "room", what: "a log that has room again is not told of anew", from: "if (appended) { this.full.delete(log); this.told.delete(`full ${log}`); }", to: "" },
-  { name: "full-since", gate: "room", what: "how long there was no room is counted from the last time", from: "since = this.full.get(f.log) ?? now", to: "since = now" },
+  { name: "full-again", gate: "room", what: "the host is told of each append that is refused", from: "if (its.told !== undefined && lasted < Math.max(MINUTE, 2 * its.told)) return;", to: "" },
+  { name: "full-minute", gate: "room", what: "the host is told each minute that there is no room", from: "lasted < Math.max(MINUTE, 2 * its.told)", to: "lasted < its.told + MINUTE" },
+  { name: "full-once", gate: "room", what: "a log that has room again is not told of anew", from: "if (!its || (its.free !== undefined && now - its.free >= FREE))", to: "if (!its)" },
+  { name: "full-each", gate: "room", what: "each append that finds room ends the want of it", from: "if (none) none.free ??= now;", to: "if (none) this.full.delete(log);" },
+  { name: "full-half", gate: "room", what: "half a minute with room ends the want of it", from: "const FREE = MINUTE;", to: "const FREE = MINUTE / 2;" },
+  { name: "full-from", gate: "room", what: "a log has room from the last append on that found it, and not from the first", from: "if (none) none.free ??= now;", to: "if (none) none.free = now;" },
+  { name: "full-unseen", gate: "room", what: "what the readers have done makes room only when somebody appends", from: "if (!f) its.free ??= now; else if (waits)", to: "if (f && waits)" },
+  { name: "full-waits", gate: "room", what: "of a step that waits on the host is not told again", from: "if (!f) its.free ??= now; else if (waits) this.noRoom(f, waits.who);", to: "if (!f) its.free ??= now;" },
+  { name: "full-other", gate: "room", what: "it is not said that there was room in between", from: "its.again = true;", to: "" },
+  { name: "full-since", gate: "room", what: "how long there was no room is counted from the last time", from: "const lasted = now - its.since;", to: "const lasted = 0 * its.since;" },
   { name: "full-who", gate: "room", what: "a step that waits is taken for an append from outside", from: "who.startsWith(\"[\")", to: "false" },
   { name: "full-open", gate: "room", what: "where an older step waits nothing is free", from: "log.limits.room.bytes - log.pieces[0]!.records.bytes : Infinity", to: "0 : Infinity" },
   { name: "report-held", gate: "room", what: "the report does not say who has a message in hand", from: "flatMap(({ h }) => (h ? [h.by] : []))", to: "flatMap(() => [])" },
@@ -645,7 +695,11 @@ const MUTATIONS: Mutation[] = [
   { name: "lag-option", gate: "lag", what: "the lag of the host is not heard", from: "lagOf(this.o.asks.logs?.[name], limits)", to: "lagOf(undefined, limits)" },
   { name: "remove-served", gate: "remove", what: "a component that is served is removed", from: "if (this.bound.has(component)) throw", to: "if (false) throw" },
   { name: "remove-none", gate: "remove", what: "a removal of nobody is done", from: "if (!its.length) throw", to: "if (false) throw" },
-  { name: "remove-one", gate: "remove", what: "a group ends in one log", from: "for (const { log, id } of its) {", to: "for (const { log, id } of its.slice(0, 1)) {" },
+  { name: "remove-one", gate: "remove", what: "a group ends in one log", from: "of its.entries()) {", to: "of its.slice(0, 1).entries()) {" },
+  { name: "remove-full", gate: "remove", what: "a removal that the disk has no room for is answered as one that is done", from: "if (!ended) throw", to: "if (false) throw" },
+  { name: "remove-silent", gate: "remove", what: "it is not said which groups have ended before the disk was full", from: "${n ? `. Ended are", to: "${n < 0 ? `. Ended are" },
+  { name: "stop-fenced", gate: "remove", what: "the end of a run that a later one has cut off is one on a full disk", from: "if (this.ended === undefined && clock", to: "if (clock" },
+  { name: "stop-full", gate: "remove", what: "the end of a run that the disk has no room for is answered as one on record", from: "clock.next !== clock.now) throw", to: "clock.next < clock.now) throw" },
   { name: "turn-wake", gate: "turns", what: "nobody says that there is something to do", from: "wake: () => { this.go(0); }", to: "wake: () => { /* nothing */ }" },
   { name: "turn-time", gate: "turns", what: "what has a time is not waited for", from: "else if (r.at !== undefined) this.go(r.at);", to: "" },
   { name: "turn-sooner", gate: "turns", what: "a turn that is due keeps to the time of a later one", from: "(this.turn && this.turn.at <= at)", to: "this.turn" },

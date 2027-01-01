@@ -322,6 +322,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `made`, `current`, `freshThrew`, `giving` | the step that runs. Each is put back after a call of the host (`exclusive`, the source of `new`, `apply`, `hand`) |
 | `identities`, `notes` | one entry: by its own list of breaches |
 | `noted` | one count for all, of the messages that each notice was due for: it decides when `onNotice` is called, and nothing else |
+| `native` | the runtime and its host: whether its ports with `log` are served by logs of the store that has its instances. It is read off `nativeOf` once, as the runtime is made |
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
 | `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
@@ -334,6 +335,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `ageOf`, `copyOf`, `handedOf`, `leftOf`, `heard`, `layers` | by the options or a function of one host |
 | `Past.of` | by the list of answers, or of names, of one state |
 | `ownComponents` | the program |
+| `nativeOf` | by the options of one runtime |
 | `formats`, `data`, `vendored` | the time zones |
 | `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP` | the language and the runtime: constants, which nothing writes |
 | `ACTS` | a constant: a pattern that is used for replacing alone, which starts at the beginning each time |

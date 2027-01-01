@@ -266,9 +266,21 @@ function circles(B: Binding): string | null {
       C.forEach((b, i) => { for (const l of [0, 1]) if (refuses[l]) { if (b & (4 << l)) edges.add(`c${i}>log l${l}`); if (b & (1 << l)) edges.add(`log l${l}>c${i}`); } if (b & 16) edges.add(`c${i}>c${1 - i}`); });
       // the length of the shortest way back, by the definition: one more edge at a time
       let back = 0;
-      for (let reach = new Set(edges), n = 1; n <= 4 && !back; n++) { if (nodes.some((v) => reach.has(`${v}>${v}`))) back = n; reach = new Set([...reach].flatMap((r) => { const [a, m] = r.split(">") as [string, string]; return [...edges].filter((e) => e.startsWith(`${m}>`)).map((e) => `${a}>${e.slice(m.length + 1)}`); })); }
+      const far = new Map<string, number>();
+      for (let reach = new Set(edges), n = 1; n <= 4; n++) { for (const w of reach) if (!far.has(w)) far.set(w, n); if (!back && nodes.some((v) => reach.has(`${v}>${v}`))) back = n; reach = new Set([...reach].flatMap((r) => { const [a, m] = r.split(">") as [string, string]; return [...edges].filter((e) => e.startsWith(`${m}>`)).map((e) => `${a}>${e.slice(m.length + 1)}`); })); }
       const e = refusedBy(() => B.bind({ create, components: Object.fromEntries(C.map((b, i): [string, Bindable] => [`c${i}`, { service: of(b & 15), logs: logsOf(b & 15), ...(b & 16 && { calls: { ask: `c${1 - i}` } }) }])), logs }, f.has(), f.draw));
       if (codeOf(e) !== (back ? "runtime.log_circle" : "bound")) return `${JSON.stringify(C)} with the policies ${policies}: ${codeOf(e)}, and the ways are ${[...edges].join(" ")}`;
+      // the same asked of a plan, for calls that are known later; and of the call of one component alone, whether a way back begins with it. (A port can have more than one that may answer it)
+      const plain: { plan?: ReturnType<Binding["bind"]> } = {};
+      refusedBy(() => { plain.plan = B.bind({ create, components: Object.fromEntries(C.map((b, i): [string, Bindable] => [`c${i}`, { service: of(b & 15), logs: logsOf(b & 15) }])), logs }, f.has(), f.draw); });
+      if (plain.plan) {
+        const calls = Object.fromEntries(C.map((b, i) => [`c${i}`, b & 16 ? { ask: ["nobody", `c${1 - i}`] } : undefined])), all = plain.plan.circle(calls);
+        if (all?.message !== e?.message) return `${JSON.stringify(C)} with the policies ${policies}: bound with its calls it is ${codeOf(e)}, and a plan says of the same calls ${all?.message}`;
+        for (const i of [0, 1]) {
+          const own = C[i]! & 16 ? far.get(`c${1 - i}>c${i}`) : undefined, its = plain.plan.circle(calls, [`c${i}`, "ask"])?.coded!.values!.path as string[] | undefined;
+          if ((its?.length ?? 0) !== (own === undefined ? 0 : own + 2) || (its && (its[0] !== `c${i}` || its[1] !== `c${1 - i}` || its.at(-1) !== `c${i}`))) return `${JSON.stringify(C)} with the policies ${policies}: a way back that begins with the call of c${i} is ${its?.join(" > ")}, and the shortest one has ${own} steps after it`;
+        }
+      }
       if (!e) continue;
       const way = e.coded!.values!.path as string[];
       if (way[0] !== way.at(-1) || way.length !== back + 1 || way.slice(1).some((n, i) => !edges.has(`${way[i]}>${n}`))) return `${JSON.stringify(C)} with the policies ${policies}: the way ${way.join(" > ")} is none of the shortest (${back}) of ${[...edges].join(" ")}`;
@@ -489,7 +501,10 @@ const MUTATIONS: Mutation[] = [
   { name: "longest-instant", gate: "sizes", what: "an instant is not negative", from: "default: return bytesOf(-Number.MAX_SAFE_INTEGER);", to: "default: return bytesOf(Number.MAX_SAFE_INTEGER);" },
   { name: "circle-append", gate: "circles", what: "nobody waits for room", from: "if (refuses(u.log)) add(u.component, log(u.log)", to: "if (false) add(u.component, log(u.log)" },
   { name: "circle-answer", gate: "circles", what: "nobody waits for an answer", from: "if (names.includes(peer)) add(c, peer", to: "if (false) add(c, peer" },
-  { name: "circle-oldest", gate: "circles", what: "a log that removes the oldest is waited for", from: "limits.room?.policy === \"refuse\");", to: "limits.room !== undefined);" },
+  { name: "circle-oldest", gate: "circles", what: "a log that removes the oldest is waited for", from: "limits.room?.policy === \"refuse\", by), stands", to: "limits.room !== undefined, by), stands" },
+  { name: "circle-by", gate: "circles", what: "a way that does not begin with this call counts for it", from: "if (w.before || !by || e.port === by[1]) {", to: "{" },
+  { name: "circle-other", gate: "circles", what: "a way of another component counts for this call", from: "(by ? [by[0]] : names).flatMap(", to: "names.flatMap(" },
+  { name: "circle-may", gate: "circles", what: "of those that may answer a call the first one counts alone", from: "for (const peer of [to].flat()) if", to: "for (const peer of [to].flat().slice(0, 1)) if" },
   { name: "circle-long", gate: "circles", what: "the way in the error is not the shortest", from: ".sort((x, y) => x.way.length - y.way.length)[0];", to: ".at(-1);" },
   { name: "group-removed", gate: "groups", what: "the instances of a removed group read on", from: "if (past.has(set)) throw no(", to: "if (false) throw no(" },
   { name: "group-port", gate: "groups", what: "a port goes on for another", from: "if (l === log) throw no(\"port\"", to: "if (false) throw no(\"port\"" },

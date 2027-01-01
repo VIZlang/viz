@@ -909,9 +909,10 @@ leave, and by (e) the step fits, however often its handler asked for more than t
 waited longest. Those that were before the step of C are a finite number. An append from outside that waits in the same
 row is a step too. ∎
 
-*Who sees to it.* (a) and (e): the binding refuses. A peer that it does not know is not in the graph. (d): the reader,
-for each step and append that waits in it. These are the steps on a message of a log, those of a timer or of a timeout,
-and an append from outside that says that it waits. *(f) is so by itself where the step on the request appends to no
+*Who sees to it.* (a) and (e): the binding refuses. A peer that it does not know is not in the graph, and for an
+address that is put there after the start (a) is told (`log_circle`) and not enforced. (d): the reader, for each step
+and append that waits in it. These are the steps on a message of a log, those of a timer or of a timeout, and an append
+from outside that says that it waits. *(f) is so by itself where the step on the request appends to no
 such log.* Where it does, (f) is an assumption, and nobody sees to it: see below. *(b) and (c) are duties of the one who
 runs the store, and nobody enforces them.* When they are not kept a notice says so, and no more than that:
 `log_unserved` names a group that nobody serves, at the start, since a log with `refuse` keeps for it what it has not

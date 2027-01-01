@@ -76,7 +76,11 @@ export interface Bound {
 }
 /** One commit without an instance, of one log: its changes are made of the log as the frames before it leave it */
 export interface Frame { log: string; changes: Change[] }
-export interface Plan { bound: ReadonlyMap<string, Bound>; frames: readonly Frame[]; /** what the host is told once all is committed, each with its name */ notices: readonly string[] }
+export interface Plan {
+  bound: ReadonlyMap<string, Bound>; frames: readonly Frame[]; /** what the host is told once all is committed, each with its name */ notices: readonly string[];
+  /** What refuses this binding with other `calls` of its components, if a way leads back to where it began then (3.4). A port can have more than one that may answer it. `by`: only a way counts that begins with the call of this port of this component */
+  circle(calls: Readonly<Record<string, Readonly<Record<string, string | readonly string[]>> | undefined>>, by?: readonly [component: string, port: string]): RuntimeError | undefined;
+}
 
 // ---------------------------------------------------------------- the type of a log
 
@@ -296,7 +300,8 @@ export function bind(asks: Asks, has: Has, draw: () => Id = newNonce): Plan {
     plans.set(n, { log: was ?? empty(n), type, limits, loses: o?.loses, changes: was ? [] : done0(make({ id: draw(), limits, type: type as unknown as Json })) });
   }
   const texts = new Map(names.map((c) => [c, sizes(c, reads.filter((u) => u.component === c), appends.filter((u) => u.component === c), (log) => plans.get(log)!.type)]));
-  circle(names, components, reads, appends, (log) => plans.get(log)!.limits.room?.policy === "refuse");
+  const round: Plan["circle"] = (calls, by) => circle(names, calls, reads, appends, (log) => plans.get(log)!.limits.room?.policy === "refuse", by), stands = round(Object.fromEntries(names.map((c) => [c, components[c]!.calls])));
+  if (stands) throw stands;
 
   // the groups: on what is on record, before any of it is changed
   const sets = new Map(names.map((c) => [c, setOf(has.store, c)])), past = new Set(has.logs.flatMap((l) => l.past)), groups = new Map<Use, Id>();
@@ -330,7 +335,7 @@ export function bind(asks: Asks, has: Has, draw: () => Id = newNonce): Plan {
     reads: new Map(reads.filter((u) => u.component === component).map((u) => [u.port.name, { log: u.log, group: groups.get(u)!, again: u.again, stall: { times: u.times, ms: lagOf(options[u.log], plans.get(u.log)!.limits) } }])),
     appends: new Map(appends.filter((u) => u.component === component).map((u) => [u.port.name, u.log])),
   }]));
-  return { bound, frames, notices };
+  return { bound, frames, notices, circle: round };
 }
 
 /** a list of changes of a rule that was asked what it cannot refuse */
@@ -441,19 +446,19 @@ function sizes(component: string, reads: readonly Use[], appends: readonly Use[]
 }
 
 /** 3.4, the rule for circles: from a component to each log that refuses and that it appends to, from such a log to each component that reads it, and from a component to the one that answers it */
-function circle(names: readonly string[], components: Asks["components"], reads: readonly Use[], appends: readonly Use[], refuses: (log: string) => boolean): void {
-  interface Way { to: string; by: string; before?: Way }
+function circle(names: readonly string[], calls: Parameters<Plan["circle"]>[0], reads: readonly Use[], appends: readonly Use[], refuses: (log: string) => boolean, by?: Parameters<Plan["circle"]>[1]): RuntimeError | undefined {
+  interface Way { to: string; by: string; port?: string; before?: Way }
   // (a log has a space in its name here, and no component has one)
-  const next = new Map<string, Way[]>(), add = (from: string, to: string, by: string) => next.set(from, [...(next.get(from) ?? []), { to, by }]), log = (n: string) => `log ${n}`;
+  const next = new Map<string, Way[]>(), add = (from: string, to: string, by: string, port?: string) => next.set(from, [...(next.get(from) ?? []), { to, by, ...(port !== undefined && { port }) }]), log = (n: string) => `log ${n}`;
   for (const u of appends) if (refuses(u.log)) add(u.component, log(u.log), `${u.component} waits for room in the log ${u.log}`);
   for (const u of reads) if (refuses(u.log)) add(log(u.log), u.component, `${u.component} makes room in the log ${u.log} as it reads on`);
-  for (const c of names) for (const [port, peer] of Object.entries(components[c]!.calls ?? {})) if (names.includes(peer)) add(c, peer, `${c} waits on its port ${port} for an answer of ${peer}`);
+  for (const c of names) for (const [port, to] of Object.entries(calls[c] ?? {})) for (const peer of [to].flat()) if (names.includes(peer)) add(c, peer, `${c} waits on its port ${port} for an answer of ${peer}`, port);
   /** the shortest way from here to here */
   const round = (from: string): Way[] | undefined => {
     const seen = new Set<string>();
     for (let ways: Way[] = [{ to: from, by: "" }]; ways.length; ) {
       const further: Way[] = [];
-      for (const w of ways) for (const e of next.get(w.to) ?? []) {
+      for (const w of ways) for (const e of next.get(w.to) ?? []) if (w.before || !by || e.port === by[1]) {
         const on: Way = { ...e, before: w };
         if (e.to === from) { const all: Way[] = []; for (let x: Way | undefined = on; x?.by; x = x.before) all.unshift(x); return all; }
         if (!seen.has(e.to)) { seen.add(e.to); further.push(on); }
@@ -462,9 +467,8 @@ function circle(names: readonly string[], components: Asks["components"], reads:
     }
     return undefined;
   };
-  const best = names.flatMap((n) => { const way = round(n); return way ? [{ n, way }] : []; }).sort((x, y) => x.way.length - y.way.length)[0];
-  if (!best) return;
-  throw refused("runtime.log_circle", `${list(best.way.map((w) => w.by))}. So each can come to wait for the next one, and then none of them goes on again. Let a log of them remove the oldest, or give it no limit of room; or take one of these ways out of a component`, { path: [best.n, ...best.way.map((w) => w.to)] });
+  const best = (by ? [by[0]] : names).flatMap((n) => { const way = round(n); return way ? [{ n, way }] : []; }).sort((x, y) => x.way.length - y.way.length)[0];
+  return best && refused("runtime.log_circle", `${list(best.way.map((w) => w.by))}. So each can come to wait for the next one, and then none of them goes on again. Let a log of them remove the oldest, or give it no limit of room; or take one of these ways out of a component`, { path: [best.n, ...best.way.map((w) => w.to)] });
 }
 
 /** The group of a port that reads, when it is on record (4.4): undefined, it has to be registered. Refused: what would give its instances messages that are not the next ones of what they had */

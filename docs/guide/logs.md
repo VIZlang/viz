@@ -145,7 +145,9 @@ the call in [service.ts](../../examples/order-log/service.ts):
   log. So a path with a mistake in it does not begin an empty shop.
 - Before anything runs, `serveFolder` asks whether the contracts fit what the log takes, whether a reader can miss a
   message without being told, and whether two components could wait for each other for ever. Each of these is an error
-  with a code, and the folder is as it was.
+  with a code, and the folder is as it was. For the last one it reads in `peers` which component calls which. It does not
+  see a way through a program that it does not serve, a proxy say. An address that you fill in after the start is looked
+  at when it is used: if it closes such a circle, `onNotice` is told (`log_circle`).
 
 Now run it, and have it killed in the middle:
 

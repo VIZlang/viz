@@ -17,7 +17,8 @@ import { Runtime, checkModuleVersion, type Delivery, type Generated } from "../i
 import { openComponents } from "../store/folder.js";
 import { plain } from "../store/plain.js";
 import { CLEAN_STOP, type Look, type Store } from "../store/types.js";
-import type { Asks, Bindable, LogOptions, PortBinding } from "./bind.js";
+import type { Asks, LogOptions, PortBinding } from "./bind.js";
+import { Calls, type Listens } from "./calls.js";
 import { Host, planOf, storeOver, type HostOptions, type LogHandle } from "./host.js";
 
 /** A component of a folder: what `serveDurable` takes for one, but for what is of the folder; and the log of each of its ports that has `log on` */
@@ -71,18 +72,6 @@ function check(o: FolderOptions): void {
   }
 }
 
-/** The names under which a machine finds itself */
-const HERE = new Set(["localhost", "127.0.0.1", "[::1]"]);
-/** For each port that a component requires, the component of this host that answers there, as far as the options say it: one without a `port` is at one that nobody knows before it listens */
-function callsOf(name: string, service: Bindable["service"], all: FolderOptions["components"]): Record<string, string> {
-  return Object.fromEntries(service.ports.flatMap(({ name: port, provided }): [string, string][] => {
-    const to = provided ? undefined : all[name]!.peers?.[port];
-    if (typeof to !== "string" || !URL.canParse(to)) return [];
-    const u = new URL(to), at = Number(u.port || (u.protocol === "https:" ? 443 : 80)), peer = Object.keys(all).find((n) => all[n]!.port === at && (HERE.has(u.hostname) || u.hostname === all[n]!.host));
-    return peer === undefined ? [] : [[port, peer]];
-  }));
-}
-
 /** tries of the looks before the fence: a look changes nothing, and a disk may fail once */
 const LOOKS = 3;
 /** What is on record, for each component as it has it; nothing is changed */
@@ -103,9 +92,13 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
   const tell = (text: () => string): void => { sayNotice(calledSafely(o), text); };
   // (the service as the runtime reads it from the module; what is wrong with the options of a component is found here)
   const services = new Map(names.map((n) => [n, new Runtime(of(n).generated, optionsOver(calledSafely(of(n)), { output: () => { /* nothing is sent */ } })).service]));
+  // (a port that appends has no peer, and a component without a `port` is at one that nobody knows before it listens)
+  const calls = new Calls(Object.fromEntries(names.map((n) => [n, services.get(n)!.ports.filter((p) => !p.provided && !p.append).map((p) => p.name)])));
+  const at = (port: (n: string) => number): Listens[] => names.map((n) => ({ name: n, host: of(n).host ?? "127.0.0.1", port: port(n) })), peersOf = (n: string): unknown => of(n).peers;
+  calls.look(at((n) => of(n).port ?? 0), peersOf);
   const asks: Asks = {
     create, restored, ...(o.logs && { logs: o.logs }),
-    components: Object.fromEntries(names.map((n) => [n, { service: services.get(n)!, ...(of(n).logs && { logs: of(n).logs! }), calls: callsOf(n, services.get(n)!, all) }])),
+    components: Object.fromEntries(names.map((n) => [n, { service: services.get(n)!, ...(of(n).logs && { logs: of(n).logs! }), calls: calls.known[n]! }])),
   };
   const replaces = Object.fromEntries(names.flatMap((n) => (of(n).replaces === undefined ? [] : [[n, of(n).replaces!]])));
   const held = await openComponents(folder, Object.fromEntries(names.map((n) => [n, of(n).generated])), { create, replaces }, undefined, (text) => { tell(() => text); });
@@ -114,8 +107,12 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
   let host: Host | undefined, closing = false, early: Ended | undefined, end = (e: Ended): void => { early ??= e; };
   try {
     const looks = looksOf(names, (n) => held.view(n)), of1 = { folder, had, asks };
-    const { bound } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());
+    const { bound, circle } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());
     for (const n of names) restarts(of(n), storeOver(held.view(n), { look: () => looks.get(n)! }), held.generation, { logs: { run: undefined as never, served: { service: services.get(n)!, ...bound.get(n)!, given: never, body: never } } });
+    // (a name is looked up only where the call could close a circle; and the start goes on after two seconds, whatever the name server does)
+    await calls.ask(circle);
+    const closed = circle(calls.known);
+    if (closed) throw closed;
     // (another run took the folder since the look: `refusal` says so)
     if (held.fence() !== "ok") throw new RunStopped("fenced as it started");
     for (const text of held.notices) tell(() => text);
@@ -131,7 +128,7 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
           try { store.stop(g, notice); } finally { if (!closing && (notice as { reason?: unknown }).reason === CLEAN_STOP) setImmediate(() => { end({ why: "closed" }); }); }
         } }),
         generation: held.generation, folder: undefined, create: undefined, replaces: undefined,
-        get peers() { return c.peers ?? {}; },
+        get peers() { return calls.read(n, c.peers ?? {}); },
         ...(c.onNotice === undefined && { onNotice: (text: string) => { tell(() => `${n}: ${text}`); } }),
         ...(c.onBreach === undefined && { onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { breachToStderr(x, breach, d, id, n); } }),
       });
@@ -139,6 +136,11 @@ export async function serveFolder(o: FolderOptions): Promise<FolderService> {
       if (host.store.logs().length) internalOf.set(its, { logs: { run: host.run, served: host.served(n) } });
       served.set(n, await serveDurable(c.generated, its as OnStore));
     }
+    // each component has its port now, and an address may have come meanwhile
+    calls.look(at((n) => Number(/:(\d+)$/.exec(served.get(n)!.url)![1])), peersOf);
+    const round = circle(calls.known);
+    if (round) throw round;
+    calls.from((text) => { if (!closing) tell(() => text); });
     if (early) throw early.error ?? new Error(plain(`the service on ${JSON.stringify(folder)} was stopped as it started`));
   } catch (e) {
     const its = held.refusal(e);

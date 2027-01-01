@@ -2,7 +2,9 @@
 //   start     what is new is made with `create` alone, and told by its name; a start that is refused, by the binding, by the store or by a component as it would restart, leaves what is on record as it was;
 //   half      a start that fails once a component has begun: nothing of it is left running, its run has a stop record, and the next start is as any other;
 //   end       the order of the end: the clock, the stop record, the folder; a close as at a crash; an error of the logs, and a component that stops: each is the end of all;
-//   calls     a component that asks another one of the same host is seen, and a circle over that is refused;
+//   places    which component answers at an address, by what the address means and not by how it is written;
+//   names     no start depends on a name server: a name is looked up only if its call could close a circle, all of them are waited for together and for two seconds at most, and the host is told of those that are not known;
+//   calls     a component that asks another one of the same host is seen, and a circle over that is refused; of an address that comes later, or that nobody can look up, the host is told;
 //   after     two programs after each other on one log: the second one has the messages that the first one had, and the group of the first one is removed;
 //   hurt      the last message of a log is damaged on the disk, and may have been answered: the host is told at each start, nothing is done on that log, and the rest goes on, until the bytes of it are moved away;
 //   told      what a component tells has its name before it, unless it has an `onNotice` of its own; and a folder without a log;
@@ -10,6 +12,7 @@
 // Each rule of the module is taken out by a mutation, which the gate that its row names has to find.
 //   npx tsx test/log-serve.ts [--gate NAME] [--find] [--rounds N]
 import { spawn, type ChildProcess } from "node:child_process";
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -19,14 +22,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import type { Generated } from "../src/runtime/index.js";
 import { Logs } from "../src/runtime/log/reader.js";
+import type { Answers } from "../src/runtime/log/calls.js";
+import * as realCalls from "../src/runtime/log/calls.js";
 import type { FolderOptions, FolderService } from "../src/runtime/log/serve.js";
-import * as real from "../src/runtime/log/serve.js";
+import * as realServe from "../src/runtime/log/serve.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { openComponents } from "../src/runtime/store/folder.js";
 import { newNonce, type Clock, type Json } from "../src/runtime/store/types.js";
 import { checkNames } from "./names.js";
 
-type Serving = Pick<typeof real, "serveFolder">;
+type Serving = Pick<typeof realServe, "serveFolder"> & Pick<typeof realCalls, "answers" | "Names">;
+const real: Serving = { serveFolder: realServe.serveFolder, answers: realCalls.answers, Names: realCalls.Names };
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const only = argOf("gate"), FIND = process.argv.includes("--find"), ROUNDS = Number(argOf("rounds") ?? 8), CHILD = argOf("child");
 let failures = 0;
@@ -101,6 +107,8 @@ interface World {
   serve(dir: string, components: FolderOptions["components"], o?: Partial<FolderOptions>): Promise<FolderService & { told: string[] }>;
   /** a start that is refused with this code, or with an error that has these words; what is on record is as it was */
   refused(dir: string, components: FolderOptions["components"], why: string | RegExp, o?: Partial<FolderOptions>): Promise<string>;
+  /** who answers at an address, once its names are looked up; and what is said of those of which nobody knows it */
+  answers(url: string, all: Parameters<Serving["answers"]>[1]): Promise<Answers & { why?: string[] }>;
 }
 async function inWorld(S: Serving, gate: (w: World) => Promise<void>): Promise<string | null> {
   const open: FolderService[] = [];
@@ -115,7 +123,14 @@ async function inWorld(S: Serving, gate: (w: World) => Promise<void>): Promise<s
     same(record(dir), was, `what is on record after the refusal ${String(why)}`);
     return e!.message;
   };
-  try { await gate({ serve, refused }); return null; } catch (e) { if (e instanceof Bad) return e.message; return `it throws ${(e as Error).stack ?? String(e)}`; } finally { await Promise.all(open.map((s) => s.close().catch(() => undefined))); }
+  const answers: World["answers"] = async (url, all) => {
+    const names = new S.Names(), its = S.answers(url, all, names);
+    if (!its.names?.length) return its;
+    await names.find(its.names);
+    const now = S.answers(url, all, names);
+    return { ...now, ...(now.names?.length && { why: now.names.map((n) => names.why.get(n)!) }) };
+  };
+  try { await gate({ serve, refused, answers }); return null; } catch (e) { if (e instanceof Bad) return e.message; return `it throws ${(e as Error).stack ?? String(e)}`; } finally { await Promise.all(open.map((s) => s.close().catch(() => undefined))); }
 }
 const place = async (url: string, order: string, goods: string, id: string): Promise<number> => (await fetch(`${url}/v0/${encodeURIComponent(order)}/cli/Place`, { method: "POST", headers: { "message-id": id, connection: "close" }, body: J({ goods }) })).status;
 const named = (told: readonly string[], name: string): string[] => told.filter((n) => n.startsWith(`${name}: `));
@@ -131,6 +146,20 @@ const peerOf = (status: number): Promise<{ url: string; got: string[]; free(): v
   s.listen(0, "127.0.0.1", () => { ok({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, got, free: () => { s.close(); } }); });
 });
 const isFree = (port: number): Promise<boolean> => new Promise((ok) => { const s = net.createServer().once("error", () => { ok(false); }).listen(port, "127.0.0.1", () => { s.close(() => { ok(true); }); }); });
+/** a name server that does not answer */
+const never = new Promise<never>(() => { /* nothing */ });
+/** what comes within so many ms; otherwise it is an error, and nobody waits for it any more */
+async function within<T>(ms: number, what: string, its: Promise<T>): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([its, new Promise<never>((_, no) => { t = setTimeout(() => { no(new Bad(`${what}: it has not come after ${ms} ms`)); }, ms); })]); } finally { clearTimeout(t); }
+}
+/** while `f` runs these names have these numbers, or will have them, and no other name has one; and the machine has `own`, or nobody can say what it has */
+async function withNames(names: Readonly<Record<string, readonly string[] | Promise<readonly string[]> | undefined>>, f: () => Promise<void>, own?: readonly string[] | null): Promise<void> {
+  const was = [dns.lookup, os.networkInterfaces] as const;
+  dns.lookup = (async (name: string) => { const its = await names[name]; if (!its) throw new Error(`no such name: ${name}`); return its.map((address) => ({ address, family: net.isIP(address) })); }) as unknown as typeof dns.lookup;
+  if (own !== undefined) os.networkInterfaces = (() => { if (!own) throw new Error("the system does not say it"); return { net: own.map((address) => ({ address })) }; }) as unknown as typeof os.networkInterfaces;
+  try { await f(); } finally { [dns.lookup, os.networkInterfaces] = was; }
+}
 /** each turn of the run on the logs throws this, or the next `n` of them */
 async function withTurn(error: Error, f: () => Promise<void>, n = Infinity): Promise<void> {
   const was = Logs.prototype.turn;
@@ -138,19 +167,21 @@ async function withTurn(error: Error, f: () => Promise<void>, n = Infinity): Pro
   try { await f(); } finally { Logs.prototype.turn = was; }
 }
 
-const RUNTIME = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime"), FILES = { serve: path.join(RUNTIME, "log", "serve.ts"), folder: path.join(RUNTIME, "store", "folder.ts") };
-const TEXTS = { serve: "", folder: "" };
-for (const k of ["serve", "folder"] as const) TEXTS[k] = fs.readFileSync(FILES[k], "utf8").replace(/\r\n/g, "\n");
-/** `serveFolder` with this text of one of its two files, beside the other files of src as they are */
+const RUNTIME = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime"), FILES = { serve: path.join(RUNTIME, "log", "serve.ts"), calls: path.join(RUNTIME, "log", "calls.ts"), folder: path.join(RUNTIME, "store", "folder.ts") };
+const TEXTS = { serve: "", calls: "", folder: "" }, IMPORTS = { calls: 'from "./calls.js"', folder: 'from "../store/folder.js"' };
+for (const k of ["serve", "calls", "folder"] as const) TEXTS[k] = fs.readFileSync(FILES[k], "utf8").replace(/\r\n/g, "\n");
+/** `serveFolder` with this text of one of its files, beside the other files of src as they are */
 async function mutated(name: string, file: keyof typeof FILES, its: string): Promise<Serving> {
   const write = (to: string, of: keyof typeof FILES, what: string): string => {
     const at = path.join(tmp, `${to}.mts`);
     fs.writeFileSync(at, what.replace(/from "(\.[^"]+)\.js"/g, (_, p: string) => `from ${J(pathToFileURL(path.resolve(path.dirname(FILES[of]), `${p}.ts`)).href)}`));
     return pathToFileURL(at).href;
   };
-  const serving = file === "serve" ? its : TEXTS.serve.replace('from "../store/folder.js"', `from ${J(write(`${name}-folder`, "folder", its))}`);
-  if (file === "folder" && serving === TEXTS.serve) throw new Error("serve.ts does not import the folder by that name");
-  return await import(write(name, "serve", serving)) as Serving;
+  const other = file === "serve" ? "" : write(`${name}-${file}`, file, its), serving = file === "serve" ? its : TEXTS.serve.replace(IMPORTS[file], `from ${J(other)}`);
+  if (file !== "serve" && serving === TEXTS.serve) throw new Error(`serve.ts does not import ${file} by that name`);
+  const { serveFolder } = await import(write(name, "serve", serving)) as typeof realServe;
+  const { answers, Names } = file === "calls" ? await import(other) as typeof realCalls : realCalls;
+  return { serveFolder, answers, Names };
 }
 /** the one of an earlier version of vizlang, as far as a folder names it */
 let was: Promise<Serving> | undefined;
@@ -392,21 +423,166 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await s.close();
   },
 
+  places: async ({ answers }) => {
+    const own = ["127.0.0.1", "::1", "10.0.0.7", "fd00::7", "fe80::7%net"], names = { "shop.example": ["10.0.0.7"], "other.example": ["192.0.2.1", "2001:db8::1"], "both.example": ["::1", "127.0.0.1"], "late.example": never };
+    // (an address; where the shop listens; whether it answers there, "?" where nobody can say)
+    const ROWS: [url: string, host: string, is: boolean | "?", port?: number][] = [
+      ["http://127.0.0.1:8080", "127.0.0.1", true], ["http://127.0.0.1:8080/", "127.0.0.1", true], ["http://localhost:8080", "127.0.0.1", true], ["http://LocalHost.:8080", "127.0.0.1", true], ["http://shop.localhost:8080", "127.0.0.1", true],
+      ["http://0x7f.1:8080", "127.0.0.1", true], ["http://2130706433:8080", "127.0.0.1", true], ["http://[::ffff:127.0.0.1]:8080", "127.0.0.1", true], ["http://0.0.0.0:8080", "127.0.0.1", true], ["http://127.0.0.1:8080", "::ffff:127.0.0.1", true],
+      ["http://127.0.0.2:8080", "127.0.0.1", false], ["http://127.0.0.2:8080", "0.0.0.0", true], ["http://[::1]:8080", "127.0.0.1", false], ["http://[::1]:8080", "0.0.0.0", false], ["http://[::1]:8080", "::", true], ["http://127.0.0.1:8080", "::", true], ["http://127.0.0.1:8080", "", true],
+      ["http://[::]:8080", "::1", true], ["http://localhost:8080", "::1", true], ["http://[0:0::1]:8080", "0:0:0::1", true], ["http://127.0.0.1:8080", "localhost", true], ["http://127.0.0.1:8080", "LOCALHOST", true],
+      ["http://10.0.0.7:8080", "0.0.0.0", true], ["http://10.0.0.7:8080", "127.0.0.1", false], ["http://10.0.0.8:8080", "0.0.0.0", false], ["http://[fd00:0::7]:8080", "::", true], ["http://[fe80::7]:8080", "::", true], ["http://[fd00::8]:8080", "::", false],
+      ["http://shop.example:8080", "0.0.0.0", true], ["http://shop.example:8080", "127.0.0.1", false], ["http://shop.example:8080", "shop.example", true], ["http://SHOP.example.:8080", "::", true], ["http://other.example:8080", "::", false], ["http://both.example:8080", "127.0.0.1", true],
+      ["http://none.example:8080", "127.0.0.1", "?"], ["http://127.0.0.1:8080", "none.example", "?"], ["http://late.example:8080", "127.0.0.1", "?"], ["http://none.example:8082", "127.0.0.1", false],
+      ["http://127.0.0.1", "127.0.0.1", true, 80], ["http://127.0.0.1", "127.0.0.1", false, 443], ["https://127.0.0.1", "127.0.0.1", true, 443], ["http://127.0.0.1:8082", "127.0.0.1", false], ["http://127.0.0.1:0", "127.0.0.1", false, 0], ["127.0.0.1:8080", "127.0.0.1", false], ["", "127.0.0.1", false],
+    ];
+    await withNames(names, async () => {
+      for (const [url, host, is, port = 8080] of ROWS) {
+        const r = await within(5000, url, answers(url, [{ name: "other", host, port: port + 1 }, { name: "shop", host, port }]));
+        must(is === "?" ? r.at === undefined && J(r.could) === '["shop"]' && (url.includes("late") ? /^late.example had no answer in two seconds$/ : /^no such name: none/).test(r.why?.join() ?? "") : J(r) === J(is ? { at: "shop" } : {}), `${url}, and the shop listens at ${host}, ${port}: ${J(r)}`);
+      }
+      const two = [{ name: "a", host: "127.0.0.1", port: 8080 }, { name: "b", host: "::1", port: 8080 }];
+      same([await answers("http://localhost:8080", two), await answers("http://[::1]:8080", two)], [{ could: ["a", "b"], names: [] }, { at: "b" }], "two components at one port");
+    }, own);
+    await withNames({}, async () => { same([await answers("http://127.0.0.1:8080", [{ name: "shop", host: "0.0.0.0", port: 8080 }]), await answers("http://10.0.0.7:8080", [{ name: "shop", host: "0.0.0.0", port: 8080 }])], [{ at: "shop" }, {}], "where the system does not say which numbers it has"); }, null);
+  },
+
+  names: async ({ serve, refused }) => {
+    const ports = await Promise.all([taken(), taken()]);
+    for (const p of ports) p.free();
+    const [p1, p2] = ports.map((p) => p.port) as [number, number], [shop, its, front] = [{ ...await shopOf(), port: p1 }, await of("again"), await of("again0")], logs = { orders: { room: { bytes: 1 << 24, policy: "refuse" as const } } }, circles = (s: { told: string[] }): string[] => named(s.told, "log_circle");
+    /** orders again at the address that `url` gives, and how often it was read */
+    const again = (url: () => string | undefined) => { const reads = { n: 0 }; return { reads, c: { generated: its, logs: { orders: "orders" }, retryDelay: 20, peers: { get shop() { reads.n++; return url()!; } } } }; };
+    const asked: Record<string, number> = {}, known = (names: Readonly<Record<string, readonly string[] | Promise<readonly string[]>>>) => new Proxy(names, { get: (of, n: string) => { asked[n] = (asked[n] ?? 0) + 1; return of[n]; } });
+    const both = async (...all: (() => Promise<void>)[]): Promise<void> => { await Promise.all(all.map((f) => f())); };
+    // two names without an answer, whose calls could each close a circle: the start waits for both together, two seconds and no more, and the service runs. The host is told of each
+    let answer!: (numbers: string[]) => void;
+    await withNames(known({ "one.invalid": new Promise((ok) => { answer = ok; }), "two.invalid": never, "begun.invalid": never, "after.invalid": never }), () => both(async () => {
+      const one = again(() => `http://one.invalid:${p1}`), two = again(() => `http://two.invalid:${p1}`);
+      const s = await within(3500, "a start while the name server does not answer", serve(fresh(), { shop, one: one.c, two: two.c }, { create, logs }));
+      const says = (c: string) => `log_circle: nobody can say where the address of the port shop of ${c} goes, http://${c}.invalid:${p1}: ${c}.invalid had no answer in two seconds. If shop answers there, it can be part of a circle with which a start is refused: `;
+      must(circles(s).length === 2 && circles(s)[0]!.startsWith(says("one")) && circles(s)[1]!.startsWith(says("two")), `of names without an answer the host is told ${J(circles(s))}`);
+      same(await place(s.components.shop!.url, "k", "#lamp", "1"), 200, "an order at a service whose name server does not answer");
+      // (each of them is used again and again, and is not looked up a second time while the first answer is missing)
+      const had = [one.reads.n, two.reads.n];
+      await until("the addresses are used", () => one.reads.n > had[0]! + 4 && two.reads.n > had[1]! + 4);
+      same([asked["one.invalid"], asked["two.invalid"], circles(s).length], [1, 1, 2], "how often each name is looked up, and how often the host is told");
+      // (the answer comes: the next use of the address knows it)
+      answer(["127.0.0.1"]);
+      await until("the answer is heard of", () => circles(s).length === 3);
+      must(circles(s)[2]!.startsWith(`log_circle: the address of the port shop of one is http://one.invalid:${p1} now, and shop answers there. A start with it is refused: `) && asked["one.invalid"] === 1, `of an answer that came late the host is told ${circles(s)[2]}, and the name was looked up ${asked["one.invalid"]} times`);
+      await s.close();
+    }, async () => {
+      // an address that comes as the service begins: the start does not wait for its name, and the host is told after it
+      let reads = 0, there = false;
+      const late = again(() => (++reads > 1 ? `http://begun.invalid:${p2}` : undefined)), later = again(() => (there ? `http://after.invalid:${p2}` : undefined)), l = await within(1500, "a start with an address that came meanwhile", serve(fresh(), { shop: { ...shop, port: p2 }, late: late.c, later: later.c }, { create, logs }));
+      same(circles(l), [], "what the host is told of it at once");
+      // (and another one a second after it: of this one too nobody says that it had no answer before it had its two seconds)
+      await until("the name of the first one is looked up, and nobody has used it", () => asked["begun.invalid"] === 1);
+      await wait(1000);
+      there = true;
+      await l.logs.orders!.append("Ordered", "#k", { goods: "#lamp" });
+      await until("the name of the second one is looked up", () => asked["after.invalid"] === 1);
+      const from = Date.now();
+      await until("the host is told of the second one", () => circles(l).some((x) => x.includes("after.invalid had no answer in two seconds")));
+      must(Date.now() - from > 1700 && circles(l).length === 2 && circles(l)[0]!.includes("begun.invalid had no answer in two seconds"), `${Date.now() - from} ms after its name was looked up the host is told ${J(circles(l))}`);
+      await l.close();
+    }));
+    // where the call could close no circle nobody is asked: no log refuses; another port; and a component that none waits for
+    for (const k of Object.keys(asked)) delete asked[k];
+    await withNames(known({}), async () => {
+      for (const [c, port, more] of [[again(() => `http://one.invalid:${p1}`).c, p1, {}], [again(() => `http://one.invalid:${p2}`).c, p1, { logs }], [{ generated: front, peers: { shop: `http://one.invalid:${p1}` } }, p1, { logs }]] as [FolderOptions["components"][string], number, Partial<FolderOptions>][]) {
+        const s = await serve(fresh(), { shop: { ...shop, port }, c }, { create, ...more });
+        same([asked, circles(s)], [{}, []], "the names that are looked up where there can be no circle, and what the host is told");
+        await s.close();
+      }
+    });
+    // (and where a circle is known the start is refused before anybody is asked)
+    await withNames(known({ "one.invalid": never }), async () => {
+      await refused(fresh(), { shop, known: again(() => `http://127.0.0.1:${p1}`).c, c: again(() => `http://one.invalid:${p1}`).c }, "runtime.log_circle", { create, logs });
+      same(asked, {}, "the names that are looked up by a start that is refused anyway");
+    });
+    // a circle over two names: each call alone closes none. The third one calls into it, and nobody waits for it
+    const [n1, n2] = [`http://one.invalid:${p2}`, `http://two.invalid:${p1}`], three = () => ({ a: { ...again(() => n1).c, port: p1 }, b: { ...again(() => n2).c, port: p2 }, c: again(() => n2).c });
+    await withNames({}, async () => {
+      const s = await serve(fresh(), three(), { create });
+      same(circles(s).map((x) => /port shop of (.) goes, (\S+): no such name: (\S+)\. If (.) answers/.exec(x)?.slice(1)), [["a", n1, "one.invalid", "b"], ["b", n2, "two.invalid", "a"]], "what the host is told of a circle over two names");
+      await s.close();
+    });
+    await withNames({ "one.invalid": ["127.0.0.1"], "two.invalid": ["127.0.0.1"] }, async () => { await refused(fresh(), three(), "runtime.log_circle", { create }); });
+  },
+
   calls: async ({ serve, refused }) => {
     const at = await taken();
     at.free();
     const shop = { ...await shopOf(), port: at.port }, its = await of("again"), again = (peer: string) => ({ generated: its, logs: { orders: "orders" }, peers: { shop: peer } });
     const logs = { orders: { room: { bytes: 1 << 24, policy: "refuse" as const } } };
-    for (const host of ["127.0.0.1", "localhost"]) {
+    for (const host of ["127.0.0.1", "localhost", "localhost."]) {
       const why = await refused(fresh(), { shop, again: again(`http://${host}:${at.port}`) }, "runtime.log_circle", { create, logs });
       must(/again waits on its port shop for an answer of shop/.test(why), `the way of the circle: ${why}`);
     }
     await until("the port of the shop", () => isFree(at.port));
     // (the same with a shop somewhere else, and with a log that refuses nothing)
-    for (const [peer, more] of [[`http://127.0.0.1:${at.port === 1 ? 2 : 1}`, { logs }], [`http://example.invalid:${at.port}`, { logs }], [`http://127.0.0.1:${at.port}`, {}]] as [string, Partial<FolderOptions>][]) {
-      const s = await serve(fresh(), { shop, again: again(peer) }, { create, ...more });
+    const circles = (s: { told: string[] }): string[] => named(s.told, "log_circle");
+    await withNames({ "there.invalid": ["192.0.2.1"] }, async () => {
+      for (const [peer, more] of [[`http://127.0.0.1:${at.port === 1 ? 2 : 1}`, { logs }], [`http://there.invalid:${at.port}`, { logs }], [`http://127.0.0.1:${at.port}`, {}], [`http://none.invalid:${at.port}`, {}]] as [string, Partial<FolderOptions>][]) {
+        const s = await serve(fresh(), { shop, again: again(peer) }, { create, ...more });
+        same(circles(s), [], `what the host is told of ${peer}`);
+        await s.close();
+      }
+    });
+    // an address that comes while the service begins: no circle is served. Nothing of it is left running
+    {
+      let n = 0;
+      const dir = fresh(), late = { ...again(""), get peers(): Record<string, string> { return ++n > 1 ? { shop: `http://127.0.0.1:${at.port}` } : {}; } };
+      const e = await caught(() => serve(dir, { shop, again: late }, { create, logs }));
+      must(e?.code === "runtime.log_circle", `an address that is there once the service begins: ${e ? e.message : "it is served"}`);
+      same([stopped(dir), await isFree(at.port)], [last(dir), true], "the run of a start that is refused once it has begun, and its port");
+      await (await serve(dir, { shop, again: again("http://127.0.0.1:1") }, { logs })).close();
+    }
+    // one that comes later, of a shop whose port nobody knew before: the host is told as it is used, once, and the service goes on
+    const ask = (s: FolderService, k: string): Promise<unknown> => s.logs.orders!.append("Ordered", k, { goods: "#lamp" });
+    {
+      // (the one in front calls the shop too, and nobody waits for it)
+      const peers: Record<string, string> = {}, s = await serve(fresh(), { shop: await shopOf(), front: { generated: await of("again0"), peers, retryDelay: 20 }, again: { ...again(""), peers, retryDelay: 20 } }, { create, logs });
+      same(circles(s), [], "what the host is told before the address is there");
+      peers.shop = s.components.shop!.url;
+      const used = (c: string): boolean => s.told.filter((n) => n.startsWith(`${c}: a hand-off of `)).length >= 4;
+      // (the shop takes none of them without a key, so they are handed again and again)
+      same((await fetch(`${s.components.front!.url}/v0/k/orders/Ordered`, { method: "POST", headers: { "message-id": "1", connection: "close" }, body: J({ goods: "#lamp" }) })).status, 200, "a message for the one in front");
+      await until("the one in front used it four times", () => used("front"));
+      same(circles(s), [], "what the host is told of an address that closes no circle");
+      await ask(s, "#a"); await ask(s, "#b");
+      await until("the address was used four times", () => used("again"));
+      const [one, ...more] = circles(s);
+      must(one?.startsWith(`log_circle: the address of the port shop of again is ${peers.shop} now, and shop answers there. A start with it is refused: `) && one.includes("again waits on its port shop for an answer of shop") && !more.length, `of an address that came later the host is told ${J(circles(s))}`);
       await s.close();
     }
+    // one that closes a circle with an address that was there at the start: the new one is told of, and not the other one
+    {
+      const [p1, p2] = await Promise.all([taken(), taken()]), peers: Record<string, string> = {};
+      p1.free(); p2.free();
+      const s = await serve(fresh(), { a: { ...again(`http://127.0.0.1:${p2.port}`), port: p1.port, retryDelay: 20 }, b: { ...again(""), peers, port: p2.port, retryDelay: 20 } }, { create });
+      peers.shop = `http://127.0.0.1:${p1.port}`;
+      await ask(s, "#a");
+      await until("the host is told", () => circles(s).length > 0);
+      same(circles(s).map((x) => /port shop of (.) is/.exec(x)?.[1]), ["b"], "the addresses that the host is told of");
+      await s.close();
+    }
+    // one of which nobody can say where it goes: by its name at the start; and as soon as it is known
+    let asked = 0, is: string[] | undefined;
+    const known = { get "shop.invalid"() { asked++; return is!; } }, peer = `http://shop.invalid:${at.port}`;
+    await withNames(known, async () => {
+      const s = await serve(fresh(), { shop, again: { ...again(peer), retryDelay: 20 } }, { create, logs }), [one, ...more] = circles(s);
+      must(one?.startsWith(`log_circle: nobody can say where the address of the port shop of again goes, ${peer}: no such name: shop.invalid. If shop answers there, it can be part of a circle with which a start is refused: `) && !more.length, `of an address that nobody can look up the host is told ${J(circles(s))}`);
+      await ask(s, "#a");
+      const had = asked;
+      await until("it is tried, and looked up again", () => asked > had + 2);
+      is = ["127.0.0.1"];
+      await until("the name is known, and the host is told", () => circles(s).length === 2);
+      must(circles(s)[1]!.includes(`is ${peer} now, and shop answers there`), `once the name is known the host is told ${J(circles(s))}`);
+      await s.close();
+    });
   },
 
   after: async ({ serve, refused }) => {
@@ -552,7 +728,7 @@ async function kills(rounds: number): Promise<string | null> {
 // ---------------------------------------------------------------- the mutations
 
 /** `file`: that of the folder, and not this module */
-const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string; file?: "folder" }[] = [
+const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string; file?: "folder" | "calls"; }[] = [
   { name: "upgrade-replaced", gate: "upgrade", file: "folder", what: "after an upgrade the word of the host is enough for another contract", from: "const other = differs(was.form ?? {}, is.form ?? {}),", to: "const other = was.vizlang === is.vizlang && differs(was.form ?? {}, is.form ?? {})," },
   { name: "word-replaced", gate: "word", file: "folder", what: "the word of the host is enough for another contract", from: "if (!other && replaces === was.id) return;", to: "if (replaces === was.id) return;" },
   { name: "made-twice", gate: "start", file: "folder", what: "a new folder is told by the store and by the host", from: "if (fresh && !second) notices.push(", to: "if (fresh) notices.push(" },
@@ -562,7 +738,7 @@ const MUTATIONS: { name: string; gate: string; what: string; from: string; to: s
   { name: "options-folder", gate: "start", what: "an option of the folder is taken from a component", from: "for (const k of OF_FOLDER) if (", to: "for (const k of OF_FOLDER) if (false && " },
   { name: "options-words", gate: "start", what: "create and restored are whatever they are", from: `if (o[k] !== undefined && typeof o[k] !== "boolean") no(`, to: "if (false) no(" },
   { name: "options-none", gate: "start", what: "a folder is served without a component", from: " || !Object.keys(o.components).length) no(", to: ") no(" },
-  { name: "bind-late", gate: "start", what: "the binding is asked after the fence alone", from: "const { bound } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());", to: `const { bound } = planOf({ ...of1, asks: { ...asks, create: true, logs: {}, components: Object.fromEntries(Object.entries(asks.components).map(([n, c]) => [n, { ...c, service: { ...c.service, ports: [] } as never, logs: {} }])) } }, { ...looks.get(names[0]!)!, id: () => "x", logs: () => [], log: () => undefined, times: () => ({ clock: null, closings: [], least: 0 }) } as never, Date.now());` },
+  { name: "bind-late", gate: "start", what: "the binding is asked after the fence alone", from: "const { bound, circle } = planOf(of1, looks.get(names[0]!)! as Required<Look>, Date.now());", to: `const { bound, circle } = planOf({ ...of1, asks: { ...asks, create: true, logs: {}, components: Object.fromEntries(Object.entries(asks.components).map(([n, c]) => [n, { ...c, service: { ...c.service, ports: [] } as never, logs: {} }])) } }, { ...looks.get(names[0]!)!, id: () => "x", logs: () => [], log: () => undefined, times: () => ({ clock: null, closings: [], least: 0 }) } as never, Date.now());` },
   { name: "restarts-late", gate: "start", what: "a component refuses only once the others have begun", from: "    for (const n of names) restarts(", to: "    for (const n of names.slice(0, 0)) restarts(" },
   { name: "create-not", gate: "start", what: "create is not given to the binding", from: "    create, restored, ...(o.logs", to: "    create: true, restored, ...(o.logs" },
   { name: "restored-not", gate: "start", what: "restored is not heard", from: "    create, restored, ...(o.logs", to: "    create, restored: false, ...(o.logs" },
@@ -577,13 +753,51 @@ const MUTATIONS: { name: string; gate: string; what: string; from: string; to: s
   { name: "end-half", gate: "end", what: "one adapter is not closed", from: "await Promise.all([...served.values()].map((s) => s.close(c)));\n  } }", to: "await Promise.all([...served.values()].slice(1).map((s) => s.close(c)));\n  } }" },
   { name: "end-one", gate: "end", what: "the others go on once a component has stopped", from: "reason === CLEAN_STOP) setImmediate(", to: "reason === null) setImmediate(" },
   { name: "end-turn", gate: "end", what: "an error of the logs does not end the service", from: `if (e.why === "failed") end(`, to: `if (e.why !== "failed") end(` },
-  { name: "calls-none", gate: "calls", what: "nobody sees who asks whom", from: "return peer === undefined ? [] : [[port, peer]];", to: "return [];" },
-  { name: "calls-port", gate: "calls", what: "a component answers at every port", from: "all[n]!.port === at && (", to: "(" },
-  { name: "calls-host", gate: "calls", what: "a component answers at every host", from: "(HERE.has(u.hostname) || u.hostname === all[n]!.host)", to: "true" },
+  { name: "calls-none", gate: "names", what: "the binding is not told who asks whom", from: "calls: calls.known[n]! }])),", to: "calls: {} }]))," },
+  { name: "calls-begun", gate: "calls", what: "an address that comes while the service begins is not looked at", from: "    if (round) throw round;\n", to: "" },
+  { name: "calls-ports", gate: "calls", what: "the ports are those of the options, and not those at which the components listen", from: "Number(/:(\\d+)$/.exec(served.get(n)!.url)![1])", to: "of(n).port ?? 0" },
+  { name: "calls-later", gate: "calls", what: "an address that comes later is not looked at", from: "    calls.from((text) => { if (!closing) tell(() => text); });\n", to: "" },
+  { name: "calls-read", gate: "calls", what: "the runtime reads the peers, and nobody looks at what it reads", from: "return calls.read(n, c.peers ?? {});", to: "return c.peers ?? {};" },
+  { name: "calls-open", gate: "calls", what: "the host is not told of an address that nobody can look up", file: "calls", from: "if (!why.includes(undefined)) say(", to: "if (false) say(" },
+  { name: "calls-each", gate: "calls", what: "the host is told of it at each use", file: "calls", from: "if (!this.said.has(is)) {", to: "{" },
+  { name: "calls-shared", gate: "calls", what: "two components with the same object of peers are taken for one", file: "calls", from: "const over = this.over[component]!;", to: "const over = Object.values(this.over)[0]!;" },
+  { name: "calls-by", gate: "calls", what: "of a new address the host is told of the circle of another one", file: "calls", from: "this.circle!(this.known, [its.component, its.port])", to: "this.circle!(this.known)" },
+  { name: "calls-old", gate: "calls", what: "an address that was there is told of with the new one that closes the circle", file: "calls", from: "late: this.tell !== undefined,", to: "late: true," },
+  { name: "calls-again", gate: "calls", what: "an address that nobody can look up is not looked at again", file: "calls", from: "(same && (!had.could || this.asking))", to: "same" },
+  { name: "names-closed", gate: "names", what: "a start that a name refuses has changed the folder", from: "    if (closed) throw closed;\n", to: "" },
+  { name: "names-long", gate: "names", what: "a start waits longer for a name", file: "calls", from: "setTimeout(ok, PATIENCE)", to: "setTimeout(ok, 3 * PATIENCE)" },
+  { name: "names-ever", gate: "names", what: "a start waits for a name until it has an answer", file: "calls", from: "?? this.ask(n))), late]);", to: "?? this.ask(n)))]);" },
+  { name: "names-each", gate: "names", what: "a start waits for one name after the other", file: "calls", from: "await this.names.find(names);", to: "for (const n of names) await this.names.find([n]);" },
+  { name: "names-twice", gate: "names", what: "a name without an answer is looked up once more at each use", file: "calls", from: "this.asked.get(n) ?? this.ask(n)", to: "this.ask(n)" },
+  { name: "names-early", gate: "names", what: "it is said of a name that it had no answer while it is waited for", file: "calls", from: "    await Promise.race([", to: "    for (const n of names) if (!this.why.has(n)) this.why.set(n, `${n} had no answer in two seconds`);\n    await Promise.race([" },
+  { name: "names-all", gate: "names", what: "names are looked up where no circle can be", file: "calls", from: "if (!names.length) return;", to: "for (const c of this.all.values()) names.push(...c.names ?? []);\n    if (!names.length) return;" },
+  { name: "names-begun", gate: "names", what: "nobody looks up the name of an address that came as the service began", file: "calls", from: "!this.names.why.has(n)))) void this.news();", to: "!this.names.why.has(n)))) { /* nothing */ }" },
+  { name: "names-one", gate: "names", what: "a circle over two names is not seen", file: "calls", from: "if (c.could) of[c.component]![c.port] = c.could;", to: "if (c.could && !Object.values(of).some((o) => Object.keys(o).length)) of[c.component]![c.port] = c.could;" },
+  { name: "names-by", gate: "names", what: "a call that is part of no circle is told of for that of others", file: "calls", from: "this.circle!(of, [its.component, its.port])", to: "this.circle!(of)" },
+  { name: "places-system", gate: "places", what: "a system that does not give its numbers refuses a start", file: "calls", from: "catch { return []; }", to: "catch (e) { throw e; }" },
+  { name: "places-port", gate: "places", what: "a component answers at every port", file: "calls", from: "l.port !== 0 && l.port === at", to: "l.port !== 0" },
+  { name: "places-no-port", gate: "places", what: "a component whose port nobody knows is at the port 0", file: "calls", from: "l.port !== 0 && l.port === at", to: "l.port === at" },
+  { name: "places-http", gate: "places", what: "an address without a port has none", file: "calls", from: "(protocol === \"https:\" ? 443 : 80)", to: "(protocol === \"https:\" ? 443 : 0)" },
+  { name: "places-https", gate: "places", what: "the port of https is that of http", file: "calls", from: "(protocol === \"https:\" ? 443 : 80)", to: "80" },
+  { name: "places-case", gate: "places", what: "a name is another one in other letters", file: "calls", from: "host.toLowerCase().replace", to: "host.replace" },
+  { name: "places-dot", gate: "places", what: "a name with the dot at its end is another one", file: "calls", from: ".replace(/\\.$/, \"\")", to: "" },
+  { name: "places-localhost", gate: "places", what: "a name below localhost is looked up", file: "calls", from: " || name.endsWith(\".localhost\")", to: "" },
+  { name: "places-six", gate: "places", what: "localhost is the number of IPv4 alone", file: "calls", from: "[\"127.0.0.1\", \"::1\"] :", to: "[\"127.0.0.1\"] :" },
+  { name: "places-within", gate: "places", what: "a number of IPv4 within IPv6 is another one", file: "calls", from: "return four ? four.slice(1)", to: "return four && !at ? four.slice(1)" },
+  { name: "places-form", gate: "places", what: "a number of IPv6 is compared as it is written", file: "calls", from: "new URL(`http://[${h}]`).hostname.slice(1, -1)", to: "h" },
+  { name: "places-zone", gate: "places", what: "a number with the name of its network is another one", file: "calls", from: ".replace(/%.*$/, \"\")", to: "" },
+  { name: "places-any", gate: "places", what: "a call to 0.0.0.0 goes nowhere", file: "calls", from: "n === \"0.0.0.0\" ? [\"127.0.0.1\"] : n ===", to: "n ===" },
+  { name: "places-any-six", gate: "places", what: "a call to :: goes nowhere", file: "calls", from: "n === \"::\" ? [\"::1\"] : [n]", to: "[n]" },
+  { name: "places-all", gate: "places", what: "who listens at every number listens at those of other machines", file: "calls", from: "(any || net.isIPv4(x)) && isHere(x)", to: "any || net.isIPv4(x)" },
+  { name: "places-four", gate: "places", what: "who listens at every number of IPv4 listens at those of IPv6", file: "calls", from: "(any || net.isIPv4(x)) && isHere(x)", to: "isHere(x)" },
+  { name: "places-own", gate: "places", what: "the machine has the numbers of its loopback alone", file: "calls", from: " || own().includes(n)", to: "" },
+  { name: "places-loop", gate: "places", what: "the loopback has one number", file: "calls", from: "n.startsWith(\"127.\") || ", to: "" },
+  { name: "places-two", gate: "places", what: "of two components that can answer the first one is taken", file: "calls", from: "who.length > 1 ?", to: "who.length > 2 ?" },
+  { name: "places-late", gate: "places", what: "why nobody knows a name is not said", file: "calls", from: "this.why.set(name, (e as Error).message);", to: "void e;" },
   { name: "replaces-not", gate: "after", what: "the word of the host for another program is not given on", from: "{ create, replaces }, undefined,", to: "{ create }, undefined," },
   { name: "told-name", gate: "told", what: "a notice of a component does not say whose it is", from: "tell(() => `${n}: ${text}`);", to: "tell(() => text);" },
   { name: "told-own", gate: "told", what: "a component's own hook is not heard", from: "...(c.onNotice === undefined && {", to: "...({" },
-  { name: "peers-once", gate: "told", what: "the peers are those of the start", from: "get peers() { return c.peers ?? {}; },", to: "peers: c.peers ?? {}," },
+  { name: "peers-once", gate: "told", what: "the peers are those of the start", from: "get peers() { return calls.read(n, c.peers ?? {}); },", to: "peers: calls.read(n, c.peers ?? {})," },
   { name: "logs-none", gate: "told", what: "a folder without a log is given a clock", from: "if (host.store.logs().length) internalOf", to: "internalOf" },
 ];
 
