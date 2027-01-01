@@ -99,7 +99,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   const fail = (l: string, what: string) => { if (!bad) { bad = what; law = l; } };
   /** With a `dup` and no order the broker can send the message again past a send that is on its way, and the later one can come first (9.4, "A hole"). Each later one needs a `dup`, and the port has one: so a send is
    *  shown to be lost once two more were made, or by the report that the message was given up. This is said of what this broker did, and not of what the runtime keeps.
-   *  Its sends come one at a time, each before the next is made. So no send is on its way here while a later one comes, and this law sees no breach that is false for that reason: the scripts `holes:` of f9-runtime.ts do */
+   *  Its sends come one at a time, each before the next is made. So no send is on its way here while a later one comes, and this law sees no breach that is false for that reason: the scripts `holes:` of f9-runtime.ts do, and its walks of sends that pass each other */
   const passes = shape.fault === "dup" && !!shape.loose, lostBy = (e: Enq, d: number): number => [...e.none].filter((n) => n < d && (!passes || d - n > 1)).length;
   const about = (o: { msg: string; answers?: { receipt?: string } }) => { const [no, d] = (o.answers?.receipt ?? "").split(".").map(Number); return o.answers?.receipt ? { about: { no, d } } : {}; };
   const push = (o: { id: string; msg: string; answers?: { receipt?: string } }, done: Hand["done"], first = false) => { const h: Hand = { id: o.id, msg: o.msg as Msg, ...about(o), done, open: true }, m = made.get(o.id); if (m) m.tries++; if (first) hands.unshift(h); else hands.push(h); };

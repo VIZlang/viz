@@ -300,7 +300,7 @@ const kinds = (h: Host) => h.breaches.map((b) => b.split(":")[0]).join();
 const N1 = "redeliver on jobs, dead_letter 1 on jobs", N2 = "redeliver on jobs, dead_letter 2 on jobs", N3 = "redeliver on jobs, dead_letter 3 on jobs";
 const LETTER = "jobs~DeadLetter";
 /** A script written as its moves, each with what the host is told at it (`>`, breaches and notices; else nothing; `*`, a notice of a breach that was told before). `j#2:ack@e`: the send 2 of j, of the enqueue e, whose step sends an Ack, or fails (`throw`);
- *  `go`: a later step sends an Ack; `!j/purged@e`: a report; `taken`, `unknown`, `lost`: how the first answer settles */
+ *  `go`, `goNack`: a later step sends an Ack, or a Nack; `!j/purged@e`: a report; `taken`, `unknown`, `lost`: how the first answer settles */
 /** (`waits`: the moves over HTTP, where the second answer waits behind the first: the broker does not have it, and it cannot be why the broker does not know the first) */
 const scene = (name: string, p: Program, all: string, waits = all): Script => ({ name, p, async run(h, is) {
   const moves = h.http ? waits : all;
@@ -310,7 +310,7 @@ const scene = (name: string, p: Program, all: string, waits = all): Script => ({
     const [move, want = ""] = x.split(">"), [mv, enq] = move.split("@"), of = enq ? { enq } : {}, m = /^(\w+)#(\d+):(\w+)$/.exec(mv);
     if (m) { next = m[3] as typeof next; await h.send(m[1], { n: +m[2], ...of }); }
     else if (mv[0] === "!") { const [id, reason] = mv.slice(1).split("/"); await h.report(id, { ...of, ...(reason ? { reason } : {}) }); }
-    else if (mv === "go") { next = "ack"; await h.go(); }
+    else if (mv === "go" || mv === "goNack") { next = mv === "go" ? "ack" : "nack"; await h.go(); }
     else await h.settle(mv as How);
     is([...h.breaches.slice(b).map(kind), ...h.notices.slice(n).map(kind)].join(), want, `the move ${k + 1} of ${moves}`);
     b = h.breaches.length; n = h.notices.length;
@@ -1107,7 +1107,7 @@ const scripts: Script[] = [
     // (the message ended by that `Ack`, so the broker need not have made the last send: what counts is the greatest count that came)
     scene(`holes: \`dup\` and \`${what}\`: the \`Ack\` has no word, the next message comes, and a send that is still on its way is not lost`, p, "j#2:later go unknown j2#1:later j#1:ack>message_not_run"),
     scene(`holes: \`dup\` and \`${what}\`: a send that never came is told at the report, past a next message`, p, "j#1:nack taken j#3:nack taken j2#1:later !j>broker_sends_lost"),
-    scene(`holes: \`dup\` and \`${what}\`: the \`loss\` is spent at the report, and not at the next message too`, { ...p, faults: `${p.faults}, loss 1 on jobs` }, "j#1:nack taken j2#1:later j#2:ack>message_run_as_copy !j"),
+    scene(`holes: \`dup\` and \`${what}\`: the \`loss\` is spent at the report, and not at the next message too`, { ...p, faults: `${p.faults.replace("dead_letter 3", "dead_letter 4")}, loss 2 on jobs` }, "j#1:nack taken j2#1:later j#3:ack>message_run_as_copy !j"),
     scene(`holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a later send tells what was lost, and once`, { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "") }, "j#2:nack taken j#3:nack>broker_sends_lost taken j#4:nack"),
     scene(`holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a send that comes late is none that was lost`, { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "") }, "j#2:nack taken j#1:nack taken j#3:nack taken j#4:nack"),
     { name: `holes: \`dup\` and \`${what}\`: with no \`dead_letter\` a send that comes late makes its step, also where a record has the answer of a later one`, p: { ...p, faults: p.faults.replace(", dead_letter 3 on jobs", "").replace("dup 1", "dup 2") }, async run(h, is) {
@@ -1177,7 +1177,11 @@ const scripts: Script[] = [
       next = "nack"; is([say(await h.send("j", { n: 2 })), kinds(h)], ["received again", ""], "the second send: no place");
       is([say(await h.report("j")), kinds(h)], ["dead_letter", ""], "no send is missing");
     } },
-    scene(`holes: \`dup\` and \`${what}\`: more sends are missing at a next message than the \`dup\` lets be on their way`, p, "j#1:nack taken j2#1:later>message_replaced"),
+    // (rule 6: the broker takes the `Nack` of the first send after its last one, and gives the message up with two on their way, of which only the third needed the `dup`)
+    scene(`holes: \`dup\` and \`${what}\`: a next message comes before two sends, for one \`dup\`: the first had its \`Nack\` after the last was made`, p, "j#1:later goNack taken j2#1:later j#3:ack>message_run_as_copy j#2:ack>message_run_as_copy !j"),
+    scene(`holes: \`dup\` and \`${what}\`: a next message comes, and two sends never do: both are told at the report`, p, "j#1:nack taken j2#1:later !j>broker_sends_lost"),
+    // (more than the `dup` lets be made after a send that is on its way: the broker did not make them, and replaced the message)
+    scene(`holes: \`dup\` and \`${what}\`: more sends are missing at a next message than the \`dup\` lets be on their way`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 4") }, "j#1:nack taken j2#1:later>message_replaced"),
     // (a broker that ended the message for another reason made no more sends)
     ...["expired", "purged", "rejected"].map((r) => scene(`holes: \`dup\` and \`${what}\`: a next message shows the dead letter, and the report says ${r}: the last send was never made, and is not lost`, { ...p, faults: p.faults.replace("dead_letter 3", "dead_letter 2") }, `j#1:nack taken j2#1:later !j/${r}`)),
     scene(`holes: \`dup\` and \`${what}\`: a next message shows the dead letter, and the report says purged: that spends no \`loss\``, { ...p, faults: `${p.faults.replace("dead_letter 3", "dead_letter 2")}, loss 1 on jobs` }, "j#1:nack taken j2#1:nack taken !j/purged !j2"),
@@ -2447,9 +2451,17 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("the counts that are missing stay with a message whose `Ack` was taken", "k.gaps && (how === \"presumed\" || how === \"dead\")", "k.gaps", BR, "holes: `dup` and `reorder`: with no `dead_letter` the ledger keeps the last counts alone"),
   m("with `dup` and no order a send that comes late is lost all the same", "    } else if (a.is === \"copy\") this.cameToo(i, was!, name.d, a.gaps);\n", "    } else if (a.is === \"copy\") void was;\n", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
   m("with `dup` and no order the record of a later send answers one that comes late", "!!kept.gaps?.some(([a, b]) => n >= a && n <= b) || ", "", I, "holes: `dup` and `reorder`: the third send comes before the second, of a message that is held"),
-  m("L3: with `dup` and no order the sends that have not come are lost at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N));", I, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
-  m("L3: with `dup` and no order any number of sends may still come at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);", "passes ? 0 : notCome({ ...kept, d: kept?.d ?? c.nk! }, N));", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
+  m("L3: with `dup` and no order the sends that have not come are lost at the next message", "passes ? lostOf(gapsPast(", "i < 0 ? lostOf(gapsPast(", I, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
+  m("L3: with `dup` and no order any number of sends may still come at the next message", "N + 1), N, this.dups(i)).lost", "N + 1), N, N).lost", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
+  m("L3: with `dup` and no order as many sends may be missing at the next message as the `dup` has, and no more", "lostOf(gapsPast(came.gaps, Math.max(came.d, came.came ?? 0), N + 1), N, this.dups(i)).lost", "Math.max(0, notCome(came, N) - this.dups(i))", I, "holes: `dup` and `reorder`: a next message comes before two sends"),
+  m("L3: with `dup` and no order the last send that the `dup` explains is lost at the next message", "N + 1), N, this.dups(i)).lost", "N + 1), N, this.dups(i) - 1).lost", I, "holes: `dup` and `reorder`: a next message comes before two sends"),
+  m("L3: with `dup` and no order one send more than the `dup` explains may be on its way at the next message", "N + 1), N, this.dups(i)).lost", "N + 1), N, this.dups(i) + 1).lost", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
   m("L3: with `dup` and no order a lost send is taken off twice", "        if (!passes) this.holes(L, i, lost, true);", "        this.holes(L, i, lost, true);", I, "holes: `dup` and `reorder`: the `loss` is spent at the report, and not at the next message too"),
+  // (and by the walks alone, whose account is made with no look at the ledger)
+  m("by a walk: one more send than the `dup` explains tells nothing", "const from = last - dup;", "const from = last - dup - 1;", BR, "walk: sends that pass each other"),
+  m("by a walk: the last send that the `dup` explains tells a lost one", "const from = last - dup;", "const from = last - dup + 1;", BR, "walk: sends that pass each other"),
+  m("by a walk: a later send tells it, and the report again", "[Math.max(a, from), b]", "[a, b]", BR, "walk: sends that pass each other"),
+  m("by a walk: as many sends may be missing at the next message as the `dup` has", "lostOf(gapsPast(came.gaps, Math.max(came.d, came.came ?? 0), N + 1), N, this.dups(i)).lost", "Math.max(0, notCome(came, N) - this.dups(i))", I, "walk: sends that pass each other"),
   m("L3: with `dup` and no order the next message does not wait for an `Ack`", " || this.sendsPass(i))) return", ")) return", I, "holes: `dup` and `reorder`: the next message waits for the `Ack`"),
   m("9.5: with `dup` and no order the report says nothing of the sends that never came, once the next message told the dead letter", "const n = was.inferred === 2 && reason === \"limit\" ? notCome(was, N!) : 0;", "const n = 0;", I, "holes: `dup` and `reorder`: a next message comes, and the last send never does"),
   m("9.5: with `dup` and no order a send that comes after the next message is lost all the same", " || x.inferred === 2", "", BR, "holes: `dup` and `reorder`: a next message comes before the last send, which is not lost"),
@@ -2473,7 +2485,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a copy that runs once the last Nack was not known is an answer to it", " || (a.is === \"copy\" && over)", "", I, "L5: a copy that runs once the last Nack was not known is stale"),
   m("9.5: with `dup` the sends before a copy are lost with no word", "copy && dead!.how === \"presumed\" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0", "0", I, "9.5: with `dup` a send between two that ran"),
   m("L5: a send that did not run is not counted for the wait of the next message", "Math.max(c.nk!, kept?.came ?? 0) >= N ||", "c.nk! >= N ||", I, "L5: a Nack before the last is not known to the broker"),
-  m("L5: a send that did not run is lost at the next message", "notCome({ ...kept, d: kept?.d ?? c.nk! }, N)", "notCome({ d: kept?.d ?? c.nk! }, N)", I, "L5: the same, and the Ack was refused before"),
+  m("L5: a send that did not run is lost at the next message", ": notCome(came, N);", ": notCome({ d: came.d }, N);", I, "L5: the same, and the Ack was refused before"),
   m("L5: a send that did not run is lost at the report", "kept?.d === undefined ? 0 : notCome(kept, N!)", "kept?.d === undefined ? 0 : notCome({ d: kept.d }, N!)", I, "L5: the same, and the report comes before the Ack settles"),
   m("L5: a send that did not run is forgotten at the end of the message", ", ...(k.came !== undefined ? { came: k.came } : {})", "", "runtime/broker.ts", "L5: a Nack before the last is not known to the broker"),
   m("L5: it is not said that a message may be a new enqueue where a Nack before the last was not known", "(enq === undefined || kept!.enq === undefined)) this.note", "enq === null) this.note", I, "L5: the same, on a port with loss"),
@@ -2580,6 +2592,103 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.9: a unit is refused by the runtime", "      if (unit && runtime.inner.service.broker", "      if (!unit && runtime.inner.service.broker", "runtime/http.ts", "9.9: a unit on a port with dead_letter"),
 ];
 
+/** One message of `passing`: its sends by count, `came` and `told` (those that the host was told of, or that the `loss` paid); what the broker did with it, and what the runtime has learned */
+interface Passed { id: string; no: number; n: number; came: Set<number>; told: Set<number>; /** its last `Nack` was taken */ due?: true; over?: "acknowledged" | "given up"; seen?: true; /** its `Ack` settled: as taken, or as not known */ ack?: How; /** it was reported, or counted as replaced: nothing more is told of it */ closed?: true }
+/**
+ * What is wrong in one walk of a broker on a port with `dup` and no order, which makes a later send, and gives a message up, past what is on its way, each time for a `dup`; and its sends come in any order (9.4, "A hole"). `over`: how often it goes
+ * past its budgets, which a sound broker does not. The walk keeps an account of its own, from the list of what this broker sent and by the rules of 9.4, and not from the ledger: at each move, how many sends the host has to be told of as lost,
+ * how many of them past the `loss`, and when a message counts as replaced. A walk ends at a send of a message none of which came before the next one did: the runtime cannot tell which of the two is the older.
+ */
+async function passing(U: Under, seed: number, over: number, met: Set<string>): Promise<string | null> {
+  let s = seed * 7919;
+  const pick = (n: number) => Math.floor(((s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff) / 0x80000000) * n), one = <T>(l: readonly T[]): T => l[pick(l.length)];
+  const N = one([Infinity, 3, 3, 4]), D = one([1, 1, 2]), loss = one([0, 0, 1]), quick = pick(3) > 0 ? 3 : 1, loose = pick(2) === 0, named = pick(3) > 0, http = seed % 30 > 27, sound = over === 0;
+  const p: Program = { faults: ["redeliver on jobs", N < Infinity && `dead_letter ${N} on jobs`, `dup ${D} on jobs`, loss && `loss ${loss} on jobs`, !loose && "reorder 9 on jobs"].filter(Boolean).join(", "), ...(loose ? { loose: true as const } : {}), max: 3 };
+  const h = http ? await overHttp(U, p, "http") : await inProcess(U, p, seed % 10 > 7), log: string[] = [], all: Passed[] = [], sends: { m: Passed; n: number; rec: string }[] = [], of = new Map<string, Passed>(), took = new Set<Answer>();
+  let held: Passed | null = null, last: Passed | null = null, dups = D, losses = loss, left = loss, wrong: string | null = null, ended = false, heard = 0, noticed = 0;
+  const bad = (what: string) => { wrong ??= `${what}: ${JSON.stringify(p)}: ${log.join("; ")}`; };
+  const free = () => !sends.length && h.answers.every((a) => took.has(a)), past = (): boolean => free() || (dups > 0 ? !!dups-- : over > 0 && pick(8) === 0 && !!over--);
+  /** the host is told `want` at this move, and nothing else ("told before": the same words of the same message, which are a notice) */
+  const hears = (want: string): void => {
+    const got = h.breaches.slice(heard).map((x) => (/broker_sends_lost: (\d+) .* (\d+) more/.exec(x)?.slice(1).join(" lost, past the loss ") ?? (x.includes("message_replaced: ") ? "replaced" : x))).join(), again = h.notices.slice(noticed).some((x) => x.includes("told before"));
+    heard = h.breaches.length; noticed = h.notices.length;
+    if (got !== want && !(got === "" && again)) bad(`the host is told "${got}", and by the account "${want}"`);
+    if (sound && want) bad(`by the account this sound broker is told "${want}"`);
+    if (want) met.add(want.includes("replaced") ? "replaced" : log.at(-1)!.startsWith("the report") ? "lost, told at the report" : "lost, told at a send");
+  };
+  /** the sends of `m` that were lost for certain, if the broker made `top` of them at least: each later one needs a `dup` while one is on its way (`all`: none is on its way) */
+  const lost = (m: Passed, top: number, all = false): number[] => Array.from({ length: top }, (_, k) => k + 1).filter((n) => !m.came.has(n) && !m.told.has(n) && (all || top - n > D));
+  const count = (m: Passed, l: number[]): string => {
+    for (const n of l) { m.told.add(n); if (sound && sends.some((x) => x.m === m && x.n === n)) bad(`the account takes ${m.id}#${n} for lost, and it is on its way`); }
+    const more = Math.max(0, l.length - left);
+    left = Math.max(0, left - l.length);
+    return more ? `${l.length} lost, past the loss ${more}` : "";
+  };
+  const send = (m: Passed) => { const rec = `r${of.size + 1}`; of.set(rec, m); sends.push({ m, n: m.n, rec }); log.push(`${m.id}#${m.n} is sent`); };
+  for (let turn = 0; turn < 90 && !wrong && !ended; turn++) {
+    const can: (() => Promise<void>)[] = [], open = h.answers.filter((a) => !took.has(a));
+    // (`quick`: what the broker does next often comes before what is on its way, and its newest send before an older one)
+    for (let k = 0; k < quick; k++) if (!held && all.length < 3 && turn < 60) can.push(async () => { held = { id: `j${all.length + 1}`, no: all.length, n: 1, came: new Set(), told: new Set() }; all.push(held); send(held); });
+    for (let k = 0; k < quick; k++) if (held) can.push(async () => {
+      if (held!.n < N && !held!.due) { if (past()) { held!.n++; send(held!); } } else if (held!.due || past()) { log.push(`${held!.id} is given up`); held!.over = "given up"; held = null; }
+    });
+    if (sends.length) can.push(async () => {
+      const x = quick > 1 && pick(2) ? sends.at(-1)! : one(sends), { m, n } = x, gone = () => { sends.splice(sends.indexOf(x), 1); };
+      if ((losses > 0 || over > 0) && pick(3) === 0) { if (losses > 0) losses--; else over--; gone(); log.push(`${m.id}#${n} is lost`); return; }
+      if (last && m.no < last.no && !m.seen) { ended = true; return; }
+      next = (["ack", "nack", "nack", "later", "later", "later"] as const)[pick(http ? 3 : quick > 1 ? 6 : 4)];
+      const does = next, g = await h.send(m.id, { n, rec: x.rec, b: `#${m.id}`, ...(named ? { enq: `e${m.no}` } : {}) });
+      log.push(`${m.id}#${n} comes, ${does}: ${say(g)}`);
+      if (g.outcome === "deferred") return hears("");
+      gone();
+      const want: string[] = [], before = last;
+      // (the first that comes of the next message: the last one was given up, after all its N sends, or it had its `Ack`)
+      if (before && m.no > before.no && !before.closed && !before.ack && lost(before, N).length > left) { want.push("replaced"); before.closed = true; }
+      if (sound && last && m.no < last.no) met.add("a send after the next message"); else if (sound && n < Math.max(...m.came)) met.add("a send after a later one");
+      if (sound && before && m.no > before.no && before.over === "given up" && lost(before, N, true).length > left) met.add("more on their way at a next message than the `loss`");
+      if (!last || m.no > last.no) last = m;
+      m.seen = true;
+      m.came.add(n);
+      if (!m.closed && m.ack !== "taken") want.push(count(m, lost(m, Math.max(...m.came))));
+      hears(want.filter(Boolean).join());
+    });
+    // (over HTTP the answers come in their order)
+    if (open.length && (!http || h.answers[0] === open[0])) can.push(async () => {
+      const a = http ? open[0] : one(open), m = of.get(a.rec!)!, has = held === m, how: How = has && pick(7) > 0 ? "taken" : "unknown";
+      if (has && a.msg === "Ack") { m.over = "acknowledged"; held = null; } else if (has && m.n >= N) m.due = true;
+      took.add(a);
+      log.push(`${a.msg} of ${m.id}#${a.nth} ${has ? "is taken" : "finds no message"}${has && how === "unknown" ? ", and the runtime does not hear it" : ""}`);
+      h.answers.unshift(...h.answers.splice(h.answers.indexOf(a), 1));
+      await h.settle(how);
+      if (a.msg === "Ack" && !m.closed) m.ack = m.ack === "taken" ? "taken" : how;
+      hears("");
+    });
+    // (A7: once each send of it has its answer or is lost)
+    const dead = all.find((m) => m.over === "given up" && !of.has(`said ${m.id}`) && !sends.some((x) => x.m === m));
+    if (dead && N < Infinity) can.push(async () => {
+      if (!dead.seen) { ended = true; return; }
+      const g = await h.report(dead.id, { b: `#${dead.id}`, ...(named ? { enq: `e${dead.no}` } : {}) });
+      of.set(`said ${dead.id}`, dead);
+      log.push(`the report of ${dead.id}: ${say(g)}`);
+      const want = dead.closed || dead.ack === "taken" ? "" : count(dead, lost(dead, N, true));
+      dead.closed = true;
+      hears(want);
+    });
+    if (!http && open.length < 2 && ((h.data!() as InstanceData | null)?.state.cv![0] ?? []).some((x) => x.o === 1)) can.push(async () => { next = pick(3) ? "nack" : "ack"; log.push(`the component answers later, ${next}`); await h.go(); hears(""); });
+    if (!can.length) break;
+    await one(can)();
+  }
+  await h.close();
+  return wrong;
+}
+/** the walks of `passing`, of a sound broker and of one past its budgets in turn; and what they have to meet, each at least once, or they say nothing of the rules */
+const PASSING = "walk: sends that pass each other", PASSES = 300, MEETS = ["a send after a later one", "a send after the next message", "more on their way at a next message than the `loss`", "lost, told at a send", "lost, told at the report", "replaced"];
+async function passingAll(U: Under): Promise<string | null> {
+  const met = new Set<string>();
+  for (let k = 1; k <= PASSES; k++) { const over = k % 2 ? 0 : 1 + (k % 3), w = await passing(U, k, over, met); if (w) return `run ${k}, ${over ? "a broker past its budgets" : "a sound broker"}: ${w}`; }
+  const none = MEETS.filter((x) => !met.has(x));
+  return none.length ? `no walk meets: ${none.join("; ")}` : null;
+}
 /** the walks of each kind */
 const RUNS = 150;
 /** runs that found a fault, past the first `RUNS` of the rounded generator that the walks had then: each is played with its walk, drawn as it was */
@@ -2604,6 +2713,7 @@ try {
       if (all.length) failures++;
       console.log(`  ${all.length ? "FAIL" : "ok  "} walk: ${c.name}${all.length ? `: ${all.length} of ${RUNS} runs\n       ${all[0].slice(0, 1500)}` : ""}`);
     }
+    if (!ONLY || PASSING.includes(ONLY)) { const w = await passingAll(OURS); made0.checks += PASSES; if (w) failures++; console.log(`  ${w ? "FAIL" : "ok  "} ${PASSING}${w ? `\n       ${w.slice(0, 1500)}` : ""}`); }
     // (the duty of 9.7 is needed: the same walks, whose adapter goes by the id and the count, go wrong)
     const BLIND = "without the receipt a walk goes wrong";
     if (!ONLY || BLIND.includes(ONLY)) for (const N of [1, 2]) {
@@ -2636,7 +2746,8 @@ try {
       if (m.by) {
         const own = scripts.filter((x) => x.name.startsWith(m.by!));
         for (const x of own) for (const host of HOSTS) if (!why) { const [w] = await play(U, x, host); if (w) why = `${host}, ${x.name}: ${w}`; }
-        if (!why) { failures++; console.log(`  FAIL mutation "${m.name}": ${own.length ? `its own check, ${m.by}, passes` : `no check is named ${m.by}`}`); return; }
+        if (m.by === PASSING) why = (await passingAll(U)) ?? "";
+        if (!why) { failures++; console.log(`  FAIL mutation "${m.name}": ${own.length || m.by === PASSING ? `its own check, ${m.by}, passes` : `no check is named ${m.by}`}`); return; }
       }
       await scriptsOn(HOSTS.slice(0, 2));
       why ||= (await durableAlone(U)) ?? "";
@@ -2648,7 +2759,7 @@ try {
       console.log(`  ${why ? "ok  " : "FAIL"} mutation "${m.name}": ${why.slice(0, 260) || "every script passes"}`);
     }, true, false);
   }
-  if (!list.length && !["durable alone", "one name for two requests", "messages that differ in an instant or a value of a timeline alone", "without the receipt a walk goes wrong"].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
+  if (!list.length && !["durable alone", "one name for two requests", "messages that differ in an instant or a value of a timeline alone", "without the receipt a walk goes wrong", PASSING].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${mutations.length} mutations${SHARD === null ? "" : ` (part ${SHARD} of ${MUTATIONS.length})`} each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts${SHARD === null ? "" : ` (part ${SHARD} of ${scripts.length})`}, ${made0.checks} checks`);
 process.exit(failures ? 1 : 0);

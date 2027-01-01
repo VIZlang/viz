@@ -2892,9 +2892,9 @@ export class Runtime {
       const its = inst.inflight.get(qk) ?? [], ack = c.co.some((x, n) => x.m === "Ack" && !x.g && this.handed(entity, its[n])) || this.ackOff(inst, qk, kept), old = { id: kept?.id, d: kept?.d };
       if (ack && N !== undefined && (Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, "loss") || this.sendsPass(i))) return answer({ outcome: "deferred", reason: "acknowledgement" });
       // (the sends that did not come: were they lost, the broker gave the message up)
-      // (where sends pass each other it may have given the message up past some that are still to come, each for a `dup`. Which of them are lost the report says)
-      const passes = this.sendsPass(i), late = passes ? this.dups(i) : 0;
-      const lost = N === undefined ? 0 : Math.max(0, notCome({ ...kept, d: kept?.d ?? c.nk! }, N) - late);
+      // (where sends pass each other it may have given the message up, after the last `Nack`, past some that are still to come: those that the `dup` explains. Which of them are lost the report says)
+      const passes = this.sendsPass(i), came = { ...kept, d: kept?.d ?? c.nk! };
+      const lost = N === undefined ? 0 : passes ? lostOf(gapsPast(came.gaps, Math.max(came.d, came.came ?? 0), N + 1), N, this.dups(i)).lost : notCome(came, N);
       if (ack) arrival.end = "presumed";
       else if (N !== undefined && !this.holes(L, i, lost, false)) {
         const s = this.asOf(entity, inst, now, fresh);
