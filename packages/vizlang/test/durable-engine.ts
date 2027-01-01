@@ -1352,7 +1352,7 @@ async function gateG8real(E: Eng, f: Fails): Promise<void> {
 // ---------------------------------------------------------------------------------------------------------------
 // gate texts: the bytes of the files (5.6, 6.3), against the definition written a second time (test/texts.ts)
 
-const FILES = "4fcb9255af79710bb76ba12e3336e1e2984e77dccbac1720cfcf732cc7c9e196";
+const FILES = "6c10ecc8c2eb86a9cbeb16f285b5bead64b385c3a239993a7c822e5a0bdb6191";
 
 /** a frame of the format of 6.3 whose body is the text `text`, canonical or not */
 function rawFrame(type: number, x: string, text: string): Buffer {

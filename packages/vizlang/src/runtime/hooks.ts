@@ -89,6 +89,8 @@ function aboutOf(name: string, args: readonly unknown[]): string {
       case "onUnknown": case "onDeferred": return `on the messages ${ids(b)} ${of}`;
       case "transport": return `on the messages ${ids(a)} of '${(a as { entity: string }).entity}'`;
       case "output": { const o = a as { id: string; entity: string }; return `on the message '${o.id}' of '${o.entity}'`; }
+      // (a line of the trace has all that the message said)
+      case "trace": return "on a line, or the file, of the trace";
       case "schedule": case "unschedule": return `on ${namedTimer(a as object)}`;
       default: return args.length === 0 ? "" : typeof a === "string" ? `on '${a}'` : `on ${typeof (a as { t?: unknown } | null)?.t === "string" ? String((a as { t: string }).t) : "its call"}`;
     }
@@ -145,7 +147,7 @@ type Called<T> = { [K in keyof T]-?: NonNullable<T[K]> extends (...a: never[]) =
 /** the options that are functions: their types ask for each one here, but for `authenticate`, which the adapter looks at as it starts (and `fresh` may be a word) */
 const CALLED = new Set<PropertyKey>(Object.keys({
   onViolation: true, onBreach: true, onBroken: true, onNoted: true, onNotice: true, onOccurrences: true, onUnknown: true, onDeferred: true, onOwed: true, onStoreBreach: true, onLost: true, onError: true, onRequestError: true,
-  clock: true, schedule: true, unschedule: true, output: true, transport: true, instanceKey: true, copies: true, outside: true, binds: true, hook: true, observe: true,
+  clock: true, schedule: true, unschedule: true, output: true, transport: true, trace: true, instanceKey: true, copies: true, outside: true, binds: true, hook: true, observe: true,
 } satisfies Record<Exclude<Called<RuntimeOptions> | Called<DurableOptions> | Called<HttpOptions>, "authenticate">, true>));
 /** what stands for a value of the host that is no function where one is called: a place that has read it into a variable of its own would say only that the variable is none */
 const noFunction = (name: string) => (): never => { throw new TypeError(plain(`${name} is not a function`)); };

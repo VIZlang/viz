@@ -138,3 +138,11 @@ export function sha256(v: unknown): string {
   write(v, (s) => { h.update(s, "utf8"); });
   return h.digest("hex");
 }
+
+/** The SHA-256 of the canonical bytes of `v` with `to` in the place of `from`, out of the text that is kept of `v`, which is then not written anew; null where none is kept, or
+ *  where it does not have `from` exactly once */
+export function sha256With(v: object, from: string, to: string): string | null {
+  const k = kept.get(v), at = k && still(v, k.parts, 0) >= 0 ? k.text.indexOf(from) : -1;
+  if (!k || at < 0 || k.text.indexOf(from, at + 1) >= 0) return null;
+  return crypto.createHash("sha256").update(k.text.slice(0, at), "utf8").update(to, "utf8").update(k.text.slice(at + from.length), "utf8").digest("hex");
+}

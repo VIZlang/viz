@@ -351,3 +351,4 @@ warning.two_loops
 warning.window_redelivered
 warning.for_each_in_one_instance
 limit.beyond_exact
+runtime.reentrant_export

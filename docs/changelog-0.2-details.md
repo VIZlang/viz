@@ -3,6 +3,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **A trace of the run** (docs/design/item2-proof.md, milestone M6b; docs/spec.md, "The trace of a run"). With the option `trace` a runtime writes down each step that it made, with what it read (the message, the
+  instant, the counters, the answers of the externals) and what came of it (the outcome, the events, the messages sent, the state of the component after it), each step that it refused, with the violation, and each settlement. In process
+  (`Runtime`, `serveHttp`) it is a function that is given each line before the step has any effect, and `traceFile(path)` makes one. Of a service that is kept in a store
+  (`serveDurable`, `DurableRuntime`) the entry is in the record of the commit, and `exportTrace()` of the runtime appends what is new to a file: `traceFiles(dir)` makes them. A file of the host's own is an object with `write` and `sync`, and with `cut` if it can take off what a write that failed left; one that cannot gets no more lines from that run, and the next run exports what the store kept. Given a limit, `exportTrace(50)`, a call appends so much at most and says whether there is `more`, since the service waits while it goes on; `skipped` names the instances that it may not read (in quarantine, say). The run closes its file as it ends. One export at a time: a call from a function of the host that an export is calling is refused (the new code `runtime.reentrant_export`). A record then stays in the store until it is exported, also through a run without `trace`. A step that is refused
+  commits its entry before it is answered. With no `trace` none of this is written, and no record waits for an export.
+  *The form of the store:* each commit record now says the form of its entry (`form` 1), and the hash by which a commit names the state before it leaves out that state's own commit, so that it is the hash that the commit before it recorded. No
+  version that was published has written such a record. What checks a trace against the component (`viz trace check`) comes with its own entry.
 - **`viz check` warns where time can stand still** (`warning.time_stands_still`; docs/spec.md, "Time"). With `timer lag 0ms`, `on t { start t at now }` fires for ever at one instant, no time passes there, and `never cli!Ok` was `proved` of a program
   with another timer that sends `Ok` 5 ms later, with nothing said. The warning names the timers, or contract timeouts of `0ms`, that can fire for ever at one instant, and says that what would come later in such a run is not checked; other runs can go past that instant, and are. It also says what to change: the lag, the start of a timer, or the time of a timeout.
   No verdict, count or trace changes. It is exact for the states that a whole search reached, with `--accelerate` too (docs/design/at14-proof.md, 5.1, has the proof): `test/standing.ts` compares it with a search over concrete instants on 400 random programs.
@@ -169,6 +176,8 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
 - **The durable runtime could store a part of a step.** An error inside the runtime while it wrote a step (a full stack or no memory, say) left the instance stored as it was then,
   or the whole step without the messages that it sent, so that the `Ack` of a job was never sent. Now nothing of such a step is stored but what it observed, and the same message runs again.
+- **A message could stay in flight for the rest of the run after an error of the runtime itself.** `serveDurable` waits before it sends a message again whose outcome is not known, or that did not leave. An
+  error inside the runtime as that pause began (a full stack or no memory, say) left the message with nobody to send it, until a restart. Now the instance is tried again, as after any such error.
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.

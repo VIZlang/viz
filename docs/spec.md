@@ -2147,6 +2147,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   semantics reaches, and a step that would store a timeline value beyond 2^53 - 1 as an absolute number, are refused
   (the step throws and changes nothing; over HTTP a 500). The generated code compares timeline values as whole
   numbers, exactly.
+- **The trace** (0.2). The option `trace: (line) => void` is given the trace of the run, which is every step that the runtime made and what each of them read: see
+  [the trace of a run](#the-trace-of-a-run). It gets each line before any effect of its step (a message handed to `output`, the `Delivery` that is returned, the report of a refusal), so it
+  returns only once the line is durable. `traceFile(path)` makes such a function, for a new file.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
   when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
@@ -2587,6 +2590,50 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
+
+### The trace of a run
+
+A runtime can write down what it did, so that the run can be held against the component afterwards (0.2; docs/design/item2-proof.md). The trace has one entry for each step: the message or the timer, the instant, the readings of the counters
+and the answers of the externals that it used, and what came of it: the outcome, the events, the messages sent, and the state of the component after it. It has one more for each step that was refused, with the violation, and for each word of a peer that took a message or lost it. It has no entry for a read, nor for a delivery that made no step
+and changed nothing (a deferral, a copy answered from a record, a timer that was set for another instant). With the service kept in a folder:
+
+```ts
+import { serveDurable } from "vizlang/runtime/http";
+import { traceFiles } from "vizlang/runtime";
+
+const service = await serveDurable(generated, {
+  folder: "data",
+  create: process.argv.includes("--create"), // for the first start alone
+  peers,
+  trace: traceFiles("traces"), // a folder that is there
+});
+let timer: ReturnType<typeof setTimeout>;
+const exports = () => {
+  let more = false;
+  try { ({ more } = service.runtime.exportTrace(50)); } catch (e) { console.error(e); }
+  timer = setTimeout(exports, more ? 1 : 1000);
+};
+exports();
+void service.ended.then(() => { clearTimeout(timer); });
+```
+
+- **Where it is.** The entry of a step is in the record of its commit, written with the state and before anything of the step leaves, so no crash can part the two. `exportTrace()` appends the entries that no export has yet to a file, puts them on the disk, and returns how many `entries` they were. It looks only at the instances with something new; in the first export of a run, at all. The process does nothing else meanwhile, so give it a limit, as above: a call then
+  appends so many entries at most, from so many instances at most, and says with `more` whether one made now would append more: the limit cut it, or a step was taken while it went on. Go on while it does. `skipped` has the names of the instances that it may not read: one in quarantine (`onStoreBreach`), and the one whose step calls
+  the function of the host that exports. They are no `more`, since a call made now could not read them either. Nothing of them is lost: the store keeps their entries, and the first export that may read the instance appends them (up to its limit: with more of them than that, the calls after it do the rest). For the one whose step is going on, that is the next call after the step.
+  One in quarantine stays so until the run ends: see to its store, as `onStoreBreach` says, and the next run exports it. Until then the trace of that instance is not whole. The store keeps
+  an entry, also over a restart: a run exports what the one before it left, after `close()` and after a kill. (A service that has ended exports nothing: the call throws. So the last export is before `close()`, or in the next run.) So a host that never calls it has a folder that grows with each step, and one whose export throws (a full disk, say) loses no entry: the next export has them, or the next run (see "The files"). An entry may be in the files twice: the store notes an export with the next step of the instance, and where the run ends before that step, the next run appends the entry again. It is the same line, and counts once.
+  One export at a time: a call from a function of the host that an export is calling (`onStoreBreach`, or the trace's own file) throws a `RuntimeError` with the code `runtime.reentrant_export`, and appends nothing. Where the function catches it, the export that is going on goes on; where it does not, that export ends with it, and the next one appends what is left (where it was the trace's own file that did not catch it, see "A file of the host's own").
+- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there, and closes it once the run has ended. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it. A run that is killed as it writes leaves the last line of its file cut: a reader leaves that line out, since a later run exports the entry again. A write that fails is taken off the file, and the next export goes on with it. Where that fails too (the disk is away), the file may end in half a line, and takes no more: each export of this run throws, and the store keeps the entries. Once the disk is there again, end the run (`close()`) and start another, which exports them to a file of its own.
+- **In process** (`serveHttp`, and `Runtime` of `vizlang/runtime`) the option is a function of a line, and `traceFile(path)` makes one for a new file, which writes and syncs each line before its step has any effect. It is open until you call its `close()`, which you do once the runtime is to take nothing more: a step after that is refused, since its line has nowhere to go. There is nothing to export, and nothing to go on from: the file is the trace of that one run.
+  Where the file fails, the step is not made, and the message may be given again. A refusal that the file does not take is none either: `onViolation` is not called. But a breach that the step found is told to `onBreach` all the same, once, and the file has it with the next line that it takes.
+- **A file of the host's own.** `trace` may be any function of these forms: of a line (in process), or of the store's id to an object with `write(line)` and `sync()`, and with `close()` if it has something to close, which is called once the run has ended. It is the one that the options had as the runtime was made. Each returns once it has done it. One that throws stops what it was for (in process the step, which changes nothing; of `exportTrace`, the export), and its error goes to the caller. One that gives a promise is refused so too, since a promise
+  does not say that the line is there. What a file owes when it throws is that nothing of the line stays in it, since a line after half a line is damage that no reader takes. In process the function sees to that itself: it takes off what it wrote, or throws at each later line. Of an object, `cut()` does it: it is called after a `write` or a `sync` that threw, and takes off everything
+  after the last `sync` that returned; the next export writes those lines again. An object with no `cut`, or one whose `cut` throws, gets no more lines from this run: its exports throw, the store keeps the entries, and the next run exports them to what `trace` gives it then.
+- **What is in it.** The values of the messages and of the state, as they are: a trace with personal data is to be kept as the store itself is.
+- **The form.** A file is lines of JSON. The first is a header: `viz-trace`, the number of its form, 1; the `runtime`, `in-process` or `durable`; the `store`, where there is one (not in process); the SHA-256 of the `service`, of the `component` and of the code that was `generated`; and the `options` that say what the runtime may do and how much it keeps (so export until there is no `more` before you start a store with a larger `idHorizon` or `recordHorizon`). Each line after it is an entry, of `form` 1. Its instance is `x`, and its version there is `v`, which counts from 1 with no gap; `hprev` is the `hstate`
+  of the entry before it, so that one that is missing is seen, and one in another's place. In process `hstate` is the SHA-256 of the entry itself, so that one that was changed is seen too. In a store it is that of the state which the step left there: it says nothing of the other fields of its line, and a change of those is seen only where the steps are then none of the component. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
+- **What it costs.** With a trace a step took a tenth to a sixth more processor time, its exports included, on a small service whose entries have 500 bytes; without, nothing that could be measured. The numbers are in section 5 of the document.
+- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). What an earlier run wrote with a trace, and did not export, stays in the store all the same, and takes its room there. To have that room back, run with `trace` again and export until there is no `more`: each instance that is not `skipped` then lets its own go within the next two steps that it takes (the first one notes the export in the store), and one that takes none keeps them. So give `trace` at the first start of a store whose run is to be checked.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
