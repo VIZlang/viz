@@ -18,7 +18,7 @@ import { buildModel } from "../../src/lang/typecheck.js";
 import { Domains } from "../../src/check/domains.js";
 import { generate } from "./generate.js";
 import { RefResult, referenceCheck } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -134,7 +134,7 @@ for (const seed of sh.seeds) {
 console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 console.log(`  violations where the reference found several kinds or properties at the same level: ${ties}`);
-const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
+const skipped = leftOut(tally, { from, count }, { 300: 0 });
 if (disagreements) { console.log(`differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`differential test FAILED: too many skipped pairs (${skipped})`); process.exit(1); }
+if (skipped) { console.log(`differential test FAILED: ${skipped}`); process.exit(1); }
 console.log("differential test PASSED: the checker and the reference agree on every pair");

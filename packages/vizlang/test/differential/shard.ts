@@ -161,3 +161,10 @@ export function endOfSeeds(sh: Shard, c: { disagreements: number; tally: Map<str
   }
   return { disagreements: c.disagreements, extra: c.extra ?? {} };
 }
+
+/** What a run left out of its comparison, by the lines of its tally that `of` picks: why the run fails for it, or null. `today`: how many that is today at each count of `npm test`, with the
+ *  seeds from 1. The seeds are fixed, so more there is a change of a generator, of the checker or of a budget. At any other count the part `share` of the programs may be left out */
+export function leftOut(tally: ReadonlyMap<string, number>, run: { from: number; count: number }, today: { readonly [count: number]: number | undefined }, of = /^skipped/, share = 1 / 5): string | null {
+  const its = [...tally].filter(([k]) => of.test(k)), n = its.reduce((a, [, v]) => a + v, 0), known = run.from === 1 ? today[run.count] : undefined, most = known ?? run.count * share;
+  return n > most ? `${n} left out, and ${known === undefined ? `at most ${Math.floor(most)} may be` : `${known} are recorded`}: ${its.map(([k, v]) => `${k}: ${v}`).join("; ")}` : null;
+}

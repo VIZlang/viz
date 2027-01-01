@@ -89,8 +89,8 @@ numbers ids and tells copies, it keeps `dedup` records and prunes them, it reads
 schedules timers and timeouts with generations, it holds the messages it sent until the transport settles them, and it
 forgets closed conversations. L0 says that all of this, with the handler, is a run of the model.
 
-Per instance: instances share nothing (`Runtime.instances`, one `Instance` per entity), and 0.1's cutoff theorem
-carries a statement on one instance to many. Everything below is about one entity `x`.
+Per instance: instances share nothing (`Runtime.instances`, one `Instance` per entity; docs/design/cutoff-proof.md, Lemma 9), and the
+cutoff theorem carries a verdict on one instance to many. Everything below is about one entity `x`.
 
 ### 1.2 What L0 is not about
 
@@ -801,10 +801,13 @@ on the same values: `observeLines` refuses a reading whose translation is not ex
 it), and `deliver` and `lineClocks` (`make`) check the values a message brings and a handler makes, as in the model,
 since the runtime runs the same step function on them. A move of the counter whose amount is beyond the exact
 integers, between two translated readings that are each exact, is two moves of `ρ`, each exact (a move forward is by
-any whole amount; a move back beyond R is a breach of A2, which ends the prefix). The converse, a value exact in the
+any whole amount; a move back is as many of at most R as it needs, and with fewer left it is a breach of A2, which ends the prefix). The converse, a value exact in the
 model and not as an absolute number, which the world could not read, makes the runtime refuse the step (thrown,
 `absoluteLines`; or `message` for a value on the wire): T9, no action of `ρ`. The model's budget of moves back is
 spent only by `move`; a move before the first step is no move in the runtime, so η's model run has none. ∎
+
+After a breach of A2 no move is left, so each later fall is one too. An instance that a version before stored after a breach may have moves left, and then some of its later falls are not told.
+The theorem speaks of the prefix before the first breach, so nothing rests on them.
 
 ## 5. The statement
 
@@ -1462,7 +1465,7 @@ next transition `t`:
   generations and returns; `exclusive` throws first). `ρ` is kept. A firing of a stale generation is no model action:
   the model has no timer armed under that generation (`reschedule` gives a new generation to every timer or timeout
   armed anew or disarmed, and `inst.gen` holds the current one; E5).
-- **T2, T4.** `observeLines` moves `tl` to the reading less the origin (η): `ρ` takes `move` actions to it (a move back spends the budget;
+- **T2, T4.** `observeLines` moves `tl` to the reading less the origin (η): `ρ` takes `move` actions to it (a fall takes the fewest moves back that give it, f6b-proof.md, Lemma 5, and each spends the budget;
   beyond the budget the runtime reports a breach of A2, which ends the prefix). Nothing else changes; the message is
   not in `ρ` (late send). T2: a reply of an exchange the component's side has closed (`prune` sets `exch[i]` to null
   once no conversation of the port has `o = 1`; a reply with another exchange id is a reply to an earlier exchange).

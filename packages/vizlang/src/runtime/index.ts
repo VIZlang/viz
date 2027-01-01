@@ -36,8 +36,8 @@
 // instant of the runtime's clock, checked against its window after arrival; outside it, the message is rejected.
 //
 // With timelines (F6b), the runtime reads each timeline's counter (`RuntimeOptions.counters`) once at the start of
-// each step: that reading is now(H) for the whole step. A move back beyond `back R max N` (by more than R, or more
-// than N times, or at all without `back`) is an assumption breach, reported with the step, never a verdict. A
+// each step: that reading is now(H) for the whole step. A move back beyond `back R max N` (a fall since the last reading that
+// takes more moves of at most R than are left, or any without `back`) is an assumption breach, reported with the step, never a verdict. A
 // timeline value in a message is an absolute integer, checked against its window H[A..B] from the step's reading;
 // outside it, the message is rejected. Inside, an instance holds each counter and timeline value relative to its
 // first reading, as the model starts each counter at 0 (L0-F7), and translates at the boundary.
@@ -746,8 +746,11 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** a step that threw is being undone, or an error of the runtime itself cut the report of an entry's breaches (`Runtime.untold`) */ untold?: boolean; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
+interface Hold { p: "step" | "out" | null; /** its entity */ of?: string; /** a step that threw is being undone, or an error of the runtime itself cut the report of an entry's breaches (`Runtime.untold`) */ untold?: boolean; /** the entry threw, and what */ threw?: boolean; e?: unknown; /** the entry has ended: a write that asks for no room on the stack, so that nothing that cuts its end keeps the instance from the next */ over?: boolean; /** what a dead letter that the entry made says where the step after it is cut */ alone?: () => void; /** the errors of the runtime itself once the step was done */ own?: Met[]; /** the step writes the instance, or has, and this entry has no answer yet (`Runtime.halfMade`) */ half?: boolean; /** what puts the instance back, until what the step made is handed over (`Runtime.begins`) */ undo?: Undo; /** `undo` was there */ begun?: boolean; /** the count of the runtime's ids before the step gave any */ seq?: number;
   /** the answer of the step, from the moment that the host is given what it made */ done?: unknown; /** the dead letter that this delivery showed, once it is made */ ended?: Ended; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: Despite }
+/** what an entry that threw `e` left half made (`Runtime.halfMade`, `Runtime.untold`), if anything */
+interface Part { e: unknown; half: boolean; untold: boolean }
+const partOf = (h: Hold): Part | undefined => { const half = !!h.half || h.done !== undefined, untold = !!h.untold; return h.threw && (half || untold) ? { e: h.e, half, untold } : undefined; };
 /** A step that was committed, or a unit that was taken, though the host's function threw `e` */
 interface Despite { e: unknown; d?: Delivery; unit?: UnitAnswer }
 /** What a step asks the host for: the timers to arm, by their names in `due` (`waited`: it waited for a settlement), and those to drop */
@@ -759,7 +762,7 @@ interface Met { hook: string; args: unknown[]; e: unknown }
  *  unit is taken), and of the breaches the identities (`found`) and the texts */
 interface UnitMade { off: (readonly string[])[]; arms: { t: Scheduled; waited?: boolean }[]; sent: Outbound[]; ids: Set<string>; tells: { step?: true; tell: (met: Met[]) => void }[]; found: (string | null)[]; breach: string[] }
 /** the fields of a `Runtime` of which the runtime of a unit (`Runtime.apart`) has its own */
-type UnitOwn = "instances" | "holds" | "last" | "cuts" | "despite" | "giving" | "waits" | "left" | "handed" | "opts";
+type UnitOwn = "instances" | "holds" | "last" | "cuts" | "despite" | "parts" | "giving" | "waits" | "left" | "handed" | "opts";
 
 interface Instance {
   state: State;
@@ -1330,7 +1333,7 @@ export class Runtime {
     const host = this.opts, view = Object.create(this) as Runtime;
     const mine: { [K in UnitOwn]: unknown } = {
       instances: new Map(had ? [[entity, this.twin(had)]] : []),
-      holds: new Map(), last: undefined, cuts: new Map(), despite: new Map(), giving: null,
+      holds: new Map(), last: undefined, cuts: new Map(), despite: new Map(), parts: new Map(), giving: null,
       waits: new Map(this.waits.has(entity) ? [[entity, new Set(this.waits.get(entity))]] : []),
       left: this.left && { off: (_x: string, ids: readonly string[]) => { made.off.push(ids); }, put: () => {} },
       // (what the unit itself sent has reached nobody)
@@ -1502,17 +1505,22 @@ export class Runtime {
       if (hold.undo) this.handsOver(hold);
       ended = true;
       return r;
-    } catch (e) {
-      this.undone(hold, e);
+    } catch (x) {
+      let e = x;
+      try { this.undone(hold, x); } catch (y) { e = y; }
+      hold.e = e;
       throw e;
     } finally {
       hold.over = true;
+      hold.threw = !ended;
       // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
       this.last = hold;
       try {
         if (was) this.holds.set(entity, was); else this.holds.delete(entity);
         if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
         if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
+        const part = partOf(hold);
+        if (part) this.parts.set(entity, part); else this.parts.delete(entity);
       } catch { /* the entry is over, and `last` has the rest: an error here would hide a step that is done, or what cut one */ }
       logsTo(log);
       // (an entry that threw may have taken the timers that wait from their list, and asked the host for none of them, or for some)
@@ -1520,7 +1528,8 @@ export class Runtime {
     }
   }
 
-  /** the last entry that ended, on whatever entity: what it was cut by, and whether its step was done, are read off it */
+  /** the last entry that ended, on whatever entity: what it was cut by, and whether its step was done, are read off it, where it was on the entity that is asked
+   *  for. Else `cuts`, `despite` and `parts` have that, of the last entry on each entity */
   private last: Hold | undefined;
   /** the entry going on for `entity`, if any (one whose end was cut may be in `holds` still) */
   private holding(entity: string): Hold | undefined { let h = this.holds.get(entity); while (h?.over) h = h.outer; return h; }
@@ -2011,7 +2020,8 @@ export class Runtime {
 
   /** F6b: before a step, each counter of the instance moves to its reading, kept in the instance at once, so that a
    *  refused step does not forget it; a move back beyond its budget is a breach (the counter still takes the
-   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). L0-F7: the
+   *  reading: it is what the world did). The counter may have moved several times since the last reading, so a fall is a
+   *  breach if and only if no run of the model has the readings so far (docs/design/f6b-proof.md, Lemma 5). Each breach goes to `breach` in the same motion (PO11, A2). L0-F7: the
    *  state holds the reading less the instance's origin, its first reading; a reading more than 2^53 - 1 away from
    *  it is one the model's counter cannot reach, and the step is refused (thrown) with nothing changed. */
   private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
@@ -2031,14 +2041,16 @@ export class Runtime {
       return Number(x);
     });
     this.sem.lines.forEach((l, i) => {
-      const back = s.tl!.h[i] - rel[i];
+      const back = BigInt(s.tl!.h[i]) - BigInt(rel[i]); // (exact: two readings may be 2^54 apart)
       const from = s.tl!.h[i] + o[i];
-      if (back > 0) {
+      if (back > 0n) {
         const who = `A2|${l.name}|${from}|${reading[i]}|${n}`;
+        // the least number of moves back that fall so far, each by at most R: no run of the model with fewer has the reading
+        const R = BigInt(l.R), need = l.N === 0 ? 1n : (back + R - 1n) / R, left = BigInt(s.tl!.r[i]);
         if (l.N === 0) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`, who);
-        else if (back > l.R) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`, who);
-        else if (s.tl!.r[i] <= 0) this.found(breach, `${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`, who);
-        if (s.tl!.r[i] > 0) s.tl!.r[i]--;
+        else if (need > left) this.found(breach, need === 1n ? `${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`
+          : `${l.name} moved back by ${back}, from ${from} to ${reading[i]}: at least ${need} moves back, and 'back ${l.R} max ${l.N}' has ${left} left`, who);
+        s.tl!.r[i] = need < left ? Number(left - need) : 0;
       }
       s.tl!.h[i] = rel[i];
     });
@@ -2088,11 +2100,14 @@ export class Runtime {
   /** the error of the clock that the last entry on an entity met, if it met one */
   private readonly cuts = new Map<string, { e: unknown }>();
   private cut(entity: string, e: unknown): unknown { const h = this.holds.get(entity); if (h) h.cut = { e }; return e; }
-  /** The durable runtime: whether the last entry on `entity`, which threw, did so while it wrote what its step had made, or at any time after (as it handed that over, to the durable runtime's own capture), so the instance is in part the one before the step, or nobody has what the step sent. No host
+  /** The durable runtime: whether the last entry on `entity`, which threw `e`, did so while it wrote what its step had made, or at any time after (as it handed that over, to the durable runtime's own capture), so the instance is in part the one before the step, or nobody has what the step sent. No host
    *  function throws there (its error waits for the end of the step), so it is an error of the runtime, or of the memory or the stack that it was given */
-  halfMade(entity: string): boolean { const h = this.last; return h?.of === entity && (!!h.half || h.done !== undefined); }
-  /** The durable runtime: whether the last entry on `entity` threw, and an error of the runtime itself cut the undoing of its step, or the report of its breaches: nobody has them all. No host calls this */
-  untold(entity: string): boolean { const h = this.last; return h?.of === entity && !!h.untold; }
+  halfMade(entity: string, e: unknown): boolean { return !!this.partly(entity, e)?.half; }
+  /** The durable runtime: whether the last entry on `entity` threw `e`, and an error of the runtime itself cut the undoing of its step, or the report of its breaches: nobody has them all. No host calls this */
+  untold(entity: string, e: unknown): boolean { return !!this.partly(entity, e)?.untold; }
+  private readonly parts = new Map<string, Part>();
+  /** (an entry that is refused before it begins leaves no answer of its own, so the error says which entry is meant) */
+  private partly(entity: string, e: unknown): Part | undefined { const h = this.last, p = h?.of === entity ? partOf(h) : this.parts.get(entity); return p && Object.is(p.e, e) ? p : undefined; }
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
    *  ms, or went back; or the runtime's own: what the step wrote is undone since, or it wrote nothing. The entry can be made again. One of an entry on another entity, let through by a callback of the host, is the host's */
   cutByClock(entity: string, e: unknown): boolean { const c = this.last?.of === entity ? this.last.cut : this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
