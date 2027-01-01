@@ -36,7 +36,7 @@ import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../package
 import { REPO_ROOT } from "../lib/run.js";
 import { Clocks, DateSpec, datesOf, format, parseUnit, unitStart } from "../../packages/vizlang/src/lang/dates.js";
 import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
-import { shown as shownValue } from "../../packages/vizlang/src/run/render.js";
+import { Renderer, shown as shownValue } from "../../packages/vizlang/src/run/render.js";
 
 export interface TraceStep { act: Action; externals: boolean[] }
 export interface Trace { target: string; steps: TraceStep[] }
@@ -608,7 +608,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       return r;
     }, ctx);
   };
-  const ir = run(pair.service, watched, { trace: trace.steps.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
+  let ir = run(pair.service, watched, { trace: trace.steps.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
   if (ir.result === "error") return `viz run refused the trace: ${ir.message}`;
   const steps = ir.steps;
   // each step with calls is, in order, the next run of a handler with calls (a step runs its handler once, PO9; the
@@ -643,7 +643,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
    *  nothing in between, and holds it: an answer settles as lost only where no try of it was taken, or will be (docs/spec.md, the adapter of a broker) */
   const ended = new Map<string, Flying[]>();
   /** the messages that the broker gave up, and reported: the model's state does not tell a last send of one that was still on its way from a send that an `Ack` crossed. No adapter hands one over after the report (A7 of docs/design/f9-redelivery-proof.md, 9.7);
-   *  to the runtime it is new work, which is what the model makes of it where the port has no `dedup`; with `dup` it is a copy to both */
+   *  to the runtime it is new work, which is what the model makes of it where it has no `dedup` record of it; with `dup` it is a copy to both */
   const gaveUp = new Set<string>();
   /** with a broker, with reads, or with exchanges of the component's own: the model's state before each step of the trace, and after the last */
   const before: State[] = [];
@@ -743,6 +743,23 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const { act } = trace.steps[k];
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
+    let { externals } = trace.steps[k];
+    if (act.type === "deliver" && before[k] && ports[i].dedup && gaveUp.has(q(toComp, sl)[act.index ?? 0].id) && !sem.faults.some((x) => x.kind === "dup" && x.ports.includes(i))) {
+      // the model answers it from its record, and the runtime has none any more: the step is held to all that the model makes of the message with no record of it (an external that it asks says yes)
+      const { id } = queueOf(sem, before[k], i, act, "ci")[act.index ?? 0], dd = before[k].dd!.filter((x) => x.p !== i || x.id !== id), own = { ...before[k], dd };
+      if (dd.length < before[k].dd!.length) {
+        if (k < trace.steps.length - 1) return `step ${k + 1} (${JSON.stringify(act)}): a send of a message that was given up and reported is new work to the runtime, and the trace goes on`;
+        runs.length = 0;
+        const r = semantics(pair, watched, true).step(own, act, () => true), view = new Renderer(sem, pair.component.vars);
+        if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: the model makes no step of a message that was given up (${r.k})`);
+        const asked = r.calls ?? [];
+        externals = asked.filter((c) => !c.memo).map((c) => c.result);
+        wantCalls[k] = (runs.find((x) => x.length) ?? []).map((c, n) => (asked[n].memo ? { ...c, memo: true } : c));
+        steps[k + 1] = view.step(r.state, k + 1, view.actionText(own, act, r), act, view.eventNames(r), asked);
+        ir = r.k === "ok" ? { result: "stopped", reason: "end of trace", steps, code: "stop.end_of_trace" } : { ...r, result: "violation", steps };
+        if (model) model = own;
+      }
+    }
     const want = steps[k + 1];
     let got: Omit<Did, "outcome"> & { outcome?: string } = { events: [] };
     let request: string | undefined;
@@ -793,14 +810,13 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         // item 9: the sender is not one of the message's fields
         const from = ports[i].from ? values.pop() as Value : undefined;
         const over = before[k] && !gaveUp.has(f.id) && crossed(sem, before[k], act) ? strictText(await net.snapshot()) : undefined;
-        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, over === undefined ? trace.steps[k].externals : [], key, from, f.nth);
+        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, over === undefined ? externals : [], key, from, f.nth);
         if (over !== undefined) {
           const said = got.violation ? `the violation ${got.violation}` : got.outcome !== "ignored" || got.events.length || got.replies?.length || got.copy || (await net.calls()).length || (await net.drain()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)} and the replies ${JSON.stringify(got.replies ?? [])}`
             : strictText(await net.snapshot()) !== over ? "ignored, and the instance changed" : null;
           if (said === null && k < trace.steps.length - 1) return `step ${k + 1} (${JSON.stringify(act)}): the runtime makes no step of a send that the Ack crossed, and the trace goes on`;
           return said && `step ${k + 1} (${JSON.stringify(act)}): a send that the Ack crossed is ${said}`;
         }
-        if (gaveUp.has(f.id) && ports[i].dedup && !sem.faults.some((x) => x.kind === "dup" && x.ports.includes(i))) return got.outcome === "received" && k === trace.steps.length - 1 ? null : `step ${k + 1} (${JSON.stringify(act)}): a send of a message that was given up and reported is ${got.outcome}, and not new work at the end of the trace`;
         request = f.id;
         await take();
         break;
@@ -848,7 +864,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       }
     }
     if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
-    const replied = modelReplies(trace.steps[k]);
+    const replied = modelReplies({ act, externals });
     // G6: the calls of the external predicates, by name, arguments and position among the sends
     const callDiff = callsDiffer(wantCalls[k], await net.calls(), pure);
     if (callDiff) return `step ${k + 1} (${JSON.stringify(act)}): ${callDiff}`;
