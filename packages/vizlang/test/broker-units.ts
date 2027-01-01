@@ -780,7 +780,7 @@ const UN = "runtime/undo.ts" as Mutation["file"];
 const ALONE: (Mutation & { on: string })[] = ([
   ["a step that is cut is not undone", "    undo(hold.undo);\n", "", "per key: a first"],
   ["a step is undone once the host has something of it", "    this.handsOver(hold);\n    // the step is done", "    // the step is done", "per key: a second"],
-  ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
+  ["a report is undone once the host has something of it", "    this.handsOver(hold);\n    if (of) hold.ended = ", "    if (of) hold.ended = ", "asks for a timer again"],
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
   ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
   ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
