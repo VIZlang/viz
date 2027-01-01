@@ -139,7 +139,7 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
   };
   const ended = (s: State, reg: Region) => !!s.dk && units.some((us, i) => us[us.length - 1].unit === s.dk!.t[i] && holds(reg, s.dk!.h[i]!, ">=", 0));
   const seen = new Set<string>([first.key]), goalReached = service.goals.map(() => false), failures: { kind: string; property?: string }[] = [];
-  let level: (Whole & { key: string })[] = [first], bounded = false;
+  let level: (Whole & { key: string })[] = [first], bounded = false, cut = false;
   for (let depth = 0; level.length; depth++) {
     const nextLevel: typeof level = [];
     for (const w of level) {
@@ -185,7 +185,7 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
               if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
               if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
               if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
-              if (r.k === "cut") return { result: "inconclusive", states: seen.size };
+              if (r.k === "cut") { cut = true; continue; } // (more external results in one run than are listed: what the rest of the level has is still told)
               if (r.k === "disabled") continue;
               if (r.k === "violation") { fail(r.kind, r.property); continue; }
               const then = (clk as RegionClock | null)?.reg ?? reg, its = r.state;
@@ -198,7 +198,7 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
             }
           }
           // Lemma 7: the instance that holds time back can take a step of its own, but at the end of a range of dates, where time ends for all
-          if (stops[j]?.length && succ.length === had && failures.length === before && !dead && !ended(s, reg)) throw new Error(`instance ${j + 1} stops time for good: ${stops[j]!.map((x) => x.what).join(", ")} in ${JSON.stringify(s)}`);
+          if (stops[j]?.length && succ.length === had && failures.length === before && !dead && !cut && !ended(s, reg)) throw new Error(`instance ${j + 1} stops time for good: ${stops[j]!.map((x) => x.what).join(", ")} in ${JSON.stringify(s)}`);
         }
       }
       // (the level of the first violation: finish it, add nothing new. So no budget ends the search with a violation found and not told)
@@ -206,6 +206,7 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
       for (const x of succ) { const nx = norm(x); if (!seen.has(nx.key)) { seen.add(nx.key); nextLevel.push(nx); } }
     }
     if (failures.length) return { result: "violation", kind: failures[0].kind, failures, level: depth, states: seen.size, ...(bounded ? { bounded } : {}) };
+    if (cut) return { result: "inconclusive", states: seen.size };
     level = nextLevel;
   }
   if (service.goals.some((_, i) => !goalReached[i])) return { result: "unreachable_goal", states: seen.size, ...(bounded ? { bounded } : {}) };

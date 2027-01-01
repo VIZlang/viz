@@ -1099,7 +1099,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1-half-index", what: "G1: the run with a receipt left out keeps the trace's index in a queue that is longer", file: HARNESS,
     edits: [["{ ...rest, index: x } as Action : act, externals });\n    for", "act : act, externals });\n    for"]] },
   { name: "g1-settles-by-id", what: "G1: a reply given again is settled by the id that it shares with the first", file: HARNESS,
-    edits: [["net.settle(act.port, f.ref ?? f.id, \"taken\")", "net.settle(act.port, f.id, \"taken\")"]] },
+    edits: [["net.settle(act.port, f.ref ?? f.id, c?.rd", "net.settle(act.port, f.id, c?.rd"]] },
   { name: "g1x-names-its-own", what: "Lemma S: `new` gives in the run without faults the name that is free there, not the trace's", file: HARNESS,
     edits: [["names.shift() ?? own(...x)", "own(...x)"]] },
   { name: "g1x-outcomes-unread", what: "Lemma S: a step refused for queue_full, which its hypothesis excludes, let through, and the outcomes of the run without faults not compared with the trace's", file: HARNESS,
@@ -3115,7 +3115,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   let g = 0;
   let dr!: DurT.DurableRuntime;
   let handoffs: DurT.HandOff[] = [];
-  const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost"; step: number }[] = [];
+  const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost" | "unknown"; step: number }[] = [];
   const drained = new Set<RecordKey>(), handed = new Set<RecordKey>();
   let callsOut: ExtCall[] = [];
   // the order of a run's events: after a commit or an effect on x, the next event on x is a check
