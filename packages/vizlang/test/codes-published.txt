@@ -348,7 +348,6 @@ runtime.component_missing
 runtime.store_taken
 runtime.store_taken_ended
 runtime.store_taken_unknown
-runtime.component_missing
 runtime.log_missing
 runtime.log_unbound
 runtime.log_type
