@@ -1076,7 +1076,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`), answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
-  (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
+  (`fresh` changes it). A value of `fresh` must be new: given once, by all the instances, also after a restart,
+  and **none that a peer sent before**, nor an instance's key. So let it be random: a count (`#id-1`, `#id-2`, …)
+  never repeats, but a peer may send `#id-1` first, and `new` then equals a value that the handler holds, which
+  the proof excludes. `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
 - **Time** (0.1). The runtime's one source of time is `clock` (whole ms; default `Date.now`), read once at the
   start of each step. It asks the host to fire each armed timer and contract timeout through `schedule`

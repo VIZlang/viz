@@ -33,8 +33,10 @@ this release too, when its contract does not have the three properties that "Bro
   sent its next message already) or the key of the conversation. With `mine = new  if mine == v { … } else { … }` the search took
   the first branch, which the runtime never takes, and could miss the second. Now `new` avoids every value of the state *before* the step, and those
   made before in the same step; docs/design/0.1-language.md, Lemma 3, has the reason that this is right, in each step and over a whole run. The runtime, its modules and
-  its default values are as they were. Tested by `test/new-values.ts`, with four mutations, and by `test/differential/run-new.ts`, on random programs against a reference
-  whose `new` never repeats and against the runtime with random values.
+  its default values are as they were. If you give values of your own (`fresh`), look at them again: that they never repeat is not enough, as none may be one that a
+  peer sent before, and a count (`#id-1`, `#id-2`, …) does not keep this ([spec](docs/spec.md#generating-code-and-running-it)).
+  Tested by `test/new-values.ts`, with four mutations, and by `test/differential/run-new.ts`, on random programs against a reference whose
+  `new` never repeats and against the runtime with random values.
 - **`viz check` could say `proved` of a program with a violation, when an enum value has the name of a member of `Object.prototype`:** `constructor`, `toString`,
   `toLocaleString`, `valueOf`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, or `__defineGetter__` and the like. The checker read the value as the function of that name, in the search, with `--engine bdd` and in `viz run`. The function is equal
   to no value, so the branch of `if x == constructor { … }` was never explored: a deadlock or a broken property behind it was not found. An assignment of such a value was a
