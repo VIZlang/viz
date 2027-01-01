@@ -13,23 +13,32 @@ import * as rules from "../src/runtime/log/rules.js";
 import * as runtime from "../src/runtime/index.js";
 import * as store from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
-import { type Size, ports, search, zero } from "./log-reader-port.js";
-import { ALL, COPY, type Kit, type Program, SINK, type Setting, type Source, World } from "./log-reader-world.js";
+import { text } from "./broker-adds.js";
+import { type Port, ports, search, zero } from "./log-reader-port.js";
+import { type Mutation, eachMutant } from "./mutant.js";
+import { back, forth } from "./log-reader-both.js";
+import { stories } from "./log-reader-turns.js";
+import { ALL, COPY, GOES_ON, type Kit, type Program, SINK, type Setting, type Source, TIMED, World, windowOf } from "./log-reader-world.js";
 
 const KIT: Kit = { reader, rules, native, runtime, store };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-reader-"));
 let failed = 0;
-const asked = process.argv.slice(2).filter((a) => !a.startsWith("--")), only = (section: string): boolean => !asked.length || asked.includes(section);
+const number = (name: string, or: number): number => { const i = process.argv.indexOf(name); return i < 0 ? or : Number(process.argv[i + 1]); }, count = number("--count", 60);
+const asked = process.argv.slice(2).filter((a) => /^[a-z]+$/.test(a)), only = (section: string): boolean => !asked.length || asked.includes(section);
 const took = (t0: number): string => `${((performance.now() - t0) / 1000).toFixed(1)} s`;
 const ok = (c: boolean, what: string): boolean => { if (!c) { failed++; console.log(`FAIL ${what}`); } return c; };
 
-async function program(s: Source, name: string | undefined, reads: Record<string, string>, appends: Record<string, string>): Promise<Program> {
+async function program(s: Source, name: string | undefined, reads: Record<string, string>, appends: Record<string, string>, file = ""): Promise<Program> {
   const pair = load(s.service, s.component);
-  return { ...(name !== undefined && { name }), service: pair.service, component: pair.component, generated: await loadGenerated(pair, dir, `p_${pair.component.name}`), reads, appends };
+  return { ...(name !== undefined && { name }), source: s, service: pair.service, component: pair.component, generated: await loadGenerated(pair, dir, `p_${pair.component.name}${file}`), reads, appends };
 }
 const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
+const timed = await program(TIMED, "timed", { jobs: "in" }, {});
+const goesOn = await program(GOES_ON, "open", { jobs: "in" }, {});
+const windowed = async (field: string, more = ""): Promise<Program["generated"]> => (await program(windowOf(field, more), undefined, {}, {}, field.replace(/\W/g, "_"))).generated;
+const windows = { instant: await windowed("time[0s..1h]", "  time { timer lag 1h }"), date: await windowed("Day[0..1]", "  time { timer lag 1h }"), timeline: await windowed("H[0..3]") };
 
 /** what goes in, and the clients */
 function script(w: World, n = 0): void {
@@ -41,13 +50,93 @@ function script(w: World, n = 0): void {
   if (copyOf) { const r = w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); if (r === "room") w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); }
   w.quiet(); go(); w.end();
 }
-function run(programs: Program[], o: Setting = {}): World { return new World(KIT, programs, o).all((w) => script(w)); }
+function run(programs: Program[], o: Setting = {}, kit = KIT): World { return new World(kit, programs, o).all((w) => script(w)); }
+
+const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
+// ---------------------------------------------------------------- mutations
+const R = "runtime/log/reader.ts", I = "runtime/index.ts";
+const mutations: Mutation[] = [
+  { name: "RD1: a message is given where there is no place", file: I, from: ".length >= this.sem.max(i)) return { outcome: \"deferred\", reason: \"place\"", to: ".length < 0) return { outcome: \"deferred\", reason: \"place\"" },
+  { name: "RD1: a value is given outside of its window", file: I, from: "    if (waits) return { outcome: \"deferred\", reason: \"window\"", to: "    if (waits && now < 0) return { outcome: \"deferred\", reason: \"window\"" },
+  { name: "RD1: an instant is asked for a moment early", file: I, from: "later(v - t.hi!);", to: "later(v - t.hi! - 1);" },
+  { name: "RD1: a date is asked for with the clock of the last step", file: I, from: "    if (this.sem.clocks) this.sem.syncDates(clocks);\n", to: "" },
+  { name: "RD1: the moves back that a timeline has left are not seen", file: I, from: " - BigInt(t.R) * BigInt(s.tl!.r[n])) w.over = true", to: ") w.over = true" },
+  { name: "RD1: a record whose window is over is waited for", file: R, from: "        if (!r.over) {", to: "        if (!r.over || r.over) {" },
+  { name: "RD2: what the component had before is sent as a new message", file: I, from: "held ? { type: \"redeliver\", ...to }", to: "!s ? { type: \"redeliver\", ...to }" },
+  { name: "RD2: the model sends at the time of the last step", file: I, from: "    if (this.sem.clocks) this.sem.syncDates(s);\n    const to", to: "    const to" },
+  { name: "RD3: the answers to the log are left on their way", file: I, from: "      r.state = this.logTakes(r.state);\n", to: "" },
+  { name: "RD4: an end without an `Ack` is one", file: R, from: "is.get(key) ? \"open\" : \"again\"", to: "is.get(key) ? \"open\" : \"ack\"" },
+  { name: "RD4: what the component is at work on comes again", file: R, from: "is.get(key) ? \"open\" : \"again\"", to: "is.get(key) ? \"again\" : \"again\"" },
+  { name: "RD4: what a step ends beside what it was given is not seen", file: R, from: "if (key !== given && was.get(key) === is.get(key)) continue;", to: "if (key !== given) continue;" },
+  { name: "RD4: a marker in the hand is ended as a record", file: R, from: "{ at: h.at, ...(h.mark && { mark: h.mark }) }", to: "{ at: h.at }" },
+  { name: "RD4: the row names no instance of its own", file: R, from: "set: this.c.set, by: x,", to: "set: this.c.set, by: \"x\"," },
+  { name: "RD4: what was refused comes again at once", file: R, from: "{ as, from: now + line.of.again }", to: "{ as, from: now }" },
+  { name: "RD4: a step that ends something of a group that is gone stops the run", file: R, from: "      if (!on && !read) return [];\n", to: "" },
+  { name: "RD5: a key does not come back after its step", file: R, from: "      l.place(this.store, key, part.clock.now);\n", to: "" },
+  { name: "RD5: the key that came last has the first turn", file: R, from: "const key = first(this.ready);", to: "const key = [...this.ready].at(-1);" },
+  { name: "RD5: a key passes those that wait for a place", file: R, from: "        if (l.behind(x, k)) continue;\n", to: "" },
+  { name: "RD5: a place that is free is told to nobody", file: R, from: "if (did && did.places.get(l.port)! > 0) l.free(x);", to: "if (did && did.places.get(l.port)! < 0) l.free(x);" },
+  { name: "RD5: of those that wait for a place only the first one is tried", file: R, from: "if (its.size) this.ready.add(first(its)!); else this.parked.delete(x);", to: "if (!its.size) this.parked.delete(x);" },
+  { name: "RD5: the host is told of a message each time", file: R, from: "    s.told = true;\n", to: "" },
+  { name: "RD6: what asks for room passes the steps that wait", file: R, from: "if (w.logs.some((l) => into.includes(l))) return refuse([]); }", to: "if (w.logs.length > 99) return refuse([]); }" },
+  { name: "RD6: a small step passes a large one", file: R, from: "const goes = !w.logs.some((l) => older.has(l)) && ", to: "const goes = " },
+  { name: "RD6: a step that waits is not made", file: R, from: "try { return !(\"full\" in step(logs, w)); } catch", to: "try { return \"full\" in step(logs, w) && false; } catch" },
+  { name: "RD6: a step that was made waits on", file: R, from: "    if (part.who !== undefined) this.logs.gone(part.who);\n", to: "", also: [["if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who);", ""]] },
+  { name: "RD7: retention comes before the clock", file: R, from: "if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;", to: "if (ages.length && this.gap !== undefined && this.change()) return true;" },
+  { name: "1.4: a run that stood still does not say so", file: R, from: "next: now + beat(ages), ...(shut < now && { shut }) }", to: "next: now + beat(ages), ...(shut < 0 && { shut }) }" },
+  { name: "1.4: a clock that was put on is followed without a word", file: R, from: "    this.gap ??= t;\n", to: "" },
+  { name: "1.4: a clock that was set back is followed", file: R, from: "if (host - t <= AHEAD) return t;", to: "if (Math.abs(host - t) <= AHEAD) return t;" },
+  { name: "a floor that is behind is left there", file: R, from: "done(on.group, e)) this.behind.add(l); else this.behind.delete(l);", to: "done(on.group, e)) this.behind.delete(l); else this.behind.delete(l);" },
+  { name: "the appends of a step in another order", file: R, from: "appends: sent.flatMap(", to: "appends: [...sent].reverse().flatMap(" },
+  { name: "what was appended is sent too", file: R, from: "rest: sent.filter((o) => mine(o) === undefined)", to: "rest: [...sent]" },
+  { name: "an id, and the side of the peer, are kept for a port that reads", file: I, from: "return !!this.brokerOf(i)?.redeliver && !this.fromLog(i);", to: "return !!this.brokerOf(i)?.redeliver;" },
+  { name: "what was answered stays on its way", file: I, from: "        if (this.fromLog(j)) continue;\n", to: "" },
+  { name: "a step from a log is in a trace as one of a client", file: I, from: "if (this.native && !tap && this.opts.trace) throw", to: "if (!this.native && !tap && !this.opts) throw" },
+  { name: "a client sends to a port that reads a log", file: I, from: "if (!log && this.fromLog(i)) throw", to: "if (!log && i < 0) throw" },
+];
+/** each part of the gate, short: what it finds, or null */
+function short(kit: Kit, some: Port[]): string | null {
+  for (const s of stories) { const why = bad(() => { s.run(kit, { copy, all, sink, timed, goesOn, windows }); }); if (why) return `turns, ${s.name}: ${why}`; }
+  for (const programs of [[copy, sink], [all, sink]]) {
+    const why = bad(() => {
+      const base = run(programs, {}, kit);
+      for (let k = 3; k < base.points; k += 17) if (run(programs, { killAt: k }, kit).result() !== base.result()) throw new Error(`killed at ${k} it comes to something else`);
+      for (let k = 1; k < base.commits; k += 9) if (run(programs, { fullAt: k }, kit).result() !== base.result()) throw new Error(`with no room at ${k} it comes to something else`);
+    });
+    if (why) return `crash: ${why}`;
+  }
+  for (const p of some) { const why = search(kit, p, { records: 2, keys: 1, max: 1 }, zero()); if (why) return `port: ${why}`; }
+  for (let seed = 0; seed < 6; seed++) { const why = bad(() => { forth(kit, seed % 2 ? [copy, sink] : [all, sink], seed, { steps: 0, gaps: 0, kills: 0 }); back(kit, seed % 2 ? copy : all, seed, { steps: 0 }); }); if (why) return `both ways, seed ${seed}: ${why}`; }
+  return null;
+}
 
 try {
-  if (only("port")) for (const size of [{ records: 2, keys: 1, max: 1 }] as Size[]) {
-    const t0 = performance.now(), all = ports(size.max), count = zero();
-    for (const p of all) { const r = search(KIT, p, size, count); if (!ok(r === null, `port: ${r}`) && failed > 3) break; }
-    console.log(`port, ${size.records} records, ${size.keys} keys: ${all.length} contracts, ${count.steps} steps (${count.again} given again, ${count.marks} markers, ${count.later} later answers, ${count.timeouts} timeouts, ${count.between} with a record between the read and the commit), ${took(t0)}`);
+  if (only("turns")) {
+    const t0 = performance.now();
+    for (const s of stories) { const why = bad(() => { s.run(KIT, { copy, all, sink, timed, goesOn, windows }); }); ok(why === null, `${s.name}: ${why}`); }
+    console.log(`turns: ${stories.length} stories, ${took(t0)}`);
+  }
+  if (only("both")) {
+    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, drawn = { steps: 0 }, sets = [[copy, sink], [all, sink], [copy, all, sink], [copy]];
+    for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { forth(KIT, sets[seed % sets.length]!, seed, met); }); ok(why === null, `seed ${seed}: ${why}`); }
+    for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { back(KIT, seed % 2 ? copy : all, seed, drawn); }); ok(why === null, `the model first, seed ${seed}: ${why}`); }
+    console.log(`both ways: ${count} runs of the runtime in viz run, ${met.steps} actions, ${met.gaps} markers, ${met.kills} killed; ${count} runs of the model in the runtime, ${drawn.steps} steps, ${took(t0)}`);
+  }
+  if (process.argv.includes("--mutations")) {
+    const t0 = performance.now(), all = ports(1), some = ["Nack -> R", "Late -> E", "Truncated -> A"].flatMap((x) => { const p = all.find((q) => text(q.ts).includes(x)); return p ? [p] : []; }), names = process.argv.slice(2).filter((a) => a.includes(" "));
+    ok(some.length === 3 && short(KIT, some) === null, `the short gate without a mutation: ${short(KIT, some)}`);
+    await eachMutant(mutations.filter((m) => !names.length || names.some((n) => m.name.startsWith(n))), async (m, _c, load) => {
+      const mutant: Kit = { reader: await load(R) as Kit["reader"], rules: await load("runtime/log/rules.ts") as Kit["rules"], native: await load("runtime/log/native.ts") as Kit["native"], runtime: await load(I) as Kit["runtime"], store: await load("runtime/store/index.ts") as Kit["store"] };
+      const found = short(mutant, some);
+      ok(found !== null, `mutation '${m.name}' is not found`);
+      if (found) console.log(`mutation '${m.name}': ${found.replace(/\s+/g, " ").slice(0, 200)}`);
+    }, false, false);
+    console.log(`mutations: ${mutations.length}, ${took(t0)}`);
+  }
+  if (only("port")) for (const size of process.argv.includes("--long") ? [{ records: 3, keys: 1, max: 1 }, { records: 2, keys: 2, max: 1 }, { records: 2, keys: 2, max: 2 }] : [{ records: 2, keys: 1, max: 1 }]) {
+    const t0 = performance.now(), all = ports(size.max), met = zero();
+    for (const p of all) { const r = search(KIT, p, size, met); if (!ok(r === null, `port: ${r}`) && failed > 3) break; }
+    console.log(`port, ${size.records} records, ${size.keys} keys, max ${size.max}: ${all.length} contracts, ${met.steps} steps (${met.again} given again, ${met.marks} markers, ${met.later} later answers, ${met.timeouts} timeouts, ${met.between} with a record between the read and the commit), ${took(t0)}`);
   }
   if (only("crash")) for (const [name, programs] of [["copy", [copy, sink]], ["all", [all, sink]], ["both", [copy, all, sink]]] as const) {
     // (where two programs append to one log, the order of their records is not the same after a kill)

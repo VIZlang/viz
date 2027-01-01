@@ -8,6 +8,7 @@
 //
 // This version has logs of one layout with one piece, groups that read by key, and no compaction. The state has a place for more
 // (1.6), and each rule refuses a state that has it, rather than serve it by half.
+import { plain } from "../store/plain.js";
 import type { Change, Clock, Closing, Entry, Group, GroupRecord, Id, Json, Key, Limits, Log, Piece, Position, Row } from "../store/types.js";
 
 /** Whether p is before q: life, then layout, then offset. For two records of one key, which are in one piece whenever they are in
@@ -18,13 +19,13 @@ const same = (p: Position | undefined, q: Position | undefined): boolean => p ==
 /** The piece of a log that this version can serve. */
 function piece(log: Log): Piece {
   const p = log.pieces[0];
-  if (!p || log.pieces.length !== 1 || log.layouts.length !== 1) throw new Error(`the log ${log.name} has ${log.layouts.length} layouts and ${log.pieces.length} pieces: this version serves one of each`);
+  if (!p || log.pieces.length !== 1 || log.layouts.length !== 1) throw new Error(plain(`the log ${log.name} has ${log.layouts.length} layouts and ${log.pieces.length} pieces: this version serves one of each`));
   return p;
 }
 function groupOf(log: Log, id: Id): Group {
   piece(log);
   const g = log.groups.find((x) => x.id === id);
-  if (!g) throw new Error(`the log ${log.name} has no group ${id}`);
+  if (!g) throw new Error(plain(`the log ${log.name} has no group ${id}`));
   return g;
 }
 const bytes = (l: Iterable<{ size: number }>): number => { let n = 0; for (const e of l) n += e.size; return n; };
@@ -33,9 +34,9 @@ const isDone = (e: Entry, row: Row | undefined, floor: number): boolean => (row?
 /** Lemma 2 (b): whether a record that is in the log is done for the group. */
 export const done = (group: Group, e: Entry): boolean => isDone(e, group.rows.get(e.key), group.floors[0]!);
 
-/** A row that had no marker gets one. All of the key that is before `at` is done, or is what the group holds. A row without a cursor, since no
- *  record in the log needed one, gets one that says so, just before `at`: what was done and has left is then told from what the marker stands
- *  for. Without it a step that comes too late is taken for one that was given what left while it ran (`given`). */
+/** A row that had no marker gets one. All of the key that is the group's and before `at` is done, or is what the group holds. A row without a
+ *  cursor, since no record in the log needed one, gets one that says so, just before `at`: what was done and has left is then told from what
+ *  the marker stands for (Lemma 2 (i)). Without it a step that comes too late is taken for one that was given what left while it ran. */
 const marked = (r: Row, at: Position): Row => ({ ...r, ...(!r.c && !r.h && at[3] > 0 && { c: [at[0], at[1], at[2], at[3] - 1] as const }), m: at });
 
 /** How many records a floor passes in one frame at most, where it could move far. A floor that is behind is right, and the next frame goes on. */
@@ -55,7 +56,7 @@ class Draft {
   put(g: Group, key: Key, r: Row): void { const l = this.rows.get(g) ?? new Map<Key, Row>(); this.rows.set(g, l.set(key, r)); }
   done(g: Group, e: Entry): boolean { return isDone(e, this.row(g, e.key), g.floors[0]!); }
   /** A record leaves. Each group that has not done it: the one that holds it keeps its body, and for any other the marker of its key
-   *  moves to it. */
+   *  moves to it. Asked in the order of the log: the first one that leaves says what was done before it, and not the last one of the frame. */
   leave(e: Entry): void {
     this.gone.add(e);
     for (const g of this.log.groups) {
@@ -127,7 +128,7 @@ export function next(log: Log, group: Group, key: Key, now: number): { at: Posit
 export function pass(log: Log, group: Group, key: Key): Change[] {
   const p = piece(log), r = group.rows.get(key) ?? {}, e = r.h || r.m ? undefined : first(p, group, key);
   if (!e) return [];
-  if (!group.tells) throw new Error(`the port of the group ${group.name} has no Truncated: nothing can take the place of a record`);
+  if (!group.tells) throw new Error(plain(`the port of the group ${group.name} has no Truncated: nothing can take the place of a record`));
   return [{ do: "row", group: group.id, key, row: marked(r, e.at) }];
 }
 
@@ -136,7 +137,7 @@ export function pass(log: Log, group: Group, key: Key): Change[] {
 export function read(log: Log, of: number, offset: number, most: number): { records: Entry[]; to: number } | { start: number } | { end: number } {
   const p = piece(log), records: Entry[] = [];
   let n = 0;
-  if (of !== 0) throw new Error(`the log ${log.name} has no piece ${of}`);
+  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));
   if (offset < p.start) return { start: p.start };
   if (offset > p.end) return { end: p.end };
   for (const e of p.records.from(offset)) { if (records.length && n + e.size > most) return { records, to: e.at[3] }; records.push(e); n += e.size; }
@@ -180,7 +181,7 @@ function given(log: Log, group: Group, { key, by, read: { at, mark } }: Took): b
     if (mark ? told : !e || e === due) return true;
   }
   const is = h?.at ?? m ?? due?.at;
-  throw new Error(`a step of the group ${group.name} of the log ${log.name} ends ${mark ? "the marker" : "the record"} ${at.join(".")} of the key ${key}, and was given ${is ? `${h?.mark || (!h && m) ? "the marker" : "the record"} ${is.join(".")}` : "nothing"}`);
+  throw new Error(plain(`a step of the group ${group.name} of the log ${log.name} ends ${mark ? "the marker" : "the record"} ${at.join(".")} of the key ${key}, and was given ${is ? `${h?.mark || (!h && m) ? "the marker" : "the record"} ${is.join(".")}` : "nothing"}`));
 }
 
 /** The log's part of the commit of a step: what it did on each of its ports with `log`, and what it appended, in the order in which
@@ -190,7 +191,7 @@ export function step(logs: ReadonlyMap<string, Log>, s: { rows: readonly Took[];
   const changes = new Map<string, Change[]>(), stale: Stale[] = [], full: Full[] = [], large: Large[] = [];
   for (const name of new Set([...s.rows, ...s.appends].map((x) => x.log))) {
     const log = logs.get(name);
-    if (!log) throw new Error(`there is no log ${name}`);
+    if (!log) throw new Error(plain(`there is no log ${name}`));
     const gone = (t: Took): boolean => log.past.includes(t.set) && !log.groups.some((g) => g.id === t.group);
     const draft = new Draft(log), took = s.rows.filter((t) => t.log === name && !gone(t)).map((t) => ({ ...t, of: groupOf(log, t.group) })), appends = s.appends.filter((a) => a.log === name);
     // 1. the answers
@@ -210,7 +211,7 @@ export function step(logs: ReadonlyMap<string, Log>, s: { rows: readonly Took[];
     for (const { of, key, read: { at, size, body } } of took) {
       const r = draft.row(of, key);
       if (!r.h || r.h.mark || r.kept || draft.piece.records.get(at[3])) continue;
-      if (size === undefined || body === undefined) throw new Error(`the record ${at.join(".")} of the log ${name} left while a step had it, and the step does not give its body`);
+      if (size === undefined || body === undefined) throw new Error(plain(`the record ${at.join(".")} of the log ${name} left while a step had it, and the step does not give its body`));
       const kept = { at, size };
       draft.bodies.set(kept, body);
       draft.put(of, key, { ...r, kept });
@@ -256,7 +257,7 @@ export function retain(log: Log, now: number, closings: readonly Closing[], most
 /** The floor of a piece without a step: up to the first record that is not done, or the end, with the cursors that it frees. Nothing: it is there. */
 export function floor(log: Log, group: Group, of: number): Change[] {
   const draft = new Draft(log);
-  if (of !== 0) throw new Error(`the log ${log.name} has no piece ${of}`);
+  if (of !== 0) throw new Error(plain(`the log ${log.name} has no piece ${of}`));
   draft.settle(new Set([group]));
   return draft.changes("room");
 }
