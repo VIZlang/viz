@@ -2083,9 +2083,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   one such line. The other texts that a hook is given (a notice, a breach, the reason of `onLost`) are as they are, and so is the message of an error that the host made.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
-  whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
-  on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
-  reading). A timeline value in a message is the counter's absolute whole number, checked against its window
+  whole step, and an instance starts at its first reading. The counter may have moved several times since the reading before, so
+  the runtime counts the fewest moves back, each by at most R, that give a fall, and takes them from the N that the instance has. A fall that
+  needs more than are left, or any on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
+  reading). Such a counter has moved back more than declared
+  ([proof](design/f6b-proof.md), Lemma 5), and each later fall is a breach too. A counter that went back and up again between two steps is not seen: no proof rests on it, since
+  the component has read only what a counter within its declaration gives. A timeline value in a message is the counter's absolute whole number, checked against its window
   H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it, with no event, as every
   rejection). Inside, an instance holds its counter and every timeline value less its first reading, as the
   semantics starts each counter at 0, so that a value is checked to be exact where the semantics checks it; it

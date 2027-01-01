@@ -1023,7 +1023,7 @@ interface Mutation { name: string; fails: string; file: string; from: string; to
 const HOOKS_TS = "runtime/hooks.ts", HTTP_TS = "runtime/http.ts", INDEX = "runtime/index.ts", DUR = "runtime/durable/index.ts";
 const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
-  { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
+  { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "half = !!h.half || h.done !== undefined,", to: "half = !!h.half,", modes: [], parts: ["brokers"] },
   { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
   { name: "the error of a hook escapes a part of its text", fails: "an odd name in what it threw: its text is", file: HOOKS_TS, from: "plain(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`)", to: "`${hook} threw ${say(cause)} ${plain(aboutOf(hook, args))}${then}`", modes: [], parts: ["names"] },
   { name: "several errors escape a part of their text", fails: "several errors, a HookError among them: the text is", file: "runtime/errors.ts", from: "plain(errors.map((e) => say(e, room)).join(\"; \"))", to: "errors.map((e) => say(e, room)).join(\"; \")", modes: [], parts: ["names"] },

@@ -41,6 +41,7 @@ const FIELDS: Record<string, ["own" | "shared" | "passed on", why: string]> = {
   holds: ["own", "an entry within the unit holds its copy; the instance is held by the unit"],
   last: ["own", "what the last entry was: of the unit, once it ends"],
   cuts: ["own", "the clock's error, of an entry: the unit takes it over"],
+  parts: ["own", "what an entry that threw left half made: of the unit, once it ends"],
   despite: ["own", "the answer of a step that was taken though a hook threw: a step of a unit is not taken before the unit is"],
   giving: ["own", "the timer that the host is given now: none is, within the unit"],
   waits: ["own", "a copy: the timers that wait for a settlement are the unit's to change only when it is taken"],

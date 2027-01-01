@@ -77,8 +77,26 @@ const LAG: Prog = {
   service: "type K = opaque\ncontract C { key k: K  message Req  message Ok  message Late  queue 1  protocol { initial I  I ? Req -> W  W ! Ok -> I  W ! Late -> I } }\nservice S { provides cli: C  time { timer lag 1ms }  property p: never cli!Late }\n",
   component: "component X for S per id: K { var t: time  timer tm  on cli?Req { t = now  start tm after 1ms }  on tm { if now > t + 1ms { send cli!Late } else { send cli!Ok } } }\n",
 };
+const prog = (per: string, service: string, component: string): Prog => ({ service: `type K = opaque\ntype D = opaque\n${service}\n`, component: `component X for S per id: ${per} { ${component} }\n` });
+const CLI = (fields = "") => `contract Cli { key k: K  message Go${fields}  message Done  queue 1  protocol { initial I  I ? Go -> W  W ! Done -> I } }\n`;
+const JOBS = "contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial I  I ? Job -> W  W ! Ack -> E  W ! Nack -> I } }\n";
 const SHOWN: Record<Broken, () => Prog> = {
   variables: () => FAMILIES.keyed!(19)!, max: () => FAMILIES.keyed!(9)!, queue: () => FAMILIES.keyed!(9)!, monitors: () => FAMILIES.keyed!(9)!, idle: () => LATE,
+  // an instance says A or B, and then that one for good: none says both
+  goals: () => prog("K", "contract C { key k: K  message Req(a: bool)  message A  message B  queue 1  protocol { initial I  I ? Req -> W  W ! A -> I  W ! B -> I } }\nservice S { provides cli: C  goal both: reach cli!A, cli!B }",
+    "var as: bool  var bs: bool  on cli?Req(a) { if as or (a and not bs) { as = true  send cli!A } else { bs = true  send cli!B } }"),
+  // the timer fires in an instance that nobody asked
+  timers: () => prog("K", `${CLI()}service S { provides cli: Cli  time { timer lag 0ms } }`, "timer tm  on cli?Go { start tm after 1ms }  on tm { send cli!Done }"),
+  // a record that one instance drops is gone for the other, which takes the second delivery of its message for a new message
+  records: () => prog("K", `${JOBS}service S { provides jobs: Jobs dedup  property p: at_most 1 jobs?Job  faults { redeliver on jobs } }`, "on jobs?Job { send jobs!Nack }"),
+  sessions: () => prog("K", `${CLI()}contract Pay { message Ask  message Is  queue 1  protocol { initial I  I ? Ask -> W  W ! Is -> I } }\nservice S { provides cli: Cli  requires pay: Pay }`, "on cli?Go { send pay!Ask }  on pay?Is { send cli!Done }"),
+  conversations: () => prog("K", `${CLI("(d: D)")}contract Pay { key d: D  message Ask  message Is  queue 1  protocol { initial I  I ? Ask -> W  W ! Is -> E } }\nservice S { provides cli: Cli  requires pay: Pay max 1 }`, "on cli?Go(d) { send pay[d]!Ask }  on pay[d]?Is { send cli!Done }"),
+  // the second instance to ask puts off the timeout of the first
+  timeouts: () => prog("K", `${CLI("(d: D)")}contract Pay { key d: D  message Ask  message Late  queue 1  protocol { initial I  I ? Ask -> W  W after 2ms ! Late -> E } }\nservice S { provides cli: Cli  requires pay: Pay max 1  time { timer lag 0ms }  property soon: after cli?Go respond cli!Done within 2ms }`,
+    "on cli?Go(d) { send pay[d]!Ask }  on pay[d]?Late { send cli!Done }"),
+  // the broker gives up on a message that it sent once, since it sent another instance's too
+  sends: () => prog("K", `${JOBS}contract Log { message Twice  queue 1  protocol { initial I  I ? Twice -> E } }\nservice S { provides jobs: Jobs  requires log: Log  property p: log!Twice precedes jobs~DeadLetter  faults { redeliver on jobs, dead_letter 2 on jobs } }`,
+    "var n: int[0..2]  on jobs?Job { if n == 1 { n = 2  send log!Twice } else { if n == 0 { n = 1 } }  send jobs!Nack }"),
 };
 if (args.includes("--broken")) {
   for (const b of BROKEN) {

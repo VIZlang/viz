@@ -19,6 +19,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import * as source from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
 import type { Value } from "../src/lang/typecheck.js";
@@ -40,6 +42,8 @@ interface Call { f: string; args: unknown[]; env: Env; gave: string }
 
 /** names that a compound key without its quotes, or an object as a table, would take for one another */
 const NAMES = ["a", "a|0", "a:1", "a|0|null", "__proto__", "b|cli", "constructor"];
+
+const frozen = (x: unknown): void => { if (typeof x === "object" && x !== null) { Object.values(Object.freeze(x)).forEach(frozen); } };
 
 /** The host of one runtime, and the players on it. */
 class Stage {
@@ -80,6 +84,9 @@ class Stage {
       output: told("output"), schedule: told("schedule"), unschedule: told("unschedule"),
       onViolation: told("onViolation"), onBreach: told("onBreach"), onOccurrences: told("onOccurrences"), onNotice: told("onNotice"),
     } as source.RuntimeOptions);
+    // (two instances may hold one object of these, which the runtime works out once for each port: one that is written in place throws)
+    const its = this.rt as unknown as { sem: { ports: unknown[] }; peerStarts(i: number): unknown };
+    its.sem.ports.forEach((_p, i) => { frozen(its.peerStarts(i)); });
   }
   busy(p: Player) { return this.on.some((x) => x.p === p); }
   get depth() { return this.on.length; }
@@ -177,6 +184,7 @@ function together(R: Runtimes, pair: Pair, g: source.Generated, lists: { entity:
   };
   st.between = () => { while (st.depth < 3 && rnd() < 0.25 && turn()); };
   while (turn());
+  why ??= tablesApart(st.rt, lists.map((l) => l.entity));
   return { why, nested: st.nested };
 }
 
@@ -188,12 +196,16 @@ const FORMS: [string, (p: Pair) => boolean][] = [
   ["a pure external", (p) => !!p.service.pure?.length], ["an external that is not pure", (p) => p.service.externals.size > (p.service.pure?.length ?? 0)], ["request clauses", (p) => p.service.ports.some((x) => !!x.contract.requests)],
   ["a map or a set", (p) => p.component.vars.some((v) => v.type.k === "map" || v.type.k === "set")], ["new", (p) => /\bnew\b/.test(p.componentSrc)],
 ];
-interface Tally { programs: number; rounds: number; calls: number; nested: number; cut: number; forms: Map<string, number>; failures: string[] }
+interface Tally { programs: number; rounds: number; calls: number; nested: number; cut: number; none: string[]; forms: Map<string, number>; failures: string[] }
 
 let modules = 0;
 /** One program: its traces alone, and `rounds` times two or three of them together. */
 async function program(R: Runtimes, name: string, svc: string, comp: string, tmp: string, rounds: number, seed: number, t: Tally): Promise<void> {
-  const pair = load(svc, comp), rnd = rng(seed), all = traces(pair, 800).traces.filter((x) => x.steps.length > 1).sort((a, b) => b.steps.length - a.steps.length);
+  const rnd = rng(seed);
+  let pair: Pair, all: Trace[];
+  // (only the model runs here. A random program may be one that `perOf` left without its `max`, or that the harness, or the search behind it, has no trace of: it is named, and counted)
+  try { pair = load(svc, comp); all = traces(pair, 800).traces.filter((x) => x.steps.length > 1).sort((a, b) => b.steps.length - a.steps.length); }
+  catch (e) { if (!RANDOM.some(([what]) => name.startsWith(`${what} `))) throw e; t.none.push(`${name}: ${(e as Error).message}`); return; }
   if (!all.length) return;
   const g = await loadGenerated(pair, tmp, `apart${++modules}`);
   t.programs++;
@@ -237,7 +249,7 @@ const argv = process.argv.slice(2), num = (name: string, d: number) => { const i
 const count = num("--count", 30), from = num("--from", 1), verbose = argv.includes("--verbose");
 if (!(count >= 1)) { console.log(`instances-apart FAILED: --count takes at least one program`); process.exit(1); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-instances-apart-")), t0 = Date.now();
-const fresh = (): Tally => ({ programs: 0, rounds: 0, calls: 0, nested: 0, cut: 0, forms: new Map(), failures: [] });
+const fresh = (): Tally => ({ programs: 0, rounds: 0, calls: 0, nested: 0, cut: 0, none: [], forms: new Map(), failures: [] });
 const RANDOM: [string, (seed: number) => { service: string; component: string } | null][] = [
   ["keyed", generateKeyed], ["timed", generateTimed], ["frontend", generateFrontend], ["asked", generateAsked], ["lines", generateLines],
   ["broker", (s) => { const g = generateBroker(s, { small: true }), x = { service: g.svc, component: g.comp }; return perOf(x) ?? x; }],
@@ -249,8 +261,18 @@ function* pool(): Generator<[name: string, svc: string, comp: string]> {
   for (let s = from; s < from + count; s++) for (const [what, g] of RANDOM) { const x = g(s); if (x) yield [`${what} ${s}`, x.service, x.component]; }
 }
 
-/** Each is a part of an instance that two would share, or a step that one inside it leaves changed; with programs that find it */
-const MUTATIONS: (Mutation & { on: string[] })[] = [
+/** Each is a part of an instance that two would share, or a step that one inside it leaves changed; with programs that find it, or the check that does (`by`) */
+const MUTATIONS: (Mutation & { on: string[]; by?: "ends" | "listed" })[] = [
+  { name: "whether a step was left half made is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity)?.half;", to: "return this.last?.of === entity && !!this.partly(entity)?.half;", on: [], by: "ends" },
+  { name: "whether breaches were left untold is read off the last entry alone", file: "runtime/index.ts", from: "return !!this.partly(entity)?.untold;", to: "return this.last?.of === entity && !!this.partly(entity)?.untold;", on: [], by: "ends" },
+  { name: "an entry that returned leaves what one before it left half made", file: "runtime/index.ts", from: "if (part) this.parts.set(entity, part); else this.parts.delete(entity);", to: "if (part) this.parts.set(entity, part);", on: [], by: "ends" },
+  { name: "an entry that an error of the engine cut at its start leaves what one before it left half made", file: "runtime/index.ts", from: "this.cuts.set(entity, { e }); this.parts.delete(entity); throw e; }", to: "this.cuts.set(entity, { e }); throw e; }", on: [], by: "ends" },
+  { name: "a new field of the runtime is on no list", file: "runtime/index.ts", from: "  private readonly parts = new Map<string, Part>();", to: "  private readonly parts = new Map<string, Part>();\n  private readonly more = new Map<string, Part>();", on: [], by: "listed" },
+  { name: "a new field of an instance is on no list", file: "runtime/index.ts", from: "interface Instance {\n", to: "interface Instance {\n  more?: number;\n", on: [], by: "listed" },
+  { name: "a new field of the state is on no list", file: "run/step.ts", from: "export interface State {\n", to: "export interface State {\n  more?: number;\n", on: [], by: "listed" },
+  { name: "the step function adds to a field that is on no list", file: "run/step.ts", from: "    this.readsDone.add(at);", to: "    this.readsDone.add(at);\n    this.timers.push();", on: [], by: "listed" },
+  { name: "a new table of a module is on no list", file: "runtime/index.ts", from: "const tops = new WeakMap<Map<string, number>, number>();", to: "const tops = new WeakMap<Map<string, number>, number>();\nconst moreTables = new Map<string, object>();", on: [], by: "listed" },
+  { name: "the deadlines told are one table for all instances", file: "runtime/index.ts", from: "late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(thi", to: "late: new Set(), lagged: ((this as any).all ??= new Set()), peer: new Map(), replies: new Map(), ...(thi", on: ["two new around an external"] },
   { name: "the ids seen are one table for all instances", file: "runtime/index.ts", from: "seen: this.sem.ports.map(() => new Map()), exch", to: "seen: ((this as any).all ??= this.sem.ports.map(() => new Map())), exch", on: ["two new around an external"] },
   { name: "the messages in flight are one table for all instances", file: "runtime/index.ts", from: "return { state, inflight: new Map(),", to: "return { state, inflight: ((this as any).all ??= new Map()),", on: ["two new around an external"] },
   { name: "the generations are one table for all instances", file: "runtime/index.ts", from: "exch: this.sem.ports.map(() => null), gen: new Map(),", to: "exch: this.sem.ports.map(() => null), gen: ((this as any).all ??= new Map()),", on: ["a timer around an external"] },
@@ -265,7 +287,7 @@ const MUTATIONS: (Mutation & { on: string[] })[] = [
 
 /** The programs that the document shows (docs/design/cutoff-proof.md): what it says of each is so */
 async function shown(): Promise<string[]> {
-  const no: string[] = [], text = fs.readFileSync(new URL("../../../docs/design/cutoff-proof.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const no: string[] = [], text = proofText;
   // 7.3: `for each` is within one instance. `proved`, and two orders charge one card, each once
   const [svc, comp] = /### 7\.3[^]*?```\n([^]*?)\n\n(component [^]*?)```/.exec(text)?.slice(1) ?? [];
   if (!svc || !comp) return ["section 7.3 has no program"];
@@ -273,15 +295,159 @@ async function shown(): Promise<string[]> {
   const sent: string[] = [], rt = new source.Runtime(await loadGenerated(load(svc, comp), tmp, "shown_cards"), { output: (o) => { sent.push(`${o.entity} pay[${o.key}]!${o.msg}`); } });
   for (const e of ["order-1", "order-2", "order-1"]) rt.receive(e, "cli", "Pay", ["#visa"]);
   if (sent.join() !== "order-1 pay[#visa]!Charge,order-2 pay[#visa]!Charge") no.push(`two orders with one card sent: ${sent.join()}`);
-  // O6: two moves back that the declaration allows, between two steps, are reported as one that it does not (when this is repaired, the document changes with it)
+  // Lemma 6: a counter that two instances share keeps to its declaration, so neither is told a breach: not the one that has a step after each move
+  // back, nor the one for which the two are one fall of more than R
   const svc2 = "type K = opaque\ntype H = timeline back 2 max 2\ncontract C { key k: K  message Req  message Ok  protocol { initial I  I ? Req -> W  W ! Ok -> I } }\nservice S { provides cli: C }\n";
-  const line = load(svc2, "component X for S per id: K { var h: H  on cli?Req { h = now(H)  send cli!Ok } }\n"), told: unknown[] = [];
+  const line = load(svc2, "component X for S per id: K { var h: H  on cli?Req { h = now(H)  send cli!Ok } }\n"), told: string[] = [];
   let at = 10;
-  const rt2 = new source.Runtime(await loadGenerated(line, tmp, "shown_moves"), { counters: { H: () => at }, output: () => {}, onBreach: (...b) => { told.push(b); } });
-  rt2.receive("a", "cli", "Req", []);
-  at = 6; // (by 8)
-  rt2.receive("a", "cli", "Req", []);
-  if (told.length !== 1) no.push(`O6: two moves back by 2 gave ${told.length} breaches`);
+  const rt2 = new source.Runtime(await loadGenerated(line, tmp, "shown_moves"), { counters: { H: () => at }, output: () => {}, onBreach: (e, b) => { told.push(`${e}: ${b.join()}`); } });
+  const step = (to: number, ...on: string[]) => { at = to; for (const e of on) { const d = rt2.receive(e, "cli", "Req", []); for (const o of d.sent) rt2.settle(e, "cli", o.id); } };
+  step(10, "a", "b"); step(8, "a"); step(6, "a", "b");
+  if (told.length) no.push(`two moves back by 2, allowed by 'back 2 max 2', gave: ${told.join("; ")}`);
+  step(5, "b"); // (a third move back: it is one too many for each)
+  if (told.length !== 1 || !/^b: .*more than the 2 time/.test(told[0]!)) no.push(`a third move back gave: ${told.join("; ") || "no breach"}`);
+  return no;
+}
+
+/** All that a runtime keeps, by the text of its modules: the fields of `Runtime`, of an instance, of its state and of `Semantics` (one that is not `readonly`, or
+ *  that the class adds to), and what each module loaded with them keeps in a variable or in a table of its own */
+function kept(src: string): Map<string, Set<string>> {
+  const all = new Map<string, Set<string>>(["State", "Semantics", "Instance", "Runtime", "modules"].map((k) => [k, new Set()])), done = new Set<string>();
+  const TABLES = ["Map", "Set", "WeakMap", "WeakSet"], ADDS = ["set", "add", "delete", "clear", "push", "pop", "shift", "unshift", "splice", "sort"];
+  const visit = (file: string): void => {
+    if (done.has(file)) return;
+    done.add(file);
+    const sf = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    for (const s of sf.statements) {
+      if (ts.isImportDeclaration(s) && !s.importClause?.isTypeOnly && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text.startsWith(".")) visit(path.join(path.dirname(file), s.moduleSpecifier.text.replace(/\.js$/, ".ts")));
+      if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) {
+        const made = d.initializer && ts.isNewExpression(d.initializer) && TABLES.includes(d.initializer.expression.getText()) && !d.initializer.arguments?.length;
+        if (made || !(s.declarationList.flags & ts.NodeFlags.Const)) all.get("modules")!.add(d.name.getText());
+      }
+      if (ts.isInterfaceDeclaration(s) && ["State", "Instance"].includes(s.name.text)) for (const m of s.members) all.get(s.name.text)!.add(m.name!.getText());
+      if (!ts.isClassDeclaration(s) || !["Runtime", "Semantics"].includes(s.name!.text)) continue;
+      const its = all.get(s.name!.text)!, written = new Set<string>();
+      // (what a field holds, through the indices: `this.seen[i].push`)
+      const field = (e: ts.Expression): string | undefined => (ts.isElementAccessExpression(e) || ts.isNonNullExpression(e) ? field(e.expression) : ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword ? e.name.text : undefined);
+      const look = (n: ts.Node): void => {
+        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ADDS.includes(n.expression.name.text)) written.add(field(n.expression.expression) ?? "");
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isElementAccessExpression(n.left)) written.add(field(n.left) ?? "");
+        ts.forEachChild(n, look);
+      };
+      look(s);
+      for (const m of s.members) {
+        const name = m.name?.getText(), fixed = !!(ts.getCombinedModifierFlags(m as ts.Declaration) & ts.ModifierFlags.Readonly);
+        if (ts.isPropertyDeclaration(m) && !(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) && (s.name!.text === "Runtime" || !fixed || written.has(name!))) its.add(name!);
+        if (ts.isConstructorDeclaration(m)) for (const q of m.parameters) if (ts.getCombinedModifierFlags(q) && s.name!.text === "Runtime") its.add(q.name.getText());
+      }
+    }
+  };
+  visit(path.join(src, "runtime", "index.ts"));
+  return all;
+}
+/** The tables of the document that say whose each of them is: name, and what its row says */
+function whose(text: string): Map<string, Map<string, string>> {
+  const all = new Map<string, Map<string, string>>();
+  for (const [, head, rows] of text.matchAll(/^\| (Part|Of `\w+`|Of the modules) \|[^\n]*\n\|[-|]+\n((?:\|[^\n]*\n)+)/gm)) {
+    const its = new Map<string, string>();
+    for (const row of rows!.trim().split("\n")) { const [first, ...rest] = row.slice(1, -1).split(" | "); for (const [, n] of first!.matchAll(/`(\w+)[^`]*`/g)) its.set(n!, rest.at(-1)!.trim()); }
+    all.set(head === "Part" ? "State" : head === "Of the modules" ? "modules" : head!.slice(4, -1), its);
+  }
+  return all;
+}
+/** That each thing of `kept` has a row in the document, and each row names one: a new field comes in with a word on whose it is */
+function listed(src: string, text: string): string[] {
+  const no: string[] = [], doc = whose(text), now = kept(src);
+  for (const [of, names] of now) {
+    const its = doc.get(of) ?? new Map<string, string>(), what = of === "modules" ? "the runtime's modules" : `\`${of}\``;
+    if (!names.size) no.push(`no field of ${what} was found`);
+    for (const n of names) if (!its.has(n)) no.push(`'${n}' of ${what} has no row in docs/design/cutoff-proof.md: say there whose it is, one instance's or all`);
+    for (const n of its.keys()) if (!names.has(n)) no.push(`docs/design/cutoff-proof.md has a row for '${n}' of ${what}, which is gone`);
+  }
+  return no;
+}
+const SRC = fileURLToPath(new URL("../src", import.meta.url));
+const proofText = fs.readFileSync(new URL("../../../docs/design/cutoff-proof.md", import.meta.url), "utf8").replace(/\r\n/g, "\n"), tablesOf = whose(proofText).get("Runtime") ?? new Map<string, string>();
+/** What the document says of the fields of a runtime, on one that had entries on `names`: a table by entity, or by instance key, has those names alone; and no
+ *  two instances hold one object, but for what the document gives to the program */
+function tablesApart(rt: source.Runtime, names: string[]): string | null {
+  const its = rt as unknown as Record<string, unknown>;
+  for (const [f, says] of tablesOf) {
+    const by = /^by (entity|instance key)/.exec(says)?.[1];
+    if (!by) continue;
+    const t = its[f], keys = by === "entity" ? names : names.map(keyOf);
+    if (!(t instanceof Map)) return `'${f}' is no table ${says}`;
+    for (const k of t.keys()) if (!keys.includes(k as string)) return `'${f}', a table ${says}, has the key ${JSON.stringify(k)}`;
+  }
+  const of = new Map<object, string>();
+  const walk = (x: unknown, e: string, at: string): string | null => {
+    if (typeof x !== "object" || x === null || Object.isFrozen(x)) return null;
+    const had = of.get(x);
+    if (had !== undefined) return had.split("\n")[0] === e ? null : `'${e}' and '${had.split("\n")[0]}' hold one object: ${at}, and ${had.split("\n")[1]}`;
+    of.set(x, `${e}\n${at}`);
+    const parts: [string, unknown][] = x instanceof Map ? [...x].flatMap(([k, v], i) => [[`key ${i}`, k], [`entry ${i}`, v]] as [string, unknown][]) : x instanceof Set ? [...x].map((v, i) => [`member ${i}`, v]) : Object.entries(x);
+    for (const [k, v] of parts) { if (at === "instance" && k === "rules") continue; const got = walk(v, e, `${at}.${k}`); if (got) return got; }
+    return null;
+  };
+  for (const [e, inst] of its.instances as Map<string, object>) { const got = walk(inst, e, "instance"); if (got) return got; }
+  return null;
+}
+
+/** How the last entry on an entity ended (`cutByClock`, `takenDespite`, `halfMade`, `untold`) is asked after the entry: what an entry on another entity
+ *  wrote in between is no part of the answer. Each row ends an entry on `a` in another way, by a function of the host that throws (`host`) or by an error
+ *  of the engine in one of the runtime's own (`own`); then it is asked at once, and again once `b` had an entry that returned, and one that threw */
+async function ends(R: Runtimes): Promise<string[]> {
+  const svc = `type K = opaque
+type H = timeline back 1 max 1
+contract C { key k: K  message Req  message Ok  protocol { initial I  I ? Req -> W  W ! Ok -> I } }
+service S { provides cli: C  external ok(): bool  time { timer lag 1ms } }`;
+  const comp = "component X for S per id: K { var h: H  timer tm  on cli?Req { h = now(H)  if ok() { start tm after 5ms }  send cli!Ok }  on tm { } }";
+  const g = await loadGenerated(load(svc, comp), tmp, "ends"), no: string[] = [], seen = new Set<string>();
+  const ROWS: [name: string, back: boolean, host: string[], own: string[], is: string][] = [
+    ["a step", false, [], [], "-"], ["a step with a breach", true, [], [], "-"],
+    ["a step that an external ends", false, ["ok"], [], "-"], ["the same, with a breach", true, ["ok"], [], "-"],
+    ["a step that the clock ends", false, ["clock"], [], "cut"],
+    ["a step whose output throws", false, ["output"], [], "taken, half"], ["a step whose schedule throws", false, ["schedule"], [], "taken, half"],
+    ["a step whose timer an error of the engine keeps from the host", false, [], ["hand"], "taken, half"],
+    ["a step whose breach an error of the engine keeps from the host", true, [], ["identify"], "taken, half, untold"],
+    ["a step that an external ends, with a breach that an error of the engine keeps from the host", true, ["ok"], ["identify"], "untold"],
+  ];
+  for (const [name, back, host, own, is] of ROWS) for (const between of ["b returns", "b throws"]) for (const cut of [false, true]) {
+    let on = false, at = 10, now = 1_000;
+    const may = (what: string) => { if (on && host.includes(what)) throw new Error(`${what} is down`); };
+    const rt = new R.Runtime(g, {
+      clock: () => { may("clock"); return now++; }, counters: { H: () => at }, externals: { ok: () => { may("ok"); return true; } },
+      output: () => { may("output"); }, schedule: () => { may("schedule"); }, unschedule: () => {}, onBreach: () => {},
+    } as source.RuntimeOptions) as source.Runtime & Record<string, unknown>;
+    const req = (e: string) => { for (const o of rt.receive(e, "cli", "Req", []).sent) rt.settle(e, "cli", o.id); };
+    req("a"); req("b");
+    on = true; at = back ? 1 : 10;
+    const were = own.map((k) => [k, rt[k]] as const);
+    for (const k of own) (rt as Record<string, unknown>)[k] = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    let e: unknown;
+    try { rt.receive("a", "cli", "Req", []); } catch (x) { e = x; }
+    on = false;
+    for (const [k, f] of were) (rt as Record<string, unknown>)[k] = f;
+    const says = () => [rt.cutByClock("a", e) && "cut", rt.takenDespite("a", e) && "taken", rt.halfMade("a") && "half", rt.untold("a") && "untold"].filter(Boolean).join(", ") || "-";
+    const first = says();
+    if (between === "b throws") { on = true; host.push("output"); }
+    try { rt.receive("b", "cli", "Req", []); } catch { /* as the row wants it */ }
+    if (between === "b throws") { on = false; host.pop(); }
+    const then = says();
+    for (const x of first.split(", ")) seen.add(x);
+    // the next entry on `a`, which returns, or which an error of the engine cuts at its start: what the one before it left is no more
+    const was = rt.waiting;
+    if (cut) (rt as Record<string, unknown>).waiting = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    let e2: unknown;
+    try { rt.settle("a", "cli", "none"); } catch (x) { e2 = x; }
+    (rt as Record<string, unknown>).waiting = was;
+    try { rt.settle("b", "cli", "none"); } catch { /* as it likes */ }
+    const next = [rt.cutByClock("a", e2) && "cut", rt.halfMade("a") && "half", rt.untold("a") && "untold"].filter(Boolean).join(", ") || "-";
+    if (next !== (cut ? "cut" : "-")) no.push(`${name}, and then an entry that ${cut ? "an error of the engine cuts at its start" : "returns"}: its end is '${next}'`);
+    if (first !== is) no.push(`${name}: its end is '${first}', and not '${is}'`);
+    if (then !== first) no.push(`${name}: its end is '${first}', and '${then}' once ${between}`);
+  }
+  for (const x of ["-", "cut", "taken", "half", "untold"]) if (!seen.has(x)) no.push(`no entry ends as '${x}'`);
   return no;
 }
 
@@ -292,10 +458,12 @@ try {
     const sound = fresh();
     for (const [name, svc, comp] of DIRECTED) await program(source, name, svc, comp, tmp, 40, 1, sound);
     for (const f of [...sound.failures, ...(sound.cut ? [`${sound.cut} traces end early`] : [])]) { failed++; console.log(`  FAIL without a mutation: ${f}`); }
-    await eachMutant(MUTATIONS, async (m, _check, load_) => {
-      const R = (await load_("runtime/index.ts")) as Runtimes, t = fresh(), its = [...pool()].filter(([n]) => (m as typeof MUTATIONS[number]).on.includes(n));
+    for (const f of [...await ends(source), ...listed(SRC, proofText)]) { failed++; console.log(`  FAIL without a mutation: ${f}`); }
+    await eachMutant(MUTATIONS, async (m, _check, load_, dir) => {
+      const { on, by } = m as typeof MUTATIONS[number], R = (await load_("runtime/index.ts")) as Runtimes, t = fresh(), its = [...pool()].filter(([n]) => on.includes(n));
       for (const [name, svc, comp] of its) await program(R, name, svc, comp, tmp, 40, 1, t);
-      const ok = its.length > 0 && t.failures.length > 0;
+      if (by) t.failures.push(...by === "ends" ? await ends(R) : listed(dir, proofText));
+      const ok = its.length + (by ? 1 : 0) > 0 && t.failures.length > 0;
       if (!ok) failed++;
       console.log(`  ${ok ? "ok  " : "FAIL"} ${m.name}: ${ok ? t.failures[0]!.slice(0, verbose ? 900 : 110) : "NOT FOUND"}`);
     }, true, false);
@@ -307,10 +475,12 @@ try {
     await program(source, name, svc, comp, tmp, rounds, seed++, t);
     if (verbose) console.log(`  ${name}: ${Date.now() - t1} ms`);
   }
-  t.failures.push(...await shown());
+  t.failures.push(...await shown(), ...await ends(source), ...listed(SRC, proofText));
   for (const f of t.failures) console.log(`  FAIL ${f}`);
   failed += t.failures.length;
   console.log(`two or three instances of one runtime: ${t.programs} programs, ${t.rounds} runs, ${t.calls} calls, ${t.nested} of them inside a call of another instance; ${t.cut} traces end early`);
+  for (const x of t.none) console.log(`  no trace of ${x}`);
+  if (t.none.length > t.programs / 50) { failed++; console.log("  FAIL too many programs have no trace"); }
   for (const [f] of FORMS) console.log(`  with ${f}: ${t.forms.get(f) ?? 0}`);
   for (const [f] of FORMS) if (!t.forms.get(f)) { failed++; console.log(`  FAIL no program has ${f}`); }
   if (t.cut > t.rounds / 10) { failed++; console.log("  FAIL too many traces end early"); }

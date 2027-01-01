@@ -16,16 +16,41 @@
 import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent } from "../../src/check/impl.js";
-import { Action, Memo, Semantics, State, entryTimersOf } from "../../src/run/step.js";
+import { Action, Conv, Memo, Semantics, State, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import { Region, RegionClock } from "./regions.js";
 import { RefResult, RefUnit, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
 import { everyTake } from "./takes.js";
 
-/** What a broken system shares besides: the variables; `max`, over the conversations of all the instances; `queue`, over the
- *  messages that all of them sent on a port; the monitors of the properties; or time, which an instance with nothing due holds back */
-export type Broken = "variables" | "max" | "queue" | "monitors" | "idle";
-export const BROKEN: readonly Broken[] = ["variables", "max", "queue", "monitors", "idle"];
+/** What a broken system shares besides: `max`, over the conversations of all the instances; `queue`, over the messages that all of them sent on a port;
+ *  time, which an instance with nothing due holds back (`idle`); or a part of the state (`PARTS`) */
+export type Broken = "max" | "queue" | "idle" | keyof typeof PARTS;
+/** the conversations of the ports that `on` takes, each as `f` makes it from that of the instance that stepped, where that has the key (`same`), or has any */
+const conversations = (sem: Semantics, x: State, its: State, on: (i: number) => boolean, same: boolean, f: (c: Conv, of: Conv) => Conv): Partial<State> =>
+  ({ cv: x.cv?.map((cs, i) => (!on(i) ? cs : cs.map((c) => { const of = its.cv![i].find((y) => !same || y.k === c.k); return of ? f(c, of) : c; }))) });
+/** Each part of the state that the theorem calls an instance's own: what another instance, `x`, has of it once one stepped to `its`. Not here: `uk`, the keys
+ *  used once. `key fresh` is for a `provides` port, where the key is the instance's own. Sharing that only takes runs away, and none of those where the others are
+ *  idle, so no verdict can show it */
+const PARTS = {
+  variables: (x: State, its: State) => ({ v: its.v }),
+  monitors: (x: State, its: State) => ({ mon: its.mon, tc: its.tc }),
+  goals: (x: State, its: State) => ({ goal: its.goal }),
+  timers: (x: State, its: State) => ({ tm: its.tm, ...(its.dk ? { dk: { ...x.dk!, ta: its.dk.ta } } : {}) }),
+  /** one table of records for the client of every instance, by the message's id alone */
+  records: (x: State, its: State) => ({ dd: its.dd?.map((r) => (r.k === its.ik ? { ...r, k: x.ik! } : r)) }),
+  /** one session with the peer of a `requires` port that has no key (H3) */
+  sessions: (x: State, its: State, sem: Semantics) => {
+    const of = <T>(a: T[], b: T[]) => a.map((y, i) => (sem.ports[i].provided || sem.kind[i] !== "plain" ? y : b[i]));
+    return { mv: of(x.mv, its.mv), ev: of(x.ev, its.ev), ci: of(x.ci, its.ci), co: of(x.co, its.co), last: of(x.last, its.last) };
+  },
+  /** one conversation with the peer of a `requires` port for each key, whichever instance uses it (H3) */
+  conversations: (x: State, its: State, sem: Semantics) => ({ cv: x.cv?.map((cs, i) => (sem.ports[i].provided ? cs : its.cv![i])) }),
+  /** one instant for the timeouts of a port */
+  timeouts: (x: State, its: State, sem: Semantics) => conversations(sem, x, its, () => true, false, (c, of) => (typeof c.te === "number" && typeof of.te === "number" ? { ...c, te: of.te } : c)),
+  /** one count of the broker's sends for a port */
+  sends: (x: State, its: State, sem: Semantics) => conversations(sem, x, its, () => true, false, (c, of) => (c.nk !== undefined && of.nk !== undefined ? { ...c, nk: of.nk } : c)),
+} satisfies Record<string, (x: State, its: State, sem: Semantics) => Partial<State>>;
+export const BROKEN: readonly Broken[] = ["max", "queue", "idle", ...Object.keys(PARTS) as (keyof typeof PARTS)[]];
 export interface SharedOptions { instances: number; maxStates: number; target?: { kind: string; property?: string }; broken?: Broken }
 /** `bounded`: a timeline's counter was held at its highest value of the search (`TOP`), so that a `proved` is one of these runs only */
 export type SharedResult = RefResult & { bounded?: boolean };
@@ -169,7 +194,7 @@ export function referenceShared(serviceSrc: string, componentSrc: string, opts: 
                   : sum(xs, j, its, (x) => Math.max(x.co[i]?.length ?? 0, ...(x.cv?.[i] ?? []).map((y) => y.co.length))) > p.contract.queue));
                 if (over >= 0) { fail(broken === "max" ? "too_many_conversations" : "queue_full"); continue; }
               }
-              succ.push({ reg: then, px: its.px ? [...its.px] : px, xs: xs.map((x, k) => (k === j ? its : { ...x, fb: its.fb, ...(broken === "variables" ? { v: its.v } : broken === "monitors" ? { mon: its.mon, tc: its.tc } : {}) })) });
+              succ.push({ reg: then, px: its.px ? [...its.px] : px, xs: xs.map((x, k) => (k === j ? its : { ...x, fb: its.fb, ...(broken && broken in PARTS ? PARTS[broken as keyof typeof PARTS](x, its, sem) : {}) })) });
             }
           }
           // Lemma 7: the instance that holds time back can take a step of its own, but at the end of a range of dates, where time ends for all

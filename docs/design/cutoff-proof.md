@@ -21,8 +21,8 @@ after them are lines at the time of writing: look for the name.
 - The old statement was right, and its proof was short of three things. It spoke of one shared fault budget, one clock and one counter as if
   that were the only system. The runtime counts some of them for each instance. Section 2 takes the loosest and the tightest system, and proves
   the theorem for all between them.
-- It said that a reply finds its instance "by a hidden exchange id". That is so for `key exchange` only. On a `requires` port with a `key`, the
-  peer has to tell apart two instances that use the same key. This is a hypothesis on the peer (H3), which the HTTP adapter meets.
+- It said that a reply finds its instance "by a hidden exchange id". That is so for `key exchange` only. On every other `requires` port, the
+  peer has to tell two instances apart: where both use the same key, and where the port has no key. This is a hypothesis on the peer (H3), which the HTTP adapter meets.
 - It said nothing of an idle instance with time. Lemma 7 does.
 - **A property says something of one instance.** That is also so of `for each c:` over a type that is not the instance's key. Two instances may
   each do once what `at_most 1` allows once (section 7.3, with a program).
@@ -104,6 +104,16 @@ What is not in the state:
 `lsym`, `ord`, `seenC`, `passed`, `uncut`), which `step` and `letter` put back at the end, and two caches. `readsDone` is kept under the
 variables and the instance key, which is all that a read reads. `dead` depends on the program alone. So a step has the same result whatever ran before it.
 
+| Of `Semantics` | What it is | Whose |
+|---|---|---|
+| `ck`, `lsym`, `ord`, `seenC`, `passed`, `uncut` | the context of a step | the step that runs; put back at its end |
+| `readsDone` | the states whose reads had no error | all, by the variables and the instance key |
+| `dead` | the ports with `dead_letter` that a property or a goal names | the program |
+| `growing` | the reads to count, set by the constructor | the program |
+
+Every other field of `Semantics` is `readonly`, and no method adds to one. `test/instances-apart.ts` reads the text of the classes, and fails for a field that
+is in no table here. So does a new field of `State`.
+
 ## 4. The hypotheses
 
 - **H1. Two instances have two keys.** The typechecker wants the key of a `per` component to be opaque, and every `provides` port to be keyed by its type
@@ -111,9 +121,9 @@ variables and the instance key, which is all that a read reads. `dead` depends o
   of an older version may hold two instances with one key. They go on as two instances, each with a state of its own, and the host is told. No step of the proof fails for them, but "one instance for each key" is not so.)
 - **H2. New names are new.** A value of `new`, the id of a message and the key of an exchange are never given twice. In the runtime the first is a random UUID, and the other two
   have the instance's name, a random text of the run and a count. A host that gives its own source of values has to keep this.
-- **H3. The peer of a `requires` port keeps the conversations of two instances apart,** also where both use the same key. To a peer, a conversation is an
-  instance, a port and a key. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions.
-  A peer that looks at the key alone is another system. [n8-composition.md](n8-composition.md) (4.1, P3) has the same point for two components.
+- **H3. The peer of every `requires` port of a `per` component keeps the conversations of two instances apart,** also where both use the same key, and where the port has no key. To a peer, a conversation is an
+  instance, a port and, if the port has one, a key. On a port without a key, the peer of `n` instances holds `n` sessions by the contract, one with each. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions.
+  A peer that looks at the key alone, or that has one session for all, is another system (section 9 has a program for each). [n8-composition.md](n8-composition.md) (4.1, P3) has the same point for two components.
 - **H4. What is declared holds for each instance:** its messages see no more faults than the budgets, its counters move back no more than declared, and each `pure` external is a function.
 - **H5. The host's promises hold for each instance:** the lag of its timers and timeouts, and what a broker's adapter has to do (`assumes` in the result). These are the
   only place where the number of instances matters in practice. A process with very many timers due at once can miss its lag. The runtime sees that and reports it.
@@ -189,8 +199,8 @@ says that `now - h` is at most `b` at the end, for the same `h`, and the first p
 A date clock shows a function of the clock (`Clocks.at`), and each end of a unit is a tick, which `j` has too. The start (`begin`, 1610) is any instant of the range. If `j` is made later than others, its start is a later instant, which is also in the range.
 Before its first message it is idle, and by Lemma 7 (a) nothing of its own happens.
 
-Each move of a counter that `j` shares is a move for `j`. There are at most `N` back, each by at most `R`, so `j` has no more than its budget. In the runtime `j` sees the counter only at its own steps, as one move from its last reading. Several moves that end
-further on are one move forward. With `max` at least 2, two moves back can be one of more than `R` to `j`. `S_1` has them as two moves, so the theorem holds, but the runtime reports a breach there that did not happen (O6). ∎ *Proved. That zones are exact for the one instance is in item4-proof.md and f6b-proof.md.*
+Each move of a counter that `j` shares is a move for `j`. There are at most `N` back, each by at most `R`, so `j` has no more than its budget. In the runtime `j` sees the counter only at its own steps, as one rise or fall from its last reading. It counts the fewest moves that
+can give what it read, which are no more than there were ([f6b-proof.md](f6b-proof.md), Lemma 5). So a counter that keeps to its declaration is a breach for no instance. ∎ *Proved. That zones are exact for the one instance is in item4-proof.md and f6b-proof.md.*
 
 ### Lemma 7 (nobody stops time for the others)
 
@@ -284,11 +294,45 @@ A property on several instances at once, and a system of several components, are
 
 *In one runtime, each call on entity `a` returns what it would have returned, and leaves the instance of `a` as it would have been, if no call on other entities had been made, for the same readings of the clock and the counters, and the same answers of the host.*
 
-Why. All that the runtime keeps of an instance is in `Instance` (`instanceIn`, `runtime/index.ts`: state, messages in flight, ids seen, generations of timers, deadlines told, replies), each table made new for each instance. The tables of `Runtime` are by entity (`instances`, `holds`, `cuts`, `despite`, `asked`) or
-by instance key (`owners`). `seq` is one count for all: it makes ids different, and only that. An entry on another entity can come inside a step, from a function of the host: what the step has in hand (`made`, `current`, `freshThrew`, the context of `Semantics`, the log of undo) is put back after each such call (`exclusive`, the source of `new`, `apply`).
-An entry on the same entity is refused there (`runtime.reentrant_delivery`).
+"Call" includes the questions on how the last entry on `a` ended (`cutByClock`, `takenDespite`, `unitDespite`, `halfMade`, `untold`). "The same" is up to the ids: they have other numbers. What is told by `onNotice` is not in the lemma: a notice is told at the 1st, 2nd, 4th, … message that it is due for, of all
+instances.
 
-*Checked by running: `test/instances-apart.ts`. The argument above is a reading of the fields, and not a proof: the runtime is long.*
+Why. All that the runtime keeps is in the three tables below and the two of section 3 (`State`, `Semantics`). An entry on another entity can come between two calls on `a`, or inside one, from a function of the host. An entry on the same entity is refused there (`runtime.reentrant_delivery`).
+
+| Of `Instance` | Whose |
+|---|---|
+| `state` | the instance (section 3) |
+| `inflight`, `seen`, `exch`, `due`, `gen`, `genTop`, `unasked` | the instance: its messages, and its timers |
+| `peer`, `replies`, `dropped`, `rr`, `broker` | the instance: what is known of its peers, requests and brokers |
+| `late`, `lagged`, `outside`, `tz`, `obs`, `origin` | the instance: what was observed of the clock and the counters, and told |
+| `made`, `steps`, `past`, `unit` | the instance: of this run alone, not stored |
+| `rules` | the program: the rules of its time zones, which nothing writes |
+
+| Of `Runtime` | Whose |
+|---|---|
+| `instances`, `holds`, `waits`, `asked` | by entity |
+| `cuts`, `despite`, `parts` | by entity: how its last entry ended |
+| `last` | the last entry that ended, on whatever entity. It is read for its own entity only. For another, `cuts`, `despite` and `parts` have the same |
+| `owners` | by instance key (H1) |
+| `seq`, `given` | one count for all. It makes ids different, and only that. `given` is the count at the last step that stands: an undone step's ids are given again |
+| `made`, `current`, `freshThrew`, `giving` | the step that runs. Each is put back after a call of the host (`exclusive`, the source of `new`, `apply`, `hand`) |
+| `identities`, `notes` | one entry: by its own list of breaches |
+| `noted` | one count for all, of the messages that each notice was due for: it decides when `onNotice` is called, and nothing else |
+| `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
+| `generated`, `sem`, `variables`, `rules`, `view` | the program |
+| `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
+
+| Of the modules | Whose |
+|---|---|
+| `open` | the step that runs: the log that undoes it. An entry on another entity has its own, and puts this one back |
+| `tops` | by the table of ids of one instance |
+| `offEarly`, `refusing`, `threw`, `stored` | by one message, violation or error |
+| `ageOf`, `copyOf`, `handedOf`, `leftOf`, `heard`, `layers` | by the options or a function of one host |
+| `ownComponents` | the program |
+| `formats`, `data`, `vendored` | the time zones |
+
+*Checked by running: `test/instances-apart.ts`. It fails for a field that has no row above, for a variable of a module or a table that one makes empty without a row, and for a row that names nothing. In each mixed run it also looks at what the runtime holds: a table by entity or by instance key has no other key,
+and no two instances hold one object, but for those of `starts`, which it freezes. What a row says of the others is a reading, and not a proof.*
 
 **The adapters.** Over HTTP, the queues to a peer are by entity, port and key (`runtime/http.ts`), and the answers kept for retries are by entity and port (`keptAnswers`: 1,024 for each, so one instance does not push out those of another). The durable runtime keeps what it has in hand of an instance under that instance's name. *Read, and not
 run with two instances side by side by the tests of this document* (section 10).
@@ -301,16 +345,29 @@ The runtime never removes an instance by itself. A host that does (`importInstan
 The programs come from ten families: those of the other generators, each written as a `per` component (`perOf`), and two new ones (`generate-per.ts`) for `pure` externals and timelines. A list of 28 forms of the language (every fault, broker, clock, collection, clause) has to be reached with two instances, or the test fails.
 
 - 150 programs in each family (seeds 5000 to 5149): no disagreement. Compared with two instances: 202 proofs and 702 violations. With three: 100 and 471. In 299 s.
-- `--broken`: a system that also shares the variables, `max`, the queues, the monitors, or that lets an instance with nothing due hold back time. And a checker that gives a timer no lag. Each of the six is found.
+- `--broken`: twelve systems that share something more, and a checker that gives a timer no lag. Each of the thirteen is found, by a program where one instance still has the verdict of `viz check`. What is shared:
+  - a part of the state: the variables, the monitors, the goals, the timers, the records of `dedup`, the instants of the timeouts of a port, the count of a broker's sends;
+  - with a peer (H3): one session for all on a port without a key, and one conversation for each key, whichever instance uses it;
+  - `max` and the length of the queues, over all instances; and time, which an instance with nothing due holds back.
+
+What is in no such system, and why:
+- `fb`, `now`, `dk`, `tl` and `px` are shared in `T_n` itself.
+- `uk`, the keys used once. `key fresh` is for a `provides` port (`type.rr_port_side`), and there the key is the instance's own. Were they shared, an instance that is done would keep the clients of the others from starting. That only takes runs away, and none of those where
+  the others are idle. So no verdict could show it.
+- `ik`. Two instances with one key break H1, but each still has a state of its own, and nothing compares the two. So no verdict could show it either.
+- `wk`, `wl`, `fg` are written only under options of the search, which `shared.ts` does not use.
+- The queues of a `provides` port, and the message that a broker keeps (`rd`, `gu`). Their messages have the key of one instance. In the queue of another they would be messages of a client that breaks its contract.
 
 **The runtime** (`test/instances-apart.ts`). Traces of the model are each run alone, and written down to the letter: what each call returned, what it asked of the host, and the whole instance after it. Then two or three are played in one runtime, mixed, and also inside each other's calls. Each has to give what it gave alone.
 
-- 821 programs in 3,179 mixed runs, 380,258 calls, 51,795 of them inside another entity's: no difference.
-- `--mutations`: ten changes of the runtime or the step function that let instances share something. Each is found.
+- `--count 125`, seeds 1 to 125: 816 programs in 3,264 mixed runs, 283,878 calls, 37,982 of them inside another entity's: no difference. In 170 s.
+  Five more random programs, all with a broker, have no trace, and the test names them. Two lose the `max` that they need when they are written as `per` components. Two ask an external more
+  often than the search behind the traces follows. For one the harness has no form: an `Ack` that its broker takes late.
+- `--mutations`: eleven changes of the runtime or the step function that let instances share something, four of how the end of an entry is kept (Lemma 9), and five new fields without a row in the tables. Each is found.
 
 **The older one,** `run-keyed.ts`, compares `viz check` with one, two and three instances that share a fault budget, on programs with keys and the faults of 0.1. It has no time, brokers, timelines or `pure` externals. All three step an instance by the step function itself, so none of them tests that function: this is for the differential tests of one instance and the conformance suite.
 
-**What they cost in `npm test`:** `run-instances.ts --count 20` 40 s, `--broken` 4 s, `instances-apart.ts --count 8` 27 s, `--mutations` 12 s, one after the other, with another program running on the machine. With 20 programs in each family
+**What they cost in `npm test`:** `run-instances.ts --count 20` 39 s, `--broken` 6 s, `instances-apart.ts --count 8` 26 s, `--mutations` 18 s, one after the other, with another program running on the machine. With 20 programs in each family
 every one of the 28 forms is still reached with two instances.
 
 **What these tests do not show.** They take small programs, and two or three instances. In `shared.ts` a counter goes up to 7. A disagreement that needs more would not be seen. That is what the proof is for.
@@ -319,8 +376,17 @@ every one of the 28 forms is still reached with two instances.
 
 - **O1. Ordered values with two instances.** `shared.ts` takes no type `ordered`, so Lemma 4 is not checked by running for them (it is for one instance, by `test/ordered.ts`). To close it: give `shared.ts` a pool of ranks, as the reference of `ordered.ts` has.
 - **O2. The adapters side by side.** The traces over HTTP, and those of the durable runtime, run one entity after the other. To close it: let the two harnesses take two traces at once, as `instances-apart.ts` does in memory.
-- **O3. Lemma 9 is a reading.** To close it: a check in the build that every field of `Runtime` is in a list with its kind (by entity, by key, of a step, of the program), so that a new field cannot come in unseen.
-- **O4. `for each` in a `per` component** (section 7.3). A proposal for the owner: a warning with the result, "for each c: within one instance; two instances are not compared". The verdict stays.
-- **O5. H3 is not in the output.** A proposal for the owner: an entry of `assumes` for a `requires` port with a `key` in a `per` component: the peer tells two instances apart that use the same key.
-- **O6. A breach that did not happen.** With `type H = timeline back 2 max 2`, a counter that goes from 10 to 8 and then to 6 between two steps of an instance keeps to its declaration. The runtime sees one move back by 4, and reports a breach of A2 (`observeLines`). No proof
-  depends on it: it is a report too many (`test/instances-apart.ts` shows it). To close it: a breach only if the move is longer than `R` times the moves left, and the moves that it needs taken from these.
+- **O3. Lemma 9 is a reading.** The test fails for a new field without a row, and for an object that two instances hold in one of its runs. What is open: that each thing "of the step that runs" is put back on every path. To close it: a proof of `exclusive`, `apply` and the source of `new`, with what throws in them.
+- **O4. `for each` in a `per` component** (section 7.3). A proposal for the owner: a warning with the result, for each property of a `per` component with `for each` over a type that is not the instance's key. The verdict stays. The entry of `warning_codes`, and its text in `warnings`, for the program of section 7.3:
+
+  ```
+  {"code": "warning.for_each_in_one_instance", "values": {"property": "once", "variable": "c", "type": "Card", "component": "X", "instance": "Order"}}
+  property 'once' holds for each c: Card within one instance of 'X', which has one for each Order: it does not compare what two instances do with one c
+  ```
+- **O5. H3 is not in the output.** A proposal for the owner: an entry of `assumes` in every result of a `per` component with a `requires` port, with all those ports, with a key or without:
+
+  ```
+  {"assumption": "instances_apart_at_peer", "ports": ["pay"], "text": "the peer of pay keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there"}
+  ```
+
+  The same holds for a component without `per` that runs for several names (the end of section 6). `viz check` does not know of that, so the spec would say it. Until then a result with a broker has `assumes`, and one with a plain peer says nothing of H3.
