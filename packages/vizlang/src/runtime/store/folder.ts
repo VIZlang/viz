@@ -117,6 +117,7 @@ export class HeldFolder extends RealFS {
   private ask<T>(f: () => T): T { return this.told(() => { let v: T; try { v = f(); } catch (e) { this.same(); throw e; } this.same(); return v; }); }
   override list() { return this.ask(() => super.list()); }
   override read(name: string) { return this.ask(() => super.read(name)); }
+  override readAt(name: string, off: number, len: number) { return this.ask(() => super.readAt(name, off, len)); }
   /** (a name that cannot be asked for by an error of the disk says nothing: the run ends for that, and not as if a later run were there) */
   override exists(name: string) {
     return this.ask(() => { try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; if (heldUp(e) || codeOf(e) === "EPERM") return true; throw e; } });

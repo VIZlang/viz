@@ -10,6 +10,8 @@ export interface EngineFS {
   list(): string[];
   /** the whole content of a file; an error with code `ENOENT` if it has no such name */
   read(name: string): Uint8Array;
+  /** `len` bytes of a file from `off` on, fewer where it ends before; an error with code `ENOENT` if it has no such name */
+  readAt(name: string, off: number, len: number): Uint8Array;
   /** `stat` of a name: whether it exists. Any error but `ENOENT` counts as existing (the safe side of the writer's
    *  check: on Windows a name deleted while a process holds the file open answers `EPERM` until it is closed). */
   exists(name: string): boolean;
@@ -59,6 +61,12 @@ export class RealFS implements EngineFS {
       return all.subarray(0, off);
     } finally { fs.closeSync(fd); }
   }
+  readAt(name: string, off: number, len: number): Uint8Array {
+    const fd = fs.openSync(this.p(name), "r"), all = Buffer.allocUnsafe(len);
+    let n = 0;
+    try { for (let m = 1; m > 0 && n < len; n += m) m = fs.readSync(fd, all, n, len - n, off + n); } finally { fs.closeSync(fd); }
+    return all.subarray(0, n);
+  }
   exists(name: string): boolean {
     try { fs.statSync(this.p(name)); return true; } catch (e) { if (codeOf(e) === "ENOENT") return false; return true; }
   }
@@ -96,11 +104,12 @@ export class CopyFS implements EngineFS {
   constructor(private readonly of: EngineFS) {}
   list(): string[] { return [...new Set([...this.of.list(), ...this.own.keys()])]; }
   read(name: string): Uint8Array { return this.own.get(name)?.data ?? this.of.read(name); }
+  readAt(name: string, off: number, len: number): Uint8Array { const own = this.own.get(name); return own ? own.data.subarray(off, off + len) : this.of.readAt(name, off, len); }
   exists(name: string): boolean { return this.own.has(name) || this.of.exists(name); }
   create(name: string, data: Uint8Array): void { this.own.set(name, { data }); } // (a temporary file, by the nonce no other's)
   link(from: string, to: string): void {
     if (this.exists(to)) throw fsError("EEXIST", to);
-    this.own.set(to, this.own.get(from)!); // (the engine links only what it has just created)
+    this.own.set(to, this.own.get(from) ?? { data: this.of.read(from) }); // (of the directory only a segment that lacks its second name: log-store.md 5)
   }
   unlink(name: string): void { this.own.delete(name); } // (a file of the directory stays: a fence deletes only what it no longer reads)
   rename(): void { throw new Error("a copy renames nothing"); }

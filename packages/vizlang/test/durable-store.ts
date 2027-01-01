@@ -106,7 +106,7 @@ const MUTATIONS: Mutation[] = [
   { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "for (const k of t.recs.keys()) if (this.has(x, k)) throw", to: "for (const k of t.recs.keys()) if (false) throw" },
   { name: "model-list-stateless", gate: "ref", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
     from: ".filter(([, i]) => i.reg !== null || i.recs.size > 0)", to: ".filter(([, i]) => i.reg !== null)" },
-  { name: "stop-record-again", gate: "ref", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
+  { name: "stop-record-again", gate: "ref", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "    if (stopRecs.has(g)) return;\n", to: "" },
   { name: "faulty-ungated", gate: "ref", what: "8.2: the faulty store applies an operation of a fenced generation though SA2g holds", file: "faulty.ts", from: "return this.anyGen || g >= this.inner.generation();", to: "return true;" },
   { name: "faulty-stale-nothing", gate: "ref", what: "8.2: the faulty store's lost update applies nothing", file: "faulty.ts",
     from: "if (p.kind === \"stale\") { for (const o of ops) this.apply(x, o); return \"ok\"; }", to: "if (p.kind === \"stale\") return \"ok\";" },

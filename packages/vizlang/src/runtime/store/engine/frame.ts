@@ -2,8 +2,12 @@
 // instance), the SHA-256 of the header alone, the body (canonical JSON in UTF-8), and the SHA-256 of header and body.
 // The header's own hash lets recovery read the length and the instance of a frame whose body is damaged (6.5).
 //
-//   header  magic "VIZ1" | type (1 byte, 1 to 6) | body length (8 hexadecimal digits) | instance (its UTF-8 in base64url) | "."
+//   header  magic "VIZ1" | type (1 byte, 1 to 9) | body length (8 hexadecimal digits) | instance (its UTF-8 in base64url) | "."
 //   then    SHA-256(header) (43 characters of base64url) | body | SHA-256(header || body) (43)
+//
+// A frame that changes a log, or that is of a component other than the first, has the type WIDE (docs/design/log-store.md 4). Behind its instance the header has a "," and what else the frame
+// is of: the number of the component, and of each log, with a "," between them; or "*" for the logs, when there are too many for a header. Its body is in two parts: 8 hexadecimal digits with the length of
+// the first one, the first one (canonical JSON), and the texts of the bodies of records, one behind the other, each of which is read later by its place in the file alone.
 //
 // The magic number is "VIZ" and the number of the format, one character. Whatever a later format changes, this stays: its files keep the names
 // `log-N.viz` and `BASE-N`, and each begins with "VIZ" and another number (the digits, then the small letters). So each version tells the files of
@@ -14,7 +18,7 @@
 // it is where a frame begins, and nowhere else (6.5 rests on it), and no name holds the "." that ends it.
 //
 // The instance is empty for the frames that belong to no instance (SEG, SEAL, CLOSE, SNAP). A header with its hash
-// is shorter than a sector (399 bytes at most: the instance has at most MAX_INSTANCE_BYTES bytes), and in a segment no header crosses a
+// is shorter than a sector (399 bytes at most, and 495 of a WIDE one: the instance has at most MAX_INSTANCE_BYTES bytes), and in a segment no header crosses a
 // 512-byte sector boundary: an append whose header would cross one first fills the rest of the sector with the byte
 // FILL (0xFF, which no frame begins with and no UTF-8 holds), so that a crash, which keeps or loses whole sectors,
 // keeps a header whole or loses it whole (a header of zeros: a torn append), and never cuts it.
@@ -28,8 +32,9 @@ export const MAGIC = Buffer.from(`VIZ${FORMAT}`, "latin1");
 /** The frame types: SEG begins each segment (durable-op6.md 4.1; the OPEN frame of 6.3 is a run's first SEG), COMMIT
  *  is one transaction, SEAL the length of a segment a fencing run read (4.2), BASE an instance in a snapshot, CLOSE a
  *  clean stop, and SNAP the first frame of a snapshot (its segment number, the store's id and the generations that
- *  fenced the store, which compaction keeps: durable-op6.md 4.1). */
-export const FT = { SEG: 1, COMMIT: 2, SEAL: 3, BASE: 4, CLOSE: 5, SNAP: 6 } as const;
+ *  fenced the store, which compaction keeps: durable-op6.md 4.1). WIDE is a transaction that is of a log too, or of a further component, MOVED the
+ *  bodies of records that are written again, and LOG a part of a log in a snapshot (log-store.md 4). */
+export const FT = { SEG: 1, COMMIT: 2, SEAL: 3, BASE: 4, CLOSE: 5, SNAP: 6, WIDE: 7, MOVED: 8, LOG: 9 } as const;
 export type FrameType = (typeof FT)[keyof typeof FT];
 const TYPES = new Set<number>(Object.values(FT));
 const FIXED = 13; // magic, type, body length
@@ -37,6 +42,8 @@ const END = 0x2e; // ".", after the instance
 const HASH = 43;
 /** the longest instance, in base64url */
 const NAME = Math.ceil((MAX_INSTANCE_BYTES * 4) / 3);
+/** the most characters of what a WIDE frame is of, beside its instance, with the "," before it */
+const WIDTH = 96;
 /** the sector size the layout assumes (6.3): the unit a crash keeps or loses */
 export const SECTOR = 512;
 /** the filler of the rest of a sector before a header that would cross its end */
@@ -44,6 +51,8 @@ export const FILL = 0xff;
 const sha = (a: Uint8Array, more: Uint8Array[] = []): Buffer => { const h = crypto.createHash("sha256").update(a); for (const p of more) h.update(p); return Buffer.from(h.digest("base64url"), "latin1"); };
 const nameOf = (x: string): string => Buffer.from(x, "utf8").toString("base64url");
 const instanceOf = (name: Buffer): string => Buffer.from(name.toString("latin1"), "base64url").toString("utf8");
+/** the types whose body has texts behind its first part */
+const TEXTS = new Set<number>([FT.WIDE, FT.MOVED]);
 /** whether a byte is one of base64url */
 const isName = (c: number): boolean => (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x5f;
 
@@ -55,6 +64,16 @@ export function frameOf(type: FrameType, x: string, body: string[]): Buffer {
   if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes`);
   const head = Buffer.concat([MAGIC, Buffer.from([type]), Buffer.from(`${len.toString(16).padStart(8, "0")}${nameOf(x)}.`, "latin1")]);
   return Buffer.concat([head, sha(head), ...bs, sha(head, bs)]);
+}
+
+/** A frame with texts: of the instance `x` ("": none), and of `of`, the numbers of its component and of its logs. `texts`: where its first text begins, from the start of the frame */
+export function wideFrame(type: typeof FT.WIDE | typeof FT.MOVED, x: string, of: number[], head: string[], texts: Buffer[]): { frame: Buffer; texts: number } {
+  const all = `,${of.join(",")}`, its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*`;
+  const one = head.map((s) => Buffer.from(s, "utf8")), n = one.reduce((a, b) => a + b.length, 0), len = 8 + n + texts.reduce((a, b) => a + b.length, 0);
+  if (n > 0xffffffff || len > 0xffffffff) throw new RangeError(`a body of ${len} bytes: a frame holds at most ${0xffffffff}`);
+  if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes`);
+  const h = Buffer.concat([MAGIC, Buffer.from([type]), Buffer.from(`${len.toString(16).padStart(8, "0")}${nameOf(x)}${type === FT.WIDE ? its : ""}.`, "latin1")]), bs = [Buffer.from(n.toString(16).padStart(8, "0"), "latin1"), ...one, ...texts];
+  return { frame: Buffer.concat([h, sha(h), ...bs, sha(h, bs)]), texts: h.length + HASH + 8 + n };
 }
 
 /** the length of a frame's header with its hash */
@@ -71,7 +90,10 @@ export function placed(off: number, frame: Buffer): Buffer {
 /** the offset of the frame in bytes that `placed` gave (after its filler) */
 export const unplaced = (bytes: Uint8Array): number => { let i = 0; while (i < bytes.length && bytes[i] === FILL) i++; return i; };
 
-export interface Frame { type: FrameType; x: string; body: Json; start: number; end: number }
+/** `of`: of a WIDE frame, the numbers of its component and of its logs; `texts`: where its first text begins */
+export interface Frame { type: FrameType; x: string; body: Json; start: number; end: number; of?: Of; texts?: number }
+/** `logs`: null, when they are not named for their number */
+export interface Of { component: number; logs: number[] | null }
 
 /** What lies at an offset of a file:
  *  - `frame`: a whole frame whose two hashes hold;
@@ -85,14 +107,14 @@ export type At =
   | { kind: "short" }
   | { kind: "bad-header" }
   | { kind: "cut"; type: FrameType; x: string }
-  | { kind: "bad-hash"; type: FrameType; x: string; end: number };
+  | { kind: "bad-hash"; type: FrameType; x: string; end: number; of?: Of };
 
 /** The number of the format of a log or a snapshot, when it is another than this one; null: this one's, or damaged. A file of this format whose number alone is
  *  damaged is told by its first header, which holds with the right one */
 export function formatOf(file: Uint8Array): string | null {
   const b = Buffer.from(file.buffer, file.byteOffset, file.byteLength), its = b.subarray(0, 4).toString("latin1");
   if (its.length < 4 || !its.startsWith("VIZ") || its[3] === FORMAT || !/[0-9A-Za-z]/.test(its[3]!)) return null;
-  const a = at(Buffer.concat([MAGIC, b.subarray(4, FIXED + NAME + 1 + HASH)]), 0);
+  const a = at(Buffer.concat([MAGIC, b.subarray(4, FIXED + NAME + WIDTH + 1 + HASH)]), 0);
   return a.kind === "short" || a.kind === "bad-header" ? its[3]! : null;
 }
 
@@ -115,17 +137,29 @@ export function at(buf: Uint8Array, off: number): At {
   let n = off + FIXED;
   while (n < b.length && n - off - FIXED <= NAME && isName(b[n])) n++;
   if (n - off - FIXED > NAME) return { kind: "bad-header" };
+  const name = n;
+  if (b[off + 4] === FT.WIDE) { while (n < b.length && n - name <= WIDTH && isOf(b[n]!)) n++; if (n - name > WIDTH) return { kind: "bad-header" }; }
   if (n === b.length) return { kind: "short" };
   if (b[n] !== END) return { kind: "bad-header" };
   const hlen = n + 1 - off, head = b.subarray(off, off + hlen), its = b.subarray(off + hlen, off + hlen + HASH);
   if (!sha(head).subarray(0, its.length).equals(its)) return { kind: "bad-header" };
   if (its.length < HASH) return { kind: "short" };
-  const type = b[off + 4] as FrameType, x = instanceOf(head.subarray(FIXED, hlen - 1)), blen = parseInt(digits, 16);
+  const type = b[off + 4] as FrameType, x = instanceOf(head.subarray(FIXED, name - off)), blen = parseInt(digits, 16), of = ofOf(head.subarray(name - off, hlen - 1));
+  // (a header whose hash holds is as its writer wrote it)
+  if (type === FT.WIDE && !of) return { kind: "bad-header" };
   const bodyAt = off + hlen + HASH, end = bodyAt + blen + HASH;
   if (b.length < end) return { kind: "cut", type, x };
   const body = b.subarray(bodyAt, bodyAt + blen);
-  if (!sha(head, [body]).equals(b.subarray(bodyAt + blen, end))) return { kind: "bad-hash", type, x, end };
-  return { kind: "frame", f: { type, x, body: JSON.parse(body.toString("utf8")) as Json, start: off, end } };
+  if (!sha(head, [body]).equals(b.subarray(bodyAt + blen, end))) return { kind: "bad-hash", type, x, end, ...(of && { of }) };
+  if (!TEXTS.has(type)) return { kind: "frame", f: { type, x, body: JSON.parse(body.toString("utf8")) as Json, start: off, end } };
+  const first = parseInt(body.subarray(0, 8).toString("latin1"), 16);
+  return { kind: "frame", f: { type, x, body: JSON.parse(body.subarray(8, 8 + first).toString("utf8")) as Json, start: off, end, ...(of && { of }), texts: bodyAt + 8 + first } };
+}
+/** whether a byte is one of what a WIDE frame is of */
+const isOf = (c: number): boolean => c === 0x2c || c === 0x2a || (c >= 0x30 && c <= 0x39);
+function ofOf(b: Buffer): Of | null {
+  const m = /^,(\d+)((?:,\d+)*|,\*)$/.exec(b.toString("latin1"));
+  return m && { component: Number(m[1]), logs: m[2] === ",*" ? null : m[2]!.split(",").slice(1).map(Number) };
 }
 
 /** the whole frames of a file from its start, up to `bad`: the end of the last (its length if every byte is in a
@@ -179,10 +213,10 @@ export function validAfter(buf: Uint8Array, from: number): boolean {
  *    loses it whole, so zeros over a part of it are damage), the bytes after a lost sector of zeros where the header was, or a valid
  *    header and the bytes end before the length it declares;
  *  - `acked?`: possibly an acknowledged frame: the header holds, the frame is whole, and its hash fails; for a COMMIT,
- *    its instance is quarantined; `end`: the end of the frame in `tail`;
+ *    its instance is quarantined, and for a WIDE one its logs too (`of`); `end`: the end of the frame in `tail`;
  *  - `unreadable`: a header that does not hold over bytes that are not zero, where a crash leaves none (the header's
  *    sector was kept): damage, and recovery stops. */
-export type Tail = { kind: "torn"; why: string } | { kind: "acked?"; type: FrameType; x: string; end: number } | { kind: "unreadable" };
+export type Tail = { kind: "torn"; why: string } | { kind: "acked?"; type: FrameType; x: string; end: number; of?: Of } | { kind: "unreadable" };
 
 export function classify(tail: Uint8Array, base = 0): Tail {
   const b = Buffer.from(tail.buffer, tail.byteOffset, tail.byteLength);
@@ -199,7 +233,7 @@ export function classify(tail: Uint8Array, base = 0): Tail {
   switch (a.kind) {
     case "short": return { kind: "torn", why: "fewer bytes than a header" };
     case "cut": return { kind: "torn", why: "cut short of the length its header declares" };
-    case "bad-hash": return { kind: "acked?", type: a.type, x: a.x, end: a.end };
+    case "bad-hash": return { kind: "acked?", type: a.type, x: a.x, end: a.end, ...(a.of && { of: a.of }) };
     case "bad-header": return pad === 0 ? { kind: "torn", why: "the bytes after a lost sector that held the header" } : { kind: "unreadable" };
     case "frame": return { kind: "unreadable" };
   }

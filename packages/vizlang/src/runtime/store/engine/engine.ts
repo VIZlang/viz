@@ -25,6 +25,8 @@ import { CopyFS, codeOf, heldUp, noRoom, type EngineFS } from "./fs.js";
 const pad = (n: number): string => String(n).padStart(6, "0");
 export const segName = (n: number): string => `log-${pad(n)}.viz`;
 export const baseName = (m: number): string => `BASE-${pad(m)}`;
+/** the second name of a segment that has bodies of records (docs/design/log-store.md 5) */
+export const bodyName = (n: number): string => `body-${pad(n)}.viz`;
 const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, RUN_RE = /^RUN-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
 const LOCK_RE = /^LOCK-(\d+)$/;
 const nums = (names: string[], re: RegExp): number[] => names.map((n) => re.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).sort((a, b) => a - b);

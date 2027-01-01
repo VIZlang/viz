@@ -85,11 +85,15 @@ export type LiveEntry =
 export interface Tombstone { key: RecordKey; input?: string[]; queue?: Queue; hash: string; gens: number[] }
 
 /** `man` of a state record (2.2); `live` is sorted by key. `tomb`: the tombstones of R6, sorted by key, present only
- *  when there is one (so a manifest without any is the manifest of M3, hash included). */
+ *  when there is one (so a manifest without any is the manifest of M3, hash included). `logs`: for each log that the instance ever changed, by its name, its last frame there. The log
+ *  has the same on record, and a check asks that the two are equal: so a step of which the store applied one part alone shows. Present only when there is one */
 export interface Manifest {
   v: number; c: CommitId; hprev: string | null; input: string[] | null; n: number; hout: string; live: LiveEntry[];
   tomb?: Tombstone[];
+  logs?: Record<string, FrameName>;
 }
+/** A frame of a log: the count of the log after it, and its commit. Of two commits that were computed on one state only one is the frame, so the count alone is no name */
+export interface FrameName { seen: number; c: CommitId }
 /** `S(x)`, the register (2.1) */
 export interface StateRecord { v: number; c: CommitId; payload: Json; man: Manifest }
 
@@ -158,13 +162,20 @@ export interface Store {
   /** the body of the record at this place, whether it is in the log or kept aside; undefined: there is none (it has left). Throws when the bytes on
    *  the disk are not those that were written */
   body?(log: string, at: Position): Json | undefined;
-  /** A commit without an instance: a retention, a floor, a registration, new limits, an append from outside. At one instant, as `commit`: `fenced` if
-   *  `g < F`; `conflict` if one of its logs has another count than its part names; else all of it applies. With no part it puts the clock on record */
+  /** A commit without an instance, of one log: a retention, a floor, a registration, new limits, an append from outside. At one instant, as `commit`:
+   *  `fenced` if `g < F`; `conflict` if the log has another count than its part names; else all of it applies. With no part it puts the clock on record.
+   *  (Of one log: if the store did a part of a commit on two, each log would be right by itself, and there is no state that names both. log-store.md 3) */
   change?(g: number, T: LogTxn): CommitResult;
-  /** the clock on record, and the closings that can still move a deadline */
-  times?(): { clock: Clock | null; closings: readonly Closing[] };
+  /** The clock on record, and the closings that can still move a deadline. `least`: what `now` has to be at least, the clock on record and the time of the last record of each log:
+   *  a run begins with the larger of it and the system's clock */
+  times?(): { clock: Clock | null; closings: readonly Closing[]; least: number };
   /** what a host keeps outside the store too, so that an older copy of it can be told */
   identity?(): Identity;
+  /** The same store for another component of the folder, which has instances of its own; the logs, the clock, the fence and the stop records are those of the store. One `fence(h)` of
+   *  each component that is served is one fence of the store */
+  view?(component: string): Store;
+  /** the component whose instances this is, by the name that the logs know it by; absent for the one that the folder was made for, or the only one */
+  readonly component?: string;
 }
 
 /** What `stops()` returns (durable-op6.md 3.1). */
@@ -209,8 +220,8 @@ export interface Records extends Iterable<Entry> {
   get(offset: number): Entry | undefined;
   /** those at this offset and after it */
   from(offset: number): Iterable<Entry>;
-  /** those of one key */
-  of(key: Key): Iterable<Entry>;
+  /** those of one key, at this offset and after it */
+  of(key: Key, from?: number): Iterable<Entry>;
 }
 export interface Piece {
   layout: number; piece: number;
@@ -275,10 +286,13 @@ export interface Log {
   past: readonly Id[];
   /** how many frames have changed this log */
   seen: number;
+  /** of the last restore: the logs of the store that were to get another identity after this one, each with the one that it had then. One that has it still is to get it yet */
+  rest?: readonly { name: string; id: Id }[];
 }
 /** A log as the store has it. `c`: the commit that changed it last. `sum`: over the hashes of all that the log has, as that commit said it has to be.
- *  `found()`: the same over what is there. They are equal unless a part of a commit was lost, or applied where it should not have been (`checkLog`). `kept`: the bytes of the bodies kept aside */
-export interface LogState extends Log { readonly c: CommitId; readonly sum: string; readonly kept: number; found(): string }
+ *  `found()`: the same over what is there. They are equal unless a part of a commit was lost, or applied where it should not have been (`checkLog`). `kept`: the bytes of the bodies kept aside. `last`: the last
+ *  frame of an instance on this log */
+export interface LogState extends Log { readonly c: CommitId; readonly sum: string; readonly kept: number; found(): string; last(by: { of?: string; x: string }): FrameName | undefined }
 
 /** A change of a log. A frame has a list of them, which the store applies in their order */
 export type Change =
@@ -301,14 +315,14 @@ export type Change =
   | { do: "limits"; limits: Limits }
   /** the type of the last layout grows */
   | { do: "type"; type: Json }
-  /** the log has another identity from here on: its store was restored */
-  | { do: "identity"; id: Id };
+  /** the log has another identity from here on: its store was restored. `rest`: see `Log` */
+  | { do: "identity"; id: Id; rest?: { name: string; id: Id }[] };
 
 /** What one frame does to one log. `seen`: the count of the log that the changes were computed on; with another one the store applies nothing of the frame. `sum`: what `LogState.sum` has to be after it.
  *  `partOf` computes it, for the one who commits: it is not the store that says it, so a store that does only a part is found out */
 export interface LogPart { log: string; seen: number; changes: Change[]; sum: string }
 /** a commit without an instance */
-export interface LogTxn { c: CommitId; clock: Clock; logs: LogPart[] }
+export interface LogTxn { c: CommitId; clock: Clock; log?: LogPart }
 /** What a commit record says of one log: the count after it, and where its appends are, in their order, each with the hash of its body */
 export interface Logged { log: string; seen: number; at: { at: Position; hash: string }[] }
 

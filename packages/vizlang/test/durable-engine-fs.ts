@@ -46,6 +46,7 @@ export class Emu implements EngineFS {
 
   list(): string[] { return this.run({ op: "list", arg: "" }, () => [...this.dir.keys()].sort()); }
   read(name: string): Uint8Array { return this.run({ op: "read", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data)); }
+  readAt(name: string, off: number, len: number): Uint8Array { return this.run({ op: "readAt", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data.subarray(off, off + len))); }
   exists(name: string): boolean { return this.run({ op: "exists", arg: name }, () => this.dir.has(name)); }
   create(name: string, data: Uint8Array): void {
     this.run({ op: "create", arg: name, bytes: data }, () => {
@@ -212,6 +213,7 @@ export class ActorFS implements EngineFS {
   }
   list() { return this.op("list", () => this.emu.list()); }
   read(name: string) { return this.op(`read ${name}`, () => this.emu.read(name)); }
+  readAt(name: string, off: number, len: number) { return this.op(`readAt ${name} ${off} ${len}`, () => this.emu.readAt(name, off, len)); }
   exists(name: string) { return this.op(`exists ${name}`, () => this.emu.exists(name)); }
   create(name: string, data: Uint8Array) { return this.op(`create ${name}`, () => this.emu.create(name, data)); }
   link(from: string, to: string) { return this.op(`link ${from} ${to}`, () => this.emu.link(from, to)); }
