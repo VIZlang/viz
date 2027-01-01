@@ -26,6 +26,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
+  durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
+  loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of
+  2^47 ms, or 22 of 2^46 ms, a violation that `viz run` reaches was not found. Now each sum is checked before it is kept, and the search stops there: `inconclusive`, exit
+  code 3, with the new code `limit.beyond_exact`, and a reason that says what to do. A violation whose counterexample has an instant at or beyond 2^53 ms was an
+  internal error (exit code 4), and has that code too. On a timeline, a violation whose values span more than 2^53, with a counter that stays below it, was an internal error,
+  and is now given with its counterexample. No other program changes: neither result nor count.
 - **A counter that kept to its declaration was told as a breach.** With `type H = timeline back 2 max 2`, a counter that went from 10 to 8 and then to 6 between two steps of an
   instance was reported as "moved back by 4, … more than the 2 of 'back 2 max 2'". The runtime reads the counter once at each step, and took each fall for one move. It now counts
   the fewest moves of at most R that give the fall, ⌈fall / R⌉, and takes that many from what is left of `max`. A breach is told if and only if no run of the model has the

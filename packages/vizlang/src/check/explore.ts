@@ -201,7 +201,7 @@ export interface CheckOptions {
   /** for tests of time (D2): filled with the discrete part of each state the search stores (keyed search only) */
   discrete?: Set<string>;
   /** for tests of time (D2): do not split zones on comparisons of two instants, as classical extrapolation does
-   *  (unsound with diagonal constraints, Bouyer 2004); never set outside the tests */
+   *  (wrong with them: test/extrapolation.ts, "a program that needs the split"); never set outside the tests */
   noSplit?: boolean;
   /** for tests of collections (F3): explore every order of every `for` and every aggregate, also of a body that commutes (keyed search
    *  only) */

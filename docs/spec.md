@@ -823,8 +823,18 @@ component C for S {
   inside one already stored for the same discrete state adds nothing (every successor of it is inside a
   successor of the stored one), so it is not explored again. The search is breadth-first in a fixed order, so the
   counts are the same on every run.
-  The counts do not depend on the size of the constants: scaling every constant by the same factor gives the
-  same states and transitions.
+  The counts do not depend on the size of the durations: all of them multiplied by the same factor give the same states
+  and transitions, if the component has no clock of dates and adds no duration to a date.
+- The bounds of the zones are exact numbers. A bound between two instants is a sum of durations of the program, and with
+  durations near the largest, 2^47 ms (4,460 years), a few instants and timers at once can have one at or beyond
+  2^53, where a number of the checker is not exact any more: seven instants and a timer do, when each instant is five such
+  periods after the one before, the lag is as long, and two of them are compared. The search stops before it:
+  `inconclusive` (exit code 3) with the code `limit.beyond_exact`. A violation whose counterexample needs an instant at or beyond
+  2^53 ms (or, with decimals, 2^53 of their units) has the same code, and the reason names the violation. The reason says what
+  to do: have fewer instants and timers at once; or divide all durations by a common factor, the timer lag included, which
+  gives the same result. Not so if the component has a clock of dates, or adds a duration to a date: the units and the range
+  of the dates stay as they are, so the result can be another. In a range of two days, a timer of 60 h never fires, and one
+  of 30 h can. With durations of up to a year, it takes thousands of instants.
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
@@ -1139,7 +1149,8 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
   its steps, and `viz run` replays it. Uniform scaling of the constants does not keep verdicts, unlike `time`: a gap
   between two thresholds may hold no whole number at one scale and one at another. A timeline and `time` or a date
   clock in one program are not checked in 0.1. A window bound or offset beyond 2^47, or more than 256 constants in
-  the comparisons of two values of one timeline, make the result inconclusive.
+  the comparisons of two values of one timeline, make the result inconclusive. So does a violation whose counterexample
+  needs a counter at or beyond 2^53 (`limit.beyond_exact`).
 - **In the generated code and the runtime.** Values are whole numbers of the counter, which the runtime reads once
   per step (see "Timelines" under the runtime below); a move back beyond the budget is an assumption breach.
 

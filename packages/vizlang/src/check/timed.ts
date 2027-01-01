@@ -10,7 +10,7 @@ import { Expr } from "../lang/ast.js";
 import { longestUnit } from "../lang/dates.js";
 import { TimeRef } from "./impl.js";
 import { Disabled, NeedTest, Semantics, State, StepClock } from "../run/step.js";
-import { INF, Zone, bc, bns, le, lt } from "./dbm.js";
+import { EXACT, INF, Zone, bc, bns, exact, le, lt } from "./dbm.js";
 
 /** One operation of a step on the clocks, for the solver: a clock made at the step's instant (`off` ms later, or in
  *  a window), or a bound x_a - x_b <= b (handles, 0 for now; x = now - t). */
@@ -52,11 +52,6 @@ export class ZoneClock implements StepClock {
     }
     throw new Error(`operator ${op}`);
   }
-  private allows(piece: [number, number, number][]): boolean {
-    const z = this.zone.copy();
-    for (const [i, j, b] of piece) { z.constrain(i, j, b); if (z.empty()) return false; }
-    return true;
-  }
   private apply(piece: [number, number, number][]) {
     for (const [i, j, b] of piece) {
       this.zone.constrain(i, j, b);
@@ -70,7 +65,7 @@ export class ZoneClock implements StepClock {
 
   test(a: TimeRef, op: string, b: TimeRef): boolean {
     const { holds, fails } = this.pieces(a, op, b);
-    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.allows(o.p));
+    const opts = [...holds.map((p) => ({ p, v: true })), ...fails.map((p) => ({ p, v: false }))].filter((o) => this.zone.meets(o.p));
     // the pieces the zone allows, in a fixed order: chosen one bit at a time, true before false
     let lo = 0, hi = opts.length;
     while (hi - lo > 1) {
@@ -83,7 +78,7 @@ export class ZoneClock implements StepClock {
   }
   require(a: TimeRef, op: string, b: TimeRef): boolean {
     const { holds } = this.pieces(a, op, b);
-    if (holds.length !== 1 || !this.allows(holds[0])) return false;
+    if (holds.length !== 1 || !this.zone.meets(holds[0])) return false;
     this.apply(holds[0]);
     return true;
   }
@@ -109,13 +104,26 @@ export function eachDuration(service: RService, component: RComponent, see: (ms:
     if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d, `the bound of ${name}`);
   }
   component.vars.forEach((v) => type(v.type, v.name));
+  eachNode(component, (o) => { if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler"); });
+}
+
+/** Every statement and expression of the handlers */
+function eachNode(component: RComponent, see: (o: Record<string, unknown>) => void): void {
   const walk = (x: unknown) => {
     if (!x || typeof x !== "object") return;
-    const o = x as Record<string, unknown>;
-    if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler");
-    for (const y of Object.values(o)) walk(y);
+    see(x as Record<string, unknown>);
+    for (const y of Object.values(x)) walk(y);
   };
   for (const h of component.handlers.values()) walk(h.body);
+}
+
+/** Whether the durations of a program (`eachDuration`) may all be divided by a common factor, with the same result
+ *  (docs/design/at14-proof.md, Lemma S): no clock of dates, whose units and range stay as they are, and no duration added to a
+ *  date, where it is a number of units. */
+export function dividable(component: RComponent): boolean {
+  let all = !component.clocks?.length;
+  eachNode(component, (o) => { if (o.unit !== undefined) all = false; });
+  return all;
 }
 
 /** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the
@@ -137,7 +145,8 @@ export function timeConstants(service: RService, component: RComponent): { shift
 
 /** The constants of the comparisons of two stored instants (D2, the set G* of the design): for `t + a op u + b`,
  *  b - a and a - b, every value of a `duration` type taken in turn. Sorted, without repeats; empty for a program
- *  that compares instants only with `now`. */
+ *  that compares instants only with `now`. A comparison with a parameter of the handler gives its constants too, and the search would be
+ *  exact without them (at14-proof.md, section 6): a window starts at the arrival or later. */
 export function diagonalConstants(service: RService, component: RComponent): number[] {
   const out = new Set<number>();
   const varType = new Map(component.vars.map((v) => [v.name, v.type]));
@@ -207,10 +216,11 @@ export function* splitDiagonal(z: Zone, hs: number[], K: number[]): Generator<{ 
   function* go(p: number, zone: Zone, atoms: Atom[]): Generator<{ zone: Zone; atoms: Atom[] }> {
     if (p === pairs.length) { yield { zone, atoms }; return; }
     for (const iv of intervals(...pairs[p])) {
+      const piece = iv.map(([a, b, bd]) => [zone.pos(a), zone.pos(b), bd] as const);
+      if (!zone.meets(piece)) continue;
       const q = zone.copy();
-      let ok = true;
-      for (const [a, b, bd] of iv) { q.constrain(q.pos(a), q.pos(b), bd); if (q.empty()) { ok = false; break; } }
-      if (ok) yield* go(p + 1, q, [...atoms, ...iv]);
+      for (const [i, j, bd] of piece) q.constrain(i, j, bd);
+      yield* go(p + 1, q, [...atoms, ...iv]);
     }
   }
   yield* go(0, z, []);
@@ -285,10 +295,12 @@ export function normalize(s: State, zone: Zone, slots: TimeSlots, k: { shift: nu
   return { state: renameHandles(s, slots, map), zone: z };
 }
 
-/** The zone after time passes in state `s`: every clock grows, bounded by the invariants of `s`. */
+/** The zone after time passes in state `s`: every clock grows, bounded by the invariants of `s`. It is never empty (at14-proof.md,
+ *  Lemma I); were it, every guard would have no side and no action would be enabled, and the search would leave the state in silence. */
 export function elapse(sem: Semantics, s: State, z: Zone): Zone {
   const e = z.copy().up();
   for (const x of sem.invariants(s)) e.constrain(e.pos(x.h), 0, le(x.b));
+  if (e.empty()) throw new Error("internal error: a state of the search has no instant within the bounds of its timers and timeouts");
   return e;
 }
 
@@ -305,7 +317,8 @@ export interface TraceStep { inv: { h: number; b: number }[]; ops: ClockOp[] }
 
 /** Solves a symbolic trace: an instant for each step (T_1 … T_k after T_0 = 0) and for each clock made in a window,
  *  as whole ticks of 10^-digits ms, each the earliest in order (a strict bound is one tick inside). `last`, if given, is a bound that the final
- *  instant must pass (an alarm: x_h > b). Tries 0 to 6 decimal digits; null if none works (a bug). */
+ *  instant must pass (an alarm: x_h > b). Tries 0 to 6 decimal digits; null if none works (a bug). Throws `BeyondExact`
+ *  when an instant, in ticks, is beyond the exact integers: with more digits it is further beyond. */
 export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null):
   { digits: number; scale: number; at: number[]; clock: Map<number, number> } | null {
   for (let digits = 0; digits <= 6; digits++) {
@@ -332,7 +345,10 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
   const add = (u: number, w: number, bound: number) => {
     if (bound === INF) return;
     const k = bc(bound) * scale - (bns(bound) ? 0 : 1);
-    if (u !== w) { from0.push(u); to.push(w); less.push(k); } else if (k < 0) contradiction = true;
+    if (u === w) { if (k < 0) contradiction = true; return; }
+    // two instants, each below 2^53 in size, are never this far apart: the bound says nothing
+    if (k >= 2 * EXACT) return;
+    from0.push(u); to.push(w); less.push(exact(k));
   };
   /** the instants to choose, in order: T_1 … T_k and the clocks made in a window */
   const order: number[] = [], at: number[] = [];
@@ -408,7 +424,7 @@ function raised({ n, order, from: from0, to, less, ends }: Bounds): number[] | n
       const w = to[i], v = value[from0[i]] - less[i];
       if (v <= value[w]) return true;
       if (w === 0) return false;
-      value[w] = v;
+      value[w] = exact(v);
       from[w] = from0[i];
       rises++;
       if (!waits[w]) { waits[w] = true; todo.push(w); }
@@ -442,6 +458,8 @@ function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
   /** adds the bound w >= u + d; false when w would have to be above itself */
   const bind = (u: number, w: number, d: number): boolean => {
     if (u === w) return d <= 0;
+    if (d <= -2 * EXACT) return true; // (as in `add` above)
+    exact(d);
     const was = into[w].get(u);
     if (was === undefined) out[u].add(w);
     if (was === undefined || was < d) into[w].set(u, d);
@@ -466,7 +484,7 @@ function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
   }
   const value = new Array<number>(n).fill(-INF);
   value[0] = 0;
-  for (const x of gone.reverse()) for (const [u, d] of into[x]) value[x] = Math.max(value[x], value[u] + d);
+  for (const x of gone.reverse()) for (const [u, d] of into[x]) if (value[u] + d > value[x]) value[x] = exact(value[u] + d);
   return value;
 }
 

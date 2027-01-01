@@ -56,6 +56,7 @@ the proof of 0.1 could be false.
 | `redeliver`, and a `goal` that needs another job under the key of one that had a `Nack` | proved | `unreachable_goal` | after a `Nack` the broker sends the same job again, with the same fields |
 | `dead_letter` without `redeliver` on the port | a result | error `type.dead_letter_needs_redeliver` | add `redeliver` |
 | `redeliver`, and a contract that takes a second message while the first has no `Ack` or `Nack` | a result | error `type.broker_second_message` | remove that transition, or give each job a key of its own |
+| Durations of thousands of years (near 2^47 ms), and a few instants and timers at once | proved, or a violation | can be `inconclusive`, `limit.beyond_exact`, exit code 3 | the numbers of the search are then beyond the exact integers, and such a proof could be false. Hold fewer at once; or divide all durations by a common factor, the lag too: the result is the same, if the component has no clock of dates and adds no duration to a date |
 | An enum value named as a member of JavaScript objects, such as `toString` or `constructor`, compared in a handler | proved | its real result, such as a `deadlock` | the comparison was always false, so the proof could be false |
 | `loss -1` or `dup -1` | proved, or an internal error | error `type.negative_fault_budget` | give the most faults of a run, or `loss any` |
 | One name for two parameters of a handler: `on p?M(x, x)` | a result | error `type.duplicate_param` | the last field won in silence. Give each its name |
@@ -266,6 +267,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 **Checker**
 
 - A proof on a port with a broker could be false: see the first table above.
+- A proof could be false in a program with time and durations near the largest that the language takes, 2^47 ms (some 4,400 years): with eleven instants of that size, a violation was
+  not found. The result of such a program is now `inconclusive`, with `limit.beyond_exact`.
 - A proof could be false in a program with an enum value named as a member of JavaScript objects, such as `toString`: a comparison with it was always false.
 - An external, or a timeline, named `toString`, `constructor` or `hasOwnProperty`, with no function of that name in your `externals` or `counters`: the function that every object
   has was asked, so a step could be taken on an answer that nobody gave. It is a `runtime_error` now, as for any other name.

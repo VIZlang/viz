@@ -348,3 +348,4 @@ runtime.store_taken_ended
 runtime.store_taken_unknown
 warning.two_loops
 warning.window_redelivered
+limit.beyond_exact

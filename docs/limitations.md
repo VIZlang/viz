@@ -113,8 +113,7 @@ suggests. The language reference is [spec.md](spec.md).
   serial search ends with exit code 4 (docs/design/item11-parallel.md, section 7.3).
 - **Time (0.1).**
   - Comparing two stored instants (D2) splits zones: a program with many such constants, or a `duration` type with
-    many values in them, has finer zones and more states. Its exactness argument is docs/design/at14-proof.md
-    (reviewed; two cited results still to be checked against the papers before the release).
+    many values in them, has finer zones and more states. Its exactness is proved in docs/design/at14-proof.md.
   - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside 24 h is
     about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in which
     nothing else can happen, and with a timer lag it explores the others (clients that may send at any time) together
@@ -130,6 +129,12 @@ suggests. The language reference is [spec.md](spec.md).
     A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them
     take more than 100,000,000 characters, is not given: the result is `inconclusive` (`limit.accelerated_trace`), and
     its reason names the violation found.
+  - Durations near the largest (2^47 ms) with a few instants and timers at once (seven and one are enough in a program
+    of the tests), or a violation that comes 2^53 ms after the start or later, can take the numbers of the checker beyond
+    the exact integers: the result is then `inconclusive` (`limit.beyond_exact`), never a verdict. Dividing all durations by
+    a common factor gives the same result, if the component has no clock of dates and adds no duration to a date; if not,
+    hold fewer instants and timers at once. That the checker gives a result itself is an open item:
+    docs/design/at14-proof.md, A1.
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**
