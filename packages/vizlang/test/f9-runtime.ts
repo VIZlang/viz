@@ -1073,6 +1073,10 @@ const scripts: Script[] = [
     await h.settle("unknown");
     is([say(await h.send("j", { n: 2 })), h.notices.map((t) => /: (\w+): /.exec(t)?.[1]), h.breaches], ["ignored acknowledged", ["message_not_run"], []], "its second one");
   } },
+  // (a copy of a message whose `Ack` was not known makes a step, so its send did not get lost)
+  scene("9.5: with `dup` a send that runs as a copy before the report is none that was lost", { faults: `${N2}, dup 1 on jobs` }, "j#1:later go unknown j#2:ack>message_not_run !j"),
+  scene("9.5: with `dup` a send between two that ran is told at the second, and once", { faults: `${N3}, dup 1 on jobs` }, "j#1:later go unknown j#3:ack>broker_sends_lost,message_not_run !j"),
+  scene("9.5: with `dup` the sends after the copy are told at the report", { faults: `${N3}, dup 1 on jobs` }, "j#1:later go unknown j#2:ack>message_not_run !j>broker_sends_lost"),
   { name: "9.6: with `dup` a dead message that comes again runs as a copy, and the host is told", p: { faults: `${N1}, dup 1 on jobs` }, async run(h, is) {
     next = "nack";
     await h.send("j", { n: 1 }); await h.settle();
@@ -2273,6 +2277,8 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a refused Nack of a delivery before the last is told, the Ack first", "    if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};\n", "", I, "L5: the Nack of a delivery before the last"),
   m("9.4: answer_in_time: a Nack before the last excuses the Ack of its step", "(last && [...L.ans.values()]", "([...L.ans.values()]", I, "9.4: answer_in_time: the Ack followed a Nack"),
   m("9.5: a send that came and did not run counts as lost", "saved(dead!).came = Math.max(d, dead!.came ?? 0);", "", I, "9.5: the sends that came after the end"),
+  m("9.5: with `dup` a send that ran as a copy counts as lost", "saved(x).came = Math.max(name.d, x.came ?? 0);", "void saved;", I, "9.5: with `dup` a send that runs as a copy"),
+  m("9.5: with `dup` the sends before a copy are lost with no word", "copy && dead!.how === \"presumed\" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0", "0", I, "9.5: with `dup` a send between two that ran"),
   m("L5: a send that did not run is not counted for the wait of the next message", "Math.max(c.nk!, kept?.came ?? 0) >= N ||", "c.nk! >= N ||", I, "L5: a Nack before the last is not known to the broker"),
   m("L5: a send that did not run is lost at the next message", "N - Math.max(kept?.d ?? c.nk!, kept?.came ?? 0)", "N - (kept?.d ?? c.nk!)", I, "L5: the same, and the Ack was refused before"),
   m("L5: a send that did not run is lost at the report", "N! - Math.max(kept.d, kept.came ?? 0)", "N! - kept.d", I, "L5: the same, and the report comes before the Ack settles"),

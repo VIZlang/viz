@@ -26,6 +26,10 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **A broker was told a breach that it did not make, on a port with `dead_letter` and `dup`.** A message comes, the component sends its `Ack` in a later step, and the broker does not know it
+  (`unknown`). A further send of the message that was on its way then runs as a copy, as the port's `dup` allows. When the broker reported the message as given up, the runtime said
+  `broker_sends_lost`: it took the send that had run for one that reached no step. Now the ledger keeps the count of a send that runs as a copy, and a send that is missing before it is told at that
+  delivery and not at the report. No verdict changes, and nothing else that the runtime does. `packages/vizlang/test/f9-runtime.ts` has three scripts on all seven hosts, and two mutations.
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
   durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of
