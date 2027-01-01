@@ -246,7 +246,7 @@ export interface SemanticsOptions {
   /** item 9, Lemma K: note in the state (`fg`) each value that it forgets with a used key or a memo entry: the replay of
    *  a counterexample, whose `new` must take the names that `viz run`, which forgets nothing, will give */
   noteForgotten?: boolean;
-  /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
+  /** where `new` takes its values (the runtime: values that the instance never had). Default: the smallest `#n` not present in
    *  the state before the step, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
   /** keep the records of `dedup` ports (the runtime prunes them itself) */

@@ -727,7 +727,7 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   that deduplication does not cover it (today it "is neither recorded nor recognized", spec "Keys, conversations and
   instances"). Check: CT. Target 0.2. P0. Deps: —. Status: gap.
 - **D-E2E-6, ids never repeat.** Every outgoing id is unique across restarts, failovers and restores; the `fresh:
-  "model"` option of `RuntimeOptions` (the smallest `#n` not in the state, index.ts) is refused in durable mode.
+  "model"` option of `RuntimeOptions` (the smallest `#n` not in the state before the step, index.ts) is refused in durable mode.
   Check: CT + WP. Target 0.2. P1. Deps: —. Status: gap.
 - **D-E2E-7, reconciliation.** A system-level monitor: for each key, the inputs a producer saw confirmed equal those
   applied or parked at the receiver once quiet (the runtime's counterpart of N8's target). Check: MON + FI. Target
@@ -1031,7 +1031,7 @@ horizon in 0.4 (D-MSG-10, Q6).
 - **F16. Requests without an id fall out of deduplication silently.** docs/spec.md, "Keys, conversations and
   instances": "A message without an id is neither recorded nor recognized." Action: D-E2E-5.
 - **F17. `fresh: "model"` reissues ids after a rollback.** index.ts, `RuntimeOptions.fresh`: "the smallest `#n` not in
-  the instance's state". Harmless in tests; refused in durable mode (D-E2E-6).
+  the instance's state before the step". Harmless in tests; refused in durable mode (D-E2E-6).
 - **F18. Documentation drift.** docs/spec.md, "Known limitations (0.x preview)": "There is no time or expiry", while
   the spec defines time, timers, dates and timelines; docs/limitations.md is titled "(0.1)". Action: D-SYS-7.
 - **F19. A gate with lossy state storage.** durable-p5.md, section 6: the bounded check of P5 keeps 64-bit

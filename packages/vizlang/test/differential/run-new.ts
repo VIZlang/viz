@@ -7,6 +7,10 @@
 //     each branch of the program the runtime must do what the model does, two values being equal in the one exactly when they are in the other. Each is
 //     played twice: the peers bring new values, or ones that they remember and that left the component;
 //   - each counterexample replayed by `viz run`, which must print the same steps.
+// What the reference shares with the checker, and so cannot find wrong: the step function, all but the rule of `new`, and the idea that a
+// state is the same when its values are renamed by their first appearance (in code of its own). What tests these: of the renaming, the runtime,
+// which renames nothing and is given the values that left the state again (`playNew` with `remembered`); of the step function, which the runtime
+// has too, the programs of ../new-values.ts, whose right results are written by hand.
 //
 //   tsx packages/vizlang/test/differential/run-new.ts [--count N] [--from SEED] [--verbose]
 import fs from "node:fs";

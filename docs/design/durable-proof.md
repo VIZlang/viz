@@ -141,6 +141,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
 | NU, two runs draw different nonces | assumed, named | 128 random bits from `node:crypto`; probability of a clash below n²/2^129 for n runs (section 5.6) |
+| NV, a value that `new` makes is none that the instance had before: none in its state before the step, none that the step or an earlier one made, *none that a peer sent*, and not its key (also without a store) | assumed, named, for the default, `#` and a random UUID; for a function of the host's own (`fresh`), a duty of the host; by construction for `fresh: "model"` and `{ avoid }`, which are for tests | item5-proof.md 4.3, where Lemmas 11 and 12 use it; 122 random bits from `node:crypto`, so below N²/2^123 for the N values that an instance ever had. Not monitored: a source that does not keep it can break a property that is proved, with no breach |
 | EA2, the network delivers each queue in order, within the declared losses | assumed, named | unchanged from 0.1 ("the network beyond the declared faults"); sequence numbers later (0.4, N6) |
 | EA3, a sender does not send the next message of a queue before the previous one is acknowledged, unless the contract is `order none` or has a `reorder` budget | assumed, named | new in item 1 (section 4.2); a sequence number per queue would make it monitored (0.4, N6) |
 | EA4, a peer ignores a message whose id it has already taken | assumed, named for peers outside VIZ; proven for VIZ peers in durable mode | Theorem 1 rests on it; without it, Theorem 1'; of an answer to the broker of a port with `redeliver`, A8 of f9-redelivery-proof.md says it |
@@ -1749,7 +1750,7 @@ queue of `σ` is empty; and in each conversation of `σ` the peer's state is the
 - *The step itself* reads the component's part, the message, the instant and the external results, all as in `ρ`, and the
   room in the queues that it sends to. Those are empty in `σ`, so a send that had room in `ρ` has it in `σ`; a step that
   `ρ` refuses for any other cause is refused for it in `σ`.
-- *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state, so in no part of
+- *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state before that step, so in no part of
   the component's in `σ`. One place in `σ` may still hold it: the last message of a client (kept for rule 8 alone), where in
   `ρ` a later message, left out of `σ`, has replaced it, with the `dedup` record, the memo entry or the used key that
   lives as long as it. No step of `σ` reads that message, since `σ` has no `resend`. There `σ` gives the value another name

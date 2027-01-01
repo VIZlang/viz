@@ -309,8 +309,9 @@ key.
 β⁺, and it leads to β⁺(x₁) but for the order of the entries.
 
 *Proof.* By induction on the steps of the handler. An expression reads an opaque value only by equality with others, and
-an ordered one by its order, and β⁺ keeps both; a value made by `new` is different from every one in its state, on both
-sides, so β⁺ stays a bijection. The order of the entries is read by nothing but a loop: an aggregate whose body commutes
+an ordered one by its order, and β⁺ keeps both; a value made by `new` is different from every one in the state before the
+firing and from those that it made before, on both sides, so β⁺ stays a bijection.
+The order of the entries is read by nothing but a loop: an aggregate whose body commutes
 has the same value in every order, and any other counts as a loop whose body does not commute,
 and a lookup, an insertion, a removal and the test of the capacity read keys and their number. A loop whose body
 commutes makes no call and no value and gives the same result in every order, so nothing is recorded for it; any other

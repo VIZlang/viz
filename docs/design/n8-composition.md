@@ -244,7 +244,7 @@ Let `Sys_n` be `Sys` where the environment uses at most n distinct keys, and `Sy
 - **Lemma B (renaming).** As Lemma 3 of cutoff-proof.md, for the product: every component's handlers treat opaque values
   by equality only (P4), so a bijection on opaque values maps runs of `Sys` to runs of `Sys`.
 - **Lemma C (fresh values).** As Lemma 4 of cutoff-proof.md: in `Sys_1` the boundary peers offer every value present in
-  the slice and one absent one, and `new` is absent from the slice; values held only by other slices are absent
+  the slice and one absent one, and `new` is absent from the slice before the step; values held only by other slices are absent
   from the slice of `#1`, so a run that uses them is equal, up to a renaming fixing the slice, to one that uses
   fresh values.
 

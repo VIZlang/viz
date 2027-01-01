@@ -755,11 +755,11 @@ instance key and the clock: lemma R).
 The runtime's state is the model's up to four renamings. τ and η are fixed along the execution; π and σ are maps at
 each point of it, and change only for a value or an id that no part of the state holds any more:
 
-- **π, opaque values.** The runtime's `new` gives a value that never repeats (`#` and a UUID, or the host's), the
-  model's the smallest `#n` absent from the state before the step and from the step's earlier values (`freshValue`;
-  item5-proof.md, Lemma 11, has why it is the state before the step); the runtime's
-  instance key is `Runtime.instanceKey(entity)`, the model's `#1`. π maps each value present in `I.state` to the one
-  present in `α`; it changes only when a value leaves the state, and then only for that value.
+- **π, opaque values.** The runtime's `new` gives a value that the run never had (`#` and a UUID, or the host's: the
+  premise NV of item5-proof.md, 4.3), the model's the smallest `#n` absent from the state before the step and from the
+  step's earlier values (`freshValue`; item5-proof.md, Lemma 11, has why it is the state before the step); the
+  runtime's instance key is `Runtime.instanceKey(entity)`, the model's `#1`. π maps each value present in `I.state` to
+  the one present in `α`; it changes only when a value leaves the state, and then only for that value.
 - **σ, `dedup` ids.** The runtime numbers a port's ids 1, 2, ... in the order first taken and never again (I4); the
   model gives a message, at `env_send`, the smallest id absent from the state (`freshId`). σ maps the runtime's number
   of a message taken in a committed step to the model's id of the same message in `ρ` (of its last send there, when a
@@ -778,7 +778,7 @@ each point of it, and change only for a value or an id that no part of the state
 *Proof.* (π) In `Semantics` and `DslComponent`, an opaque value is compared only with `===` (`convIndex`, the `dd`
 lookup, the collections of impl.ts, which keep insertion order, the monitors' bound values, the memo's arguments, the
 `for each` key); it is created only by `new` (`handle`'s `fresh`) and by the environment; and the only reads of the
-set of values present are `freshValue` and `forget`, which ask "absent from the state". A bijection on values that
+set of values present are `freshValue` and `forget`, which ask "absent from the state" (`new`: the state before the step). A bijection on values that
 maps values present to values present therefore commutes with every step, and two values that are each absent from
 their state are interchangeable as the result of `new`. The externals' results are the model's choice (any boolean)
 and the memo is keyed by the values themselves, so π maps a call and its memo entry together. (σ) Ids are read only by
@@ -1016,7 +1016,7 @@ clock (`now`), `tl.h`, the count of conversations with `o = 1` (the `max` refusa
 and `fireEntry` read `tm`, the entry in `v`, the clock; `timeout` reads `cv` (the conversation with a deadline, its
 `mv`, `te`) and splices the conversation (on a broker's port it sets `o`, `mv`, `te` and `gu` of it), `observe`, `hasHandler`. `handle` reads `v`, `px` (memo hits), `mon`
 (watching), `ik`, `dk`, `tl`, the clock, and `fresh`, which with the model's default reads every opaque value of the
-whole state (`freshValue`; lemma R makes the two choices equivalent); the sends read `mv` or the conversation
+whole state before the step (`freshValue`; lemma R makes the two choices equivalent); the sends read `mv` or the conversation
 (`convIndex`, `o`, `mv`) and the queue's count of messages that are not copies (`used`), and write the end of the
 queue; on a broker's port `deliver` reads the mark `g` of the head and writes `gu` and the marks of `rd`, and `sendConv` reads `rd` and `gu` and marks what it sends: `rd`, `gu` and the marks are of the component part, and the head's mark is given with the head; the record is pushed to `dd`. `tidy`, after the step, is lemma T. None of these reads `ev`, `last`, `fb`, or a
 queue to the component other than the head taken. ∎
@@ -4093,8 +4093,8 @@ These are the places of durable-proof.md that L0's proof changes; the document i
 3''. Check lemma G against `peerPassed`, `counted`, `less`, `joined` and `holdsAll`; (0) against every writer of `f` and `u` out
    of order (`peerNorm`'s forced drop, `peerClosure`, `lazyReceipt`, `settleIn`'s `never`, `peerPoints`), and `comesOnce`
    against the arrivals that E4 allows.
-4. Check lemma R's claim that opaque values are read only by `===` and "absent from the state", including the memos,
-   the `for each` monitors and the collections' order.
+4. Check lemma R's claim that opaque values are read only by `===` and "absent from the state" (for `new`, the state
+   before the step), including the memos, the `for each` monitors and the collections' order.
 5. Check lemma D's claim that with empty queues to the component the model keeps at most the records of each
    conversation's `last` and `rd`, and the treatment of a copy of an older message as no action of `ρ`.
 6. Run `tsx test/durable-l0.ts --findings` (and `--mutations`, and `tsx test/honest-peers.ts`) and check each check of

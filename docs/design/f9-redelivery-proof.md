@@ -464,7 +464,7 @@ each used key of `t` is one of `s`, by the names that relate the two states.
 - *A call of a handler.* `s` and `t` run the same handler with the same values. If `t` answers from its memo, `s` has that entry, and the answer is the same. If `t` does not, the answer is free there: take the branch with the
   answer that `s` has or gets. The entry that `t` adds is then one of `s`.
 - *Which values the memo and the used keys have* is read by the choices of a `for each` and by `new`. For a value that `s` has only there, or in a forgotten message, `t` offers one choice more, and its answer "not watched" is
-  the step of `s`. What is new for `s` is new for `t`.
+  the step of `s`. What is new for `s` is new for `t`; `new` asks it of the state before the step.
 - *A message comes back.* It may have a new name in `t` for a value that `s` had all the time. That value was absent in `t`, or its name would have been offered, so no entry and no used key of `t` has the old name.
 - *An entry or a used key is dropped in `t`:* the clauses ask nothing then.
 - *A used key* is read by one guard: a key that closed opens no other conversation, and gets no further message of the client. `t` has fewer of them, so it has each such step that `s` has. `checkState` reads the same guard. The key of a
@@ -474,7 +474,7 @@ each used key of `t` is one of `s`, by the names that relate the two states.
 *Proof.* Add to the invariant of Lemma X: *each memo entry, and each used key, that `E` has and `t` has not has a value that no name of `t` stands for.* As there, a name that comes into `t` anew stands in `E` for a value that `E` never had
 (an ordered one in the same gap: there is room in every gap).
 - *An entry is dropped:* one of its values is absent from `t`, which is the invariant. A value that no name of `t` stands for stays so: what comes into `t` is new to `E` or was in `t`, and nothing takes a value from a forgotten message, since nothing returns.
-- *The choices of a `for each`, and `new`,* ask whether a value is in the state. One that is in `t` is in `E`, and one that comes into `t` anew is new to `E`. So the choices are the same.
+- *The choices of a `for each`, and `new`,* ask whether a value is in the state (`new`: in the state before the step). One that is in `t` is in `E`, and one that comes into `t` anew is new to `E`. So the choices are the same.
 - *A call.* Its arguments are values of `t`, or are made in the step and new to `E`. So an entry of `E` that answers it is one of `t`, and `E` and `t` answer alike or are both free.
 - *A new conversation on a port with `key fresh`:* its key is a value of `t`, so it is a used key of `E` exactly when of `t`. ∎
 

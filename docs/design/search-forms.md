@@ -25,7 +25,7 @@ Let `π` map each opaque type one to one onto itself, and each ordered type onto
 2. it is compared by `===` with another value, or with `none`: `==`, a key of a map, a set, a conversation or a record, the names of a monitor, an entry of the memo (its text is that of its arguments), the used keys, a watched key;
 3. two ordered values are compared by `<`;
 4. it is asked whether it is among the values of the state, or of part of it: `introduce`, `tidy`, `forget`;
-5. it is taken from outside the state: `new`, and an argument that `checkReads` tries;
+5. it is taken from outside the state: `new` (outside the state before the step, and not made in it: item5-proof.md, 4.3), and an argument that `checkReads` tries;
 6. it is written in a text for the user, or passed to an external, whose answer is in `r`.
 
 `π` commutes with 1 and 6, keeps the answers of 2 and 3, and maps the values of a state onto those of its image, so it keeps 4. In 5, `new` is given `π(v)`; `checkReads` tries the values there and one new one, or one in each gap, and `π` maps the patterns of equality and order that this makes onto themselves. (Of several
@@ -60,11 +60,11 @@ The search drops an entry of the memo when an opaque or ordered argument of it i
 *Proof.* As for Lemma K of [item9-proof.md](item9-proof.md), 6.12, whose proof uses this for the counterexample. Write `M` for the whole memo and `M′` for the cut one.
 
 *(1) What `M` does, `M′` does.* Relate states that are equal up to a `π` of Lemma N1 but for `M′ ⊆ π(M)`. A call that `M` answers is answered alike by `M′`, or is a free choice there, and the same answer is one choice. A call that `M` does not answer is free in both. No guard and no check on a state reads the memo. Two places read which values it
-*has*. `introduce` offers a choice of a `for each` for a value that the state does not have. A value that only the memo had is absent with `M′`, so when it comes back there is one choice more, and its answer "not watched" is the step of `M`. `new` takes a name that the state does not have, and what is new for `M` is new for `M′`.
+*has*. `introduce` offers a choice of a `for each` for a value that the state does not have. A value that only the memo had is absent with `M′`, so when it comes back there is one choice more, and its answer "not watched" is the step of `M`. `new` takes a name that the state before the step does not have and that the step has not made, and what is new for `M` is new for `M′`.
 
-*(2) What `M′` does, `M` does.* Take a run with `M′`. Build one with `M` in which each value that the environment or `new` brings, and that is not in the state, is one that never was in the run (of the same gap, for an ordered one). In the run so built a value that left the state never comes back. An entry is dropped only when a value of it has left
+*(2) What `M′` does, `M` does.* Take a run with `M′`. Build one with `M` in which each value that the environment or `new` brings, and that is not in the state before the step, is one that never was in the run (of the same gap, for an ordered one). In the run so built a value that left the state never comes back. An entry is dropped only when a value of it has left
 the rest of the state; all entries with that value go in the same step, so the value leaves the state. So an entry of `M` whose values are all in the state is in `M′`. A call whose values are all in the state is then answered alike, and one with a value brought in this step has an entry in neither. `introduce` and `new` agree as well: a value that comes
-from outside the state with `M′` was never in the run with `M`, so it is absent from `M` too, and has the same choices.
+from outside the state before the step with `M′` was never in the run with `M`, so it is absent from `M` too, and has the same choices.
 
 Each step stands for one step, so levels stay. ∎
 

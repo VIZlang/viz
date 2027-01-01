@@ -301,7 +301,8 @@ come for a service that is not `durable`, which it did not in 0.1.
   ([docs/limitations.md](docs/limitations.md)). [Proof](docs/design/durable-l0.md).
 - Two messages of one queue could arrive in the wrong order.
 - An instance on a keyed port got slower with each conversation that had ended.
-- `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity.
+- `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity. If you give `fresh`, look at its values again: that they never repeat is not
+  enough, as none may be one that a peer sent before. A count alone (`#id-1`, `#id-2`, …) does not keep this. [Spec](docs/spec.md#generating-code-and-running-it)
 - `dedup` could forget a record too soon, so that a copy ran its handler again. A pure external could be asked again.
 - A timeline could take a step that the checker does not have, with counters near 2^53.
 - A counter that moved back twice between two steps, each time within `back R max N`, was told as a breach. The runtime now counts the fewest moves that a fall needs. Once more than

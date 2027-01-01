@@ -405,7 +405,7 @@ level's (for a program with a clock of dates, `viz run` replays its conversion, 
 ### 4.3 The values that `new` makes
 
 `new` is outside E4's subset; it is in the forms of 0.1, whose search (`check/keyed.ts`) renames opaque values as
-above. The runtime gives a random name, which no run ever had. The step function gives the smallest name that it may,
+above. The runtime gives a random name, which the run never had. The step function gives the smallest name that it may,
 and the question is which names those are. It is asked while a handler runs, and then the state is not all that holds
 values: the message that is delivered has left its queue, and a conversation whose timeout fires is gone, while the
 handler has the fields, the sender and the key.
@@ -414,12 +414,30 @@ handler has the fields, the sender and the key.
 messages, the records, the monitors, the memo and the used keys. In a step from s, each `new` gives a value that is
 not in H(s) and that no `new` before it in the step gave. So it is the state *before* the step that counts.
 
-**Lemma 11 (`new` in one step).** Let π be one-to-one on H(s). Let the runtime's step of a from s, with results r of
-the externals, end in s′ with the events e, and let u_1, u_2, … be the values that its `new`s made. Then the step of
-π(a) from π(s) with r, by the rule, ends in π′(s′) with the events π′(e), where π′ is π on H(s) and takes u_k to the
-k-th value that the rule gives. And π′ is one-to-one on H(s) and the u_k: two values of the step, of its events and of
-the state after it are equal in the one exactly when they are in the other. The converse holds too: each step by the
-rule is such a step of the runtime.
+*The premise NV: new values are new.* In a step of the runtime from s, each `new` gives a value that is not in H(s)
+and that no `new` before it in the step gave. The step function keeps this by its rule. Of the runtime it is a
+premise, and it asks more than that the values of `new` never repeat: no value of `new` may be one that *a peer sent*
+and the state holds. Take `mine = new  if mine == v { send cli!Bad } else { send cli!Ok }` in the handler of a message
+A(v), and a source that counts: `#id-1`, `#id-2` and so on never repeat. When a peer sends A(`#id-1`) first, the
+handler sends `Bad`, which is proved never to happen. (The runtime refuses this step, as a violation in a proved
+program, since it monitors a property `never cli!Bad`; no breach says why. Of a property that it does not monitor, one
+with `for each`, it says nothing.) What is enough is a value that the instance never had: none that `new` gave it,
+none that a peer sent it, and not its key. Who answers for that depends on the source:
+
+| Source | NV |
+|---|---|
+| the default, `#` and a random UUID | assumed, with a probability. Its 122 random bits are drawn by `node:crypto`, whatever the run had and a peer sent before. Of the N values that an instance ever had, made or sent, the chance that one of `new` met an earlier one is below N²/2^123 |
+| `fresh`, a function of the host | assumed: a duty of the host (docs/spec.md, "Generating code and running it"). Random values do. A count does where no peer can send a value of its form before it is given |
+| `fresh: "model"` and `fresh: { avoid }` | by construction: the rule above, on the state that the runtime holds (a message on its way to the component is one that its peer sends later: durable-l0.md, section 3). They give a name again once it left the state, and two instances get the same names, so they are for tests |
+
+NV is a row of the ledger of assumptions (durable-proof.md, 1.3).
+
+**Lemma 11 (`new` in one step).** Let NV hold, and let π be one-to-one on H(s). Let the runtime's step of a from s,
+with results r of the externals, end in s′ with the events e, and let u_1, u_2, … be the values that its `new`s made.
+Then the step of π(a) from π(s) with r, by the rule, ends in π′(s′) with the events π′(e), where π′ is π on H(s) and
+takes u_k to the k-th value that the rule gives. And π′ is one-to-one on H(s) and the u_k: two values of the step, of
+its events and of the state after it are equal in the one exactly when they are in the other. The converse holds too:
+each step by the rule is such a step of the runtime.
 
 *Proof.* (1) *Every opaque value that the step holds is in H(s), or one of its `new`s made it.* A handler runs in
 three actions: a delivery, a timer and a timeout. None brings an opaque value: a delivery names a message in a queue
@@ -429,8 +447,8 @@ From there it only moves values (the variable of a `for` is an element of a coll
 sends is one of these), and an external gives a boolean. The events of the step carry values of the handler, and the
 monitors, the records and the memo hold those and the ones of s.
 
-(2) *π′ is one-to-one.* It is on H(s). A u_k is not in H(s) and is none of the u_j before it, since the run never had
-it. The value of the rule is not in H(π(s)) = π(H(s)), and is none of those made before it in the step.
+(2) *π′ is one-to-one.* It is on H(s). A u_k is not in H(s) and is none of the u_j before it, by NV. The value of the
+rule is not in H(π(s)) = π(H(s)), and is none of those made before it in the step.
 
 (3) The handler reads an opaque value only with `==` and `!=`, and so do the monitors (Lemma 1). By induction on what
 it does, both runs hold at each point the same values up to π′, which is one-to-one there by (1) and (2). So they take
@@ -443,14 +461,13 @@ peer may remember the value and send it again. So one more system stands between
 be the step function in which each `new` gives *any* value that is not in H(s) and that no `new` before it in the step
 gave, and in which a peer may put any value at all in an opaque field or a key.
 
-**Lemma 12 (`new` over a whole run).** (a) Each run of the runtime is a run of O(P), with the same values. (b) For
-each run s_0, s_1, … of O(P) there is a run of the model, and for each run of the model there is one of O(P), of the
-same length, with maps π_i that are one-to-one on H(s_i), such that the i-th state of the model's run is π_i(s_i) and
-the events of each step are the same up to the map π′ of that step. So the two break the same properties at the same
-steps.
+**Lemma 12 (`new` over a whole run).** (a) Each run of the runtime in which NV holds is a run of O(P), with the same
+values. (b) For each run s_0, s_1, … of O(P) there is a run of the model, and for each run of the model there is one
+of O(P), of the same length, with maps π_i that are one-to-one on H(s_i), such that the i-th state of the model's run
+is π_i(s_i) and the events of each step are the same up to the map π′ of that step. So the two break the same
+properties at the same steps.
 
-*Proof.* (a) A random name was never in the run before, so it is not in H(s) and no `new` of the step gave it; what a
-peer sends is free in O(P).
+*Proof.* (a) What NV says of each value of `new` is all that O(P) asks of it, and what a peer sends is free in O(P).
 
 (b) By induction on the steps. At the start there is no opaque value, or the key of the instance alone. A step with a
 handler is Lemma 11, whose proof uses of the values of `new` only what O(P) says of them; π_(i+1) is π′ on H(s_(i+1)).
@@ -490,6 +507,17 @@ every form of the search, in `viz run`, and played on the runtime with random na
 its name is another's. `test/differential/run-new.ts`: random programs, with the verdict against a reference whose
 `new` never repeats, and the traces against the runtime in the same way, once with new values from the peers and once
 with the ones that they remember. Both find the rule from before.
+The reference shares with the checker the step function, all but the rule of `new`, and the renaming by first
+appearance. What tests these is the runtime, which renames nothing and is given the values that the peers remember,
+and the programs of `test/new-values.ts`, whose results are written by hand.
+
+*Which name does not matter.* Two other rules that keep NV, one with the names from `#41` on and one with the second
+smallest free name, were put in the place of this one: by each of the three, 160 programs (those of
+`test/new-values.ts` and two more with a broker, in both directions, and 120 random ones) have the same verdict,
+counts and length of the counterexample, also with two workers, and the runtime agrees with the model on all 226 pairs
+of `test/durable-l0.ts --max-states 2000`, with 17 programs of `test/new-values.ts` added. (That test gives the
+runtime the names of the model. So it says that the runtime does not ask which name it is, and not that the rule is
+right: it agrees by the rule from before too, by which 16 of the 160 programs have another verdict.)
 
 ## 5. The proof of PO8
 
@@ -756,6 +784,8 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 | E-1 | The BDD package (`check/bdd.ts`) computes the Boolean functions it claims (apply, quantification, the canonical form) | proven by its construction where its header argues it (the table of the results of its operations compares the whole key and forgets none before `clearMemo`, so an operation computes each sub-problem once and ends; when the table is full, at 2^24 results, the check is `inconclusive`), and tested (G1, G2, `test/bdd.ts`) | a disagreement with E2, with truth tables or with the implementation before (`test/bdd-reference.ts`: numbers, steps and both limits) is a test failure |
 | E-2 | `lang/dates.ts` is the reference for the calendar | the shared implementation, as for every engine and the runtime | — |
 | E-3 | The JavaScript engine (PO17's A1) | assumed, named, unchanged | — |
+
+NV, the premise of 4.3 about `new`, is not among them, since E4 takes no `new`. Its row is in durable-proof.md, 1.3.
 
 ## 9. Gates and mutations
 

@@ -15,7 +15,7 @@
 //     replies recorded for it are sent again (outcome "replayed");
 //   - `key exchange`: each conversation the component opens on a requires port gets an exchange id, which its
 //     messages carry; a reply with another exchange id is stale, and is discarded;
-//   - `new`: values that never repeat (by default "#" and a random UUID);
+//   - `new`: values that the instance never had (by default "#" and a random UUID);
 //   - the protocol gate: a message the component's protocol does not allow in its state is rejected (rule 4), and
 //     the handler does not run;
 //   - discard of copies: on a `requires` port, a message whose id the instance has already received is a network
@@ -396,8 +396,12 @@ export interface RuntimeOptions {
   /** called for every refused step, besides the returned Delivery, and once for a timed response owed beyond its bound,
    *  when a step finds it (a run without it records no report: a later one that has it makes it) */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
-  /** the values of `new`: a function of the opaque type's name, whose values must never repeat (default: "#" and a
-   *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
+  /** the values of `new`: a function of the opaque type's name (default: "#" and a random UUID). Its duty, which every
+   *  proof rests on and the runtime does not check (NV, docs/design/item5-proof.md, 4.3): each value starts with "#", is
+   *  given once (by all the instances, also after a restart), and is *none that a peer sent before*, nor an instance's key. So let it be random,
+   *  or of a form that no peer can send before it is given: a count alone ("#id-1", "#id-2") never repeats, and a peer
+   *  that sends "#id-1" first makes two things one value.
+   *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
    *  does not (a test harness knows them). */
