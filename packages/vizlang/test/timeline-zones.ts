@@ -6,6 +6,7 @@ import { RType, Value, buildModel } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { Action, Semantics, State } from "../src/run/step.js";
 import { check } from "../src/check/oracle.js";
+import { type FoundBy, type Mutation, type MutantGate, eachMutant, foundBy } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -385,6 +386,99 @@ component C for S { on cli?Go(at) { if at < now(H) + ${v} { send cli!Bad } } }
 `);
   const e47 = edge(String(2 ** 47)), e52 = edge(String(2 ** 52));
   line(e47.result === "proved" && e52.result === "inconclusive", `a singleton window at 2^47: ${brief(e47)}; at 2^52: ${brief(e52)}`);
+}
+
+// ---- what the split on the atoms of G* is given: the constants of every comparison of two stored values
+
+/** `end`: what is done at the last step of the second count, Bad or Good */
+interface Drift { end: string; types?: string; vars?: string; first?: string; /** the type of a field `w` of the second count's message */ w?: string }
+const when = (bad: string) => `if t3 != none and ${bad} { send cli!Bad } else { send cli!Good }`, THREE = "type W = int[3..3]", RANGE = "type W = int[0..3]";
+/** A comparison of two stored values: each place that its offset may come from, and each operator. The offset is 3, as one of c gives
+ *  the atoms of c - 1, c and c + 1: with 1, the program would not need more than an offset of 0 gives. */
+const forms: Record<string, Drift> = {
+  "t2 < t1 + 3": { end: when("t2 < t1 + 3 and now(H) >= t3 + 3") },
+  "t1 + 3 > t2": { end: when("t1 + 3 > t2 and now(H) >= t3 + 3") },
+  "t2 > t1 + 3": { end: when("t2 > t1 + 3 and now(H) <= t3 + 3") },
+  "t2 <= t1 + 3": { end: when("t2 <= t1 + 3 and now(H) > t3 + 3") },
+  "t2 >= t1 + 3": { end: when("t2 >= t1 + 3 and now(H) < t3 + 3") },
+  "t2 == t1 + 3": { end: when("t2 == t1 + 3 and now(H) != t3 + 3") },
+  "t2 != t1 + 3": { end: when("t2 != t1 + 3 and now(H) == t3 + 3") },
+  "an offset on each side": { end: when("t2 - 1 <= t1 + 2 and now(H) > t3 + 3") },
+  "the offset in a variable": { types: THREE, vars: "var w: W", first: "w = 3", end: when("t2 <= t1 + w and now(H) > t3 + 3") },
+  "the largest value of its type": { types: RANGE, vars: "var w: W", first: "w = 3", end: when("t2 <= t1 + w and now(H) > t3 + w") },
+  "the least value of its type": { types: RANGE, vars: "var w: W", first: "w = 0", end: when("t2 <= t1 + w and now(H) > t3 + w") },
+  "the offset in a map": { types: `type K = int[0..0]\n${THREE}`, vars: "var d: map K -> { w: W } max 1", first: "d[0] = { w: 3 }", end: `if 0 in d { ${when("t2 <= t1 + d[0].w and now(H) > t3 + 3")} }` },
+  "the offset in a message": { types: THREE, w: "W", end: when("t2 <= t1 + w and now(H) > t3 + 3") },
+  "an element of a set, in a 'for'": { types: THREE, vars: "var d: set W max 1\n  var hit: bool", first: "add 3 to d", end: `for w in d { if t3 != none and t2 <= t1 + w and now(H) > t3 + 3 { hit = true } }  if hit { send cli!Bad } else { send cli!Good }` },
+  "a key of a map, in an 'exists'": { types: THREE, vars: "var d: map W -> { kept: bool } max 1", first: "d[3] = { kept: true }", end: when("exists w in d: (t2 <= t1 + w and now(H) > t3 + 3)") },
+};
+const FORMS = Object.keys(forms), goal = "goal bad: reach cli!Bad", never = "property no_bad: never cli!Bad";
+/** Two counts of N steps of P on one timeline, the second started `t2 - t1` after the first. A count goes on only when the counter is P
+ *  after its last step, so at the last step of each, `now(H) - t3` is `t2 - t1`: no run has the one at most 3 and the other above. The
+ *  zones forget it, for the counter is then further from t1 and t2 than any guard asks. P is 8: with one near 3, the order of the steps tells
+ *  the two differences apart, without the split. */
+const drift = (claim: string, f: Drift, N = 2, P = 8): [string, string] => [`
+type H = timeline
+${f.types ?? ""}
+contract Chan {
+  message First
+  message Second
+  message A
+  message B${f.w ? `(w: ${f.w})` : ""}
+  message Good
+  message Bad
+  queue 1
+  protocol { initial S0  S0 ? First -> S1  S1 ? A -> S1  S1 ? Second -> S2  S2 ? A -> S2  S2 ? B -> S2  S2 ! Good -> F  S2 ! Bad -> F  F ? A -> F  F ? B -> F }
+}
+service S {
+  provides cli: Chan
+  ${claim}
+}
+`, `
+component C for S {
+  var t1: H
+  var t2: H
+  var t3: H
+  var p: H
+  var q: H
+  ${f.vars ?? ""}
+  var n: int[0..${N}]
+  var k: int[0..${N}]
+  on cli?First { t1 = now(H)  p = now(H)  ${f.first ?? ""} }
+  on cli?Second { t2 = now(H)  q = now(H) }
+  on cli?A { if n < ${N} and now(H) == p + ${P} { n = n + 1  if n < ${N} { p = now(H) } else { p = none  t3 = now(H) } } }
+  on cli?B${f.w ? "(w)" : ""} { if k < ${N} and now(H) == q + ${P} { k = k + 1  if k < ${N} { q = now(H) } else { q = none  ${f.end} } } }
+}
+`];
+console.log("[what the split is given]");
+{
+  const show = (f: () => R): string => { try { const r = f(); return r.result === "violation" ? `violation/${r.kind}` : r.result; } catch (e) { return `throws ${(e as Error).message.slice(0, 80)}`; } };
+  const none = "violation/unreachable_goal", plain = { noSplit: true } as Parameters<typeof check>[2];
+  for (const x of FORMS) {
+    // the reference has every difference up to 6
+    const got = [show(() => check(...drift(goal, forms[x]))), show(() => check(...drift(goal, forms[x]), plain))], ref = reference(...drift(never, forms[x]), 22);
+    line(got.join() === [none, "proved"].join() && ref.found === null, `${x}: no run reaches Bad (${got[0]}; the reference: ${ref.found ?? "none"}, ${ref.states} states); without the split the goal is ${got[1]}, which is wrong`);
+  }
+  const LINES = "check/lines.ts", OFFSETS = "for (const d of [c - 1, c, c + 1, -c - 1, -c, -c + 1])";
+  const mutations: (Mutation & { by: FoundBy<"forms"> })[] = [
+    { name: "the zones of a timeline are not split", file: LINES, from: "    if (split) for (let p = 1;", to: "    if (false) for (let p = 1;", by: { forms: ["t2 < t1 + 3"] } },
+    { name: "an offset is added where it is taken away", file: LINES, from: "[b.off[0] - hi, b.off[1] - lo]", to: "[b.off[0] + lo, b.off[1] + hi]", by: { forms: ["an offset on each side"] } },
+    { name: "an offset in a variable or a message gives no constant", file: LINES, from: 'if (e.k === "id") return rangeOf(scope.get(e.name));', to: 'if (e.k === "id") return [0, 0];', by: { forms: ["the offset in a variable"] } },
+    { name: "one in a message gives none", file: LINES, from: "if (h.params[i]) base.set(h.params[i], f.type);", to: "", by: { forms: ["the offset in a message"] } },
+    { name: "one in a map gives none", file: LINES, from: "return rangeOf(m?.k === \"map\" ? m.fields.find((f) => f.name === e.field)?.type : undefined);", to: "return [0, 0];", by: { forms: ["the offset in a map"] } },
+    { name: "an element of a set gives none", file: LINES, from: '(t?.k === "map" || t?.k === "set" ? t.key : undefined)', to: '(t?.k === "map" ? t.key : undefined)', by: { forms: ["an element of a set, in a 'for'"] } },
+    { name: "a key of a map gives none", file: LINES, from: '(t?.k === "map" || t?.k === "set" ? t.key : undefined)', to: '(t?.k === "set" ? t.key : undefined)', by: { forms: ["a key of a map, in an 'exists'"] } },
+    { name: "only the least value of a type gives a constant", file: LINES, from: "for (let c = lo; c <= hi; c++) for", to: "for (const c of [lo]) for", by: { forms: ["the largest value of its type"] } },
+    { name: "only the largest does", file: LINES, from: "for (let c = lo; c <= hi; c++) for", to: "for (const c of [hi]) for", by: { forms: ["the least value of its type"] } },
+    { name: "a comparison gives the constant of <= alone", file: LINES, from: OFFSETS, to: "for (const d of [c])", by: { forms: ["t2 < t1 + 3"] } },
+    { name: "it gives that of < alone", file: LINES, from: OFFSETS, to: "for (const d of [c - 1])", by: { forms: ["t2 <= t1 + 3"] } },
+    ...["for", "agg"].map((k): Mutation & { by: FoundBy<"forms"> } => ({ name: `a comparison inside '${k === "for" ? k : "exists"}' gives none`, file: LINES, from: '      if ((o.k === "for" || o.k === "agg")', to: `      if (o.k === "${k}") return;\n      if ((o.k === "for" || o.k === "agg")`, by: { forms: [k === "for" ? "an element of a set, in a 'for'" : "a key of a map, in an 'exists'"] } })),
+  ];
+  await eachMutant(mutations, (m, mutated) => {
+    const gates: Record<"forms", MutantGate> = { forms: { programs: () => FORMS, bad: (x) => { const r = show(() => mutated(...drift(goal, forms[x])) as R); return r === none ? null : `the goal that no run reaches: ${r}`; } } };
+    const r = foundBy(m.name, (m as (typeof mutations)[number]).by, gates, process.argv.includes("--find"));
+    line(r.ok, r.text);
+  });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

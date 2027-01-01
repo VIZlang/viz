@@ -26,6 +26,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
+  durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
+  loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of
+  2^47 ms, or 22 of 2^46 ms, a violation that `viz run` reaches was not found. Now each sum is checked before it is kept, and the search stops there: `inconclusive`, exit
+  code 3, with the new code `limit.beyond_exact`, and a reason that says what to do. A violation whose counterexample has an instant at or beyond 2^53 ms was an
+  internal error (exit code 4), and has that code too. On a timeline, a violation whose values span more than 2^53, with a counter that stays below it, was an internal error,
+  and is now given with its counterexample. No other program changes: neither result nor count.
 - **Two messages of one step were lost where their receiver was served by `serveHttp`.** `serveDurable` hands the messages that one step sends on one queue in one request, `POST {base}/v0/{entity}/{port}`. `serveHttp` answered it 404, so the
   sender settled all of them lost after three tries, with a notice. `serveHttp` now takes such a unit, with and without `authenticate` or `cors`: 200 `"taken"` with the outcome of each message in `deliveries`,
   503 `"deferred"` or 500 `"refused"` where nothing of it was taken; and a retry of a unit that was taken gets the answer again from the record of each message (L0-F27 of docs/design/durable-l0.md). On a port that the component provides, without a broker, nothing of a unit runs that has a message on record after one that is not, since that one may have been taken before (500 `runtime.recorded_not_run`): its sender keeps the unit, and tells its host, until `settleUnit` or its next run.

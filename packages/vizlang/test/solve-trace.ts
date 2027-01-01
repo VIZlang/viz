@@ -1,7 +1,8 @@
 // The solver of the concrete instants of a counterexample with time (check/timed.ts, solveTrace) against a direct one:
 // the bounds of the trace closed by shortest paths, and the earliest value of each instant taken in order, each one a new
-// bound for the ones after it. The two give the same instants, or no instants, on random traces; and the solver's cost
-// grows with the steps of the trace and not with their cube.
+// bound for the ones after it, on integers of any size. The two give the same instants, or no instants, on random traces;
+// near 2^53, where a double loses a bit, the solver gives the same or stops; and its cost grows with the steps of the trace
+// and not with their cube.
 //
 //   tsx packages/vizlang/test/solve-trace.ts [--count N]
 import fs from "node:fs";
@@ -9,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ClockOp, TraceStep, solveTrace } from "../src/check/timed.js";
-import { INF, Zone, bc, bns, le, lt } from "../src/check/dbm.js";
+import { INF, bc, bns, le, lt } from "../src/check/dbm.js";
 import { rng } from "./differential/generate-timed.js";
 
 type Last = Parameters<typeof solveTrace>[1];
@@ -19,23 +20,23 @@ let failures = 0;
 const line = (ok: boolean, msg: string) => { if (!ok) failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
 
 /** The direct solver. */
-function direct(steps: TraceStep[], last: Last): ReturnType<typeof solveTrace> {
+type Solved<N> = { digits: number; at: N[]; clock: Map<number, N> } | null;
+function direct(steps: TraceStep[], last: Last): Solved<bigint> {
   for (let digits = 0; digits <= 6; digits++) {
-    const r = directAt(steps, last, 10 ** digits);
-    if (r) return { digits, scale: 10 ** digits, ...r };
+    const r = directAt(steps, last, 10n ** BigInt(digits));
+    if (r) return { digits, ...r };
   }
   return null;
 }
-function directAt(steps: TraceStep[], last: Last, scale: number):
-  { at: number[]; clock: Map<number, number> } | null {
+function directAt(steps: TraceStep[], last: Last, scale: bigint): { at: bigint[]; clock: Map<number, bigint> } | null {
   // variables: 0 = T_0, then T_j and the clocks in the order they appear
   const vars: string[] = ["T0"];
   const idx = new Map<string, number>([["T0", 0]]);
   const v = (name: string) => { if (!idx.has(name)) { idx.set(name, vars.length); vars.push(name); } return idx.get(name)!; };
-  const cons: [number, number, number][] = [];
+  const cons: [number, number, bigint | null][] = [];
   // every value is a whole tick: a strict bound "< c" is "<= c - 1 tick", so the closed system has whole bounds
   // and the earliest value of each instant leaves room for the ones after it
-  const S = (b: number) => (b === INF ? INF : le(bc(b) * scale - (bns(b) ? 0 : 1)));
+  const S = (b: number) => (b === INF ? null : BigInt(bc(b)) * scale - (bns(b) ? 0n : 1n));
   /** u - w <= bound, with the constant in ms */
   const add = (u: number, w: number, bound: number) => cons.push([u, w, S(bound)]);
   const order: number[] = [];
@@ -69,33 +70,34 @@ function directAt(steps: TraceStep[], last: Last, scale: number):
     for (const x of last.inv) add(T, v(`c${x.h}`), le(x.b));
     add(v(`c${last.h}`), T, lt(-last.b));
   }
-  const z = new Zone(new Array(vars.length * vars.length).fill(INF), vars.map((_x, i) => i));
-  for (let i = 0; i < vars.length; i++) z.m[i * vars.length + i] = 1;
-  for (const [u, w, b] of cons) z.m[u * vars.length + w] = Math.min(z.m[u * vars.length + w], b);
-  z.close();
-  if (z.empty()) return null;
-  const value = new Map<number, number>([[0, 0]]);
+  // u - w <= m[u][w], or null for no bound
+  const n = vars.length, m = vars.map((_x, i) => vars.map((_y, j): bigint | null => (i === j ? 0n : null)));
+  /** a bound, through which every path may go; false when there is a cycle below 0 */
+  const bind = (u: number, w: number, b: bigint | null): boolean => {
+    if (b === null || (m[u][w] !== null && m[u][w]! <= b)) return true;
+    if (m[w][u] !== null && m[w][u]! + b < 0n) return false;
+    const row = [...m[w]];
+    for (let i = 0; i < n; i++) if (m[i][u] !== null) for (let j = 0; j < n; j++) if (row[j] !== null) { const v = m[i][u]! + b + row[j]!; if (m[i][j] === null || v < m[i][j]!) m[i][j] = v; }
+    return true;
+  };
+  for (const c of cons) if (!bind(...c)) return null;
+  const value = new Map<number, bigint>([[0, 0n]]);
   for (const x of order) {
     if (value.has(x)) continue;
-    // x - T0 <= hi; T0 - x <= -lo
-    const up = z.at(x, 0), down = z.at(0, x);
-    // the earliest value (all bounds are whole ticks and non-strict)
-    let g = down === INF ? 0 : -bc(down);
-    if (g < 0) g = 0;
-    if (up !== INF && (g > bc(up) || (g === bc(up) && !bns(up)))) return null;
-    z.constrain(x, 0, le(g)).constrain(0, x, le(-g));
-    if (z.empty()) return null;
+    // the earliest value: T0 - x <= -lo, and none before T0
+    const down = m[0][x], g = down === null || down > 0n ? 0n : -down;
+    if (!bind(x, 0, g) || !bind(0, x, -g)) return null;
     value.set(x, g);
   }
   // the clocks made at an exact offset follow from their step's instant
-  for (let i = 0; i < vars.length; i++) {
+  for (let i = 0; i < n; i++) {
     if (value.has(i)) continue;
-    const up = z.at(i, 0), down = z.at(0, i);
-    if (up === INF || down === INF || bc(up) !== -bc(down)) return null;
-    value.set(i, bc(up));
+    const up = m[i][0], down = m[0][i];
+    if (up === null || down === null || up !== -down) return null;
+    value.set(i, up);
   }
   const at = order.filter((x) => vars[x].startsWith("T")).map((x) => value.get(x)!);
-  const clock = new Map<number, number>();
+  const clock = new Map<number, bigint>();
   vars.forEach((name, i) => { if (name.startsWith("c")) clock.set(Number(name.slice(1)), value.get(i)!); });
   return { at, clock };
 }
@@ -119,7 +121,35 @@ async function changed(...edits: [from: string, to: string][]): Promise<typeof s
 const WORK = "const WORK = 16;", ALONE: [string, string] = [WORK, "const WORK = -1;"];
 const raisedAlone = await changed([WORK, "const WORK = Infinity;"]), eliminatedAlone = await changed(ALONE);
 
-const show = (r: ReturnType<typeof solveTrace>) => JSON.stringify(r && { ...r, clock: [...r.clock].sort((a, b) => a[0] - b[0]) });
+const show = (r: Solved<number | bigint>) => (r ? `${r.digits} digits: ${r.at.join()}; ${[...r.clock].sort((a, b) => a[0] - b[0]).map(([h, v]) => `${h} at ${v}`).join()}` : "none");
+const STOP = "stops";
+/** what a solver says, or that it stops because a number is beyond the exact integers (a changed copy has a class of its own) */
+const said = (solve: typeof solveTrace, steps: TraceStep[], last: Last): string => { try { return show(solve(steps, last)); } catch (e) { return (e as Error).constructor.name === "BeyondExact" ? STOP : (e as Error).message; } };
+
+/** A random trace, by the draws of `rnd`. Half of the traces have constants of 1 ms at most and many strict bounds (`near`): their
+ *  instants need fractions. `size` gives each constant its size. */
+function trace(rnd: () => number, near: boolean, size: (c: number) => number = (c) => c): [TraceStep[], Last] {
+  const int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1)), steps: TraceStep[] = [];
+  let live: { h: number; b: number | null }[] = [], next = 0;
+  const invariants = () => live.filter((x) => x.b !== null).map((x) => ({ h: x.h, b: x.b! }));
+  for (let j = int(1, 7); j > 0; j--) {
+    const inv = invariants(), ops: ClockOp[] = [];
+    for (let k = int(0, 3); k > 0; k--) {
+      const roll = rnd();
+      if (roll < 0.45 || !live.length) {
+        const from = near ? int(-1, 1) : int(-6, 6), more = rnd() < 0.3 ? int(1, 5) : 0, lo = size(from), hi = lo + (more ? size(more) : 0);
+        ops.push({ k: "make", h: ++next, lo, hi, ...(hi > lo ? { w: true as const } : {}) });
+        live.push({ h: next, b: rnd() < 0.5 ? size(int(0, 3)) : null });
+      } else {
+        const x = live[int(0, live.length - 1)].h, y = live[int(0, live.length - 1)].h, b = size(near ? int(0, 1) : int(-7, 7)), bound = rnd() < (near ? 0.9 : 0.4) ? lt(b) : le(b);
+        ops.push(roll < 0.65 ? { k: "bound", a: 0, b: x, bound } : roll < 0.8 ? { k: "bound", a: x, b: 0, bound } : { k: "bound", a: x, b: y, bound });
+      }
+    }
+    steps.push({ inv, ops });
+    if (live.length > 3) live = live.slice(int(0, 2));
+  }
+  return [steps, live.length && rnd() < 0.3 ? { h: live[0].h, b: size(int(0, 9)), inv: invariants().filter((x) => x.h !== live[0].h) } : null];
+}
 
 console.log("[the instants of a trace: the solver against the direct one]");
 {
@@ -131,30 +161,10 @@ console.log("[the instants of a trace: the solver against the direct one]");
     ["the values are read back in the order they were eliminated", "gone.reverse()", "gone"],
   ] as const;
   const mutants = await Promise.all(broken.map(async ([what, from, to]) => ({ what, solve: await changed(ALONE, [from, to]), shown: 0 })));
-  const rnd = rng(23), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
+  const rnd = rng(23);
   let differ = 0, none = 0, whole = 0, fine = 0, first = "";
   for (let i = 0; i < count; i++) {
-    // half of the traces have constants of 1 ms at most and many strict bounds: their instants need fractions
-    const near = i % 2 === 1, steps: TraceStep[] = [];
-    let live: { h: number; b: number | null }[] = [], next = 0;
-    const invariants = () => live.filter((x) => x.b !== null).map((x) => ({ h: x.h, b: x.b! }));
-    for (let j = int(1, 7); j > 0; j--) {
-      const inv = invariants(), ops: ClockOp[] = [];
-      for (let k = int(0, 3); k > 0; k--) {
-        const roll = rnd();
-        if (roll < 0.45 || !live.length) {
-          const lo = near ? int(-1, 1) : int(-6, 6), hi = rnd() < 0.3 ? lo + int(1, 5) : lo;
-          ops.push({ k: "make", h: ++next, lo, hi, ...(hi > lo ? { w: true as const } : {}) });
-          live.push({ h: next, b: rnd() < 0.5 ? int(0, 3) : null });
-        } else {
-          const x = live[int(0, live.length - 1)].h, y = live[int(0, live.length - 1)].h, b = near ? int(0, 1) : int(-7, 7), bound = rnd() < (near ? 0.9 : 0.4) ? lt(b) : le(b);
-          ops.push(roll < 0.65 ? { k: "bound", a: 0, b: x, bound } : roll < 0.8 ? { k: "bound", a: x, b: 0, bound } : { k: "bound", a: x, b: y, bound });
-        }
-      }
-      steps.push({ inv, ops });
-      if (live.length > 3) live = live.slice(int(0, 2));
-    }
-    const last: Last = live.length && rnd() < 0.3 ? { h: live[0].h, b: int(0, 9), inv: invariants().filter((x) => x.h !== live[0].h) } : null;
+    const [steps, last] = trace(rnd, i % 2 === 1);
     const a = solveTrace(steps, last), b = direct(steps, last);
     if (show(eliminatedAlone(steps, last)) !== show(b)) { differ++; first ||= `eliminated: ${JSON.stringify(steps)} ${JSON.stringify(last)}`; }
     for (const m of mutants) if (!m.shown && show(m.solve(steps, last)) !== show(b)) m.shown = i + 1;
@@ -163,6 +173,38 @@ console.log("[the instants of a trace: the solver against the direct one]");
   }
   line(differ === 0 && none > count / 20 && whole > count / 20 && fine > count / 200, `${count} random traces: ${whole} with whole instants, ${fine} with fractions of 1 ms, ${none} with none; ${differ} different${first ? `: ${first}` : ""}`);
   for (const m of mutants) line(m.shown > 0, `mutation '${m.what}': ${m.shown ? `other instants at trace ${m.shown}` : "no trace shows it"}`);
+}
+
+console.log("[the same with instants and bounds near 2^53]");
+{
+  // each kept number of the solver, taken though it may have lost a bit: the traces show an instant that is not the right one
+  const taken = [
+    ["a bound of the trace, in ticks", [], "less.push(exact(k));", "less.push(k);"],
+    ["an instant that rises", [], "value[w] = exact(v);", "value[w] = v;"],
+    ["a bound between two values, when one is eliminated", [ALONE], "    exact(d);\n", ""],
+    ["an instant that is read back", [ALONE], "value[x] = exact(value[u] + d)", "value[x] = value[u] + d"],
+  ] as const;
+  const mutants = await Promise.all(taken.map(async ([what, alone, from, to]) => ({ what, solve: await changed(...alone, [from, to]), shown: 0 })));
+  // an instant 2^47 ms before the first step, and steps that are each 2^51 ms or more after the one before: the last one is below
+  // 2^53, and more than 2^53 after that instant, which is still named when those between them are eliminated
+  const D = 2 ** 47, apart = [2 ** 51, 2 ** 51, 2 ** 51, 2 ** 51 + D / 2 + 1];
+  const early: TraceStep[] = [{ inv: [], ops: [{ k: "make", h: 1, lo: -D, hi: -D }] },
+    ...apart.map((c, i): TraceStep => ({ inv: [], ops: [{ k: "bound", a: 0, b: i + 1, bound: le(-c) }, { k: "make", h: i + 2, lo: 0, hi: 0 }] })), { inv: [], ops: [{ k: "bound", a: 0, b: 1, bound: le(0) }] }];
+  const rnd = rng(29), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1)), n = Math.ceil(count / 2);
+  let first = "", same = 0, stopped = 0, large = 0;
+  for (let i = 0; i <= n; i++) {
+    // constants of -7 to 7 times 2^44 to 2^49 ms, and a few ms beside that
+    const L = 2 ** int(44, 49), [steps, last]: [TraceStep[], Last] = i === n ? [early, null] : trace(rnd, i % 2 === 1, (c) => c * L + (rnd() < 0.5 ? 0 : c < 0 ? -int(0, 3) : int(0, 3)));
+    const r = direct(steps, last), want = show(r);
+    for (const [who, solve] of [["", solveTrace], ["raised: ", raisedAlone], ["eliminated: ", eliminatedAlone]] as const) {
+      const got = said(solve, steps, last);
+      if (got === STOP) stopped++; else if (got === want) same++; else first ||= `${who}${JSON.stringify(steps)} ${JSON.stringify(last)}: ${got}, and it is ${want}`;
+      if (got === want && r?.at.some((x) => x > 2n ** 50n)) large++;
+    }
+    for (const m of mutants) if (!m.shown) { const got = said(m.solve, steps, last); if (got !== STOP && got !== want) m.shown = i + 1; }
+  }
+  line(!first && same > n && stopped > n / 4 && large > n / 20, first || `${n} random traces and one more, by the solver and by each of its two ways alone: ${same} times the right instants, ${large} of them with one above 2^50 ticks, or rightly none; ${stopped} times it stopped`);
+  for (const m of mutants) line(m.shown > 0, `mutation 'what lost a bit is taken: ${m.what}': ${m.shown ? `other instants at trace ${m.shown}` : "no trace shows it"}`);
 }
 
 console.log("[the cost of a long trace]");

@@ -552,7 +552,7 @@ assumptions of the same verdict without it.
 |---|---|---|---|
 | T-LAG | Each firing of T comes within [deadline, deadline + L]: Lemma 1 sums exactly these windows, period after period | monitored, unchanged from 0.1 (timer lag) | the lag breach, through `onBreach` (item 8), at the first late firing |
 | T-ARM | `start T after P` arms T at the step's instant plus P, in the runtime as in the model, so periods add up as in Lemma 1 (no drift correction, no catching up of missed periods) | proven: the runtime runs the generated handler (PO17) and the shared timer code | — |
-| AT14 | The two results AT14 cites from memory (the region closure of Extra_M) | assumed, named, as in AT14, to be checked before the release | — |
+| AT14 | The search of 0.1 is exact: Lemmas 1 and 2, the monotony of Lemma G and the theorem of docs/design/at14-proof.md | proven there, the region closure of Extra_M included (its Lemma F), and checked on the code by `test/extrapolation.ts` | — |
 
 Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 already rests on.
 
@@ -607,7 +607,7 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   show in no verdict, no discrete state and not in the heartbeat's cost: the tail stored without its normalization (a
   tail's constants come from stored zones, so there are finitely many either way, and Extra_M only merges them), the
   tail before R₁ (the order of two successors), and the atoms of G* not intersected again
-  (AT14, section 6: no program found shows it).
+  (AT14, 4.4: with this M the extrapolation keeps the atoms by itself, so there is no program that shows it).
 
 - **After M2's review.** `tails` counts only tails taken, and the gates that ask for enough programs with one
   (`run-timed.ts --periodic`, `test/accelerate.ts`) count those: with no tail ever stored they fail, which a mutation

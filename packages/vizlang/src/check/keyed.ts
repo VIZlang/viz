@@ -25,18 +25,18 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText, ticksOf } from "../run/step.js";
 import { comesBack, MISSES, realRun } from "./waiting.js";
 import { run as runTrace } from "../run/run.js";
-import { Zone, ZoneTable, le } from "./dbm.js";
-import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
+import { BeyondExact, EXACT, Zone, ZoneTable, le } from "./dbm.js";
+import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, dividable, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_RUNS, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
-import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
+import { Choices, LineOp, LineZoneClock, MAX_CONSTANT, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
 
@@ -444,7 +444,7 @@ function choices(present: string[], fresh: string[], ordered: () => string[] = (
  *  cut, or one by pairs, rebuilds it). */
 class ReplayMiss extends Error {}
 /** `viz run` does not give the rebuilt counterexample, or gives it with other names. */
-class NotReproduced extends Error {}
+class NotReproduced extends Error { /** an instant of the trace, as it is written, is read as the tick beside it, or a counter is near 2^53: the numbers may be why */ beside = false; }
 /** The code of a failure's runtime_error (item 10), from the violating step's result, or of a read without a value in the state
  *  (item 9). */
 function stepCode(g: Failure): ReturnType<typeof errorCode> {
@@ -1259,6 +1259,23 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  equivalence of the two states guarantees. */
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
+    try { return violationIn(id, f, count); } catch (e) {
+      if (!(e instanceof BeyondExact || (e instanceof NotReproduced && e.beside))) throw e;
+      return beyond(`the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and ${timed ? "an instant of its counterexample, with the decimals of ms that it needs," : "a counter of a timeline in its counterexample"} is beyond the numbers that are exact (2^53)`, count);
+    }
+  };
+  /** The result where a number would leave the exact integers (`exact` in dbm.ts; docs/design/at14-proof.md, 4.2) */
+  const beyond = (what: string, count: number): Inconclusive => ({
+    result: "inconclusive",
+    reason: `${what}; this is a limit of the numbers, not a verdict: ` +
+      (!timed ? "make the windows and the offsets of the timelines smaller, or hold fewer of their values at once"
+        : dividable(decl) ? "make the durations of the program smaller (all of them, the timer lag included, divided by a common factor give the same result), or hold fewer instants and timers at once"
+          : "hold fewer instants and timers at once (the dates of the program stay as they are, so with its durations divided by a common factor the result can be another)"),
+    states: count,
+    max_states: maxStates, code: "limit.beyond_exact" as const,
+    ...ms(),
+  });
+  const violationIn = (id: number, f: Failure, count: number): CheckResult => {
     everyOrder = false;
     try {
       return violationAs(id, f, count, !sem.pure.size);
@@ -1416,7 +1433,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (acts.some((x) => comesBack(x.act))) return real({ ...f }, acts, {}, (steps, named) => ({ result: "violation", kind: g.kind, detail: named(g.detail), ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms(), ...stepCode(g) }));
     const r = runTrace(service, impl, { trace: acts, maxStates, ends: atRest(f) });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
-    if (!kindOk) throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
+    /** a counter of the run, or a value beside it, may be beyond the exact integers */
+    const far = sem.lines.some((_l, i) => { let at = 0; return sol.some((x) => Math.abs(at += x.delta[i] ?? 0) >= EXACT - MAX_CONSTANT); });
+    if (!kindOk) throw Object.assign(new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`), { beside: far });
     sameNames(r.steps, path.map((p) => p.names));
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
@@ -1608,7 +1627,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const sol = solveTrace(tsteps, last);
     if (!sol) throw new Error("internal error: no concrete instants for the counterexample");
     const T = [0, ...sol.at];
-    const ms2 = (ticks: number) => Number((ticks / sol.scale).toFixed(sol.digits));
+    // from 2^52 ticks on, a decimal of ms may be read as the tick beside it: `viz run` says whether the counterexample is still one
+    let beside = false;
+    const ms2 = (ticks: number) => { const ms = Number((ticks / sol.scale).toFixed(sol.digits)); beside ||= ticksOf(ms, sol.scale) !== ticks; return ms; };
     const acts: unknown[] = [], names: (string | null)[] = [];
     // F5b: the model starts a run with a date clock by `begin`, and ends its units by `tick`; viz run starts at the
     // run's first instant, and a unit ends as time passes
@@ -1639,7 +1660,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       return { result: "violation", kind: "property", detail: lateText(r.property!), property: r.property!, steps: r.steps, states: count, ...ms() };
     }
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
-    if (!kindOk) throw new NotReproduced(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
+    if (!kindOk) throw Object.assign(new NotReproduced(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`), { beside });
     sameNames(r.steps, names);
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
@@ -1747,13 +1768,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
       };
       let d: string | null = null;
-      // (a step past the limit of runs: this state is not compared, and the search meets the limit in it below)
-      try { d = orbit!.selfCheck(s, list); } catch (e) { if (!(e instanceof StepRuns)) throw e; }
+      // (a step past the limit of runs, or a number beyond the exact ones: this state is not compared, and the search meets the
+      // limit in it below)
+      try { d = orbit!.selfCheck(s, list); } catch (e) { if (!(e instanceof StepRuns || e instanceof BeyondExact)) throw e; }
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;
-    const listed = (f: () => Failure | null): Failure | null | StepRuns => {
-      try { return f(); } catch (e) { if (e instanceof StepRuns) return e; throw e; }
+    const listed = (f: () => Failure | null): Failure | null | StepRuns | BeyondExact => {
+      try { return f(); } catch (e) { if (e instanceof StepRuns || e instanceof BeyondExact) return e; throw e; }
     };
     const add1 = (x: Succ): void => {
       transitions++;
@@ -1770,8 +1792,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     };
     const was = transitions, f = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over));
     firstCut = keepCut ?? cutHere;
-    const tooMany = (e: StepRuns) => stopped({ result: "inconclusive", reason: runsReason(e), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
-    if (f instanceof StepRuns) return tooMany(f);
+    const tooMany = (e: StepRuns | BeyondExact) => stopped(e instanceof BeyondExact
+      ? beyond(`after a step from state ${id + 1} of the search, a bound between two ${timed ? "instants" : "values of a timeline"} is a number at or beyond 2^53, where whole numbers are not exact any more`, before)
+      : { result: "inconclusive", reason: runsReason(e), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
+    if (f instanceof StepRuns || f instanceof BeyondExact) return tooMany(f);
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }
     if (f) {
       const known = unsures, r = jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
@@ -1781,7 +1805,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       transitions = was; k = 0; everyOrder = !!opts.everyOrder;
       const rest = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over, () => false));
       firstCut = keepCut ?? cutHere;
-      if (rest instanceof StepRuns) return tooMany(rest);
+      if (rest instanceof StepRuns || rest instanceof BeyondExact) return tooMany(rest);
     }
     if (over) return stopped(budgetResult());
     return null;
