@@ -267,8 +267,8 @@ export interface Row {
   kept?: { at: Position; size: number };
 }
 /** `mark`: it is a marker (`Truncated`), and not a record. `again`: absent while the component still works on it; else its part of the conversation is over without an
- *  `Ack`, and it is handed over again from this time on */
-export interface Held { at: Position; mark?: true; again?: number }
+ *  `Ack`, and it is handed over again from this time on. `by`: the instance that holds it: it alone ends it, and gets it again */
+export interface Held { at: Position; mark?: true; by: string; again?: number }
 
 export interface Log {
   name: string;
