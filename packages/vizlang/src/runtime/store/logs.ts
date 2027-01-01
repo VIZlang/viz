@@ -442,21 +442,21 @@ export class Times {
   clock: Clock | null = null;
   closings: Closing[] = [];
   /** whether the run that has the store has put none on record: its first one tells of the closing before it */
-  private fresh = true;
+  fresh = true;
   /** throws on a clock that is none, that goes back (`least`), or that is not the one of a record of its frame */
   sound(c: Clock | undefined, least: number, parts: readonly TakenPart[]): Clock {
     const { now, next, shut } = c ?? {};
     if (!Number.isSafeInteger(now) || !Number.isSafeInteger(next) || next! < now!) throw new TypeError("a commit of a store that has a log puts the clock on record: now, and until when it is there again");
     if (now! < least) throw new Error(`the clock of the store is at ${least}, and does not go back to ${now}`);
+    if (shut !== undefined && (!Number.isSafeInteger(shut) || shut < (this.clock?.now ?? 0) || shut > now!)) throw new Error(`the store was open at ${this.clock?.now ?? 0}, and is at ${now}: it was not closed from ${shut} on`);
     for (const p of parts) for (const a of p.changes) if (a.do === "append" && a.time !== now) throw new Error(`an append has the time ${a.time}, and the clock of its frame is at ${now}`);
-    if (shut !== undefined && !(Number.isSafeInteger(shut) && shut < now!)) throw new TypeError(`the store was not open from ${shut} on, and that is not before ${now}`);
     return { now: now!, next: next!, ...(shut !== undefined && { shut }) };
   }
   /** a frame of the run that has the store put the clock on record */
-  put(c: Clock): void {
-    if (this.clock && (this.fresh || c.shut !== undefined)) this.closings = opened(this.closings, this.fresh ? this.clock : { now: this.clock.now, next: c.shut! }, c.now);
+  put({ now, next, shut }: Clock): void {
+    if (this.clock && (this.fresh || shut !== undefined)) this.closings = opened(this.closings, this.fresh ? this.clock : { now: this.clock.now, next: shut! }, now);
     this.fresh = false;
-    this.clock = { now: c.now, next: c.next };
+    this.clock = { now, next };
   }
   /** another run has the store */
   opens(): void { this.fresh = true; }

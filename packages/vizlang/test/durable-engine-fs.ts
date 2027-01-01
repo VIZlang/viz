@@ -30,6 +30,8 @@ export class Emu implements EngineFS {
   private fds = new Map<number, number>();
   private nextIno = 1;
   private nextFd = 3;
+  /** the bytes that the disk has for files: an append beyond it writes what fits, and a new file is not made (`ENOSPC`) */
+  room = Infinity;
   /** called before every operation (G4 takes its crash images there) */
   before?: (e: OpEvent) => void;
   /** called after every operation that returned */
@@ -43,14 +45,19 @@ export class Emu implements EngineFS {
   }
   private ino(name: string): number { const i = this.dir.get(name); if (i === undefined) throw err("ENOENT", name); return i; }
   private node(fd: number): Inode { const i = this.fds.get(fd); if (i === undefined) throw err("EBADF", String(fd)); return this.inodes.get(i)!; }
+  /** the bytes of the files that have a name, or are open */
+  used(): number { const open = new Set(this.fds.values()); return [...this.inodes].reduce((a, [i, n]) => a + (n.nlink > 0 || open.has(i) ? n.data.length : 0), 0); }
+  private free(): number { return this.room === Infinity ? Infinity : this.room - this.used(); }
 
   list(): string[] { return this.run({ op: "list", arg: "" }, () => [...this.dir.keys()].sort()); }
   read(name: string): Uint8Array { return this.run({ op: "read", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data)); }
+  release(): void { /* nothing is kept open */ }
   readAt(name: string, off: number, len: number): Uint8Array { return this.run({ op: "readAt", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data.subarray(off, off + len))); }
   exists(name: string): boolean { return this.run({ op: "exists", arg: name }, () => this.dir.has(name)); }
   create(name: string, data: Uint8Array): void {
     this.run({ op: "create", arg: name, bytes: data }, () => {
       if (this.dir.has(name)) throw err("EEXIST", name);
+      if (data.length > this.free()) throw err("ENOSPC", name);
       const i = this.nextIno++, b = Buffer.from(data);
       this.inodes.set(i, { data: b, dur: Buffer.from(b), nlink: 1 });
       this.dir.set(name, i); this.pend.push({ t: "set", name, ino: i });
@@ -81,7 +88,11 @@ export class Emu implements EngineFS {
   }
   append(fd: number, data: Uint8Array): void {
     const e: OpEvent = { op: "append", arg: String(fd), bytes: data };
-    this.run(e, () => { const n = this.node(fd); n.data = Buffer.concat([n.data, Buffer.from(data)]); e.end = n.data.length; });
+    this.run(e, () => {
+      const n = this.node(fd), fits = Math.min(data.length, Math.max(0, this.free()));
+      n.data = Buffer.concat([n.data, Buffer.from(data.subarray(0, fits))]); e.end = n.data.length;
+      if (fits < data.length) throw err("ENOSPC", String(fd));
+    });
   }
   fdatasync(fd: number): void { this.run({ op: "fdatasync", arg: String(fd) }, () => { const n = this.node(fd); n.dur = Buffer.from(n.data); }); }
   fstat(fd: number): { size: number; nlink: number } { return this.run({ op: "fstat", arg: String(fd) }, () => { const n = this.node(fd); return { size: n.data.length, nlink: n.nlink }; }); }
@@ -93,7 +104,7 @@ export class Emu implements EngineFS {
     const e = new Emu();
     for (const [i, n] of this.inodes) e.inodes.set(i, { data: Buffer.from(n.data), dur: Buffer.from(n.dur), nlink: n.nlink });
     e.dir = new Map(this.dir); e.durDir = new Map(this.durDir); e.pend = [...this.pend]; e.fds = new Map(this.fds);
-    e.nextIno = this.nextIno; e.nextFd = this.nextFd;
+    e.nextIno = this.nextIno; e.nextFd = this.nextFd; e.room = this.room;
     return e;
   }
   /** the names and contents, for memoization */
@@ -213,6 +224,7 @@ export class ActorFS implements EngineFS {
   }
   list() { return this.op("list", () => this.emu.list()); }
   read(name: string) { return this.op(`read ${name}`, () => this.emu.read(name)); }
+  release() { /* nothing is kept open */ }
   readAt(name: string, off: number, len: number) { return this.op(`readAt ${name} ${off} ${len}`, () => this.emu.readAt(name, off, len)); }
   exists(name: string) { return this.op(`exists ${name}`, () => this.emu.exists(name)); }
   create(name: string, data: Uint8Array) { return this.op(`create ${name}`, () => this.emu.create(name, data)); }

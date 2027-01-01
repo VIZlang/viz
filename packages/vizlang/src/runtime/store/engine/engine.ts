@@ -10,6 +10,9 @@
 //                       recovery starts from the highest
 //   tail-K-L.viz        a side file: the bytes of log-K from offset L, a last frame that may have been acknowledged and
 //                       fails its hash (6.5 step 3); its instance stays quarantined while the side file exists
+//   body-NNNNNN.viz     a second name of a segment in which bodies of the records of a log are (docs/design/log-store.md 5): it stays while one of them is
+//                       read from there, also when a compaction has taken the first name away
+//   ROOM-g              the reserve of run g, when its store has a log: what gives way when the disk is full (log-store.md 6)
 //   STOP-g              the stop record of run g (durable-op6.md R6); its own one says where its log ended
 //   RUN-g               the mark that run g has fenced the store (`mark`): with the stop records, what tells that a file of the log is gone
 //   LOCK-g              the lock files (lock.ts)
@@ -17,9 +20,10 @@
 import crypto from "node:crypto";
 import { canonical, sha256, type Json } from "../canonical.js";
 import { plain } from "../plain.js";
-import { MemoryStore, takeTxn, type Taken } from "../memory.js";
-import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
-import { FORMAT, FT, classify, encodeFrame, formatOf, frameOf, laterAppend, placed, scan, validAfter, type Frame } from "./frame.js";
+import { lengthsOf, type TakenPart, type Thing } from "../logs.js";
+import { MemoryStore, noticeOf, takeChange, takeTxn, type Taken, type TakenLogs } from "../memory.js";
+import { checkInstance, outboxOf, type Clock, type Closing, type CommitId, type CommitResult, type FenceResult, type Identity, type LogState, type LogTxn, type Look, type Position, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
+import { FORMAT, FT, classify, encodeFrame, formatOf, frameOf, laterAppend, placed, scan, validAfter, wideFrame, type Frame, type Of } from "./frame.js";
 import { CopyFS, codeOf, heldUp, noRoom, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
@@ -28,7 +32,9 @@ export const baseName = (m: number): string => `BASE-${pad(m)}`;
 /** the second name of a segment that has bodies of records (docs/design/log-store.md 5) */
 export const bodyName = (n: number): string => `body-${pad(n)}.viz`;
 const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, RUN_RE = /^RUN-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
-const LOCK_RE = /^LOCK-(\d+)$/;
+const LOCK_RE = /^LOCK-(\d+)$/, BODY_RE = /^body-(\d+)\.viz$/, ROOM_RE = /^ROOM-(\d+)$/;
+/** `room`: the bytes of the reserve. `portion`: the bytes of bodies that one frame of `tend` writes again, at the most (or one body); about the length of a page of a log in a snapshot; and a segment below it is short. A test sets them */
+export const SIZES = { room: 2 ** 20, portion: 2 ** 20 };
 const nums = (names: string[], re: RegExp): number[] => names.map((n) => re.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).sort((a, b) => a - b);
 const top = (names: string[], re: RegExp): number => { const ns = nums(names, re); return ns.length ? ns[ns.length - 1] : 0; };
 
@@ -52,13 +58,34 @@ export interface EngineOptions {
   store?: string;
   /** what runs on the store, as each segment of this run names it (`program()`) */
   program?: Json;
+  /** Of a folder that may have several components: the name of the first one, whose program is `program` when this run serves it (the number 0: what the engine gives without a `view`), and the others that this run serves.
+   *  Each has instances of its own, and the logs are of all */
+  first?: string;
+  parts?: readonly { name: string; program: Json }[];
+  /** it runs on a copy, for a look: it makes no reserve */
+  copy?: true;
 }
+/** A component on record, by its number. `program`: in a segment, when its run serves it; in a snapshot, that of its last commit. That of the first one, whose number is 0, is in the field it always had */
+interface PartOf { n: number; name: string; program?: Json }
+/** where the body of a record is: in which segment, from where on, and how long it is */
+interface Place { n: number; off: number; len: number }
+/** what the logs have of the bodies in one segment: how many, and how long they are together; `size`: of the whole file; `named`: it has its second name */
+interface Bodies { count: number; bytes: number; size: number; named: boolean }
 /** what the last recovery found: notices (void frames beyond a seal, torn tails, clean stops), and the instances
  *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts); `torn`: the segments that this
  *  recovery found to end within a frame, when their run left no word of where its log ended */
-export interface Report { notices: string[]; quarantined: { x: string; file: string }[]; torn: { file: string; bytes: number }[] }
+export interface Report { notices: string[]; quarantined: { x: string; file: string; of?: Of }[]; torn: { file: string; bytes: number }[] }
 
-interface SegBody { g: number; nonce: string; store: string; seal?: number; program?: Json }
+interface SegBody { g: number; nonce: string; store: string; seal?: number; program?: Json; parts?: PartOf[] }
+/** the body of a WIDE frame: a transaction of an instance (`x`, `expect`, `T`), or of none (`c`) */
+interface WideBody { g: number; nonce: string; of: number; x?: string; expect?: number; T?: Txn; c?: CommitId; clock?: Clock; logs: TakenPart[] }
+/** the body of a MOVED frame: of each body that is in it the log, where its record is, and its length */
+interface MovedBody { g: number; nonce: string; moves: [log: string, at: Position, len: number][] }
+/** what the first frame of a snapshot has more, when the store has a log. `nonce`: the run whose clock it is, and none when the one that wrote the snapshot has put no clock on record yet */
+interface WideSnap { nonce?: string; clock: Clock | null; closings: Closing[]; files: [n: number, size: number][] }
+/** a page of a log in a snapshot: some of its things, each with the place of its body */
+interface LogPage { log: string; seen: number; c: CommitId; sum: string; things: [Thing, [n: number, off: number, len: number]?][] }
+interface Base { bytes: number; store: string; gens: number[]; program?: Json; parts: PartOf[]; wide?: WideSnap; insts: { x: string; of?: number; state: StateRecord | null; records: StoredRecord[] }[]; pages: LogPage[] }
 interface Seg { n: number; buf: Uint8Array; frames: Frame[]; bad: number }
 
 /** the body of a COMMIT frame: the canonical text of `{ x, expect, g, nonce, T }` for the T that was taken, in pieces, none of which is
@@ -68,6 +95,16 @@ function commitBody(x: string, expect: number, g: number, nonce: string, t: Take
   return ['{"T":{"commit":', commit!, `,"del":${canonical(t.del)},"outbox":[`, ...outbox.flatMap((o, i) => (i ? [",", o] : [o])),
     '],"state":', t.reg, `},"expect":${canonical(expect)},"g":${canonical(g)},"nonce":${canonical(nonce)},"x":${canonical(x)}}`];
 }
+/** the same of a WIDE frame: `{ T, c, clock, expect, g, logs, nonce, of, x }`, less what it has none of */
+function wideBody(g: number, nonce: string, of: number, on: TakenLogs | undefined, own?: { x: string; expect: number; t: Taken }): string[] {
+  const rest = { ...(!own && { c: on!.c }), ...(on?.clock && { clock: on.clock }), ...(own && { expect: own.expect }), g, logs: on?.parts ?? [], nonce, of, ...(own && { x: own.x }) };
+  return own ? [...commitBody(own.x, own.expect, g, nonce, own.t).slice(0, -1), `},${canonical(rest).slice(1)}`] : [canonical(rest)];
+}
+/** where the bodies are that came with these parts, when the first one begins at `off` of the segment `n` */
+function placesOf(parts: readonly TakenPart[], n: number, off: number): (body: number) => Place {
+  const places = lengthsOf(parts).map((len) => { const p = { n, off, len }; off += len; return p; });
+  return (body) => places[body]!;
+}
 /** apply a transaction of the log to the index: the register, the inserts, the deletes (2.3) */
 function apply(idx: MemoryStore, x: string, T: Txn): void {
   idx.write(x, T.state);
@@ -75,8 +112,58 @@ function apply(idx: MemoryStore, x: string, T: Txn): void {
   for (const k of T.del) idx.remove(x, k);
 }
 
+/** what each operation of a store is, of one that serves several components: `of`, its name (undefined: the first one) */
+type Served = {
+  look(of?: string): Look;
+  fence(h: number, of?: string): FenceResult;
+  quarantined(of?: string): { x: string; why: string }[];
+  read(x: string, of?: string): Snapshot;
+  commit(x: string, expect: number, g: number, T: Txn, of?: string): CommitResult;
+  list(of?: string): string[];
+  stop(g: number, notice: Json, of?: string): void;
+  stopRecord(g: number, of?: string): Json | undefined;
+  view(component: string): Store;
+} & Required<Pick<Store, "doubted" | "stops" | "id" | "log" | "logs" | "body" | "change" | "times" | "identity">>;
+/** such a store, for one of them */
+export class View implements Store {
+  constructor(private readonly e: Served, readonly component: string) {}
+  look(): Look { return this.e.look(this.component); }
+  fence(h: number): FenceResult { return this.e.fence(h, this.component); }
+  quarantined() { return this.e.quarantined(this.component); }
+  doubted() { return this.e.doubted(); }
+  read(x: string): Snapshot { return this.e.read(x, this.component); }
+  commit(x: string, expect: number, g: number, T: Txn): CommitResult { return this.e.commit(x, expect, g, T, this.component); }
+  list(): string[] { return this.e.list(this.component); }
+  outbox(x: string) { return outboxOf(this.read(x)); }
+  stop(g: number, notice: Json): void { this.e.stop(g, notice, this.component); }
+  stops() { return this.e.stops(); }
+  stopRecord(g: number): Json | undefined { return this.e.stopRecord(g, this.component); }
+  id(): string { return this.e.id(); }
+  log(name: string): LogState | undefined { return this.e.log(name); }
+  logs(): string[] { return this.e.logs(); }
+  body(log: string, at: Position): Json | undefined { return this.e.body(log, at); }
+  change(g: number, T: LogTxn): CommitResult { return this.e.change(g, T); }
+  times() { return this.e.times(); }
+  identity(): Identity { return this.e.identity(); }
+  view(component: string): Store { return this.e.view(component); }
+}
+
 export class Engine implements Store {
   private idx = new MemoryStore();
+  /** the numbers of the components on record, by name; none, when the folder was only ever served for one */
+  private parts = new Map<string, number>();
+  /** of each segment in which bodies of records are, and of the open one, what the logs have there */
+  private files = new Map<number, Bodies>();
+  /** whether the reserve is there */
+  private room = false;
+  /** the disk was full, and there is no reserve since: only what makes room is written until there is one again */
+  private cramped = false;
+  /** the highest segment that the snapshot covers; and the bodies that are to be written again, each with the segment that it was in */
+  private covered = 0;
+  private moving: { log: string; at: Position; n: number }[] = [];
+  /** the components that this run serves, and of each that has stopped its notice; and whether the stop record of the run is written */
+  private served = new Map<string | undefined, string | null>();
+  private over = false;
   /** this run's generation (0: not open), and the store's as this run knows it */
   private g = 0;
   private F = 0;
@@ -91,7 +178,7 @@ export class Engine implements Store {
   /** whether the last new segment got its name; and its temporary name, when that is there still, its deletion held up */
   private linked = false;
   private twin: string | null = null;
-  /** the link count of the open segment: 1, and 2 while its temporary name is there */
+  /** the link count of the open segment: 1, one more while its temporary name is there, and one more once it has its second name */
   private links = 1;
   /** what could not be deleted yet, by name, with the error: files that no recovery reads (6.5 step 1) */
   readonly left = new Map<string, unknown>();
@@ -101,7 +188,8 @@ export class Engine implements Store {
   /** how many segments that the base covers are there still: one that is held up keeps those after it */
   kept = 0;
   private storeId = "";
-  private by: Json | undefined;
+  /** of each component, by its number, the program that made its last commit */
+  private by = new Map<number, Json | null>();
   /** the generations that fenced the store (durable-op6.md 3.1, `stops()`) */
   private gens = new Set<number>();
   private closed = false;
@@ -125,7 +213,28 @@ export class Engine implements Store {
   }
   /** the program whose state the store has, as the last look, or this run's fence, read it: the one that the segment of the last commit names
    *  (null: it names none). None: no commit was made. A run that only fenced the store has changed no state, so it is not that one's */
-  program(): Json | undefined { return this.by; }
+  program(of?: string): Json | undefined { return this.by.get(this.number(of)); }
+  /** the components on record, the first one first, as the last look, or this run's fence, read them: none, when the folder was only ever served for one */
+  components(): string[] { return [...this.parts.keys()]; }
+  /** What the newest file says: its name; the program, as `newest` has it; and the components on record, each with its program when the run that wrote the file served it (or, of a snapshot, when it has made a commit).
+   *  A file says this from its first byte on, so it is not read again while it is the newest one (`newestFile`). It changes nothing */
+  recorded(): { file: string; program?: Json; parts: { name: string; program?: Json }[] } {
+    this.open();
+    const names = this.fs.list(), n = top(names, SEG_RE), M = top(names, BASE_RE), file = this.newestFile(names), its = n > M ? this.segHead(n) : M > 0 ? this.readBase(M) : null;
+    return { file, ...(n > M && its && { program: its.program ?? null }), parts: (its?.parts ?? []).map(({ n, name, program = n === 0 ? its!.program : undefined }) => ({ name, ...(program && { program }) })) };
+  }
+  newestFile(names = this.fs.list()): string { const n = top(names, SEG_RE), M = top(names, BASE_RE); return n > M ? segName(n) : M > 0 ? baseName(M) : ""; }
+  /** the components that this run serves, and that have not stopped */
+  serving(): (string | undefined)[] { return [...this.served].filter(([, n]) => n === null).map(([name]) => name); }
+  /** the number of a component: 0 of the first one; -1: it is not on record */
+  private number(of: string | undefined): number { return of === undefined ? 0 : this.parts.get(of) ?? -1; }
+  private own(of: string | undefined): MemoryStore { return of === undefined ? this.idx : this.idx.view(of); }
+  private its(of: string | undefined): Json | undefined { return of === undefined ? this.o.program : this.o.parts?.find((p) => p.name === of)?.program; }
+  view(component: string): Store {
+    if (component === this.o.first && this.o.program !== undefined) return this;
+    if (!this.its(component)) throw new Error(plain(`this run does not serve the component ${component}`));
+    return new View(this, component);
+  }
   /** the program that the newest segment names (null: none), whatever it did; undefined: there is no log. It changes nothing. Throws when another version of the format wrote the
    *  newest file, the log's or a snapshot whose log is gone: that is asked before anything is written */
   newest(): Json | null | undefined {
@@ -138,11 +247,19 @@ export class Engine implements Store {
   get failure(): unknown { return this.broken; }
   /** whether this run found that it is fenced: by a later run, or since its open segment has not the name or the size that it left it with */
   get beaten(): boolean { return this.F > this.g; }
+  /** the disk was full, and there is no reserve yet: only what makes room is written */
+  get full(): boolean { return this.cramped; }
   /** the bytes of the snapshot, and those of the log after it: a host compacts when the second pass the first (6.6) */
   sizes(): { base: number; log: number } { return { base: this.based, log: this.logged }; }
   /** the instances whose last commit in the log is damaged, and may have been acknowledged (6.5 step 3, Q12) */
-  quarantined(): { x: string; why: string }[] {
-    return this.report.quarantined.map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there. Without the file that commit counts as not made: before it is moved away, find out what the commit answered` }));
+  quarantined(of?: string): { x: string; why: string }[] {
+    return this.report.quarantined.filter((q) => q.x !== "" && (q.of?.component ?? 0) === this.number(of)).map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there. Without the file that commit counts as not made: before it is moved away, find out what the commit answered` }));
+  }
+  /** the logs that such a commit would have changed (all of them, when it does not say which) */
+  doubted(): { log: string; why: string }[] {
+    const logs = this.idx.inOrder(), out = new Map<string, string>();
+    for (const { of, file } of this.report.quarantined) for (const l of of ? of.logs?.flatMap((n) => logs[n] ?? []) ?? logs : []) out.set(l.name, file);
+    return [...out].map(([log, file]) => ({ log, why: `its last frame is damaged, and may have been acknowledged: its bytes are in ${file}, and nothing is done on the log while that file is there. Without the file that frame counts as not made: before it is moved away, find out what it answered` }));
   }
   /** the generation that fenced the store last, as its files say, before this run's fence (0: a new store). It changes nothing */
   last(): number {
@@ -187,10 +304,11 @@ export class Engine implements Store {
   lost(): string | null {
     this.open();
     for (let attempt = 0; attempt < 64; attempt++) {
-      const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE), last = this.last(), K = top(names, TAIL_RE);
+      const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE), last = this.last(), K = top(names, TAIL_RE), B = top(names, BODY_RE);
       if (this.fs.list().join() !== names.join()) continue; // (a run that is judged dead, and is not, still changes it)
       if (M > 0 && n <= M) return `${baseName(M)} is there, and ${segName(M + 1)}, which was made before it, is not`;
       if (K > 0 && K >= n) return `the side file of ${segName(K)} is there, and no segment after it is`;
+      if (B > Math.max(n, M)) return `${bodyName(B)}, a second name of ${segName(B)}, is there, and neither that one nor any after it is`;
       for (const [re, of] of [[STOP_RE, "STOP"], [RUN_RE, "RUN"]] as const) if (top(names, re) > last) return `${of}-${top(names, re)} is there, and the newest file of the log is of ${last ? `the run ${last}` : "no run"}`;
       return null;
     }
@@ -199,7 +317,7 @@ export class Engine implements Store {
   /** whether this run is still the store's, by the writer's check */
   current(): boolean { this.usable(); return this.F === this.g && this.guard(() => this.writerCheck()); }
   /** the version of `x` in the index */
-  version(x: string): number { return this.idx.version(x); }
+  version(x: string, of?: string): number { return this.own(of).version(x); }
 
   /** (each call that reads or writes a file, also one that an engine stopped by an error takes still) */
   private open(): void { if (this.closed) throw new Error("the engine is closed"); }
@@ -228,7 +346,7 @@ export class Engine implements Store {
   }
   /** the temporary files that were left (the segments and snapshots are listed again by each compaction) */
   private tidy(): void {
-    for (const name of [...this.left.keys()]) if (TMP_RE.test(name) && this.drop(name) && name === this.twin) { this.twin = null; this.links = 1; }
+    for (const name of [...this.left.keys()]) if (TMP_RE.test(name) && this.drop(name) && name === this.twin) { this.twin = null; this.links--; }
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -236,12 +354,16 @@ export class Engine implements Store {
 
   /** RESTART step 2 and 3: fence the store with `h` (create the next segment exclusively, then read the log and seal
    *  every segment that has no seal), and take the index from the valid log. `fenced` when a segment of a generation
-   *  not below `h` exists. Throws an EngineError when recovery must stop. */
-  fence(h: number): FenceResult {
+   *  not below `h` exists. Throws an EngineError when recovery must stop. `of`: the component that fences; with the generation that another one
+   *  of this run has fenced the store with, it is served by the same run */
+  fence(h: number, of?: string): FenceResult {
     if (this.broken || this.closed) this.usable();
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
+    if (h === this.g && this.F === h && !this.served.has(of) && !this.over) { this.served.set(of, null); return "ok"; }
     if (h <= this.F) return "fenced";
-    return this.guard(() => this.making(() => this.fenceAt(h)));
+    const r = this.guard(() => this.making(() => this.fenceAt(h)));
+    if (r === "ok") this.served = new Map([[of, null]]);
+    return r;
   }
   /** what makes a segment, and leaves no file open when it stops: on Windows its temporary name would stay until the process ends */
   private making<T>(f: () => T): T {
@@ -252,15 +374,15 @@ export class Engine implements Store {
   /** the store as its log is now, before this run's fence (durable-op6.md 4.7): a recovery of a copy, whose fence and
    *  seals are in memory alone. It changes nothing in the directory, so the run that serves goes on; that run's later
    *  commits are not in what it answers. Throws where a recovery would stop, and when the log changed while it was read */
-  look(): Look {
+  look(of?: string): MemoryStore {
     if (this.closed || this.broken) this.usable();
-    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce });
+    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true });
     if (copy.fence(Number.MAX_SAFE_INTEGER) !== "ok") throw new Error("a look: the log changed while it was read");
     // (a snapshot gives the store's generation, and the copy's own fence is none of the store's)
     const F = Math.max(0, ...[...copy.gens].filter((g) => g < Number.MAX_SAFE_INTEGER));
     if (F) copy.idx.fence(F);
-    this.by = copy.by;
-    return copy.idx;
+    this.by = copy.by; this.parts = copy.parts;
+    return copy.own(of);
   }
 
   private fenceAt(h: number): FenceResult {
@@ -276,7 +398,7 @@ export class Engine implements Store {
     const notices: string[] = [], torn: Report["torn"] = [];
     // the valid parts, from the last segment down: each up to the first seal naming it in the valid part of a later
     // one; a segment with no seal is sealed now, at the end of its whole frames, after its tail is classified
-    const seals = new Map<number, { L: number; from: number }>();
+    const seals = new Map<number, { L: number; from: number; own: boolean }>();
     const valid = new Map<number, number>();
     const toSeal: Seg[] = [];
     for (let i = log.segs.length - 1; i >= 0; i--) {
@@ -287,7 +409,8 @@ export class Engine implements Store {
       else if (sealed) {
         L = sealed.L;
         if (L > s.bad || !s.frames.some((f) => f.end === L)) throw damage(`the seal of ${segName(s.n)} at ${L} is not the end of a whole frame (its whole frames end at ${s.bad})`);
-        if (s.buf.length > L) notices.push(`${segName(s.n)}: ${s.buf.length - L} bytes beyond its seal (frames of a fenced run: void)`);
+        // (a run seals a segment of its own within its first frame alone: when it rolls, where nothing is behind, or for a disk that was full)
+        if (s.buf.length > L) notices.push(`${segName(s.n)}: ${s.buf.length - L} bytes beyond its seal (${sealed.own ? "of an append that the disk had no room for" : "frames of a fenced run"}: void)`);
       } else { L = s.bad; toSeal.push(s); }
       valid.set(s.n, L);
       for (const f of s.frames) {
@@ -296,7 +419,7 @@ export class Engine implements Store {
         const named = f.type === FT.SEAL ? b.seg : f.type === FT.SEG && b.seal !== undefined ? s.n - 1 : 0;
         const len = f.type === FT.SEAL ? b.len : b.seal;
         const was = seals.get(named);
-        if (named > 0 && (!was || was.from > s.n)) seals.set(named, { L: len, from: s.n });
+        if (named > 0 && (!was || was.from > s.n)) seals.set(named, { L: len, from: s.n, own: f.type === FT.SEG });
       }
     }
     // the tails of the segments sealed now (6.5 step 3): damage inside the log stops recovery; a torn append is a
@@ -321,7 +444,7 @@ export class Engine implements Store {
       const after = end ? -1 : laterAppend(tail, s.bad);
       if (after >= 0) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails, and at ${s.bad + after} are bytes that were written after it was on the disk. No kill and no loss of power leaves that; steps that were answered may be among them, of other instances too`);
       if (t.kind === "torn") { if (!end) torn.push({ file: segName(s.n), bytes: tail.length }); notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`); }
-      else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
+      else if (t.type !== FT.COMMIT && t.type !== FT.WIDE) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
       else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);
     }
     // the seals: every segment it read and found unsealed is made durable first, then the seals, in the new segment
@@ -337,10 +460,24 @@ export class Engine implements Store {
     }
     this.syncNewSegment();
     // the index: the snapshot, then the valid part of each segment
-    const idx = new MemoryStore(), gens = new Set<number>(log.base?.gens ?? []);
-    let G = Math.max(0, ...gens), stepped = 0; // (the last segment with a commit)
+    const files = new Map<number, Bodies>(), parts = new Map(next.parts.map((p) => [p.name, p.n]));
+    const idx = new MemoryStore({ id: store, uses: (p, by) => { const { n, len } = p as Place, b = files.get(n)!; b.count += by; b.bytes += by * len; } }), gens = new Set<number>(log.base?.gens ?? []);
+    const own = (n: number, where: string): MemoryStore => {
+      if (n === 0) return idx;
+      for (const [name, k] of parts) if (k === n) return idx.view(name);
+      throw damage(`${where} is of the component ${n}, and none has this number`);
+    };
+    const stepped = new Map<number, number>(); // (of each component, the last segment with a commit)
+    let G = Math.max(0, ...gens), nonce = log.base?.wide?.nonce;
+    for (const [n, size] of [...log.base?.wide?.files ?? [], ...log.segs.map((s) => [s.n, s.buf.length] as const)]) files.set(n, { count: 0, bytes: 0, size, named: false });
     if (log.base && log.base.store !== store) throw damage(`${baseName(log.M)} belongs to the store ${log.base.store}, not ${store}`);
-    if (log.base) for (const b of log.base.insts) { if (b.state) idx.write(b.x, b.state); for (const r of b.records) idx.insert(b.x, r); }
+    if (log.base) for (const b of log.base.insts) { const to = own(b.of ?? 0, baseName(log.M)); if (b.state) to.write(b.x, b.state); for (const r of b.records) to.insert(b.x, r); }
+    for (const p of log.base?.pages ?? []) {
+      const l = idx.made(p.log);
+      for (const [t, at] of p.things) l.load(t, at && { n: at[0], off: at[1], len: at[2] });
+      l.register(p);
+    }
+    if (log.base?.wide) idx.clock.load(log.base.wide.clock, log.base.wide.closings);
     for (const s of log.segs) {
       const L = valid.get(s.n)!;
       if (s.frames[0]?.type !== FT.SEG || s.frames[0].end > L) throw damage(`${segName(s.n)} does not begin with a whole SEG frame`);
@@ -353,6 +490,8 @@ export class Engine implements Store {
           if (b.g < G) throw damage(`${segName(s.n)} has generation ${b.g}, below ${G} before it (E1)`);
           if (store && b.store !== store) throw damage(`${segName(s.n)} belongs to the store ${b.store}, not ${store}`);
           sg = G = b.g; gens.add(sg);
+          if (b.nonce !== nonce) idx.clock.opens(); // (and not where a run goes on in its next segment)
+          nonce = b.nonce;
           continue;
         }
         if (f.type === FT.COMMIT) {
@@ -361,7 +500,22 @@ export class Engine implements Store {
           if (b.x !== f.x) throw damage(`${segName(s.n)}: a COMMIT names ${f.x} in its header and ${b.x} in its body`);
           if (idx.version(b.x) !== b.expect) throw new EngineError("second-writer", `${segName(s.n)} at ${f.start}: a COMMIT of ${b.x} expects version ${b.expect}, the log has ${idx.version(b.x)}`);
           try { apply(idx, b.x, b.T); } catch (e) { throw damage(`${segName(s.n)} at ${f.start}: ${(e as Error).message}`); }
-          stepped = s.n;
+          stepped.set(0, s.n);
+        } else if (f.type === FT.WIDE) {
+          const b = f.body as unknown as WideBody, where = `${segName(s.n)} at ${f.start}`, to = own(b.of, where);
+          const on: TakenLogs | undefined = b.clock && { c: b.T?.state.c ?? b.c!, gen: b.g, parts: b.logs, bodies: [], clock: b.clock };
+          if (b.g !== sg) throw damage(`${where}: a frame of generation ${b.g} in a segment of generation ${sg}`);
+          if ((b.x ?? "") !== f.x || b.of !== f.of!.component) throw damage(`${where}: a frame is of ${JSON.stringify(f.x)} of the component ${f.of!.component} by its header, and of ${JSON.stringify(b.x ?? "")} of ${b.of} by its body`);
+          if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw new EngineError("second-writer", `${where}: a frame was computed on another version of its instance, or of its log, than the files have before it`);
+          try {
+            const staged = to.stage(on, b.T && { x: b.x!, v: b.T.state.v });
+            if (b.T) apply(to, b.x!, b.T);
+            if (staged) to.applyLogs(on!, staged, placesOf(b.logs, s.n, f.texts!));
+          } catch (e) { throw damage(`${where}: ${(e as Error).message}`); }
+          if (b.T) stepped.set(b.of, s.n);
+        } else if (f.type === FT.MOVED) {
+          let off = f.texts!;
+          for (const [log, at, len] of (f.body as unknown as MovedBody).moves) { idx.made(log).move(at, { n: s.n, off, len }); off += len; }
         } else if (f.type === FT.CLOSE) notices.push(`${segName(s.n)}: a clean stop of generation ${sg}`);
         else if (f.type !== FT.SEAL) throw damage(`${segName(s.n)} at ${f.start}: a frame of type ${f.type} in a segment`);
       }
@@ -370,11 +524,21 @@ export class Engine implements Store {
     const quarantined: Report["quarantined"] = [];
     for (const name of this.fs.list().filter((n) => TAIL_RE.test(n)).sort()) {
       const t = classify(this.fs.read(name), Number(TAIL_RE.exec(name)![2]));
-      if (t.kind === "acked?" && t.type === FT.COMMIT) { quarantined.push({ x: t.x, file: name }); stepped = Math.max(stepped, Number(TAIL_RE.exec(name)![1])); } // (a commit that may have been)
+      if (t.kind === "acked?" && (t.type === FT.COMMIT || t.type === FT.WIDE)) { // (a commit that may have been)
+        const n = t.of?.component ?? 0;
+        quarantined.push({ x: t.x, file: name, ...(t.of && { of: t.of }) });
+        if (t.type === FT.COMMIT || t.x !== "") stepped.set(n, Math.max(stepped.get(n) ?? 0, Number(TAIL_RE.exec(name)![1])));
+      }
       else if (t.kind === "unreadable") throw new EngineError("unreadable", `${name}: its header is unreadable`);
       else notices.push(`${name}: names no instance`);
     }
-    const its = log.segs.find((s) => s.n === stepped), by = its ? (its.frames[0].body as unknown as SegBody).program ?? null : log.base?.program;
+    const by = new Map<number, Json | null>();
+    for (const n of new Set([0, ...parts.values()])) {
+      const its = log.segs.find((s) => s.n === stepped.get(n)), b = its && its.frames[0].body as unknown as SegBody, of = (o: { program?: Json; parts?: PartOf[] } | null | undefined) => (n === 0 ? o?.program : o?.parts?.find((p) => p.n === n)?.program);
+      const program = b ? of(b) ?? null : of(log.base);
+      if (program !== undefined) by.set(n, program);
+    }
+    this.named2(files, created);
     // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
     // generations (a lower run that was writing one is fenced: its link fails)
     const names = this.fs.list();
@@ -382,31 +546,51 @@ export class Engine implements Store {
     this.keeps(names, log.M);
     for (const m of nums(names, BASE_RE)) if (m < log.M) this.drop(baseName(m));
     for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.drop(name); }
+    for (const k of nums(names, ROOM_RE)) if (k < h) this.drop(`ROOM-${k}`);
     if (this.fd >= 0) this.fs.close(this.fd);
     this.links = this.twin ? 2 : 1;
     gens.add(h);
     const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
-    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, acked: size, storeId: store, by, gens, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn } });
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, acked: size, storeId: store, by, gens, parts, files, covered: log.M, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn } });
+    if (idx.logs().length && !this.o.copy) this.reserve();
     return "ok";
+  }
+  /** The second names, once the log is read. A segment in which a log has a body has one: it was made before the first body was written, and gets it again from the first name if something else deleted it. One of a segment in which
+   *  none has is of no more use. `open`: the segment of this run */
+  private named2(files: Map<number, Bodies>, open: number): void {
+    const names = this.fs.list();
+    let linked = false;
+    for (const [n, b] of files) {
+      b.named = b.count > 0;
+      if (b.named && !names.includes(bodyName(n))) {
+        if (!names.includes(segName(n))) throw damage(`${bodyName(n)} is gone: ${b.count} records of the logs have their bodies there`);
+        this.fs.link(segName(n), bodyName(n));
+        linked = true;
+      }
+      if (b.count === 0 && n !== open) files.delete(n);
+    }
+    if (linked) this.fs.syncDir();
+    for (const n of nums(names, BODY_RE)) if (!files.has(n) || n === open) this.drop(bodyName(n));
   }
 
   /** the fence's creation (durable-op6.md 4.2): list the segments; if the highest has a generation not below `h`,
    *  `fenced` (null); otherwise create the next one with its SEG frame by an exclusive link, again from the listing if
    *  another run created it first (Lemma E1). The store's id is read again at every attempt: a store another run
    *  created meanwhile has its own, which this run's id must not replace. */
-  private createNext(h: number): { n: number; store: string; bytes: Buffer; fd: number } | null {
+  private createNext(h: number): { n: number; store: string; bytes: Buffer; fd: number; parts: PartOf[] } | null {
     for (let attempt = 0; ; attempt++) {
       if (attempt > 64) throw new Error("fence: the segments kept changing");
       const names = this.fs.list();
       const M = top(names, BASE_RE), n = Math.max(top(names, SEG_RE), M);
       let G = 0, store = "";
-      if (n > M) { const s = this.segHead(n); if (!s) continue; G = s.g; store = s.store; }
-      else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store = b.store; }
+      let had: PartOf[] = [];
+      if (n > M) { const s = this.segHead(n); if (!s) continue; G = s.g; store = s.store; had = s.parts ?? []; }
+      else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store = b.store; had = b.parts; }
       if (G >= h) { this.F = Math.max(this.F, G); return null; }
       if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
-      const body: SegBody = { g: h, nonce: this.o.nonce, store, ...this.named() };
+      const parts = this.numbered(had), body: SegBody = { g: h, nonce: this.o.nonce, store, ...this.named(parts) };
       const fd = this.newSegment(n + 1, body, h);
-      if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
+      if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd, parts };
     }
   }
 
@@ -464,7 +648,16 @@ export class Engine implements Store {
     return frames[0].body as unknown as SegBody;
   }
 
-  private named(): { program?: Json } { return this.o.program === undefined ? {} : { program: this.o.program }; }
+  /** the components on record, and those of this run, each with its number */
+  private numbered(had: readonly PartOf[]): PartOf[] {
+    const all = had.map(({ n, name }) => ({ n, name })), { first } = this.o;
+    if (first !== undefined && !all.length) all.push({ n: 0, name: first });
+    for (const { name } of this.o.parts ?? []) if (!all.some((p) => p.name === name)) all.push({ n: 1 + Math.max(0, ...all.map((p) => p.n)), name });
+    return all;
+  }
+  private named(parts: readonly PartOf[] = [...this.parts].map(([name, n]) => ({ n, name }))): { program?: Json; parts?: PartOf[] } {
+    return { ...(this.o.program !== undefined && { program: this.o.program }), ...(parts.length > 0 && { parts: parts.map(({ n, name }) => ({ n, name, ...(n > 0 && this.its(name) && { program: this.its(name)! }) })) }) };
+  }
 
   private highestGen(segs: Seg[]): number {
     const s = segs[segs.length - 1];
@@ -473,14 +666,15 @@ export class Engine implements Store {
 
   /** a snapshot: SNAP (its segment, the store, the generations that fenced the store), then one BASE frame per
    *  instance; null if it has no name any more */
-  private readBase(m: number): { bytes: number; store: string; gens: number[]; program?: Json; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
+  private readBase(m: number): Base | null {
     let buf: Uint8Array;
     try { buf = ours(baseName(m), this.fs.read(baseName(m))); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
     const { frames, bad } = scan(buf);
-    const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number; program?: Json } | undefined;
-    if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))
+    const head = frames[0]?.body as unknown as { M: number; store: string; gens: number[]; count: number; program?: Json; parts?: PartOf[]; wide?: WideSnap } | undefined;
+    if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE && f.type !== FT.LOG))
       throw damage(`${baseName(m)} is not a whole snapshot`);
-    return { bytes: buf.length, store: head!.store, gens: head!.gens, program: head!.program ?? (head!.count ? null : undefined), insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
+    const insts = frames.slice(1).filter((f) => f.type === FT.BASE).map((f) => ({ x: f.x, ...(f.body as unknown as { of?: number; state: StateRecord | null; records: StoredRecord[] }) })), parts = head!.parts ?? [];
+    return { bytes: buf.length, store: head!.store, gens: head!.gens, program: head!.program ?? (insts.some((b) => b.of === undefined) ? null : undefined), parts, ...(head!.wide && { wide: head!.wide }), insts, pages: frames.filter((f) => f.type === FT.LOG).map((f) => f.body as unknown as LogPage) };
   }
 
   /** the log: the highest base and every segment above it, read whole; again if a file loses its name meanwhile (a
@@ -512,15 +706,21 @@ export class Engine implements Store {
   // the operations (2.3, durable-op6.md 3.1)
 
   /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index; an error at any of them once the append has begun is a panic */
-  commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    const no = this.refuses(x, expect, g); // step 1
+  commit(x: string, expect: number, g: number, T: Txn, of?: string): CommitResult {
+    const idx = this.own(of), no = this.refuses(idx, x, expect, g); // step 1
     if (no) return no;
     // step 2: the frame, checked whole before a byte is written: an instance id the header carries exactly, every key
     // new, every record canonical JSON
     checkInstance(x);
-    const t = takeTxn(x, T), since = this.refuses(x, expect, g); // (T is not read after this; a commit or a fence that an accessor of T made)
+    const t = takeTxn(x, T), since = this.refuses(idx, x, expect, g); // (T is not read after this; a commit or a fence that an accessor of T made)
     if (since) return since;
-    this.idx.checkNew(x, t);
+    if (idx.moved(t.on)) return "conflict";
+    idx.checkNew(x, t);
+    const staged = idx.stage(t.on, { x, v: t.v });
+    if (staged || of !== undefined) return this.wide(x, [this.number(of), ...this.numbers(t.on)], wideBody(g, this.o.nonce, this.number(of), t.on, { x, expect, t }), t.on, (places) => {
+      idx.apply(x, t, staged, places);
+      this.by.set(this.number(of), this.its(of) ?? null);
+    });
     const frame = placed(this.size, frameOf(FT.COMMIT, x, commitBody(x, expect, g, this.o.nonce, t)));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
@@ -530,19 +730,163 @@ export class Engine implements Store {
       // (within the panic: with the frame on the disk and an index that does not have it, the next commit would be of the same version, and the log one that no start takes)
       this.idx.apply(x, t); // step 6
       this.acked = this.size;
-      this.by = this.o.program ?? null;
+      this.by.set(0, this.o.program ?? null);
       return true;
     });
     return ok ? "ok" : "fenced";
   }
 
   /** the answer to a commit that does not stand; throws if the engine is closed or broken */
-  private refuses(x: string, expect: number, g: number): CommitResult | null {
+  private refuses(idx: MemoryStore, x: string, expect: number, g: number): CommitResult | null {
     this.usable();
     if (g < this.F) return "fenced"; // R1: a generation below the store's
-    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // the version check (SA2), with the generation
+    if (idx.version(x) !== expect || g !== this.F) return "conflict"; // the version check (SA2), with the generation
     return null;
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // the logs (docs/design/log-store.md)
+
+  /** a commit without an instance, as `commit` */
+  change(g: number, T: LogTxn): CommitResult {
+    const refuses = (): CommitResult | null => { this.usable(); return g < this.F ? "fenced" : g !== this.F ? "conflict" : null; }, no = refuses();
+    if (no) return no;
+    const t = takeChange(g, T), since = refuses();
+    if (since !== null) return since;
+    if (this.idx.moved(t)) return "conflict";
+    const staged = this.idx.stage(t)!;
+    return this.wide("", [0, ...this.numbers(t)], wideBody(g, this.o.nonce, 0, t), t, (places) => { this.idx.applyLogs(t, staged, places); });
+  }
+  /** the numbers of the logs that a transaction changes: their places in the order in which they were made */
+  private numbers(t: TakenLogs | undefined): number[] {
+    const all = this.idx.inOrder(), made: string[] = [];
+    return (t?.parts ?? []).map((p) => { const n = all.findIndex((l) => l.name === p.log); return n >= 0 ? n : all.length + made.push(p.log) - 1; });
+  }
+  /** The frame of a commit that is of a log, or of a further component, appended as `commit` does it; `apply`: what it changes, once it stands. On a store that has a log a full disk does not end the run: the answer is `full` */
+  private wide(x: string, of: number[], head: string[], t: TakenLogs | undefined, apply: (places: (body: number) => Place) => void): CommitResult {
+    const logs = this.idx.logs().length > 0;
+    // (what makes room is a record that leaves, and nothing that comes)
+    if (this.cramped && !t?.parts.some((p) => p.changes.some((c) => c.do === "leave") && !lengthsOf([p]).length) && !this.guard(() => this.reserve())) return "full";
+    const { frame, texts } = wideFrame(FT.WIDE, x, of, head, (t?.bodies ?? []).map((b) => Buffer.from(b, "utf8")));
+    const r = this.guard(() => this.append(frame, (t?.bodies.length ?? 0) > 0, logs));
+    if (typeof r === "string") return r;
+    this.guard(() => {
+      this.freed();
+      apply(placesOf(t?.parts ?? [], this.n, r + texts));
+      this.acked = this.size;
+      if (!logs && this.idx.logs().length) this.reserve();
+    });
+    return "ok";
+  }
+  /** Appends a frame, durable when it returns: where it begins. `bodies`: it has bodies of records, which are read later by the second name of the segment. `logs`: the store has a log */
+  private append(frame: Buffer, bodies: boolean, logs: boolean): number | "fenced" | "full" {
+    const own = this.files.get(this.n)!;
+    if (bodies && !own.named) {
+      try { this.fs.link(segName(this.n), bodyName(this.n)); } catch (e) {
+        if (logs && noRoom(e)) { this.cramped = true; return "full"; }
+        if (!this.writerCheck()) return "fenced"; // (its first name is gone: a higher run has taken it away)
+        throw e;
+      }
+      own.named = true; this.links++;
+      this.fs.syncDir(); // the name on record before the frame that needs it
+    }
+    const at = placed(this.size, frame);
+    try { this.fs.append(this.fd, at); } catch (e) { if (!logs || !noRoom(e)) throw e; return this.sealed(); }
+    this.size += at.length; this.logged += at.length;
+    own.size = this.size;
+    this.fs.fdatasync(this.fd);
+    return this.writerCheck() ? this.size - frame.length : "fenced";
+  }
+  /** The disk was full within an append. What is there of the frame is void: the run goes on in the next segment, whose first frame says where the one before ends. That needs room, which the reserve gives. Throws when there is none: the run ends */
+  private sealed(): "fenced" | "full" {
+    this.cramped = true;
+    if (this.room) { this.room = false; this.drop(`ROOM-${this.g}`); }
+    const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size, ...this.named() };
+    return this.making(() => {
+      const fd = this.newSegment(this.n + 1, head, this.g);
+      if (fd < 0) return this.fenced(), "fenced";
+      if (this.fs.fstat(this.fd).nlink < this.links) { this.made = -1; this.fs.close(fd); return this.fenced(), "fenced"; }
+      this.syncNewSegment();
+      this.goesOn(fd, encodeFrame(FT.SEG, "", head as unknown as Json).length);
+      return "full";
+    });
+  }
+  /** the run goes on in its next segment, open as `fd`, which has its first frame */
+  private goesOn(fd: number, size: number): void {
+    // (the segment and its size change together, with nothing called between: this run's stop record names both, and one of the old segment's size would say that the new one was cut)
+    const old = this.fd;
+    this.fd = fd; this.n++; this.size = this.acked = size; this.links = this.twin ? 2 : 1;
+    this.files.set(this.n, { count: 0, bytes: 0, size, named: false });
+    this.fs.close(old);
+  }
+  /** the reserve, made where there is none; whether it is there */
+  private reserve(): boolean {
+    if (!this.room) try { this.fs.create(`ROOM-${this.g}`, crypto.randomBytes(SIZES.room)); this.room = true; } catch (e) { if (!noRoom(e)) throw e; }
+    this.cramped = !this.room;
+    return this.room;
+  }
+  /** Deletes the second name of each segment in which no log has a body any more. The frame that took the last one away is on record, and one after it is, or a snapshot: should that frame be damaged on the disk while it is the
+   *  last one, it counts as not made until somebody has looked at it, and the bodies that it took away are there again */
+  private freed(): void {
+    for (const [n, b] of this.files) if (b.count === 0 && n !== this.n) { this.files.delete(n); if (b.named) this.drop(bodyName(n)); }
+  }
+  /** After a compaction: writes the bodies again that are in a segment of which the most is gone (`sparse`), so that the disk has at most twice what is alive of them, beside the open segment (log-store.md 5). `more`: call it again,
+   *  in a later turn (one call writes one frame) */
+  tend(): "done" | "more" | "fenced" {
+    this.usable();
+    if (this.F > this.g) return "fenced";
+    if (this.cramped) return "done";
+    return this.guard(() => {
+      if (!this.moving.length) this.moving = this.sparse();
+      const moves: MovedBody["moves"] = [], texts: Buffer[] = [];
+      let bytes = 0;
+      for (let m = this.moving.at(-1); m; m = this.moving.at(-1)) {
+        const p = this.idx.place(m.log, m.at)?.place as Place | undefined;
+        // (it may have left since, or be written again already: the log and its group have one body)
+        if (p?.n === m.n) {
+          if (bytes > 0 && bytes + p.len > SIZES.portion) break;
+          let text: Buffer | undefined;
+          try { text = this.textAt(m.log, m.at)!; } catch { /* it stays where it is, and the one who asks for it is told */ }
+          if (text && !moves.some(([log, at]) => log === m!.log && at.join() === m!.at.join())) { moves.push([m.log, m.at, p.len]); texts.push(text); bytes += p.len; }
+        }
+        this.moving.pop();
+      }
+      if (!moves.length) return "done";
+      const { frame, texts: first } = wideFrame(FT.MOVED, "", [], [canonical({ g: this.g, nonce: this.o.nonce, moves })], texts), r = this.append(frame, true, true);
+      if (typeof r === "string") { this.moving = []; return r === "full" ? "done" : r; }
+      this.freed();
+      let off = r + first;
+      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }
+      this.acked = this.size;
+      return "more";
+    });
+  }
+  /** the bodies in the segments that the snapshot covers, and of which less than half is such bodies, or that are short: many starts leave many of these */
+  private sparse(): typeof this.moving {
+    const from = new Set([...this.files].filter(([n, b]) => n <= this.covered && b.count > 0 && (b.bytes * 2 < b.size || b.size < SIZES.portion)).map(([n]) => n)), all: typeof this.moving = [];
+    if (from.size) for (const l of this.idx.inOrder()) for (const { t, place } of l.things()) {
+      const n = (place as Place | undefined)?.n;
+      if (n !== undefined && from.has(n)) all.push({ log: l.name, at: (t.value as { at: Position }).at, n });
+    }
+    return all;
+  }
+  log(name: string): LogState | undefined { this.usable(); return this.idx.log(name); }
+  logs(): string[] { this.usable(); return this.idx.logs(); }
+  body(log: string, at: Position): Json | undefined {
+    this.usable();
+    const text = this.textAt(log, at);
+    return text && JSON.parse(text.toString("utf8")) as Json;
+  }
+  /** the text of a body, as its place has it. An error here is of this one body: the run goes on */
+  private textAt(log: string, at: Position): Buffer | undefined {
+    const b = this.idx.place(log, at), p = b?.place as Place | undefined;
+    if (!b || !p) return undefined;
+    const text = Buffer.from(this.fs.readAt(bodyName(p.n), p.off, p.len));
+    if (crypto.createHash("sha256").update(text).digest("hex") !== b.hash) throw damage(`${bodyName(p.n)} at ${p.off}: the body of the record ${at.join(".")} of the log ${log} is not the one that was written`);
+    return text;
+  }
+  times() { this.usable(); return this.idx.times(); }
+  identity(): Identity { this.usable(); return { store: this.storeId, incarnation: this.o.nonce, generation: this.g, logs: this.idx.identity().logs }; }
 
   /** durable-op6.md 4.3: the name of the next segment must not exist, then the open segment must still have a name
    *  and the size this run wrote; otherwise the run is fenced */
@@ -568,18 +912,19 @@ export class Engine implements Store {
       if (s) G = Math.max(G, s.g);
     } catch (e) { if (!(e instanceof EngineError)) throw e; }
     this.F = Math.max(this.F, G);
+    this.fs.release(); // (the later run deletes what it does not need, and a file that is open here would stay)
     return false;
   }
 
   /** a snapshot of `x` and `F` (SA4); the writer's check gives `F` (K6, durable-op6.md 4.3) */
-  read(x: string): Snapshot {
+  read(x: string, of?: string): Snapshot {
     this.usable();
     if (this.F === this.g) this.guard(() => this.writerCheck());
-    const D = this.idx.read(x);
+    const D = this.own(of).read(x);
     return { F: this.F, state: D.state, records: D.records };
   }
 
-  list(): string[] { this.usable(); return this.idx.list(); }
+  list(of?: string): string[] { this.usable(); return this.own(of).list(); }
   outbox(x: string) { return outboxOf(this.read(x)); }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -616,10 +961,7 @@ export class Engine implements Store {
       if (fd < 0) { this.drop(tmp); return this.fenced(), "fenced"; }
       if (!this.stillNamed()) { this.made = -1; this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
-      // (the segment and its size change together, with nothing called between: this run's stop record names both, and one of the old segment's size would say that the new one was cut)
-      const size = encodeFrame(FT.SEG, "", head).length, old = this.fd;
-      this.fd = fd; this.n = n + 1; this.size = this.acked = size; this.links = this.twin ? 2 : 1;
-      this.fs.close(old);
+      this.goesOn(fd, encodeFrame(FT.SEG, "", head as unknown as Json).length);
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
         this.drop(tmp);
@@ -632,6 +974,11 @@ export class Engine implements Store {
       for (const k of nums(names, SEG_RE)) if (k <= n && !this.drop(segName(k))) break; // in increasing order (E2): one that is held up keeps those after it
       this.keeps(names, n);
       for (const m of nums(names, BASE_RE)) if (m < n) this.drop(baseName(m));
+      this.covered = n; this.moving = [];
+      this.freed();
+      // (one that could not be deleted, or that a run made as this one fenced it. None above `n`: that would be of a later run)
+      for (const k of nums(names, BODY_RE)) if (k <= n && !this.files.has(k)) this.drop(bodyName(k));
+      if (this.cramped) this.reserve();
       this.based = snap.length; this.logged = this.size;
       this.hindered = undefined;
       return "ok";
@@ -639,14 +986,25 @@ export class Engine implements Store {
   }
 
   private snapshot(m: number): Buffer {
-    const xs = this.idx.list();
-    const parts = [encodeFrame(FT.SNAP, "", { M: m, store: this.storeId, gens: [...this.gens].sort((a, b) => a - b), count: xs.length, ...(this.by ? { program: this.by } : {}) })];
-    for (const x of xs) {
-      const D = this.idx.read(x);
+    const frames: Buffer[] = [], logs = this.idx.inOrder(), { clock, closings } = this.idx.clock;
+    for (const [name, of] of [[undefined, 0], ...[...this.parts].filter(([, n]) => n > 0)] as [string | undefined, number][]) for (const x of this.own(name).list()) {
+      const D = this.own(name).read(x);
       const records = [...D.records.keys()].sort().map((k) => D.records.get(k)!);
-      parts.push(encodeFrame(FT.BASE, x, { state: D.state, records } as unknown as Json));
+      frames.push(encodeFrame(FT.BASE, x, { ...(of > 0 && { of }), state: D.state, records } as unknown as Json));
     }
-    return Buffer.concat(parts);
+    for (const l of logs) {
+      let page: string[] = [], long = 0;
+      const put = () => { frames.push(frameOf(FT.LOG, "", [`{"c":${canonical(l.c)},"log":${canonical(l.name)},"seen":${l.seen},"sum":"${l.sum}","things":[`, page.join(","), "]}"])); page = []; long = 0; };
+      for (const { t, place } of l.things()) {
+        const p = place as Place | undefined, text = canonical(p ? [t, [p.n, p.off, p.len]] : [t]);
+        page.push(text); long += text.length;
+        if (long > SIZES.portion) put();
+      }
+      if (page.length) put();
+    }
+    const wide: WideSnap = { ...(!this.idx.clock.fresh && { nonce: this.o.nonce }), clock, closings, files: [...this.files].filter(([, b]) => b.count > 0).map(([n, b]) => [n, b.size]) };
+    const first = this.by.get(0), parts = [...this.parts].map(([name, n]): PartOf => ({ n, name, ...(n > 0 && this.by.get(n) && { program: this.by.get(n)! }) }));
+    return Buffer.concat([encodeFrame(FT.SNAP, "", { M: m, store: this.storeId, gens: [...this.gens].sort((a, b) => a - b), count: frames.length, ...(first ? { program: first } : {}), ...(parts.length && { parts }), ...(logs.length && { wide }) } as unknown as Json), ...frames]);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -671,13 +1029,19 @@ export class Engine implements Store {
     const n = top(this.fs.list(), SEG_RE), s = n > 0 ? this.segHead(n) : null;
     return s?.g === g && s.nonce !== this.o.nonce;
   }
-  /** writes the stop record of generation `g`, once */
-  stop(g: number, notice: Json): void {
+  /** Writes the stop record of generation `g`, once. Of a run with several components it is one record for all of them, when the last one has stopped (`of`: which one this is): until then it can still act */
+  stop(g: number, notice: Json, of?: string): void {
     this.open();
     if (this.g === 0 && this.another(g)) return;
+    if (g === this.g && this.served.size > 1 && this.served.has(of)) {
+      this.served.set(of, this.served.get(of) ?? canonical(notice));
+      if ([...this.served.values()].includes(null)) return;
+      notice = { of: [...this.served].map(([name, n]) => ({ ...(name !== undefined && { component: name }), notice: JSON.parse(n!) as Json })) };
+    }
     const name = `STOP-${g}`, tmp = this.tmp(name, this.g), ours = g === this.g && this.F === g;
     this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice, ...(ours ? { end: this.end(this.storeId, g, this.n, this.acked) } : {}) }), "utf8"));
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.drop(tmp); throw e; } }
+    if (g === this.g) this.over = true;
     this.drop(tmp);
     this.fs.syncDir();
   }
@@ -685,11 +1049,11 @@ export class Engine implements Store {
   /** the notice of the stop record of `g`, if written (a stop record whose content does not parse counts as written,
    *  with no notice: the name is the record, R6). An error reading the file other than its absence is thrown: the
    *  runtime takes it as a notice and reads the record again at its next listing (OL) */
-  stopRecord(g: number): Json | undefined {
+  stopRecord(g: number, of?: string): Json | undefined {
     this.open();
     let bytes: Uint8Array;
     try { bytes = this.fs.read(`STOP-${g}`); } catch (e) { if (codeOf(e) === "ENOENT") return undefined; throw e; }
-    try { return (JSON.parse(Buffer.from(bytes).toString("utf8")) as { notice?: Json }).notice ?? null; } catch { return null; }
+    try { return noticeOf((JSON.parse(Buffer.from(bytes).toString("utf8")) as { notice?: Json }).notice ?? null, of); } catch { return null; }
   }
 
   /** the generations whose stop record is written, and those that fenced the store */
@@ -700,9 +1064,11 @@ export class Engine implements Store {
 
   /** a clean stop: a CLOSE frame, unless the run is fenced */
   close(): void {
+    this.fs.release();
     if (this.closed || this.g === 0) { this.closed = true; return; }
     this.closed = true;
     try {
+      if (this.room) { this.room = false; this.drop(`ROOM-${this.g}`); }
       if (!this.broken && this.F === this.g) { this.fs.append(this.fd, placed(this.size, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce }))); this.fs.fdatasync(this.fd); }
     } finally { this.fs.close(this.fd); }
   }

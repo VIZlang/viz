@@ -77,7 +77,7 @@ async function child(kind: "memory" | "engine", size: number, dir: string): Prom
   const real = path.join(dir, "store");
   fs.mkdirSync(real);
   let owner: InstanceType<typeof E.Engine> | undefined;
-  const store = kind === "memory" ? new S.MemoryStore() : (owner = new E.Engine(new E.RealFS(real), { nonce: "m" }));
+  const store: import("../src/runtime/store/index.js").Store = kind === "memory" ? new S.MemoryStore() : (owner = new E.Engine(new E.RealFS(real), { nonce: "m" }));
   const none = () => {};
   const srv = await serveDurable(sg, { store, generation: 1, peerAuth: "none", onBreach: none, onViolation: none, onNotice: none, onLost: none, onUnknown: none, timeout: 60_000, onStoreBreach: (x: string) => { throw new Error(`a store breach of ${x}`); },
     peers: { b: `http://127.0.0.1:${(peer.address() as { port: number }).port}` } } as never);

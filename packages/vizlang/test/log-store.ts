@@ -11,22 +11,27 @@
 //   fence   a commit with appends of an older run, and a change of one: refused, and nothing applied; the components of one store are one fence and one stop record;
 //   clock   the clock on record, the closings, and that no time goes back.
 //
-//   tsx test/log-store.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants]
+//   tsx test/log-store.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--shard K/N]
+// --shard: the K-th of N parts of the seeds of `model` and of `sum`, and of the mutations; the parts run side by side.
 // The exit code is 1 when a gate fails on the code, or a mutation passes the gate that its row names, or cannot run.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { checkArgs, passed } from "./durable-args.js";
+import { checkArgs, partOf, passed } from "./durable-args.js";
 import { checkNames } from "./names.js";
 import { hashText, plain } from "./texts.js";
 import type * as Real from "../src/runtime/store/index.js";
+import type { Thing } from "../src/runtime/store/logs.js";
 import type { Change, CommitId, FrameName, GroupRecord, Json, Key, LogPart, LogState, LogTxn, Position, Row, Snapshot, StepSpec, Txn } from "../src/runtime/store/index.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url)), storeDir = path.join(here, "..", "src", "runtime", "store");
 const quick = process.argv.includes("--quick");
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+/** the part of the seeds, and of the other cases that a gate has many of, that this process runs: of --shard, and every one of a mutated store */
+let spread: readonly number[] | null = null;
+const mine = (i: number): boolean => !spread || i % spread[1]! === spread[0]! - 1;
 
 interface Mutation { name: string; gate: string; what: string; file: string; from: string; to: string }
 const MUTATIONS: Mutation[] = [
@@ -68,7 +73,7 @@ const MUTATIONS: Mutation[] = [
   // the fence
   { name: "change-unfenced", gate: "fence", what: "a change of a fenced run is applied", file: "memory.ts", from: "(g < this.F ? \"fenced\" : g !== this.F ? \"conflict\" : null), no", to: "(g < this.F && false ? \"fenced\" : null), no" },
   { name: "change-asked-once", gate: "fence", what: "a fence that an accessor of a change made while it was read is not seen", file: "memory.ts", from: "since = refuses();", to: "since = null as CommitResult | null;" },
-  { name: "component-joins-twice", gate: "fence", what: "a component fences twice with one generation", file: "memory.ts", from: "all.served.size > 0 && !all.served.has(this.component);", to: "all.served.size > 0;" },
+  { name: "component-joins-twice", gate: "fence", what: "a component fences twice with one generation", file: "memory.ts", from: "all.served.size > 0 && !all.served.has(this.component) &&", to: "all.served.size > 0 &&" },
   { name: "component-stops-all", gate: "fence", what: "the stop record of a run is written when one of its components has stopped", file: "memory.ts", from: "if ([...served.values()].every((n) => n !== null)) stopRecs", to: "if ([...served.values()].some((n) => n !== null)) stopRecs" },
   { name: "component-one-name", gate: "fence", what: "two instances of one name, of two components, are one for a log", file: "logs.ts", from: "canonical([by.of ?? \"\", by.x]);", to: "canonical([by.x]);" },
   // the clock
@@ -76,6 +81,9 @@ const MUTATIONS: Mutation[] = [
   { name: "clock-not-of-record", gate: "clock", what: "an append with another time than its frame", file: "logs.ts", from: "a.time !== now) throw", to: "a.time > now! + 60_000) throw" },
   { name: "clock-of-logs", gate: "clock", what: "a clock that the disk lost is not made up for by the times of the records", file: "memory.ts", from: "...[...this.logs.values()].map((l) => l.time)", to: "0" },
   { name: "clock-none", gate: "clock", what: "a commit without a clock on a store that has a log", file: "memory.ts", from: "if (!t?.parts.length && !this.all.logs.size) {", to: "if (!t?.parts.length && !t?.clock) {" },
+  { name: "closing-open-run", gate: "clock", what: "a clock that is put on while the run goes on is no closing", file: "logs.ts", from: "if (this.clock && (this.fresh || shut !== undefined))", to: "if (this.clock && this.fresh)" },
+  { name: "closing-before-record", gate: "clock", what: "a closing may begin before the clock that is on record", file: "logs.ts", from: "shut < (this.clock?.now ?? 0) || ", to: "" },
+  { name: "closing-twice", gate: "clock", what: "the closing of a run that goes on stays with the clock", file: "logs.ts", from: "    this.clock = { now, next };\n", to: "    this.clock = { now, next, ...(shut !== undefined && { shut }) };\n" },
   { name: "closing-open-long", gate: "clock", what: "after a crash the store takes itself to have been open until the next opening", file: "logs.ts", from: "shut: Math.min(clock.next, open), open }]", to: "shut: open, open }]" },
   { name: "closing-each-frame", gate: "clock", what: "each frame of a run tells of a closing", file: "logs.ts", from: "    this.fresh = false;\n", to: "" },
   { name: "closing-for-ever", gate: "clock", what: "a closing stays on record for ever", file: "logs.ts", from: "i >= 0 && counted < GRACE; i--) { out", to: "i >= 0; i--) { out" },
@@ -169,7 +177,7 @@ function changes(M: M, l: Plain | undefined, rnd: (n: number) => number, now: nu
     const g = w.groups.length ? some(w.groups) : undefined, r = w.recs.length ? w.recs[rnd(Math.min(3, w.recs.length))] : undefined, what = rnd(20);
     if (what < 7) { const k = key(), body = some(BODIES), size = M.sizeOf(k, body); put({ do: "append", key: k, size, time: now, body }); w.recs.push({ at: [0, 0, 0, w.end++], key: k, size } as unknown as Rec); }
     else if (what < 9 && r) { put({ do: "leave", at: r.at, why: "age" }); w.recs = w.recs.filter((x) => x !== r); }
-    else if (what < 12 && g) { const k = key(), p: Position = [0, 0, 0, rnd(w.end + 1)]; put({ do: "row", group: g.rec.id, key: k, ...(rnd(4) && { row: { ...(rnd(2) && { c: p }), ...(rnd(2) && { h: { at: p, ...(rnd(2) && { mark: true as const }), ...(rnd(2) && { again: now }) } }), ...(!rnd(3) && { m: p }) } }) }); }
+    else if (what < 12 && g) { const k = key(), p: Position = [0, 0, 0, rnd(w.end + 1)]; put({ do: "row", group: g.rec.id, key: k, ...(rnd(4) && { row: { ...(rnd(2) && { c: p }), ...(rnd(2) && { h: { at: p, by: rnd(2) ? "x" : "y", ...(rnd(2) && { mark: true as const }), ...(rnd(2) && { again: now }) } }), ...(!rnd(3) && { m: p }) } }) }); }
     else if (what < 15 && g) { const k = key(), e = w.left.at(-1 - rnd(3)); if (r && rnd(3)) put({ do: "keep", group: g.rec.id, key: k, at: r.at, size: r.size }); else if (e) put({ do: "keep", group: g.rec.id, key: k, at: e.at, size: e.size, body: JSON.parse(e.text) as Json }); else continue; g.kept[k] = {} as never; if (!rnd(3)) { put({ do: "unkeep", group: g.rec.id, key: k }); delete g.kept[k]; } }
     else if (what === 15 && g) { const to = g.rec.floors[0]! + rnd(3); put({ do: "floor", group: g.rec.id, piece: 0, to }); g.rec.floors[0] = to; }
     else if (what === 16 && w.groups.length < 3) { const r = group(`${w.self.past.length + w.groups.length}-${rnd(1e6)}`); put({ do: "register", group: r }); w.groups.push({ rec: copy(r), rows: {}, kept: {} }); }
@@ -187,6 +195,7 @@ const specOf = (D: Snapshot, c: CommitId, g: number, over: Partial<StepSpec> = {
 
 function gateModel(M: M, f: Fails): void {
   for (let seed = 1; seed <= (quick ? 12 : 60); seed++) {
+    if (!mine(seed)) continue;
     const rnd = numbers(seed), s = new M.MemoryStore({ id: "S" }), model = new Map<string, Plain>(), g = 1, vs = new Map<string, number>(), K = s.view("K");
     s.fence(g); K.fence(g);
     let now = 1000;
@@ -224,6 +233,16 @@ function gateModel(M: M, f: Fails): void {
       if (n % 6 === 0) refusals(M, f, s, model, now, `seed ${seed}, after frame ${n}`, all);
       if (f.list.length) return;
     }
+  }
+  // another identity (a restore) says what the other stores have to do, and one that says nothing of them has nothing to do
+  {
+    const s = new M.MemoryStore(); s.fence(1);
+    const rests = ([[{ name: "N", id: "old" }], undefined] as const).map((rest, i) => {
+      const c = `r.${i}`, list: Change[] = [...(i ? [] : [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: LIMITS }] as Change[]), { do: "identity", id: `i${i}`, ...(rest && { rest: [...rest] }) }];
+      const r = s.change(1, { c, clock: { now: 1, next: 1 }, log: M.partOf("L", s.log("L"), list, { gen: 1, c }).part }), l = s.log("L")!;
+      return [r, l.id, l.rest ?? null, l.found() === l.sum];
+    });
+    f.ok(plain(rests) === plain([["ok", "i0", [{ name: "N", id: "old" }], true], ["ok", "i1", null, true]]), `what a restore has to do: ${plain(rests)}`);
   }
   // the records of one key among many, when most of what was there has left
   const s = new M.MemoryStore(); s.fence(1);
@@ -339,7 +358,7 @@ function gateSum(M: M, f: Fails): void {
   // each thing of a log that is another, or gone, or there again
   {
     const s = new M.MemoryStore(); s.fence(1);
-    const list: Change[] = [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: LIMITS }, { do: "register", group: group("1") }, ...[1, 2].map((b): Change => ({ do: "append", key: "1", size: M.sizeOf("1", b), time: 5, body: b })), { do: "row", group: "1", key: "1", row: { c: [0, 0, 0, 0], h: { at: [0, 0, 0, 1] } } }, { do: "keep", group: "1", key: "1", at: [0, 0, 0, 1], size: 9 }];
+    const list: Change[] = [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: LIMITS }, { do: "register", group: group("1") }, ...[1, 2].map((b): Change => ({ do: "append", key: "1", size: M.sizeOf("1", b), time: 5, body: b })), { do: "row", group: "1", key: "1", row: { c: [0, 0, 0, 0], h: { at: [0, 0, 0, 1], by: "x" } } }, { do: "keep", group: "1", key: "1", at: [0, 0, 0, 1], size: 9 }];
     const D = s.read("x"), p = M.partOf("L", undefined, list, { gen: 1, c: "a.1", by: { x: "x", v: 1 } });
     s.commit("x", 0, 1, M.prepare(specOf(D, "a.1", 1, { logs: [p], clock: { now: 5, next: 5 } })));
     const l = s.made("L"), things = [...l.things()].map(({ t, place }) => ({ t, place })), kinds = new Set(things.map(({ t }) => t.of));
@@ -357,6 +376,12 @@ function gateSum(M: M, f: Fails): void {
       l.set(other, place);
       f.ok(ok().some((w) => w.startsWith("L1")), `${name} is another: the check says ${ok().join("; ")}`);
       l.set(t, place);
+    }
+    for (const h of [{ by: "y" }, { mark: true as const }, { again: 9 }]) {
+      const row = things.find(({ t }) => t.of === "row")!.t as Thing & { of: "row" };
+      l.set({ ...row, value: { ...row.value, h: { ...row.value!.h!, ...h } } });
+      f.ok(ok().some((w) => w.startsWith("L1")), `what a key holds is another, ${plain(h)}: the check says ${ok().join("; ")}`);
+      l.set(row);
     }
     l.set({ of: "frame", seen: 9, c: "zz", value: true });
     f.ok(ok().some((w) => w.startsWith("L1")), "a frame that is no longer there is back: the check passes");
@@ -415,6 +440,7 @@ function gateSum(M: M, f: Fails): void {
   // random runs
   let passes = 0, late = 0;
   for (let seed = 1; seed <= (quick ? 1500 : 20_000) && !f.list.length; seed++) {
+    if (!mine(seed)) continue;
     const rnd = numbers(seed * 7919), logs = rnd(3) ? ["L"] : ["L", "N"], w = new World(M, logs), much = 2 + rnd(8);
     const put = (n: number): Put | "all" => {
       if (!rnd(2)) return "all";
@@ -443,7 +469,7 @@ function gateSum(M: M, f: Fails): void {
       if (!rnd(4)) opened = false;
     }
   }
-  f.ok(f.list.length > 0 || late > (quick ? 500 : 5000), `the random runs are no test: ${passes} checks passed, ${late} of them after a fault`);
+  f.ok(f.list.length > 0 || late > (quick ? 500 : 5000) / (spread?.[1] ?? 1), `the random runs are no test: ${passes} checks passed, ${late} of them after a fault`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -489,6 +515,7 @@ function gateFence(M: M, f: Fails): void {
   f.ok(A.stops().stopped.join() === "1" && plain(A.stopRecord(1)) === plain({ reason: "a", nonce: "n" }) && plain(B.stopRecord(1)) === plain({ reason: "b" }) && plain(A.view("C").stopRecord(1)) === plain({ reason: "a stop of a run that did not serve this component" }), `both have stopped: the record is ${plain(A.stopRecord(1))}, and ${plain(B.stopRecord(1))} of the other`);
   A.stop(7, { operator: true });
   f.ok(plain(B.stopRecord(7)) === plain({ operator: true }), "the stop record of an operator is of every component");
+  f.ok(A.view("C").fence(1) === "fenced", "a component that begins when its run has its stop record");
   f.ok(B.fence(2) === "ok" && A.commit("x", 1, 1, M.prepare(specOf(A.read("x"), "a.9", 1, { clock }))) === "fenced", "a fence of one component alone fences the older run of each");
   B.stop(2, { reason: "only b" });
   f.ok(plain(A.stopRecord(2)) === plain({ reason: "only b" }), "the record of a run with one component is its notice, as it always was");
@@ -521,6 +548,15 @@ function gateClock(M: M, f: Fails): void {
   f.ok(closings() === plain([[550_000, 550_000], [long - 2, long + 9_000_000]]), `open for 15 minutes since the first two closings, and not since the third: ${closings()}`);
   put(5, long + 9_000_000 + 15 * MIN, long + 9_000_000 + 15 * MIN); s.fence(6); put(6, 99_000_000, 99_000_000);
   f.ok(closings() === plain([[long + 9_000_000 + 15 * MIN, 99_000_000]]), `open for 15 minutes since each of them: ${closings()}`);
+  // a clock that is put on while the run goes on, or a machine that slept: a closing as between two runs. A wait that was open then ends after what it had left, and after 15 minutes at the most (`due` of the rules)
+  const due = (from: number, length: number) => s.times().closings.reduce((d, { shut, open }) => (shut >= from && d > shut ? Math.max(d, open + Math.min(d - shut, 15 * MIN)) : d), from + length), t0 = 100_000_000, HOUR = 60 * MIN;
+  const jump = (g: number, now: number, shut: number | undefined) => { const c = `k.${++n}`; return said(() => s.change(g, { c, clock: { now, next: now + MIN, ...(shut !== undefined && { shut }) } })); };
+  f.ok(jump(6, t0, undefined) === "ok" && jump(6, t0 + 5 * HOUR, t0 + MIN) === "ok" && closings() === plain([[99_000_000, 99_000_000], [t0 + MIN, t0 + 5 * HOUR]].slice(1)) || closings().endsWith(plain([t0 + MIN, t0 + 5 * HOUR]) + "]"), `a clock that is put on by hours: ${closings()}`);
+  const waits = (): number[] => [due(t0, 6 * MIN), due(t0, 2 * HOUR), due(t0 - MIN, 40), due(t0 + 5 * HOUR, MIN)].map((d) => d - t0), want = [5 * HOUR + 5 * MIN, 5 * HOUR + 15 * MIN, 40 - MIN, 5 * HOUR + MIN];
+  f.ok(plain(waits()) === plain(want), `the waits end ${plain(waits())} after it, and not ${plain(want)}`);
+  const then = closings();
+  f.ok(plain(s.times().clock) === plain({ now: t0 + 5 * HOUR, next: t0 + 5 * HOUR + MIN }) && s.fence(7) === "ok" && closings() === then && jump(7, t0 + 5 * HOUR, t0 + 5 * HOUR) === "ok" && closings() === `${then.slice(0, -1)},${plain([t0 + 5 * HOUR, t0 + 5 * HOUR])}]` && plain(waits()) === plain(want), `and after a start right behind it: ${closings()}, ${plain(waits())}`);
+  for (const [what, shut] of [["before the clock on record", t0], ["after now", t0 + 7 * HOUR], ["at no whole number", t0 + 5 * HOUR + 0.5]] as const) f.ok(jump(7, t0 + 6 * HOUR, shut).includes("it was not closed from") && closings().startsWith(then.slice(0, -1)), `a closing that begins ${what}: ${closings()}`);
   // a clock that the store lost: what the records say is the least
   const w = new World(M, ["L"]);
   w.open();
@@ -534,9 +570,12 @@ function gateClock(M: M, f: Fails): void {
 const GATES: [string, (M: M, f: Fails) => void][] = [["model", gateModel], ["sum", gateSum], ["fence", gateFence], ["clock", gateClock]];
 
 async function main(): Promise<number> {
-  checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name) });
+  checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name), shard: /^[1-9]\d*\/[1-9]\d*$/ });
   const only = argOf("gate"), one = argOf("mutant"), none = process.argv.includes("--no-mutants"), t0 = performance.now();
   if (one && none) throw new Error("--mutant and --no-mutants exclude each other");
+  const shard = argOf("shard"), all = one || none ? [] : MUTATIONS.filter((m) => !only || m.gate === only), part = shard && all.length ? partOf(all, shard) : undefined, list = one ? MUTATIONS.filter((m) => m.name === one) : part?.list ?? all;
+  if (shard && one) throw new Error("--shard takes a part of the gates and of the mutations, and --mutant names one");
+  spread = shard ? shard.split("/").map(Number) : null;
   let failed = 0;
   const attempt = (M: M, g: (M: M, f: Fails) => void) => { const f = new Fails(); try { g(M, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack ?? String(e)}`); } return f.list; };
   if (!one) {
@@ -548,7 +587,7 @@ async function main(): Promise<number> {
       if (fails.length) failed++;
     }
   }
-  const list = none ? [] : MUTATIONS.filter((m) => (one ? m.name === one : !only || m.gate === only));
+  spread = null;
   if (list.length) console.log("the mutations; each must fail the gate it names:");
   for (const mu of list) {
     const fails = attempt(await load(mu), GATES.find(([n]) => n === mu.gate)![1]), broken = fails.some((x) => /\b(ReferenceError|SyntaxError)\b/.test(x)), bad = broken || !fails.length;
@@ -556,7 +595,7 @@ async function main(): Promise<number> {
     if (fails.length) console.log(`         ${mu.gate}: ${fails[0]!.slice(0, 300).replace(/\n/g, " ")}`);
     if (bad) failed++;
   }
-  console.log(failed ? `log-store: ${failed} FAILED` : `log-store: ${passed({ gate: only, code: !one, mutants: list.length, one })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `log-store: ${failed} FAILED` : `log-store: ${passed({ gate: only, code: !one, mutants: list.length, one, ...(part && { part: { ...part, of: all.length } }) })}${shard ? ` (the part ${shard} of the cases)` : ""} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 let code = 1;
