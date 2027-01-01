@@ -59,6 +59,7 @@ export interface CommitRecord {
   trace: Json; // the step's trace entry (PO4)
   hprev: string | null; // the SHA-256 of the state record it replaced (none for the first)
   hstate: string; // the SHA-256 of the state record it wrote (see `prepare` for the one field it leaves out)
+  logs?: Logged[]; // what the same commit did to each log of the store; absent when it touched none
 }
 /** `O(x, v, c, j)`, j = 1..n (2.1) */
 /** `alone`: the message is a unit of its own (Q1 of durable-proof.md, on a port with `redeliver`), and not one unit with the others that its commit put
@@ -92,8 +93,9 @@ export interface Manifest {
 /** `S(x)`, the register (2.1) */
 export interface StateRecord { v: number; c: CommitId; payload: Json; man: Manifest }
 
-/** The transaction `T` of a commit (2.3): `S'`, `C'`, `O'1..O'n`, and `K`, the keys to delete. */
-export interface Txn { state: StateRecord; commit: CommitRecord; outbox: OutboxEntry[]; del: RecordKey[] }
+/** The transaction `T` of a commit (2.3): `S'`, `C'`, `O'1..O'n`, and `K`, the keys to delete. `logs`: what the same frame does to logs of the store, one
+ *  part for each log; `clock`: given by every commit on a store that has a log */
+export interface Txn { state: StateRecord; commit: CommitRecord; outbox: OutboxEntry[]; del: RecordKey[]; logs?: LogPart[]; clock?: Clock }
 
 /** What `read(x)` returns, as one snapshot (SA4): the register, every record of `x`, and the store's generation. */
 export interface Snapshot { F: number; state: StateRecord | null; records: Map<RecordKey, StoredRecord> }
@@ -103,7 +105,9 @@ export const CLEAN_STOP = "a clean stop";
 /** how the reason ends of a stop that a peer caused, which refused this run as an older one */
 export const REFUSED = "(R3)";
 
-export type CommitResult = "ok" | "conflict" | "fenced";
+/** `full`: the disk has no room for the frame: nothing was changed, and the run goes on. Only of a store with a log. That a *log* has no room is
+ *  no answer of the store: the rule says it before there is a commit */
+export type CommitResult = "ok" | "conflict" | "fenced" | "full";
 export type FenceResult = "ok" | "fenced";
 
 /** What a look reads: the instances and their records, as they were at one moment */
@@ -143,6 +147,24 @@ export interface Store {
   /** the store's id (durable-op6.md 2.2): 128 random bits drawn once, when the store is created, the same for every run
    *  on it; the receivers' fence of R3 is keyed by it (`Viz-Store`). Read after the run's fence. */
   id(): string;
+
+  // The logs of the store. Each is optional: a store without them has no log, and a program with one is refused on it
+  /** The log of this name as it is now. It is the store's own state, to be read and not kept: what it says is of the moment until the next commit. So
+   *  `read(x)`, and after it `log` and `body` in the same turn with no commit between, are one snapshot (SA4): the state, the row of its key, the first
+   *  record that is not done, and its body */
+  log?(name: string): LogState | undefined;
+  /** the names of the logs, sorted */
+  logs?(): string[];
+  /** the body of the record at this place, whether it is in the log or kept aside; undefined: there is none (it has left). Throws when the bytes on
+   *  the disk are not those that were written */
+  body?(log: string, at: Position): Json | undefined;
+  /** A commit without an instance: a retention, a floor, a registration, new limits, an append from outside. At one instant, as `commit`: `fenced` if
+   *  `g < F`; `conflict` if one of its logs has another count than its part names; else all of it applies. With no part it puts the clock on record */
+  change?(g: number, T: LogTxn): CommitResult;
+  /** the clock on record, and the closings that can still move a deadline */
+  times?(): { clock: Clock | null; closings: readonly Closing[] };
+  /** what a host keeps outside the store too, so that an older copy of it can be told */
+  identity?(): Identity;
 }
 
 /** What `stops()` returns (durable-op6.md 3.1). */
@@ -157,3 +179,143 @@ export function outboxOf(D: Snapshot): { key: RecordKey; entry: OutboxEntry; sta
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The logs of a store: the state of one and its changes (docs/design/log-proof.md 1.2 and 1.3), and what the store adds to them
+// (docs/design/log-store.md). The rules (../log/rules.ts) make the changes. The store applies them, and knows none of the rules.
+
+/** 128 random bits in hex, as `newNonce` draws them */
+export type Id = string;
+/** The canonical text of the value of a key. Two keys are the same when their texts are */
+export type Key = string;
+/** Where a record is: the life of the log, the layout, the piece, the offset. A log of 0.2.0 has one of each of the first three, and they are 0 */
+export type Position = readonly [life: number, layout: number, piece: number, offset: number];
+
+/** A record of a log without its body, as the rules see it. `size`: `sizeOf` its key and its body. `time`: of its append, by the clock of the store, which never goes back. `no`: the number of
+ *  the append in the log, counted over all pieces; absent where it is the offset, and so for every record of a log of one piece. 0.2.0 writes none, and refuses a store that has one */
+export interface Entry { at: Position; key: Key; size: number; time: number; no?: number }
+/** The same, as the store has it. `hash`: the SHA-256 of its body. `gen`, `c`: the generation and the commit that appended it. `by`: the instance of that
+ *  commit, and its version; absent when it had none (an append from outside) */
+export interface StoredEntry extends Entry { hash: string; gen: number; c: CommitId; by?: { of?: string; x: string; v: number }; from?: Sender }
+/** The name of an append of another store, or of a client: the registration under which it was sent, the incarnation that numbered it, and its number there
+ *  (OL-8 and OL-17 (b) of 0.4-log.md). The form has the place for it from the start. 0.2.0 registers no sender, and refuses an append with one */
+export interface Sender { registration: Id; incarnation: Id; n: number }
+
+/** The records of a piece, in the order of their offsets. There can be holes. `count`, and `bytes`, the sum of the sizes, are the account of the store */
+export interface Records extends Iterable<Entry> {
+  readonly count: number;
+  readonly bytes: number;
+  /** the record at this offset, if it is there */
+  get(offset: number): Entry | undefined;
+  /** those at this offset and after it */
+  from(offset: number): Iterable<Entry>;
+  /** those of one key */
+  of(key: Key): Iterable<Entry>;
+}
+export interface Piece {
+  layout: number; piece: number;
+  /** the offset that the next record gets */
+  end: number;
+  /** 1 + the largest offset that left by age or for room; 0 if none did. A reader without a group starts here */
+  start: number;
+  records: Records;
+}
+/** `type`: the messages that it takes, which the store does not look into */
+export interface Layout { pieces: number; type: Json }
+export interface Limits {
+  /** in ms */
+  age?: number;
+  /** `bytes` counts records; the bodies that are kept aside have a count of their own */
+  room?: { bytes: number; policy: "refuse" | "oldest" };
+  /** the largest size of one record */
+  largest: number;
+}
+/** A group as its record in the log has it */
+export interface GroupRecord {
+  name: string; id: Id;
+  /** the component, and the identity of its set of instances: drawn when it is first served on the store, and again when it begins with new instances */
+  component: string; set: Id;
+  by: "key";
+  /** whether the contract of its port has `Truncated` */
+  tells: boolean;
+  /** what the registration said: where it began, for each piece, and how many records had left by then */
+  began: { place: "end" | "left" | "beginning"; from: number[]; gone: number };
+  /** one for each piece, in the order of `pieces`: what is in the log below it is done. As it is on record */
+  floors: number[];
+}
+export interface Group extends GroupRecord { rows: ReadonlyMap<Key, Row> }
+/** What a group has on one key, a record of the log. One with no member is no row */
+export interface Row {
+  /** the cursor: the position of the last message of the key that is done */
+  c?: Position;
+  /** the message, or the marker, that the component has had, and not ended with an `Ack` */
+  h?: Held;
+  /** the marker: what left up to here, and is not done, the group will not get */
+  m?: Position;
+  /** The body of `h` is kept aside, since its record left. By `keep` and `unkeep` alone: a change of the row does not touch it */
+  kept?: { at: Position; size: number };
+}
+/** `mark`: it is a marker (`Truncated`), and not a record. `again`: absent while the component still works on it; else its part of the conversation is over without an
+ *  `Ack`, and it is handed over again from this time on */
+export interface Held { at: Position; mark?: true; again?: number }
+
+export interface Log {
+  name: string;
+  /** the identity of the present life: another one is drawn when the log is made, made again, or restored */
+  id: Id;
+  /** how often a log of this name was made again in this store */
+  life: number;
+  /** in order; only the last takes appends */
+  layouts: readonly Layout[];
+  /** by layout, then by piece */
+  pieces: readonly Piece[];
+  limits: Limits;
+  groups: readonly Group[];
+  /** the sets of instances whose group was removed: none of them is registered here again */
+  past: readonly Id[];
+  /** how many frames have changed this log */
+  seen: number;
+}
+/** A log as the store has it. `c`: the commit that changed it last. `sum`: over the hashes of all that the log has, as that commit said it has to be.
+ *  `found()`: the same over what is there. They are equal unless a part of a commit was lost, or applied where it should not have been (`checkLog`). `kept`: the bytes of the bodies kept aside */
+export interface LogState extends Log { readonly c: CommitId; readonly sum: string; readonly kept: number; found(): string }
+
+/** A change of a log. A frame has a list of them, which the store applies in their order */
+export type Change =
+  /** a log of a name that the store does not have: its part has `seen` 0. In 0.2.0 one layout, of one piece */
+  | { do: "make"; id: Id; layouts: Layout[]; limits: Limits }
+  /** at the end of the piece of its key in the last layout: the store gives the position */
+  | { do: "append"; key: Key; size: number; time: number; body: Json; from?: Sender }
+  /** the record goes. `start` of its piece becomes 1 + its offset, if that is larger */
+  | { do: "leave"; at: Position; why: "age" | "room" }
+  /** the row becomes this one; with none it goes */
+  | { do: "row"; group: Id; key: Key; row?: { c?: Position; h?: Held; m?: Position } }
+  /** The body of the record at `at` is kept aside for this row. `body` is given when that record left in a frame before this one; else it is in the log when
+   *  this frame begins, and the store takes it from there */
+  | { do: "keep"; group: Id; key: Key; at: Position; size: number; body?: Json }
+  | { do: "unkeep"; group: Id; key: Key }
+  | { do: "floor"; group: Id; piece: number; to: number }
+  | { do: "register"; group: GroupRecord }
+  /** the group, its rows and what is kept for it go, and its `set` is in `past` */
+  | { do: "remove"; group: Id }
+  | { do: "limits"; limits: Limits }
+  /** the type of the last layout grows */
+  | { do: "type"; type: Json }
+  /** the log has another identity from here on: its store was restored */
+  | { do: "identity"; id: Id };
+
+/** What one frame does to one log. `seen`: the count of the log that the changes were computed on; with another one the store applies nothing of the frame. `sum`: what `LogState.sum` has to be after it.
+ *  `partOf` computes it, for the one who commits: it is not the store that says it, so a store that does only a part is found out */
+export interface LogPart { log: string; seen: number; changes: Change[]; sum: string }
+/** a commit without an instance */
+export interface LogTxn { c: CommitId; clock: Clock; logs: LogPart[] }
+/** What a commit record says of one log: the count after it, and where its appends are, in their order, each with the hash of its body */
+export interface Logged { log: string; seen: number; at: { at: Position; hash: string }[] }
+
+/** The clock that a frame puts on record. `now`: never below the one before it. `next`: until when the next one is on record if the run goes on; at an orderly stop it
+ *  is `now`. After a crash the store takes itself to have been open until `next`, and no longer than until the opening */
+export interface Clock { now: number; next: number }
+/** a time at which the store was closed: until when it takes itself to have been open, and when it was opened */
+export interface Closing { shut: number; open: number }
+/** `incarnation`: drawn at each opening (OL-17 (b)). It is the nonce of the run, with which each of its commit ids begins */
+export interface Identity { store: Id; incarnation: Id; generation: number; logs: { name: string; id: Id }[] }
