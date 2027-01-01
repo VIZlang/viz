@@ -10,7 +10,9 @@
 // section 2 through each operation of a step (Lemma 1), whole programs, and mutations, each found by the checks named.
 import { check } from "../src/check/oracle.js";
 import { Zone } from "../src/check/dbm.js";
-import { normalize, splitDiagonal } from "../src/check/timed.js";
+import { normalize, splitDiagonal, timeConstants } from "../src/check/timed.js";
+import { parse } from "../src/lang/parser.js";
+import { buildModel } from "../src/lang/typecheck.js";
 import type { State } from "../src/run/step.js";
 import { rng } from "./differential/generate-timed.js";
 import { referenceTimed } from "./differential/regions.js";
@@ -478,6 +480,8 @@ const forms: Record<string, Drift> = {
   "the duration in a map": { types: `${ONE}type W = duration { 1ms }`, vars: `${T3}\n  var d: map K -> { w: W } max 1`, first: "t1 = now  d[0] = { w: 1ms }", end: `if 0 in d { ${when("t2 < t1 + d[0].w and now > t3 + 1ms")} }` },
   "the duration in a message": { types: "type W = duration { 1ms }", vars: `${T3}\n  var t4: time`, last: "W", end: when("t2 < t1 + w and now > t3 + 1ms", "t3 != none and t4 != none and now <= t4") },
   "the instants in a map": { types: ONE, vars: IN_MAP, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now", end: when("m[0].t2 < m[0].t1 + 1ms and now > m[0].t3 + 1ms", "m[0].t3 != none") },
+  "a variable and the field of an entry": { types: ONE, vars: "  var t1: time\n  var t3: time\n  var m: map K -> { t: time } max 1", second: "m[0] = { t: now }", end: `if 0 in m { ${when("m[0].t < t1 + 1ms and now > t3 + 1ms")} } else { send cli!Good }` },
+  "one instant in two variables": { vars: `${T3}\n  var t4: time`, second: "t2 = now  t4 = t2", end: when("t4 < t1 + 1ms and now > t3 + 1ms") },
   "an instant in each entry": { types: "type K = int[0..2]", vars: "  var m: map K -> { t: time } max 3", first: "m[0] = { t: now }", second: "m[1] = { t: now }", third: "m[2] = { t: now }", end: `if 2 in m { ${when("m[1].t < m[0].t + 1ms", "now > m[2].t + 1ms")} } else { send cli!Good }` },
   "the entry of an 'exists'": { types: ONE, vars: IN_MAP, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now", end: when("m[x].t2 < m[x].t1 + 1ms and now > m[x].t3 + 1ms)", "exists x in m: (m[x].t3 != none") },
   "the entry of a 'for'": { types: ONE, vars: `${IN_MAP}\n  var hit: bool`, first: "m[0] = { t1: now, t2: none, t3: none }", second: "m[0].t2 = now", third: "m[0].t3 = now",
@@ -546,6 +550,72 @@ component W for S {
   }
 }
 `];
+/** The same where `t` is a parameter, so the program's only comparison of two instants is with it: `u` is 4 ms old, and `t` is now, so not
+ *  more than 4 ms after it. A window starts at the arrival or later, so the clock of `t` is at most 2 ms, shifted, and that of `u` is 6 ms:
+ *  M = 3 B = 6 would do, without the constants of this comparison, and M = 5 forgets that `u` is no older. */
+const late = (goal: string): [string, string] => [largest(goal)[0].replace("message Tick", "message Tick(t: time[0ms..0ms])"), `
+component W for S {
+  timer a
+  var u: time
+  var y: time
+  var n: int[0..2]
+  on cli?Go { u = now  start a after 2ms }
+  on a { n = n + 1  if n < 2 { start a after 2ms } else { y = now + 2ms } }
+  on cli?Tick(t) { if y != none and now + 2ms <= y and t - 2ms > u + 2ms { send cli!Bad } else { send cli!No } }
+}
+`];
+/** A random program whose comparisons of two instants are all of a parameter with a stored one. */
+const withParam = (seed: number): [string, string] => {
+  const r = rng(seed), int = (a: number, b: number) => a + Math.floor(r() * (b - a + 1)), of = <T>(x: T[]): T => x[int(0, x.length - 1)];
+  const B = int(1, 3), N = int(1, 4), lo = int(0, B), hi = int(lo, B), op = () => of(["<", "<=", ">", ">=", "==", "!="]), c = () => int(1, B), off = () => (r() < 0.3 ? "" : ` ${of(["+", "-"])} ${c()}ms`);
+  const near = `now${off()} ${op()} v`, pair = () => `t${off()} ${op()} ${of(["u", "v"])}${off()}`;
+  return [largest(never)[0].replace("message Tick", `message Tick(t: time[${lo}ms..${hi}ms])`).replace("lag 0ms", `lag ${int(0, 1)}ms`).replace("No -> F", `No -> ${of(["S1", "F"])}`), `
+component W for S {
+  timer a
+  var u: time
+  var v: time
+  var n: int[0..${N}]
+  on cli?Go { u = now${off()}  v = now${off()}  start a after ${c()}ms }
+  on a { if n < ${N} { n = n + 1  start a after ${c()}ms } else { v = now${off()} } }
+  on cli?Tick(t) { if ${near} and ${pair()}${r() < 0.3 ? ` and ${pair()}` : ""} { send cli!Bad } else { ${r() < 0.3 ? "v = t  " : ""}send cli!No } }
+}
+`];
+};
+/** A state with a timeout of 5 ms, and the next with one of 1 ms: the second counts from when its state is entered. Entered 3 ms after the
+ *  first or later, and counted from there, its bound would be past. */
+const waits: [string, string] = [`
+contract Front {
+  message Go
+  message Ok
+  message Bad
+  protocol { initial S0  S0 ? Go -> S1  S1 ! Ok -> F  S1 ! Bad -> F }
+}
+contract Peer {
+  key exchange
+  message Ask
+  message Yes
+  message Done
+  message Slow
+  message Late
+  protocol { initial I  I ? Ask -> A  A ! Yes -> B  A after 5ms ! Slow -> F  B ! Done -> F  B after 1ms ! Late -> F }
+}
+service S {
+  provides cli: Front
+  requires peer: Peer
+  time { timer lag 0ms }
+  property p: never cli!Bad
+}
+`, `
+component W for S {
+  var t: time
+  var far: bool
+  on cli?Go { t = now  send peer!Ask }
+  on peer?Yes { if now >= t + 3ms { far = true } }
+  on peer?Done { send cli!Ok }
+  on peer?Slow { send cli!Ok }
+  on peer?Late { if far { send cli!Bad } else { send cli!Ok } }
+}
+`], NO_TIME = "internal error: a state of the search has no instant within the bounds of its timers and timeouts";
 type R = ReturnType<typeof check>;
 const show = (f: () => R): string => { try { const r = f(); return r.result === "error" ? r.errors[0].message : `${r.result}${r.result === "violation" ? `/${r.kind}` : ""}`; } catch (e) { return (e as Error).message; } };
 const goal = "goal bad: reach cli!Bad", never = "property unreachable: never cli!Bad";
@@ -564,10 +634,13 @@ console.log("[a program that needs the split]");
   line(wrong.length === 0, `each of the ${FORMS.length} forms of the comparison needs the split, and has it: with it Bad has no run, and without it the goal is reached${wrong.length ? `; not so: ${wrong.join("; ")}` : ""}`);
   const l = largest(goal);
   line(show(() => check(...l)) === none && referenceTimed(...l).result === "unreachable_goal", "a reset beside a clock at R + D, compared with D: right, in the checker and in the region graph (a mutation below takes M = 3 B)");
+  const q2 = late(goal);
+  line(show(() => check(...q2)) === none && referenceTimed(...q2).result === "unreachable_goal", "a parameter beside a clock at 3 B, compared with the largest constant: right, in the checker and in the region graph (a mutation below takes M = 3 B - 1)");
+  line(show(() => check(...waits)) === "violation/property" && referenceTimed(...waits).result === "violation", "a timeout that counts from when its state is entered: the late one is found");
 }
 
 console.log("[mutations]");
-type Gate = "Lemma F" | "Lemma F, three clocks" | "Lemma G" | "Lemma 2" | "random" | "operations" | "forms" | "largest";
+type Gate = "Lemma F" | "Lemma F, three clocks" | "Lemma G" | "Lemma 2" | "random" | "operations" | "forms" | "largest" | "late" | "waits";
 const DBM = "check/dbm.ts", TIMED = "check/timed.ts";
 const SPLIT_MAPS = "  for (const m of slots.maps) for (const [, rec] of s.v[m.name] as MapValue) for (const f of m.fields) see(rec[f]);\n", OPERATORS = '["==", "!=", "<", "<=", ">", ">="].includes(o.op as string)';
 const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
@@ -587,6 +660,8 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "the piece is not intersected again", file: TIMED, from: "  for (const [a, b, bd] of atoms) if (live.includes(a)", to: "  for (const [a, b, bd] of [] as Atom[]) if (live.includes(a)", by: { "Lemma 2": [], random: [] } },
   { name: "the pieces where a difference is a constant are left out", file: TIMED, from: "      if (up !== null) out.push([[hi, hj, le(up)], [hj, hi, le(-up)]]);\n", to: "", by: { "Lemma 2": [] } },
   { name: "the constant of the extrapolation is 3 B with comparisons of two instants", file: TIMED, from: "M: (K.length ? 4 : 3) * big + lag", to: "M: 3 * big + lag", by: { largest: [] } },
+  { name: "the constant is below 3 B", file: TIMED, from: "M: (K.length ? 4 : 3) * big + lag", to: "M: 3 * big - 1 + lag", by: { late: [] } },
+  { name: "a timeout counts from when the state before was entered", file: "run/step.ts", from: "if (this.cto[i].has(to)) c.te = this.clock.make(0);", to: "if (this.cto[i].has(to)) c.te ??= this.clock.make(0);", by: { waits: [] } },
   { name: "a piece is decided by its first bound", file: DBM, from: "    for (const [i, j, b] of piece) if (!this.allows(i, j, b)) return false;\n    return true;", to: "    return !piece.length || this.allows(...(piece[0] as [number, number, number]));", by: { operations: [] } },
   // what the split is given: the instants, and the constants of the comparisons
   { name: "the instants of map entries are not split", file: TIMED, from: SPLIT_MAPS, to: "", by: { forms: ["the instants in a map"] } },
@@ -599,6 +674,8 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
   { name: "a duration in a variable gives none", file: TIMED, from: 'e.r.k === "id" ? typeOf(e.r.name) : fieldType(e.r)', to: "fieldType(e.r)", by: { forms: ["the duration in a variable"] } },
   { name: "a duration in a map gives none", file: TIMED, from: 'e.r.k === "id" ? typeOf(e.r.name) : fieldType(e.r)', to: 'e.r.k === "id" ? typeOf(e.r.name) : undefined', by: { forms: ["the duration in a map"] } },
   { name: "a duration in a message gives none", file: TIMED, from: "params.get(name) ?? varType.get(name)", to: "varType.get(name)", by: { forms: ["the duration in a message"] } },
+  { name: "a comparison of a variable with a field gives none", file: TIMED, from: "if (a && b) for (const x1 of a)", to: 'const of = (e: Expr): string => (e.k === "bin" ? of(e.l) : e.k);\n        if (a && b && of(o.l as Expr) === of(o.r as Expr)) for (const x1 of a)', by: { forms: ["a variable and the field of an entry"] } },
+  { name: "an instant that two variables hold is not split", file: TIMED, from: 'if (typeof h === "number" && !out.includes(h)) out.push(h); };\n  for (const v of slots.vars) see(s.v[v]);', to: 'if (typeof h === "number") { const i = out.indexOf(h); if (i < 0) out.push(h); else out.splice(i, 1); } };\n  for (const v of slots.vars) see(s.v[v]);', by: { forms: ["one instant in two variables"] } },
   { name: "a comparison of instants of a map gives none", file: TIMED, from: 'return t?.k === "map" && t.fields.find((f) => f.name === e.field)?.type.k === "time" ? [0] : null;', to: "return null;", by: { forms: ["the instants in a map"] } },
   ...[["agg", "the entry of an 'exists'"], ["for", "the entry of a 'for'"]].map(([k, form]): (typeof mutations)[number] => ({ name: `one inside '${k}' gives none`, file: TIMED, from: '      if (o.k === "bin" && ["==", "!=",', to: `      if (o.k === "${k}") return;\n      if (o.k === "bin" && ["==", "!=",`, by: { forms: [form] } })),
   ...["==", "!=", "<", "<=", ">", ">="].map((op): (typeof mutations)[number] => ({ name: `'${op}' gives none`, file: TIMED, from: OPERATORS, to: OPERATORS.replace(`"${op}"`, '"?"'), by: { forms: [`t2 ${op} t1 + 1ms`] } })),
@@ -614,18 +691,33 @@ const mutations: (Mutation & { by: FoundBy<Gate> })[] = [
       random: guard(() => randomZones(code, 7, 1500, 4)),
       operations: guard(() => operations(code, 2, 1) || operations(code, 3, 1, 401)),
       forms: { programs: () => FORMS, bad: (x) => { const r = show(() => mutated(...drift(5, goal, forms[x]))); return r === "violation/unreachable_goal" ? null : `the goal that no run reaches: ${r}`; } },
+      late: guard(() => { const r = show(() => mutated(...late(goal))); return r === "violation/unreachable_goal" ? "" : `the goal that no run reaches: ${r}`; }),
+      // (without the look at the zone in `elapse`, the search would say `proved`)
+      waits: guard(() => { const r = show(() => mutated(...waits)); return r === NO_TIME ? r : ""; }),
       largest: guard(() => { const r = show(() => mutated(...largest(goal))); return r === "violation/unreachable_goal" ? "" : `the goal that no run reaches: ${r}`; }),
     };
     return foundBy(name, by, gates, find);
   };
   // the code as it is passes every gate that a mutation must fail
-  const all: FoundBy<Gate> = { "Lemma F": [], "Lemma F, three clocks": [], "Lemma G": [], "Lemma 2": [], random: [], operations: [], forms: [...FORMS], largest: [] };
+  const all: FoundBy<Gate> = { "Lemma F": [], "Lemma F, three clocks": [], "Lemma G": [], "Lemma 2": [], random: [], operations: [], forms: [...FORMS], largest: [], late: [], waits: [] };
   const clean = (Object.keys(all) as Gate[]).filter((g) => run("none", own, check, { [g]: [] }).ok);
   line(clean.length === 0, `the code as it is passes the ${Object.keys(all).length} gates${clean.length ? `; not so: ${clean.join(", ")}` : ""}`);
   await eachMutant(mutations, async (m, mutated, load) => {
     const z = (await load("check/dbm.ts")) as { Zone: typeof Zone }, t = (await load("check/timed.ts")) as Pick<Code, "splitDiagonal" | "normalize">;
     const r = run(m.name, { Zone: z.Zone, splitDiagonal: t.splitDiagonal, normalize: t.normalize }, mutated, find ? all : (m as (typeof mutations)[number]).by);
     line(r.ok, r.text);
+  });
+  // what only costs: without the constants of the comparisons with a parameter, no result changes
+  await eachMutant([{ name: "a comparison with a parameter gives no constant", file: TIMED, from: 'if (e.k === "id") return typeOf(e.name)?.k === "time"', to: 'if (e.k === "id") return varType.get(e.name)?.k === "time"' }], async (m, without, load) => {
+    const t = (await load("check/timed.ts")) as { timeConstants: typeof timeConstants };
+    const of = (p: [string, string]) => { const x = buildModel(parse(p[0], "service"), parse(p[1], "component")); return [timeConstants(x.service, x.component!).K.length > 0, t.timeConstants(x.service, x.component!).K.length > 0]; };
+    let proved = 0, found = 0, bad = "";
+    for (let seed = 0; seed <= 300 && !bad; seed++) {
+      const p = seed ? withParam(seed) : late(never), a = show(() => check(...p)), b = show(() => without(...p));
+      if (a !== b || !/^(proved|violation\/property)$/.test(a) || of(p).join() !== "true,false") bad = `program ${seed}: ${a}; without them: ${b}`;
+      else if (a === "proved") proved++; else found++;
+    }
+    line(!bad && proved > 50 && found > 50, bad || `${m.name}, and the search needs none: ${proved} programs proved and ${found} violations, with them and without`);
   });
 }
 

@@ -38,7 +38,7 @@ steps that it gave without an argument, and rests on nothing outside this docume
 - **C** is the set of constants of every comparison of two instants that are not `now`: two time variables, a
   variable and a handler parameter, or two parameters (src/check/timed.ts, `diagonalConstants`), each with both
   signs. The constants of comparisons with a parameter are in C for D, so that M ≥ R + D covers them (the interval
-  reset case below); they cost pieces, never exactness.
+  reset case below); they cost pieces, never exactness, and the search would be exact without them (section 6).
 - **G\*.** The atoms x − y ≤ c and x − y < c, for c in C ∪ −C, over the ordered pairs of clocks held in time
   variables (the instants in the fields of a map's entries count as time variables). Only time variables and handler
   parameters appear in a comparison of two instants. A clock reaches a time variable only from `now ± D`, a window, or
@@ -380,6 +380,40 @@ invariant, an interval of the split, A). Both are monotone. ∎
 zone Q of x₁ ≤ 1. If the rule were used on these two bounds as they are, it would drop x₂ ≤ 2 and keep x₁ − x₂ ≤ −1, which
 allows x₁ = 5, x₂ = 6. Extra_M(Q) keeps x₁ ≤ 1. Every zone of the search is closed when it is extrapolated (Lemma E).
 
+### 4.6 No zone is empty
+
+A step starts from the stored zone after the delay, within the invariants of its state (`elapse`, src/check/timed.ts). If that
+zone were empty, no side of a guard would be possible and no action enabled, and the search would leave the state in silence.
+
+**Lemma I.** Assume H1 to H3a. A stored zone is not empty, and every point of it satisfies the invariants of its discrete state.
+So the zone that `elapse` gives is not empty, and every guard of the step has a side that the zone allows.
+
+*Proof.* By induction on the order in which zones are stored. The first has no clocks, and its state no invariants. Let Y be
+stored for q. A delay of 0 is allowed at every point of Y, so the zone after `elapse` has Y in it. In the step that follows:
+- *The zone stays non-empty.* The sides of a guard cover every value of the difference, so the zone has a point of one of them;
+  `meets` finds it (4.2), and only such a side is taken. A guard that an action requires is taken if the zone has a point of it,
+  or the action is not enabled. A new clock takes any value of its interval beside each point. Dropping a clock keeps the others.
+- *Every point at the end satisfies the invariants of the new state q₁* (`invariants`, src/run/step.ts). A step takes no time, so a
+  clock keeps its value. Each invariant of q₁ is of one of these:
+  - A clock that had an invariant in q. The bound is the same: the lag for a timer and for that of a map entry, 0 for the end of a
+    unit of dates, and for a timeout the lag and the least duration of the state where its conversation is. That state changes in
+    `enter`, which makes the clock anew or takes it away; where it changes elsewhere (`timeout`, `tidy`), the clock is taken away;
+    and a contract with request clauses, whose reply changes it in the send, has no timeouts. All points satisfied this bound
+    after `elapse`.
+  - A new clock, of an instant that is now or later: a timer started `after` a duration, or `at` now or at a date; a timeout; the
+    end of a unit of dates that now is in. So it is at most 0, not shifted, and every bound is at least 0.
+  - The clock of a stored instant, for a timer started `at` it. The step function asks whether the instant is past, and keeps the
+    clock only on the side where it is not: below 0. On the other, the timer has a new clock, of now.
+
+So Z has a point, and is inside the invariants of q₁. Each piece P that is not dropped has one (`splitDiagonal`), and every clock
+of an invariant is among those kept (`handlesOf`). Let v be in Z″. By Lemma 2 there is a u in P with v ≈ u. u satisfies x ≤ c, and
+c ≤ K ≤ M (H3a), so v does too, by part 1 of ≈. Z″ has P in it, so it is not empty. A zone that the acceleration makes for q
+(`later`, src/check/accelerate.ts) is made within the same invariants, with the timer just armed, and is left out if it is empty. ∎
+
+`elapse` looks, all the same, and an empty zone is an internal error. A mutation in `test/extrapolation.ts` keeps the clock of a
+timeout when the conversation goes on to a state with a shorter one: without that look, the search says `proved` of a program
+with a violation.
+
 ## 5. Theorem: the search is exact
 
 The search starts from the initial discrete state with its zone, which has no clocks (with a clock of dates, from one zone
@@ -427,7 +461,7 @@ A violation is also replayed: the checker solves its trace for the instants, and
   - Lemmas F, G and 2 on 18,000 random zones of three, four and five clocks.
   - Lemma E: each operation, against the bounds written in the test. Lemma 1: on a grid of two clocks with M = R + D,
     equivalent points lead to the same classes; with M = R + D − 1 they do not.
-  - 36 mutations: of the extrapolation, the closure, a guard, a piece, a new clock, the split, the intersection, of M, and of
+  - 40 mutations: of the extrapolation, the closure, a guard, a piece, a new clock, the split, the intersection, of M, and of
     what the split is given (below). A program gets a wrong verdict with M = 3·B + lag: the checker needs H3c, and not only the
     proof.
 - `test/exact-zones.ts` checks 4.2: the zones, and the counters of a timeline, against the same operations on integers of any
@@ -464,16 +498,26 @@ split.
 
 **What the split is given** has to be complete too: the instants held in variables and in the entries of maps
 (`storedInstants`), and the constants of every comparison of two of them, c and −c (`diagonalConstants`). The test has the same
-program in 16 forms, and each needs the split: the six operators, and `t1 + 1ms > t2`; a duration on each side; the duration in a
+program in 18 forms, and each needs the split: the six operators, and `t1 + 1ms > t2`; a duration on each side; the duration in a
 variable, in the field of a map or in a message, and the second value of its type; the instants in three fields of an entry, in
-three entries, and read through `exists` and `for`. Without any one of these the search says `proved`, which is wrong, and each
-has a mutation. There are no other places:
+three entries, in a variable and a field, one of them in two variables (one clock), and read through `exists` and `for`. Without
+any one of these the search says `proved`, which is wrong, and each has a mutation. There are no other places:
 - The key of a map and the element of a set are opaque, enum, int or ordered values. So a set holds neither an instant nor a
   duration, and a loop variable is neither.
 - A property cannot bind an instant. The instants that it keeps, and the deadlines of timers and timeouts, are compared with now
-  alone. With `per`, a state is that of one instance.
-- An instant in a message, compared before it is stored, needs no split, only its constant in C. Its clock z was just made, and
-  is at most R. For a clock x up to M, the region decides x − z. For one beyond, x − z > M − R ≥ D (H3c): above every constant.
+  alone.
+- With `per`, a state holds the instants of one instance. The search has one initial state, for the instance `#1` (`initial` in
+  src/run/step.ts, called once in `exploreKeyed`), and a `State` has one set of variables, of timers, of the instants of each
+  property and of units of dates, and the key of its instance (`ik`). No action makes another instance: a port keyed by the
+  instance has the conversation of `ik` alone, and the conversations of the other ports, with their timeouts, are its own. The
+  instants that `storedInstants` and `handlesOf` list are read from that state. That the result for one instance is that for any
+  number of them is the cutoff theorem of docs/design/0.1-language.md, which has a sketch there and is not part of this proof.
+- An instant in a message, compared before it is stored, needs no split, and not even its constant in C. A window starts at the
+  arrival or later, so its clock z, shifted, is at most S = B, and not 2·B. For a clock x up to M, the region decides x − z. For
+  one beyond, x − z > M − B ≥ 2·B + lag with M = 3·B + lag: no constant of a comparison is above that. So no program shows that
+  these constants are left out. The test does it, on 300 random programs that compare only so, and no result changes; nor does
+  it on one where x is at 3·B, for which M = 3·B − 1 gives a wrong `proved`. The checker keeps the constants: leaving them out
+  would change the counts of such programs.
 
 ## 7. For the reviewer, and an open item
 

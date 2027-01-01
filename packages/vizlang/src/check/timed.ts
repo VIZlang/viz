@@ -132,7 +132,8 @@ export function timeConstants(service: RService, component: RComponent): { shift
 
 /** The constants of the comparisons of two stored instants (D2, the set G* of the design): for `t + a op u + b`,
  *  b - a and a - b, every value of a `duration` type taken in turn. Sorted, without repeats; empty for a program
- *  that compares instants only with `now`. */
+ *  that compares instants only with `now`. A comparison with a parameter of the handler gives its constants too, and the search would be
+ *  exact without them (at14-proof.md, section 6): a window starts at the arrival or later. */
 export function diagonalConstants(service: RService, component: RComponent): number[] {
   const out = new Set<number>();
   const varType = new Map(component.vars.map((v) => [v.name, v.type]));
@@ -281,10 +282,12 @@ export function normalize(s: State, zone: Zone, slots: TimeSlots, k: { shift: nu
   return { state: renameHandles(s, slots, map), zone: z };
 }
 
-/** The zone after time passes in state `s`: every clock grows, bounded by the invariants of `s`. */
+/** The zone after time passes in state `s`: every clock grows, bounded by the invariants of `s`. It is never empty (at14-proof.md,
+ *  Lemma I); were it, every guard would have no side and no action would be enabled, and the search would leave the state in silence. */
 export function elapse(sem: Semantics, s: State, z: Zone): Zone {
   const e = z.copy().up();
   for (const x of sem.invariants(s)) e.constrain(e.pos(x.h), 0, le(x.b));
+  if (e.empty()) throw new Error("internal error: a state of the search has no instant within the bounds of its timers and timeouts");
   return e;
 }
 
