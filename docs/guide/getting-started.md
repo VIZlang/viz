@@ -59,7 +59,27 @@ $ viz check examples/payment/service.viz examples/payment/component.viz
   "goals": [
     "authorize",
     "decline"
-  ]
+  ],
+  "faults": [
+    {
+      "fault": "loss",
+      "budget": 1,
+      "ports": [
+        "cli"
+      ],
+      "text": "at most 1 loss on cli"
+    },
+    {
+      "fault": "dup",
+      "budget": 1,
+      "ports": [
+        "cli",
+        "acq"
+      ],
+      "text": "at most 1 copy on every port"
+    }
+  ],
+  "version": "0.2.0"
 }
 ```
 
@@ -99,6 +119,14 @@ $ viz check examples/payment/service.viz examples/payment/component-small-amount
     {
       "step": 1,
       "action": "client of 'cli' sends Authorize(amount=1)",
+      "act": {
+        "type": "env_send",
+        "port": "cli",
+        "msg": "Authorize",
+        "values": [
+          1
+        ]
+      },
       "variables": {},
       "protocol": {
         "cli": "Idle",
@@ -113,6 +141,10 @@ $ viz check examples/payment/service.viz examples/payment/component-small-amount
     {
       "step": 2,
       "action": "delivers cli?Authorize(amount=1) to the component",
+      "act": {
+        "type": "deliver",
+        "port": "cli"
+      },
       "variables": {},
       "protocol": {
         "cli": "Idle",
@@ -129,11 +161,12 @@ $ viz check examples/payment/service.viz examples/payment/component-small-amount
       }
     }
   ],
-  "states": 501
+  "states": 501,
+  "version": "0.2.0"
 }
 ```
 
-Each step shows the action taken, the events the component saw and sent, the component's variables, the
+Each step shows the action taken (`act` is the same for `viz run`, which replays it), the events the component saw and sent, the component's variables, the
 protocol state of each port on the component's side, and the messages in flight. Here the client sends
 `Authorize(amount=1)` and the component answers `Authorized` in the same step, with no `Approved` before
 it. The exit code is 1. This component compares the amount with `<=`, so the environment sends every
@@ -158,12 +191,12 @@ on cli?Request(p) {
 ```
 
 The service requires `cal?NoRoom precedes cli!Full`, and the checker finds the counterexample in three
-steps: the client asks for 8 people, `large_room(8)` returns `false`, and the component answers `Full`
+steps: the client asks for 5 people, `large_room(5)` returns `false`, and the component answers `Full`
 without asking the calendar. The step records the external call:
 
 ```
 "events": ["cli?Request", "cli!Full"],
-"externals": [{ "call": "large_room(8)", "result": false }]
+"externals": [{ "call": "large_room(5)", "result": false }]
 ```
 
 There are two ways out: change the component, or change the property, which only the principal who owns

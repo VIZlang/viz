@@ -1,6 +1,6 @@
 // CLI test: usage, --help, --version, exit codes, unreadable files, and the same output from the TypeScript
 // sources (through tsx) and from the build (dist/cli.js, when it exists).
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,11 +52,42 @@ const usageError = (stdout: string): boolean => {
     return j.result === "usage_error" && /^usage\./.test(j.code ?? "") && j.version === pkg.version && typeof j.message === "string";
   } catch { return false; }
 };
-const runners: [string, (args: string[]) => Run][] = [
-  ["src", (args) => spawnSync(process.execPath, [tsx, path.join(pkgDir, "src", "cli.ts"), ...args], { encoding: "utf8" })],
-];
-if (fs.existsSync(dist)) runners.push(["dist", (args) => spawnSync(process.execPath, [dist, ...args], { encoding: "utf8" })]);
+const viz: [string, string[]][] = [["src", [tsx, path.join(pkgDir, "src", "cli.ts")]]];
+if (fs.existsSync(dist)) viz.push(["dist", [dist]]);
 else console.log("  note: dist/cli.js not built, only the sources are tested (run `npm run build` first to test the build)");
+const runners = viz.map(([name, own]): [string, (args: string[]) => Run] => [name, (args) => spawnSync(process.execPath, [...own, ...args], { encoding: "utf8" })]);
+/** A run whose output is lost: "closed", stdout is a pipe whose reader closes before anything is written; "middle", the
+ *  reader closes after the first piece it reads; "both", as "closed", and stderr with it (`2>&1 | head`); "file", stdout
+ *  is a file that is open for reading only. The exit code of the run, and its stderr. */
+const lost = (own: string[], args: string[], how: "closed" | "middle" | "both" | "file"): Promise<string> => new Promise((done, fail) => {
+  const fd = how === "file" ? fs.openSync(service, "r") : undefined;
+  const p = spawn(process.execPath, [...own, ...args], { stdio: ["ignore", fd ?? "pipe", "pipe"] });
+  let stderr = "";
+  p.stderr!.setEncoding("utf8").on("data", (d: string) => { stderr += d; });
+  if (how === "closed" || how === "both") p.stdout!.destroy();
+  if (how === "both") p.stderr!.destroy();
+  if (how === "middle") p.stdout!.once("data", () => p.stdout!.destroy());
+  p.on("error", fail).on("close", (status) => {
+    if (fd !== undefined) fs.closeSync(fd);
+    const lines = stderr.split(/\r?\n/).filter((l) => l !== "");
+    done(`exit ${status}, stderr ${lines.length === 0 ? "empty" : `${lines.length} line${lines.length === 1 ? "" : "s"}: ${lines.at(/^node:/.test(lines[0]!) ? 0 : -1)}`}`);
+  });
+});
+/** A run with stdout a file that takes at most `most` bytes of one write, and `room` bytes in all, as a disk that is nearly
+ *  full: a write takes what there is room for and says how much, and only the next one fails. */
+const parts = `--import=data:text/javascript,${encodeURIComponent(`import fs from "node:fs";
+const own = fs.writeSync, most = Number(process.env.MOST); let room = Number(process.env.ROOM);
+fs.writeSync = (fd, b, off = 0, len = b.length - off, ...more) => {
+  if (fd !== 1) return own(fd, b, off, len, ...more);
+  if (room <= 0) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  const n = own(1, b, off, Math.min(len, most, room)); room -= n; return n;
+};`)}`;
+const intoFile = (own: string[], args: string[], room: number, most: number): { status: number | null; text: string; stderr: string } => {
+  const p = path.join(tmp, "taken.txt"), fd = fs.openSync(p, "w");
+  const r = spawnSync(process.execPath, [...own, ...args], { encoding: "utf8", stdio: ["ignore", fd, "pipe"], env: { ...process.env, NODE_OPTIONS: parts, ROOM: String(room), MOST: String(most) } });
+  fs.closeSync(fd);
+  return { status: r.status, text: fs.readFileSync(p, "utf8"), stderr: r.stderr };
+};
 
 const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
@@ -247,12 +278,12 @@ console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = fu
       line(r.status === 1 && r.stdout.length > 1_500_000 && (text.length ? r.stdout.startsWith("violation: ") : JSON.parse(r.stdout).steps.length > 1400), `a counterexample longer than any string${text.length ? ", --text" : ""}: ${cut(r)}`);
     }
     if (name === "src") {
-      const root = path.join(tmp, "one-string"), from = "for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) console.log(piece);";
+      const root = path.join(tmp, "one-string"), from = "for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) print(`${piece}\\n`);";
       fs.cpSync(path.join(pkgDir, "src"), path.join(root, "src"), { recursive: true });
       fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(root, "package.json"));
       const cli = path.join(root, "src", "cli.ts"), code = fs.readFileSync(cli, "utf8");
       if (code.split(from).length !== 2) throw new Error(`mutation one-string: the text to replace occurs ${code.split(from).length - 1} times in cli.ts`);
-      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("console.log(piece);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
+      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("print(`${piece}\\n`);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
         fs.writeFileSync(cli, code.replace(from, () => to));
         const r = long([tsx, cli], []);
         line(r.status === 4 && r.stdout.includes("Invalid string length"), `mutation 'the result is printed as one string${what}': ${cut(r)}`);
@@ -302,6 +333,39 @@ console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = fu
   line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable" &&
     (unw as { version?: string }).version === pkg.version && `viz: ${(unw as { message?: string }).message}\n` === unwritable.stderr && (unw as { file?: string }).file === path.join(tmp, "no-such-dir", "x.ts"),
     `unwritable --out: "result": "file_error", exit 2 (${unwritable.stderr.trim().slice(0, 40)})`);
+  // an output that is lost: exit 2, never the code of a verdict that nobody could read, and one line on stderr
+  const own = viz.find(([n]) => n === name)![1];
+  // (with threads, Node pipes the stdout of each into the one of the process, and takes the silence of console.log away)
+  const threads = ["check", "--workers", "2", ...["service.viz", "component.viz"].map((f) => path.join(cases, "faults", f))];
+  const commands: [string, string[]][] = [["check, proved", ["check", service, good]], ["check --workers 2, proved", threads], ["check, a violation", ["check", service, silent]], ["check --text", ["check", "--text", service, good]],
+    ["run --seed", ["run", "--seed", "1", service, good]], ["gen", ["gen", service, good]], ["gen --json", ["gen", "--json", service, good]], ["openapi", ["openapi", service, good]],
+    ["openapi --text", ["openapi", "--text", service, good]], ["--help", ["--help"]], ["--version", ["--version"]]];
+  const told = /^exit 2, stderr 1 line: viz: cannot write the output: [A-Z]+$/;
+  for (const how of ["closed", "file"] as const) for (const [what, args] of commands) {
+    const got = await lost(own, args, how);
+    line(told.test(got), `${what}, ${how === "closed" ? "a reader that closes at once" : "a file that takes no write"}: ${got}`);
+  }
+  for (const [what, args] of [["check --workers 2, proved", threads], ["gen", ["gen", service, good]], ["--help", ["--help"]]] as const) {
+    const got = await lost(own, [...args], "both");
+    line(got === "exit 2, stderr empty", `${what}, a reader of stdout and stderr that closes at once: ${got}`);
+  }
+  // stdout is a file: one that has room for only a part, and one that takes each write in parts and has room for all
+  for (const [what, args] of commands) {
+    const all = run(args);
+    if (all.stdout.length <= 100) continue; // --version, and what --text gives for a file: all of it fits
+    const r = intoFile(own, args, 100, 1e9);
+    line(r.status === 2 && r.text === all.stdout.slice(0, 100) && r.stderr === "viz: cannot write the output: ENOSPC\n", `${what}, a file with room for 100 of ${all.stdout.length} bytes: exit ${r.status}, ${r.text.length} written, stderr ${JSON.stringify(r.stderr.slice(0, 60))}`);
+    const q = intoFile(own, args, Infinity, 70);
+    line(q.status === all.status && q.text === all.stdout && q.stderr === all.stderr, `${what}, a file that takes 70 bytes of a write: exit ${q.status}, ${q.text.length} of ${all.stdout.length} written`);
+  }
+  // stdout closed from the start arrives as the null device (Node opens it there, or the shell): nothing tells it from `> /dev/null`
+  const shut = spawnSync("sh", ["-c", '"$0" "$@" >&-', process.execPath, ...own, "check", service, silent], { encoding: "utf8" });
+  if (shut.error) console.log(`  note: no 'sh' here (${(shut.error as NodeJS.ErrnoException).code}): stdout closed from the start is not tested`);
+  else line(shut.status === 1 && shut.stdout === "" && shut.stderr === "", `stdout closed from the start: the exit code of the result, ${shut.status}, and stderr ${JSON.stringify(shut.stderr.slice(0, 60))}`);
+  // (more than one piece of `pieces`: a reader on Windows may get the whole of one write at once, and then nothing is cut)
+  const long = ["run", "--seed", "1", "--steps", "4000", service, good], middle = await lost(own, long, "middle");
+  const whole = spawnSync(process.execPath, [...own, ...long], { encoding: "utf8", maxBuffer: 1e9 });
+  line(whole.status === 0 && whole.stdout.length > 1_200_000 && told.test(middle), `a reader that closes in the middle of ${whole.stdout.length} characters: ${middle}`);
   outputs[name] = [ok.stdout, bad.stdout, err.stdout, small.stdout, replayed.stdout, fresh.stdout, seeded.stdout, gen.stdout];
 }
 if (outputs.dist) line(JSON.stringify(outputs.src) === JSON.stringify(outputs.dist), "the build and the sources print the same results, byte for byte");

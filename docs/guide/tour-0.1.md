@@ -189,14 +189,14 @@ no integer and no date field; see "Engine E4" in the reference.
 The same component runs outside the checker. `viz gen` writes it as a TypeScript module, and the runtime in
 `vizlang/runtime` runs it: one instance per entity, the protocols, queues and ranges enforced (a step that breaks one is refused),
 and the properties monitored at each step (all but `for each` ones, which `viz check` covers). A proof also
-rests on assumptions about the world. The runtime reports two of them when they break, a timer's lag and a
-timeline's budget of moves back, and the step still runs; how a host receives these breaches, in process and over
-HTTP, is in the reference. Others, such as the purity of a `pure` external or a broker's declared variant, it does not
-monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
+rests on assumptions about the world. The runtime reports those that it can see broken, such as a timer's lag, a
+timeline's budget of moves back, a clock outside the range of the dates, and a broker that loses more than its `loss`; how a host
+receives these breaches, in process and over HTTP, is in the reference ("Breaches"). It tests a `pure` external only with the
+option `checkPure`. Others it does not monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
 agree on traces generated from each model's states to reach every protocol transition and handler branch (a
 shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
 ## Next
 
 - [The language reference](../spec.md).
-- [Known limitations](../limitations.md): what 0.1 does not cover, and the assumptions of each proof.
+- [Known limitations](../limitations.md): what is not covered, and the assumptions of each proof.
