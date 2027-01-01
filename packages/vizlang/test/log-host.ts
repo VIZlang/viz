@@ -466,6 +466,16 @@ async function removes(H: Hosting): Promise<string | null> {
     if ((end === null) !== (had === 1) || (had === 0 && !/the disk has no room for it\. So the next start takes/.test(end!.message)) || (clock!.next === clock!.now) !== (had === 1)) return `the end of a run on a disk ${had ? "with" : "without"} room: ${codeOf(end)}, and on record is ${J(clock)}`;
   }
   {
+    // (a disk that is full from the start of a run to its end: the last clock on record is that of the end before, and this one is not it)
+    const f = new Folder(binding);
+    start(H, f, first).h.close();
+    f.now += 60_000;
+    const was = f.store.times().clock!, { h } = start(H, f, without, { as: (s) => butFor(s, { change: () => "full" }) });
+    f.now += 60_000;
+    const end = await caught(async () => { h.close(); });
+    if (was.next !== was.now || !/the disk has no room for it\. So the next start takes the folder to have been closed since the last time on record, 2 minutes ago/.test(end?.message ?? "")) return `the end of a run whose disk was full all the time: ${end?.message ?? "no error"}`;
+  }
+  {
     // (the end of a run that a later one has cut off, and that hears of it only then: the folder is the later one's, and its disk is not full)
     const f = new Folder(binding);
     start(H, f, first).h.close();
@@ -699,7 +709,8 @@ const MUTATIONS: Mutation[] = [
   { name: "remove-full", gate: "remove", what: "a removal that the disk has no room for is answered as one that is done", from: "if (!ended) throw", to: "if (false) throw" },
   { name: "remove-silent", gate: "remove", what: "it is not said which groups have ended before the disk was full", from: "${n ? `. Ended are", to: "${n < 0 ? `. Ended are" },
   { name: "stop-fenced", gate: "remove", what: "the end of a run that a later one has cut off is one on a full disk", from: "if (this.ended === undefined && clock", to: "if (clock" },
-  { name: "stop-full", gate: "remove", what: "the end of a run that the disk has no room for is answered as one on record", from: "clock.next !== clock.now) throw", to: "clock.next < clock.now) throw" },
+  { name: "stop-before", gate: "remove", what: "the end of a run that the disk had no room for is taken for on record, since that of the run before is", from: " || clock.now < now)) throw", to: ")) throw" },
+  { name: "stop-full", gate: "remove", what: "the end of a run that the disk has no room for is answered as one on record", from: "(clock.next !== clock.now || clock.now < now)", to: "clock.next < clock.now" },
   { name: "turn-wake", gate: "turns", what: "nobody says that there is something to do", from: "wake: () => { this.go(0); }", to: "wake: () => { /* nothing */ }" },
   { name: "turn-time", gate: "turns", what: "what has a time is not waited for", from: "else if (r.at !== undefined) this.go(r.at);", to: "" },
   { name: "turn-sooner", gate: "turns", what: "a turn that is due keeps to the time of a later one", from: "(this.turn && this.turn.at <= at)", to: "this.turn" },

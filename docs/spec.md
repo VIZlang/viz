@@ -2810,7 +2810,7 @@ orders.report();                                              // what is in it, 
 | `log_clock` | the clock of the machine is behind the last time on record; or it went ahead at once; or the process stood still |
 
 **The clock.** Time in a log never goes back. A time in which the service was closed, or in which the process stood still, counts for an age. But a message that had time left when it began has some after it too: 15 minutes, or what it had if that was less. So the component gets its turn before the message leaves. A clock that is set ahead by mistake cannot be told from a machine that slept: both are `log_clock`, before anything leaves. If it was a mistake, close the service within that time and start it without an `age`, and nothing is lost. To set the clock right is
-not enough, since the time of the log stays where it was. The time of a `close()` is put on record. If the disk is full then, the host is told so, and how much longer the next start takes the service to have run.
+not enough, since the time of the log stays where it was. The time of a `close()` is put on record. If the disk is full then, the host is told so, and what the next start takes for the time at which the service ended.
 
 
 | code | when |

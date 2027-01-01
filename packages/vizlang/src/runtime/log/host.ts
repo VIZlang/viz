@@ -252,10 +252,11 @@ export class Host {
     try { if (stop) this.stops(); } finally { this.end("the service was closed"); }
   }
   private stops(): void {
+    const now = this.run.time();
     this.run.stop();
     const { clock } = this.store.times();
-    // (the last clock says when the next one comes, but for that of a stop)
-    if (this.ended === undefined && clock && clock.next !== clock.now) throw new Error(plain(`the disk has no room for it. So the next start takes the folder to have been open for ${span(clock.next - clock.now)} from the last time on record on`));
+    // (the last clock says when the next one comes, but for that of a stop; and one from before `now` is that of a run before, where this one found no room from its start on)
+    if (this.ended === undefined && clock && (clock.next !== clock.now || clock.now < now)) throw new Error(plain(`the disk has no room for it. So the next start takes the folder to have been ${clock.next !== clock.now ? `open for ${span(clock.next - clock.now)} from the last time on record on` : `closed since the last time on record, ${span(now - clock.now)} ago`}`));
   }
   private live(): void { if (this.ended !== undefined) throw new Error(plain(`the logs of the folder ${JSON.stringify(this.o.folder)} are not served any more: ${this.ended}`)); }
 
