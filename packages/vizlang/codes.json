@@ -299,6 +299,15 @@
       ]
     },
     {
+      "code": "runtime.new_not_fresh",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The host's own source of values for 'new' (fresh) gave a value that the instance holds already, or that the step made.",
+      "values": [
+        "type"
+      ]
+    },
+    {
       "code": "runtime.no_adapter",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",

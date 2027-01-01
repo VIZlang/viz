@@ -548,6 +548,7 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   await step("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"), { counters: { H: () => 5 } });
   await step("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"), { clock: () => 0 });
   await step("runtime.not_opaque", svc("", "type Id = opaque", echo({ pong: "i: Id" })), comp("on cli?Ping(n) { send cli!Pong(new) }"), { fresh: () => "plain" });
+  await step("runtime.new_not_fresh", svc("", "type Id = opaque", echo({ pong: "i: Id, j: Id" })), comp("on cli?Ping(n) { send cli!Pong(new, new) }"), { fresh: () => "#same" });
   // PO17, Q6: a module of another version, or one that records none, is refused when the runtime is made
   {
     const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);

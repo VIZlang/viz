@@ -64,6 +64,8 @@ function hooksOfTheTypes(): string[] {
 
 /** the ways a function of the host fails */
 const DOWN = "the host is down";
+/** a source of the values of `new` that gives none twice: a step that gets one that its instance holds is refused (`runtime.new_not_fresh`) */
+const values = (): (() => string) => { let n = 0; return () => `#f${++n}`; };
 const odd = { get message() { throw new Error("no"); }, toString() { throw new Error("no"); }, get stack() { throw new Error("no"); } };
 let one: Promise<never> | undefined;
 const FAILS: Record<string, () => unknown> = {
@@ -288,7 +290,7 @@ async function alone(mod: Mod, g: Any, max: Any, must: (ok: boolean, what: strin
     for (const has of [true, false]) {
       let now = 1000;
       const told: [string, Any][] = [], given: Any[] = [], l0 = lines.length, down = (t: Any) => { given.push(t); throw new Error(DOWN); };
-      const r = await serve(g, { clock: () => now, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onViolation: () => {}, schedule: down, unschedule: down, onBreach: () => { throw new Error(DOWN); } },
+      const r = await serve(g, { clock: () => now, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e: string) => `#${e}`, fresh: values(), onNotice: () => {}, onViolation: () => {}, schedule: down, unschedule: down, onBreach: () => { throw new Error(DOWN); } },
         { peers: {}, retryDelay: 5, ...(has ? { onError: (e: unknown, t: Any) => { told.push([textOf(e), t]); } } : {}) });
       const again = durable ? "the next restart asks for it again" : "the instance's next step asks for it again", what = (hook: string) => `${hook} threw ${DOWN} on timer 't' of 'e'${hook === "schedule" ? `: it is due in the runtime and may be armed by nobody, and ${again}` : ""}`;
       const a = r.runtime.receive("e", "u", "Arm", [], { id: "1" }), sync = told.length, b = r.runtime.receive("e", "u", "Off", [], { id: "2" });
@@ -321,7 +323,7 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
   for (const mode of HTTP) for (const by of DURABLE.includes(mode) ? ["schedule"] : ["schedule", "clock"]) {
     // (the clock: that of the adapter, as it reads it to arm the timer, after the step has made a fresh value)
     let down = false, calls = 0, again = true, k = 0, now = 1000;
-    const host: Any = { clock: () => { if (down) throw new Error(DOWN); return now; }, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e: string) => `#${e}`, fresh: () => { down = by === "clock"; return "#f"; }, onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, unschedule: () => {},
+    const value = values(), host: Any = { clock: () => { if (down) throw new Error(DOWN); return now; }, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e: string) => `#${e}`, fresh: () => { down = by === "clock"; return value(); }, onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, unschedule: () => {},
       ...(by === "schedule" ? { schedule: () => { throw new Error(DOWN); } } : {}) };
     const o: Any = { peers: {}, retryDelay: 60_000, onError: () => { calls++; if (again && calls < 50) arm(); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) };
     const open = async (): Promise<Any> => { down = false; return DURABLE.includes(mode) ? await mod.H.serveDurable(g, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...o }) : await mod.H.serveHttp(g, host, o); };
@@ -343,7 +345,7 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
   // `onLost`: a message on a port with no peer URL is lost at once, and so is the one that a step taken there sends
   for (const mode of ["serveHttp", "serveHttp, authenticated"] as Mode[]) {
     let calls = 0, most = 50, k = 0;
-    const s: Any = await mod.H.serveHttp(g, { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {} },
+    const s: Any = await mod.H.serveHttp(g, { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: values(), onNotice: () => {}, onBreach: () => {}, onViolation: () => {} },
       { peers: {}, onLost: () => { if (++calls < most) go(); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) } as Any);
     const go = () => { s.runtime.receive("e", "u", "Go", [], { id: String(++k) }); };
     go();
@@ -360,7 +362,7 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
   await new Promise<void>((r) => { silent.once("listening", r); });
   for (const mode of ["serveHttp", "serveHttp, authenticated"] as Mode[]) for (const by of ["idle", "settled", "settleMessage"] as const) {
     let calls = 0, k = 0, within: Promise<unknown> | undefined;
-    const host: Any = { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { if (by === "idle") throw new Error(DOWN); }, unschedule: () => {} };
+    const host: Any = { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: values(), onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { if (by === "idle") throw new Error(DOWN); }, unschedule: () => {} };
     const step = (msg: string): Any => s.runtime.receive("e", "u", msg, [], { id: String(++k) });
     let told = 0;
     const s: Any = await mod.H.serveHttp(g, host, { peers: by === "settleMessage" ? { b: `http://127.0.0.1:${(silent.address() as net.AddressInfo).port}` } : {}, onError: () => { told++; }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}),
@@ -384,7 +386,7 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
   for (const mode of HTTP) {
     let calls = 0, left = 0, lost = 0, k = 0, s: Any;
     const step = (msg: string) => { s.runtime.receive("e", "u", msg, [], { id: String(++k) }); };
-    const host: Any = { clock: () => 1000 + k, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { throw new Error(DOWN); } };
+    const host: Any = { clock: () => 1000 + k, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: values(), onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { throw new Error(DOWN); } };
     const o: Any = { peers: {}, onError: () => { calls++; if (left) { left--; step("Arm"); } }, onLost: () => { lost++; step("Arm"); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) };
     s = DURABLE.includes(mode) ? await mod.H.serveDurable(g, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...o }) : await mod.H.serveHttp(g, host, o);
     if (!DURABLE.includes(mode)) {
@@ -401,7 +403,7 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
   {
     let writes = true, reads = true, ended = 0;
     const store = new Proxy(new mod.M.MemoryStore(), { get: (o, key) => { const f = Reflect.get(o, key) as unknown; return typeof f !== "function" ? f : (...a: unknown[]): unknown => { if (key === "commit" && !writes || key === "read" && !reads) throw new Error("EIO"); return (f as (...a: unknown[]) => unknown).apply(o, a); }; } });
-    const rt: Any = new mod.D.DurableRuntime(g, { store, generation: 1, clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onUnknown: () => {}, onOwed: () => {}, transport: (h: Any) => {
+    const rt: Any = new mod.D.DurableRuntime(g, { store, generation: 1, clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e) => `#${e}`, fresh: values(), onNotice: () => {}, onUnknown: () => {}, onOwed: () => {}, transport: (h: Any) => {
       h.ended = () => { if (++ended < 50) rt.wake("e"); };
       queueMicrotask(() => { writes = false; try { h.done("taken"); } catch { /* the store's */ } writes = true; reads = false; h.live(); reads = true; });
     } });

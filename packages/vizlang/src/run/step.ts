@@ -606,6 +606,14 @@ export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> 
   return out;
 }
 
+/** Whether the opaque value `v` is in a part of a state: `opaqueIn(x).has(v)`, with no set made, up to the first place that has it. */
+export function holdsOpaque(x: unknown, v: string): boolean {
+  if (typeof x === "string") return x === v;
+  if (Array.isArray(x)) { for (const y of x) if (holdsOpaque(y, v)) return true; }
+  else if (x && typeof x === "object") for (const k in x) if (holdsOpaque((x as Record<string, unknown>)[k], v)) return true;
+  return false;
+}
+
 /** Every text in a part of a state. */
 function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
   if (typeof x === "string") out.add(x);

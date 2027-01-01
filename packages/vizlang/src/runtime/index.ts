@@ -52,7 +52,7 @@ import { CollRun, ComponentImpl, Int, RuntimeErr, TimeRef, TimerOp, Vars, armAt,
 import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js";
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
-import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn, withAck } from "../run/step.js";
+import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, holdsOpaque, opaqueIn, withAck } from "../run/step.js";
 import { anothers, type Answered, endOf, type First, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notOver, overOf } from "./broker.js";
 import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
@@ -396,11 +396,12 @@ export interface RuntimeOptions {
   /** called for every refused step, besides the returned Delivery, and once for a timed response owed beyond its bound,
    *  when a step finds it (a run without it records no report: a later one that has it makes it) */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
-  /** the values of `new`: a function of the opaque type's name (default: "#" and a random UUID). Its duty, which every
-   *  proof rests on and the runtime does not check (NV, docs/design/item5-proof.md, 4.3): each value starts with "#", is
-   *  given once (by all the instances, also after a restart), and is *none that a peer sent before*, nor an instance's key. So let it be random,
-   *  or of a form that no peer can send before it is given: a count alone ("#id-1", "#id-2") never repeats, and a peer
-   *  that sends "#id-1" first makes two things one value.
+  /** the values of `new`: a function of the opaque type's name (default: "#" and a random UUID). Its duty: each value
+   *  starts with "#", is given once (by all the instances, also after a restart), and is *none that a peer sent before*,
+   *  nor an instance's key. So let it be random, or of a form that no peer can send before it is given: a count alone
+   *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. What the proofs rest on (NV,
+   *  docs/design/item5-proof.md, 4.3) is checked: a value that the instance holds already refuses the step, with the
+   *  code `runtime.new_not_fresh`, and the message can come again.
    *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
@@ -1052,6 +1053,14 @@ export class Runtime {
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
       : typeof f === "function" ? (type) => f.call(opts, type) : () => `#${crypto.randomUUID()}`;
+    // whether the state before the step has `v`, or the step made it: the state is walked for each of the first values of a step, and its values
+    // are kept in a set for the ones after them (a loop over a large map may make one for each entry). `all` is of the step whose values are `of`
+    let all: Set<string> = new Set(), of: Value[] | null = null;
+    const held = (v: string, made: Value[], current: State): boolean => {
+      if (made.length < 4) return made.includes(v) || holdsOpaque(current, v);
+      if (of !== made) { of = made; all = opaqueIn(made, opaqueIn(current)); } else all.add(made[made.length - 1] as string);
+      return all.has(v);
+    };
     checkModuleVersion(generated);
     // item 4: every named zone of the module's types, under the rules the module was generated with (before any step)
     const service = serviceFromData(withTables(generated.service)), tz = service.tz;
@@ -1071,7 +1080,14 @@ export class Runtime {
       // this step's are restored after it, as after an adapter's answer (`apply`)
       ...(gen ? { fresh: (type: string, n: number) => {
         const made = this.made, current = this.current;
-        try { return (made[n] ??= gen(type, made, current!)); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
+        if (made[n] !== undefined) return made[n];
+        let v: Value;
+        try { v = gen(type, made, current!); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
+        // NV (docs/design/item5-proof.md, 4.3): the host's own source is asked for a value that the state before the step has not, nor the step
+        // made. (The default is random, and the model's rule keeps it. One that is no opaque value is refused where it is used.)
+        if (typeof f === "function" && typeof v === "string" && v.startsWith("#") && held(v, made, current!))
+          throw new RuntimeErr(`the host's 'fresh' gave a value of ${type} that the instance holds already, where 'new' asks for one that it never had`, undefined, { code: "runtime.new_not_fresh", values: { type } });
+        return (made[n] = v);
       } } : {}),
       keepRecords: true,
     });

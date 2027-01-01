@@ -2016,10 +2016,13 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   together and also after a restart, and **is none that a peer sent before**, nor the key of an instance. That the values never
   repeat is not enough. With a count (`#id-1`, `#id-2`, …), a peer that sends `#id-1` in a field before the count comes to it makes
   `new` equal to what the handler holds: a program whose proof rests on the two being different then does what the proof
-  excludes. The runtime does not check this and reports no breach; at best it refuses a step, as a violation of a property that
-  was proved. So let the values be random (122 bits, as in a UUID,
+  excludes. So the runtime looks for each value of `fresh` in the instance, and refuses a step that gets one that the instance holds
+  already (`runtime_error`, `runtime.new_not_fresh`): nothing of it stays, the sender gets what it gets for any violation, and the
+  message can come again, with the next value of `fresh`. That is all that the proofs need. What the runtime does not see is a
+  value that the instance had once and lost, or that another instance has: a peer that remembers it takes two things for one.
+  So let the values be random (122 bits, as in a UUID,
   make a clash as unlikely as it is by default), or of a form that no peer can send before they are given. The default keeps
-  the duty but for that probability, which is an assumption of every proof (NV, docs/design/item5-proof.md, 4.3).
+  the duty but for that probability, which is an assumption of every proof (NV, docs/design/item5-proof.md, 4.3), and is not looked for.
   `fresh: "model"` and `{ avoid }` give the names of `viz run`, and give a name again once it left the state: they are for tests.
 - **Time** (0.1). The runtime's one source of time is `clock` (whole ms; default `Date.now`), read once at the
   start of each step. It asks the host to fire each armed timer and contract timeout through `schedule`

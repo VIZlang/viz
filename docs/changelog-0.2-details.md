@@ -46,7 +46,10 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 - **What a host that gives its own values of `new` has to keep is said whole.** The text of `fresh`, in the options of the runtime, asked for values that never repeat. That is not enough: none may be one
   that a peer sent before, nor the key of an instance. With a count (`#id-1`, `#id-2`, …), a peer that sends `#id-1` first makes a `new` equal to a value that the handler holds, and a proved property can
   fail, with no breach. docs/spec.md, "Generating code and running it", and `RuntimeOptions.fresh` say it now; it is a premise of the proofs with a name, NV (docs/design/item5-proof.md, 4.3), and a row of their
-  assumptions (docs/design/durable-proof.md, 1.3). Nothing in the code changed: the default, `#` and a random UUID, keeps it but for the probability of a clash.
+  assumptions (docs/design/durable-proof.md, 1.3). The default, `#` and a random UUID, keeps it but for the probability of a clash.
+- **The runtime refuses a step whose `new` gets, from the host's `fresh`, a value that the instance holds already, or that the step made** (`runtime.new_not_fresh`, a `runtime_error`). Before, the two were one value in the
+  component. Nothing of the step stays, and the message can come again, with the next value of `fresh`. Each of the first four values of a step costs one walk of the instance's state, and the ones after
+  them one set of its values: 2 to 4 % of a step with one `new`, on a map of 1,000 to 100,000 entries. With the default nothing is looked for. Tested by `test/new-values.ts`, with six mutations.
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
   durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of

@@ -8,7 +8,8 @@
 //   - `viz run` replays each counterexample, and the runtime with the generated code and random values breaks the property with it, and does
 //     what the model does on a trace to every branch of the program (differential/play-new.ts);
 //   - a value that left the component comes back from the client when another `new` has its name, in the model and in the runtime (Lemma 12);
-//   - mutations: each part of the rule left out, and the program that finds it.
+//   - a host's own source of values (`fresh`) that gives one that the instance holds: the step is refused with a code (NV, 4.3 there);
+//   - mutations: each part of the rule, and of that check, left out, and the program that finds it.
 //   tsx test/new-values.ts
 import fs from "node:fs";
 import os from "node:os";
@@ -17,9 +18,66 @@ import { compare, inProcess, load, loadGenerated, semantics, traces } from "../.
 import type { CheckOptions } from "../src/check/explore.js";
 import { check, disposeWorkers, runComponent } from "../src/check/oracle.js";
 import { Semantics, opaqueIn, type Action } from "../src/run/step.js";
+import { Runtime, type Generated } from "../src/runtime/index.js";
 import { playNew } from "./differential/play-new.js";
 import { referenceKeyed } from "./differential/reference.js";
 import { eachMutant, type Mutation } from "./mutant.js";
+
+/** a component that holds the values that it is given, and makes one value or six in a step */
+const OWN = [`type T = opaque
+contract Give { message A(v: T)  message Put(v: T)  message Six  message Ok  protocol { initial I  I ? A -> B  I ? Put -> B  I ? Six -> B  B ! Ok -> I } }
+service S { provides cli: Give }`, `component C for S { var mine: T  var s: set T max 9  var a: T  var b: T  var c: T  var d: T  var e: T  var f: T
+  on cli?A(v) { mine = new  send cli!Ok }  on cli?Put(v) { if size(s) < 9 { add v to s }  send cli!Ok }
+  on cli?Six { a = new  b = new  c = new  d = new  e = new  f = new  send cli!Ok } }`] as const;
+/** one that holds its key */
+const KEYED = [`type T = opaque
+contract Give { key k: T  message A  message Ok  protocol { initial I  I ? A -> B  B ! Ok -> I } }
+service S { provides cli: Give }`, "component C for S per k: T { var mine: T  on cli?A { mine = new  send cli!Ok } }"] as const;
+/** What is wrong in each case, or null. `steps`: a message, and the values that the host gives while it is handled. The last step is refused with the
+ *  code and changes nothing, and is taken when it comes again with a value that the instance never had; or, with `taken`, it is taken at once */
+function sources(R: typeof Runtime, own: Generated, keyed: Generated): Record<string, string | null> {
+  type Steps = [entity: string, msg: string, args: string[], gives: string[]][];
+  const run = (steps: Steps, taken = false, g = own): string | null => {
+    let gives: string[] = [], n = 0, k = 0;
+    const told: unknown[] = [], rt = new R(g, { fresh: () => gives.shift() ?? `#own-${++n}`, output: () => {}, onViolation: (_e, v) => { told.push((v as { code?: string }).code); } });
+    for (const [at, [entity, msg, args, its]] of steps.entries()) {
+      const before = JSON.stringify(rt.snapshot(entity)), send = (): string => { const d = rt.receive(entity, "cli", msg, args, { id: `m${k}` }); for (const o of d.sent) rt.settle(entity, o.port, o.ref ?? o.id); return d.outcome === "violation" ? `${d.violation!.kind} ${(d.violation as { code?: string }).code}` : d.outcome; };
+      k++;
+      gives = [...its];
+      const got = send(), want = at === steps.length - 1 && !taken ? "runtime_error runtime.new_not_fresh" : "received";
+      if (got !== want) return `${msg} is ${got}`;
+      if (want === "received") continue;
+      if (JSON.stringify(rt.snapshot(entity)) !== before) return "the refused step changed the instance";
+      gives = [];
+      const again = send();
+      if (again !== "received" || told.join() !== "runtime.new_not_fresh") return `the message again is ${again}, and the host was told ${told.join()}`;
+    }
+    return null;
+  };
+  return {
+    "a field of the message": run([["e", "A", ["#x"], ["#x"]]]),
+    "a value of an earlier message, in a set": run([["e", "Put", ["#x"], []], ["e", "A", ["#y"], ["#x"]]]),
+    "a value made before": run([["e", "A", ["#x"], ["#k"]], ["e", "A", ["#y"], ["#k"]]]),
+    "a value of the same step": run([["e", "Six", [], ["#k", "#k"]]]),
+    "the fifth value of a step is the second": run([["e", "Six", [], ["#1", "#2", "#3", "#4", "#2"]]]),
+    "the sixth value of a step is the fifth": run([["e", "Six", [], ["#1", "#2", "#3", "#4", "#5", "#5"]]]),
+    "the sixth value of a step is in the set": run([["e", "Put", ["#x"], []], ["e", "Six", [], ["#1", "#2", "#3", "#4", "#5", "#x"]]]),
+    "the key of the instance, in its first step": run([["e", "A", [], ["#e"]]], false, keyed),
+    "the key of the instance, in a later step": run([["e", "A", [], []], ["e", "A", [], ["#e"]]], false, keyed),
+    // what the check does not see, and no proof needs (Lemma 12)
+    "a value that left the instance is taken": run([["e", "A", ["#x"], []], ["e", "A", ["#y"], []], ["e", "A", ["#z"], ["#x"]]], true),
+    "a value of another instance is taken": run([["e", "Put", ["#x"], []], ["f", "A", ["#y"], ["#x"]]], true),
+  };
+}
+const CHECK = "made.includes(v) || holdsOpaque(current, v)", KEPT = "all = opaqueIn(made, opaqueIn(current));";
+const CHECKS: (Mutation & { finds: string[] })[] = [
+  { name: "the host's value is not looked for", file: "runtime/index.ts", from: 'v.startsWith("#") && held(v, made, current!)', to: "false", finds: ["a field of the message", "a value of the same step", "the sixth value of a step is the fifth"] },
+  { name: "it is not looked for in the state", file: "runtime/index.ts", from: CHECK, to: "made.includes(v)", finds: ["a field of the message", "a value of an earlier message, in a set", "a value made before", "the key of the instance, in its first step", "the key of the instance, in a later step"] },
+  { name: "it is not looked for among the first values of the step", file: "runtime/index.ts", from: CHECK, to: "holdsOpaque(current, v)", finds: ["a value of the same step"] },
+  { name: "the set has not the values of the state", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(made);", finds: ["the sixth value of a step is in the set"] },
+  { name: "the set has not the values of the step before it was made", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(current);", finds: ["the fifth value of a step is the second"] },
+  { name: "the set gets no later value of the step", file: "runtime/index.ts", from: " else all.add(made[made.length - 1] as string);", to: "", finds: ["the sixth value of a step is the fifth"] },
+];
 
 let failures = 0;
 const line = (ok: boolean, what: string): void => { if (!ok) failures++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
@@ -162,6 +220,14 @@ try {
   const count = { sent: 0, renamed: 0 }, diff = playNew(pair, generated, steps, { ends: "property p", remembered: count });
   line(diff === null && back.length === 1 && names[0] === names[2] && names[0] !== names[1] && count.renamed === 1,
     `a value that left comes back when another has its name (the tokens are ${names.join(", ")}, the value that comes back is ${back.map((a) => a.values[0]).join(" or ")}): two values in the model and in the runtime${diff ? `: ${diff}` : ""}`);
+
+  // ---- the host's own source of values
+  const own = await loadGenerated(load(OWN[0], OWN[1]), tmp, "own"), keyed = await loadGenerated(load(KEYED[0], KEYED[1]), tmp, "keyed");
+  for (const [name, went] of Object.entries(sources(Runtime, own, keyed))) line(went === null, `the host's own source of values: ${name}${went === null ? "" : `: ${went}`}`);
+  await eachMutant(CHECKS, async (m, _check, from) => {
+    const went = sources(((await from("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime, own, keyed), missed = (m as (typeof CHECKS)[number]).finds.filter((name) => went[name] === null);
+    line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
+  }, false, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); disposeWorkers(); }
 
 /** a step inside a step, as a host's answer that delivers to another entity makes it: the `new` after it avoids the values of the outer step's

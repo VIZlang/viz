@@ -411,23 +411,22 @@ values: the message that is delivered has left its queue, and a conversation who
 handler has the fields, the sender and the key.
 
 *The rule.* Write H(s) for the opaque values of a state s: in its variables, queues, conversations, the clients' last
-messages, the records, the monitors, the memo and the used keys. In a step from s, each `new` gives a value that is
-not in H(s) and that no `new` before it in the step gave. So it is the state *before* the step that counts.
+messages, the records, the monitors, the memo and the used keys, and the key of the instance (of a `per` component).
+In a step from s, each `new` gives a value that is not in H(s) and that no `new` before it in the step gave. So it is
+the state *before* the step that counts.
 
 *The premise NV: new values are new.* In a step of the runtime from s, each `new` gives a value that is not in H(s)
 and that no `new` before it in the step gave. The step function keeps this by its rule. Of the runtime it is a
 premise, and it asks more than that the values of `new` never repeat: no value of `new` may be one that *a peer sent*
-and the state holds. Take `mine = new  if mine == v { send cli!Bad } else { send cli!Ok }` in the handler of a message
-A(v), and a source that counts: `#id-1`, `#id-2` and so on never repeat. When a peer sends A(`#id-1`) first, the
-handler sends `Bad`, which is proved never to happen. (The runtime refuses this step, as a violation in a proved
-program, since it monitors a property `never cli!Bad`; no breach says why. Of a property that it does not monitor, one
-with `for each`, it says nothing.) What is enough is a value that the instance never had: none that `new` gave it,
-none that a peer sent it, and not its key. Who answers for that depends on the source:
+and the state holds. Take `mine = new  if mine == v { send cli!Bad } else { send cli!Ok }` in the handler of a
+message A(v), and a source that counts: `#id-1`, `#id-2` and so on never repeat. When a peer sends A(`#id-1`) first,
+the handler would send `Bad`, which is proved never to happen. What is enough is a value that the instance never had:
+none that `new` gave it, none that a peer sent it, and not its key. Who answers for that depends on the source:
 
 | Source | NV |
 |---|---|
 | the default, `#` and a random UUID | assumed, with a probability. Its 122 random bits are drawn by `node:crypto`, whatever the run had and a peer sent before. Of the N values that an instance ever had, made or sent, the chance that one of `new` met an earlier one is below N²/2^123 |
-| `fresh`, a function of the host | assumed: a duty of the host (docs/spec.md, "Generating code and running it"). Random values do. A count does where no peer can send a value of its form before it is given |
+| `fresh`, a function of the host | by construction: the runtime looks for the value in s and among those that the step made, and refuses the step that gets one of them (`runtime.new_not_fresh`). That the host gives none twice, in another instance or after the value left this one, is its duty to the peers (docs/spec.md, "Generating code and running it"), and no proof about the instance rests on it (Lemma 12) |
 | `fresh: "model"` and `fresh: { avoid }` | by construction: the rule above, on the state that the runtime holds (a message on its way to the component is one that its peer sends later: durable-l0.md, section 3). They give a name again once it left the state, and two instances get the same names, so they are for tests |
 
 NV is a row of the ledger of assumptions (durable-proof.md, 1.3).
