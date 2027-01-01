@@ -401,7 +401,7 @@ export interface RuntimeOptions {
    *  nor an instance's key. So let it be random, or of a form that no peer can send before it is given: a count alone
    *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. Of what the proofs rest on (NV,
    *  docs/design/item5-proof.md, 4.3) all that the runtime can see is checked: a value that it holds of the instance already
-   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again (a timer: docs/spec.md). The rest is the host's to keep.
+   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again (`serveHttp` and `serveDurable` make the step of a timer again). The rest is the host's to keep.
    *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
@@ -1034,6 +1034,8 @@ export class Runtime {
    *  put here (`const old = opts.externals.ok; opts.externals.ok = () => old()`) is a function of the host in each: a promise that it returns and
    *  that rejects is told by both */
   readonly opts: RuntimeOptions;
+  /** whose the values of `new` are, by the option `fresh`, which is read once: the host's own source, the model's names, or random ones */
+  private readonly newBy: "host" | "model" | "random";
   constructor(readonly generated: Generated, opts: RuntimeOptions = {}) {
     this.opts = calledSafely(opts);
     // retention by age is internal until item 9's M3: a host's key `age` in `retention` is refused
@@ -1044,6 +1046,7 @@ export class Runtime {
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
     const f = this.opts.fresh;
+    this.newBy = typeof f === "function" ? "host" : f === undefined ? "random" : "model";
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
     // whose step sets the runtime's own for itself while it runs
     const gen: ((type: string, made: Value[], current: State) => string) | null = f === "model" ? null
@@ -1093,7 +1096,7 @@ export class Runtime {
         try { v = gen(type, made, current!.state); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
         // NV (docs/design/item5-proof.md, 4.3): the host's own source is asked for a value that the state before the step has not, nor the step
         // made. (The default is random, and the model's rule keeps it. One that is no opaque value is refused where it is used.)
-        if (typeof f === "function" && typeof v === "string" && v.startsWith("#") && held(v, made, current!))
+        if (this.newBy === "host" && typeof v === "string" && v.startsWith("#") && held(v, made, current!))
           throw new RuntimeErr(`the host's 'fresh' gave a value of ${type} that the instance holds already, where 'new' asks for one that it never had`, undefined, { code: "runtime.new_not_fresh", values: { type } });
         return (made[n] = v);
       } } : {}),
@@ -2954,7 +2957,7 @@ export class Runtime {
   }
   /** Whether a message of port `i` that is `presumed` keeps its fields for `new` to differ from (`beside`): where the values are the host's own, and its broker may still say that it gave it up.
    *  (Each commit writes them, and the default is not looked for) */
-  private keepsFields(i: number): boolean { return typeof this.opts.fresh === "function" && this.brokerOf(i)?.deadLetter !== undefined; }
+  private keepsFields(i: number): boolean { return this.newBy === "host" && this.brokerOf(i)?.deadLetter !== undefined; }
   /** The delivery `a` on the state that its step starts from: the message `head` waits in the conversation `c` */
   private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {
     const N = this.brokerOf(i)!.deadLetter;
@@ -3401,7 +3404,7 @@ export class Runtime {
    *  opens has the message that the broker holds */
   private toRest(inst: Instance): void {
     const L = inst.broker, s = inst.state;
-    if (!L || s.px || s.uk || (this.opts.fresh !== undefined && typeof this.opts.fresh !== "function")) return;
+    if (!L || s.px || s.uk || this.newBy === "model") return;
     s.cv!.forEach((cs, i) => {
       const p = this.sem.ports[i];
       if (!this.redelivers(i) || !cs.some(awaits) || [...p.contract.trans.get(p.contract.initial)!.keys()].some((x) => x.startsWith(Semantics.peerRecvDir(p)))) return;

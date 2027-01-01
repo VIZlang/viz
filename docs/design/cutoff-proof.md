@@ -327,7 +327,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `noted` | one count for all, of the messages that each notice was due for: it decides when `onNotice` is called, and nothing else |
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
-| `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
+| `run`, `opts`, `newBy`, `ageFn`, `left`, `handed` | the runtime and its host |
 
 | Of the modules | Whose |
 |---|---|

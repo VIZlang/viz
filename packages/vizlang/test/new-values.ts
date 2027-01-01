@@ -8,7 +8,8 @@
 //   - `viz run` replays each counterexample, and the runtime with the generated code and random values breaks the property with it, and does
 //     what the model does on a trace to every branch of the program (differential/play-new.ts);
 //   - a value that left the component comes back from the client when another `new` has its name, in the model and in the runtime (Lemma 12);
-//   - a host's own source of values (`fresh`) that gives one that the instance holds: the step is refused with a code (NV, 4.3 there);
+//   - a host's own source of values (`fresh`) that gives one that the instance holds: the step is refused with a code (NV, 4.3 there). The step
+//     of a timer or of a contract's timeout, which has no sender, is then made again by `serveHttp` and by `serveDurable`;
 //   - mutations: each part of the rule, and of that check, left out, and the program that finds it.
 //   tsx test/new-values.ts
 import fs from "node:fs";
@@ -18,7 +19,8 @@ import { compare, inProcess, load, loadGenerated, semantics, traces } from "../.
 import type { CheckOptions } from "../src/check/explore.js";
 import { check, disposeWorkers, runComponent } from "../src/check/oracle.js";
 import { Semantics, opaqueIn, type Action } from "../src/run/step.js";
-import { DurableRuntime } from "../src/runtime/durable/index.js";
+import { DurableRuntime, StoreBreach } from "../src/runtime/durable/index.js";
+import { serveDurable, serveHttp } from "../src/runtime/http-store.js";
 import { Runtime, type Delivery, type Generated } from "../src/runtime/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
 import { playNew } from "./differential/play-new.js";
@@ -87,15 +89,16 @@ type Handed = { queue: { port: string }; done(how: "taken" | "absent"): void };
 const answered = (handed: Handed[], how: "taken" | "unknown"): void => { for (const h of handed.splice(0)) h.done(h.queue.port === "jobs" && how === "unknown" ? "absent" : "taken"); };
 /** The same of what the instance holds of a broker's jobs, where no step reads it and the model's state has it. `host`: the runtime in process, the same stored and read again after
  *  each move, the durable one, and that one started again. In each case a job comes (`now`: see above), its answer settles as `how`, `after` comes, and the next step gets `gives`. It is refused or, with
- *  `taken`, it is not. `per`: as in `JOBBED` */
+ *  `taken`, it is not. `away`: the host has the option `fresh` as a runtime is made, and takes it away then. (In each case it is read once for each runtime.) `per`: as in `JOBBED` */
 function waiting({ Runtime: R, DurableRuntime: D }: Code, lettered: Generated, plain: Generated, per?: true): Record<string, string | null> {
   const KEY = per ? "#e" : "#key", at = per ? {} : { key: KEY };
   type Host = "in process" | "stored" | "durable" | "durable, started again";
-  const run = (host: Host, now: boolean, how: "taken" | "unknown", gives: string[], o: { msg?: string; taken?: true; unit?: true; after?: [b: string, now: boolean]; g?: Generated } = {}): string | null => {
+  const run = (host: Host, now: boolean, how: "taken" | "unknown", gives: string[], o: { msg?: string; taken?: true; unit?: true; away?: true; after?: [b: string, now: boolean]; g?: Generated } = {}): string | null => {
     const g = o.g ?? lettered, store = new MemoryStore(), handed: Handed[] = [], durable = host.startsWith("durable");
-    let its: string[] = [], n = 0, k = 0, generation = 0;
-    const opts = { fresh: () => its.shift() ?? `#own-${++n}`, output: () => {}, onViolation: () => {}, onNotice: () => {} };
-    const start = (): Runtime => { if (!durable) return new R(g, opts); const d = new D(g, { ...opts, store, generation: ++generation, transport: (h) => { handed.push(h); }, onUnknown: () => {}, onOwed: () => {} }); d.start(); return d as unknown as Runtime; };
+    let its: string[] = [], n = 0, k = 0, generation = 0, there = true, made = 0, reads = 0;
+    const source = () => its.shift() ?? `#own-${++n}`, over = <T extends object>(opts: T): T => Object.defineProperty({ ...opts, output: () => {}, onViolation: () => {}, onNotice: () => {} }, "fresh", { get: () => { reads++; return there ? source : undefined; } });
+    const begun = (): Runtime => { if (!durable) return new R(g, over({})); const d = new D(g, over({ store, generation: ++generation, transport: (h: Handed) => { handed.push(h); }, onUnknown: () => {}, onOwed: () => {} })); d.start(); return d as unknown as Runtime; };
+    const start = (): Runtime => { there = true; made++; const rt = begun(); there = !o.away; return rt; };
     let rt = start();
     const send = (port: string, msg: string, values: unknown[] = [], at: { key?: string; delivery?: number } = {}): Delivery => {
       const d = o.unit ? rt.receiveUnit("e", port, [{ msg, values, id: `m${++k}`, ...at }], at) as unknown as Delivery & { deliveries: Delivery[] } : rt.receive("e", port, msg, values, { id: `m${++k}`, ...at, ...(durable ? { ack: () => {} } : {}) } as never);
@@ -112,6 +115,7 @@ function waiting({ Runtime: R, DurableRuntime: D }: Code, lettered: Generated, p
     its = [];
     if (got !== (o.taken ? "received" : "runtime_error runtime.new_not_fresh")) return `${o.msg ?? "Go"} is ${got}`;
     const next = send("cli", "Go");
+    if (reads !== made) return `\`fresh\` is read ${reads} times, by ${made} runtimes`;
     return ["received", "taken"].includes(next.outcome) ? null : `the message again is ${next.outcome}`;
   };
   const hosts: Host[] = ["in process", "stored", "durable", "durable, started again"], on = (f: (h: Host) => string | null): string | null => hosts.map((h) => { const went = f(h); return went && `${h}: ${went}`; }).filter((x) => x !== null).join("; ") || null;
@@ -123,6 +127,7 @@ function waiting({ Runtime: R, DurableRuntime: D }: Code, lettered: Generated, p
     "a value that nothing has is taken, beside a job whose Ack the broker does not know": on((h) => run(h, false, "unknown", ["#new"], { taken: true })),
     "a field of a job whose Ack the broker does not know": on((h) => run(h, false, "unknown", ["#body"])),
     "the key of a job whose Ack the broker does not know": on((h) => run(h, false, "unknown", [KEY])),
+    [AWAY]: on((h) => run(h, false, "unknown", ["#body"], { away: true })),
     // what the model's state has no longer
     "a field of a job whose Ack the broker took is taken": on((h) => run(h, false, "taken", ["#body"], { taken: true })),
     "a field of a job whose Ack the broker does not know is taken, once another of its key came": on((h) => run(h, false, "unknown", ["#body"], { after: ["#other", true], taken: true })),
@@ -175,8 +180,117 @@ function records({ Runtime: R, DurableRuntime: D }: Code, p: { lettered: Generat
     "the key of such a job is not taken, where its record was made with the default source": is("runtime.new_not_fresh", (d) => play(d, [p.lettered, "default"], [p.lettered, "own"], "its key")),
   };
 }
+/** The model's names, where the host takes the option away once the runtime is made: a job that waits at its broker stays in the state, by which the next value has its name */
+function named({ Runtime: R, DurableRuntime: D }: Code, g: Generated): string | null {
+  return [false, true].map((durable) => {
+    const handed: Handed[] = [], opts = { fresh: "model" as "model" | undefined, output: () => {}, onViolation: () => {}, onNotice: () => {} }, own = { ...opts, store: new MemoryStore(), generation: 1, transport: (h: Handed) => { handed.push(h); }, onUnknown: () => {}, onOwed: () => {} };
+    const d = durable ? new D(g, own) : null, rt = (d ?? new R(g, opts)) as Runtime;
+    d?.start();
+    delete own.fresh;
+    delete opts.fresh;
+    const send = (port: string, msg: string, values: unknown[], at: object): void => { const { sent } = rt.receive("e", port, msg, values, { ...at, ...(durable ? { ack: () => {} } : {}) } as never); if (durable) answered(handed, "taken"); else for (const x of sent) rt.settle("e", x.port, x.ref ?? x.id, "taken"); };
+    send("jobs", "Job", ["#1", true], { id: "a", key: "#2", delivery: 1 });
+    send("cli", "Go", [], { id: "b" });
+    const { mine } = (durable ? (rt as unknown as { inner: Runtime }).inner : rt).exportInstance("e")!.state.v as { mine?: unknown };
+    return mine === "#3" ? "" : `${durable ? "durable" : "in process"}: the job has #1 and #2, and \`new\` is ${String(mine)}`;
+  }).filter((x) => x).join("; ") || null;
+}
+/** one whose timer and contract timeout make a value, 20 ms after a message; another message sets the one or the other anew, and one cancels it. An external may refuse the step otherwise */
+const TIMED = [`type T = opaque
+contract Ask { message Go(v: T)  message Stop  protocol { initial I  I ? Go -> I  I ? Stop -> I } }
+contract Key { key k: T  message Go(v: T)  message Stop  message Late  protocol { initial I  I ? Go -> W  W ? Stop -> E  W ? Go -> V  V ? Go -> W  W after 20ms ? Late -> E  V after 20ms ? Late -> E } }
+service S { provides timer: Ask  provides timeout: Key max 2  external fine(v: T): bool  time { timer lag 60s } }`, `component C for S { var mine: T  var x: T  timer t
+  on timer?Go(v) { x = v  start t after 20ms }  on timer?Stop { cancel t }  on t { if fine(x) { mine = new } }
+  on timeout[k]?Go(v) { x = v }  on timeout[k]?Stop { mine = none }  on timeout[k]?Late { if fine(x) { mine = new } } }`] as const;
+type Served = { serveHttp: typeof serveHttp; serveDurable: typeof serveDurable; StoreBreach: typeof StoreBreach };
+/** The step of a timer and of a contract's timeout for which the host's source gives a value that the instance has, over both adapters, in a time of the test's own: what the adapter does then, as the
+ *  entries that it makes, each with the instant and the generation, and what the host is told. Each `retryDelay` is 100 ms */
+async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach: Breach }: Served, g: Generated): Promise<Record<string, string | null>> {
+  type Sends = (msg: "Go" | "Stop") => void;
+  /** `bad`: how many of the first values the instance has; `until`: how long the time goes on; `then`: what the host does once the step was refused, and `told` as it is told of it; `late`: the step comes after the
+   *  lag, and `breaks`, an `onBreach` that throws; `hears`: it has `onViolation`; `own`: and a `schedule`; `again`: the service is started again; `want`: what comes of it (`durable`: over `serveDurable`) */
+  interface Case { bad?: number; options?: object; until?: number; then?: (s: { send: Sends; close(): Promise<void>; fire(): void }) => void | Promise<void>; told?: (send: Sends) => void; late?: true; breaks?: true; hears?: true; own?: true; again?: true; want: string; durable?: string }
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }, due = new Map<unknown, { at: number; go(): void }>();
+  let now = 0;
+  const aTurn = () => new Promise<void>((go) => { setImmediate(go); });
+  /** the time goes on to the instant `until`, by 500 callbacks at the most (a wait of 0 ms for ever) */
+  const goesTo = async (until: number): Promise<void> => {
+    for (let n = 0; n < 500; n++) {
+      const next = [...due].sort(([, a], [, b]) => a.at - b.at)[0];
+      if (!next || next[1].at > until) break;
+      due.delete(next[0]);
+      now = Math.max(now, next[1].at);
+      next[1].go();
+      await aTurn();
+    }
+    now = Math.max(now, until);
+  };
+  const play = async (port: "timer" | "timeout", durable: boolean, c: Case): Promise<string> => {
+    now = 0;
+    due.clear();
+    let k = 0, generation = 0, armed: { timer: string; port: string; msg: string; generation: number; key?: string } | undefined;
+    const store = new MemoryStore(), calls: [at: number, what: string][] = [], told: string[] = [];
+    const host = {
+      clock: () => now + (c.late && now >= 20 ? 120_000 : 0), retryDelay: 100, peers: {}, onNotice: () => {}, fresh: () => (k++ < (c.bad ?? 1) ? "#x" : `#own-${k}`), externals: { fine: () => true }, onError: (e: Error) => { told.push(e.name); c.told?.(send); },
+      ...(c.hears ? { onViolation: () => { told.push("onViolation"); } } : {}), ...(c.own ? { schedule: (t: typeof armed) => { armed = t; } } : {}), ...(c.breaks ? { onBreach: () => { throw new Breach("another", { verdict: "breach", failed: ["of another instance"] } as never); } } : {}), ...c.options,
+    };
+    const start = async () => {
+      const s = await (durable ? overStore(g, { ...host, store, generation: ++generation, peerAuth: "none" } as never) : overHttp(g, host as never, host as never)), rt = s.runtime as unknown as Record<"fire" | "timeout", (...a: unknown[]) => Delivery>;
+      for (const how of ["fire", "timeout"] as const) {
+        const f = rt[how].bind(rt);
+        rt[how] = (...a) => {
+          const at = now, n = calls.push([at, ""]) - 1, own = String(a[how === "fire" ? 2 : 3]);
+          try { const d = f(...a), v = d.violation as { kind: string; code?: string } | undefined; calls[n] = [at, `${own} ${v ? v.code ?? v.kind : d.outcome}`]; return d; } catch (e) { calls[n] = [at, `${own} throws ${(e as Error).name}`]; throw e; }
+        };
+      }
+      return s;
+    };
+    let s = await start(), m = 0;
+    const send = (msg: "Go" | "Stop"): void => { s.runtime.receive("e", port, msg, msg === "Go" ? ["#x"] : [], { id: `m${++m}`, ...(port === "timeout" ? { key: "#k" } : {}) }); };
+    send("Go");
+    await goesTo(20);
+    await c.then?.({ send, close: () => s.close(), fire: () => { const t = armed!; if (port === "timer") s.runtime.fire("e", t.timer, t.generation); else s.runtime.timeout("e", t.port, t.msg, t.generation, t.key); } });
+    if (c.again) { await s.close(); calls.push([now, "started again"]); s = await start(); }
+    await goesTo(c.until ?? 1000);
+    await s.close();
+    const gaps = [...new Set(calls.slice(1).map(([at], i) => at - calls[i]![0]))];
+    return `${calls.length > 5 ? `${calls.length} times, each ${gaps.join(" or ")} ms after the last: ${[...new Set(calls.map(([, x]) => x))].join()}` : calls.map(([at, x]) => `${at}: ${x}`).join(", ")}; told ${told.length > 5 ? `${told.length} times` : told.join() || "nothing"}`;
+  };
+  const no = "20: 1 runtime.new_not_fresh", CASES: Record<string, Case> = {
+    [AGAIN]: { want: `${no}, 120: 1 received; told RefusedStep` },
+    [EVER]: { bad: Infinity, until: 4000, want: "40 times, each 100 ms after the last: 1 runtime.new_not_fresh; told RefusedStep,RefusedStep" },
+    "for ever, and `onViolation` hears of each": { bad: Infinity, until: 1000, hears: true, want: "10 times, each 100 ms after the last: 1 runtime.new_not_fresh; told 10 times" },
+    "the timer is cancelled meanwhile": { then: ({ send }) => { send("Stop"); }, want: `${no}; told RefusedStep` },
+    "the timer is set anew meanwhile": { then: ({ send }) => { send("Go"); }, want: `${no}, 40: 2 received; told RefusedStep` },
+    [TOLD]: { told: (send) => { send("Stop"); }, want: `${no}; told RefusedStep` },
+    "the adapter is closed meanwhile": { then: ({ close }) => close(), want: `${no}; told RefusedStep` },
+    "the service is started again meanwhile": { again: true, want: `${no}, 20: started again; told RefusedStep`, durable: `${no}, 20: started again, 20: 1 received; told RefusedStep` },
+    [LATE]: { late: true, breaks: true, want: `${no}, 120: 1 received; told RefusedStep,HookError`, durable: "20: 1 throws StoreBreach, 120: 1 received; told StoreBreach,RefusedStep" },
+    // (the host has what the call gives, and may make the same call again)
+    "the host arms its timers itself": { own: true, then: async ({ fire }) => { fire(); await goesTo(500); fire(); fire(); }, want: `${no}, 500: 1 received, 500: 1 discarded; told nothing` },
+    // what the next try would refuse again, and what stays open (B24 of docs/design/f9-redelivery-proof.md)
+    [OTHER]: { options: { externals: { fine: () => "yes" } }, want: "20: 1 runtime.adapter_not_boolean; told RefusedStep" },
+    "`fresh` throws": { options: { fresh: () => { throw new Error("no value"); } }, want: "20: 1 runtime_error; told RefusedStep" },
+  };
+  try {
+    Object.assign(globalThis, { setTimeout: (go: () => void, ms = 0) => { const h = {}; due.set(h, { at: now + ms, go }); return h; }, clearTimeout: (h: unknown) => { if (!due.delete(h)) real.clearTimeout(h as never); } });
+    Object.defineProperty(performance, "now", { value: () => now, configurable: true });
+    const all: Record<string, string | null> = {};
+    for (const [name, c] of Object.entries(CASES)) {
+      const bad: string[] = [];
+      for (const port of ["timer", "timeout"] as const) for (const durable of [false, true]) {
+        const got = await play(port, durable, c), want = (durable && c.durable) || c.want;
+        if (got !== want) bad.push(`${durable ? "serveDurable" : "serveHttp"}, a ${port}: ${got}`);
+      }
+      all[name] = bad.join("; ") || null;
+    }
+    return all;
+  } finally { Object.assign(globalThis, real); delete (performance as { now?: unknown }).now; }
+}
 /** (the cases on a port with the key of the instance) */
 const PER = ", its key the instance's";
+const AWAY = "a field of a job whose Ack the broker does not know, where the host took `fresh` away once the runtime was made", AGAIN = "the step is made again after `retryDelay`, and is taken once", EVER = "a source that gives no other value: each `retryDelay`, and `onError` is told of the first and of every 32nd",
+  TOLD = "the timer is cancelled as the host is told", LATE = "the step is late, and `onBreach` throws", OTHER = "a step refused for another cause is not made again", NAMED = "the model's names, where the host took `fresh` away once the runtime was made";
 const CHECK = "made.includes(v) || holdsOpaque(state, v)", KEPT = "all = opaqueIn(made, opaqueIn(state));", WAITS = "a field of a job that waits at its broker", ASKED = "a field of a job whose Ack the broker does not know", NEXT = "the next version of a program gives up a job that this one never does: the next job of its key makes its dead letter", LETTER = "the next job of the key makes the dead letter, with the default source of values";
 const CHECKS: (Mutation & { finds: string[] })[] = [
   { name: "the host's value is not looked for", file: "runtime/index.ts", from: 'v.startsWith("#") && held(v, made, current!)', to: "false", finds: ["a field of the message", "a value of the same step", "the sixth value of a step is the fifth"] },
@@ -195,12 +309,31 @@ const CHECKS: (Mutation & { finds: string[] })[] = [
   { name: "they are kept for `new` alone", file: "runtime/index.ts", from: "placed || this.keepsFields(i) ?", to: "this.keepsFields(i) ?", finds: [NEXT, LETTER] },
   { name: "they are kept where the broker may give the job up by this version of the program", file: "runtime/index.ts", from: "placed || this.keepsFields(i) ?", to: "N !== undefined ?", finds: [NEXT] },
   { name: "they are kept for the dead letter that the next job makes, and not for `new`", file: "runtime/index.ts", from: "placed || this.keepsFields(i) ?", to: "placed ?", also: [["if (x.body && !this.keepsFields(Number(x.q!.slice(0, x.q!.indexOf(\"|\"))))) delete x.body;", "delete x.body;"]], finds: [ASKED] },
-  { name: "they are kept for a source that is not looked for", file: "runtime/index.ts", from: 'typeof this.opts.fresh === "function" && this.brokerOf(i)', to: "this.brokerOf(i)", finds: ["the record of such a job has no fields with the default source"] },
-  { name: "they are kept where the broker never gives one up", file: "runtime/index.ts", from: 'return typeof this.opts.fresh === "function" && this.brokerOf(i)?.deadLetter !== undefined;', to: 'return typeof this.opts.fresh === "function";', finds: ["the record of such a job has no fields where the broker never gives a job up"] },
+  { name: "they are kept as the option `fresh` is now, which was read as the runtime was made", file: "runtime/index.ts", from: 'this.newBy === "host" && this.brokerOf(i)', to: 'typeof this.opts.fresh === "function" && this.brokerOf(i)', finds: [AWAY, ASKED] },
+  { name: "a conversation is at rest as the option `fresh` is now", file: "runtime/index.ts", from: 'this.newBy === "model") return;', to: '(this.opts.fresh !== undefined && typeof this.opts.fresh !== "function")) return;', finds: [NAMED, WAITS] },
+  { name: "the model's names are given while a conversation is at rest", file: "runtime/index.ts", from: ' || this.newBy === "model") return;', to: ") return;", finds: [NAMED] },
+  { name: "they are kept for a source that is not looked for", file: "runtime/index.ts", from: 'this.newBy === "host" && this.brokerOf(i)', to: "this.brokerOf(i)", finds: ["the record of such a job has no fields with the default source"] },
+  { name: "they are kept where the broker never gives one up", file: "runtime/index.ts", from: 'return this.newBy === "host" && this.brokerOf(i)?.deadLetter !== undefined;', to: 'return this.newBy === "host";', finds: ["the record of such a job has no fields where the broker never gives a job up"] },
   { name: "they stay when it is not known where the broker can be", file: "runtime/index.ts", from: "if (x.body && !this.keepsFields(Number(x.q!.slice(0, x.q!.indexOf(\"|\"))))) delete x.body;", to: "", finds: ["the record of such a job has no fields with the default source"] },
   { name: "its fields go when it is not known where the broker can be", file: "runtime/index.ts", from: "if (x.body && !this.keepsFields(Number(x.q!.slice(0, x.q!.indexOf(\"|\"))))) delete x.body;", to: "delete x.body;", finds: [ASKED] },
   { name: "such a message counts where the broker never gives one up", file: "runtime/index.ts", from: "if (this.brokerOf(i)?.deadLetter !== undefined) yield", to: "yield", finds: ["the key of a job whose Ack the broker does not know is taken, where it never gives a job up"] },
   { name: "a step of a unit has a state of its own, which the source of values does not see", file: "runtime/index.ts", from: '"made", "current"', to: '"made"', finds: [`${WAITS}, in a unit`] },
+];
+/** (of the adapters' timers) `on`: the one that the case finds, for a timer and for a contract's timeout */
+const ADAPTERS: (Mutation & { finds: string[]; on: "serveHttp" | "serveDurable" })[] = [
+  { name: "serveHttp does not make the step of a timer again", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a); else cutsEnd(opts, t);", to: "if (!again) cutsEnd(opts, t);", finds: [AGAIN, EVER, LATE] },
+  { name: "serveDurable does not", on: "serveDurable", file: "runtime/http.ts", from: "if (notFresh(d)) again(); else cutsEnd(opts, t);", to: "if (!notFresh(d)) cutsEnd(opts, t);", finds: [AGAIN, EVER] },
+  { name: "serveDurable does not where an error comes with the refusal", on: "serveDurable", file: "runtime/http.ts", from: "        if (notFresh(its)) again();\n", to: "", finds: [LATE] },
+  { name: "serveHttp makes it again at once", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a);", to: "if (again) hold(t, 0, a);", finds: [AGAIN] },
+  { name: "serveDurable makes it again at once", on: "serveDurable", file: "runtime/http.ts", from: "hold(t, Math.max(1, retryDelay), armedNow());", to: "hold(t, 0, armedNow());", finds: [AGAIN] },
+  { name: "serveDurable waits longer each time", on: "serveDurable", file: "runtime/http.ts", from: "hold(t, Math.max(1, retryDelay), armedNow());", to: "hold(t, Math.max(1, retryDelay), a);", finds: [EVER] },
+  ...(["serveHttp", "serveDurable"] as const).map((on) => ({ name: `a step refused for any cause is made again, over ${on}`, on, file: "runtime/http.ts" as const, from: 'd?.outcome === "violation" && d.violation?.code === "runtime.new_not_fresh";', to: 'd?.outcome === "violation";', finds: [OTHER] })),
+  { name: "serveHttp tells of it first, and holds the timer then", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a); else cutsEnd(opts, t);", to: "if (!again) cutsEnd(opts, t);", also: [["undefined, again);\n", "undefined, again);\n        if (again) hold(t, pause, a);\n"]], finds: [TOLD] },
+  { name: "serveDurable tells of it first, and holds the timer then", on: "serveDurable", file: "runtime/http.ts", from: "if (notFresh(d)) again(); else cutsEnd(opts, t);", to: "if (!notFresh(d)) cutsEnd(opts, t);", also: [["        refusal(d);\n", "        refusal(d);\n        if (notFresh(d)) again();\n"]], finds: [TOLD] },
+  { name: "serveHttp tells of each", on: "serveHttp", file: "runtime/http.ts", from: "new RefusedStep(d.violation), undefined, again);", to: "new RefusedStep(d.violation));", finds: [EVER] },
+  { name: "serveDurable tells of each", on: "serveDurable", file: "runtime/http.ts", from: "report(new RefusedStep(d.violation), t, undefined, notFresh(d));", to: "report(new RefusedStep(d.violation), t);", finds: [EVER] },
+  { name: "serveHttp counts each as the first", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a); else cutsEnd(opts, t);", to: "if (again) hold(t, pause, a);\n        cutsEnd(opts, t);", finds: [EVER] },
+  { name: "serveDurable counts each as the first", on: "serveDurable", file: "runtime/http.ts", from: "if (notFresh(d)) again(); else cutsEnd(opts, t);", to: "if (notFresh(d)) again();\n        cutsEnd(opts, t);", finds: [EVER] },
 ];
 
 let failures = 0;
@@ -353,12 +486,18 @@ try {
   };
   const keyedJobs = await jobbed(), perJobs = await jobbed(true);
   const all = (code: Code): Record<string, string | null> => ({
-    ...sources(code.Runtime, own, keyed), ...waiting(code, keyedJobs.lettered, keyedJobs.plain), ...records(code, keyedJobs),
+    ...sources(code.Runtime, own, keyed), ...waiting(code, keyedJobs.lettered, keyedJobs.plain), ...records(code, keyedJobs), [NAMED]: named(code, keyedJobs.lettered),
     ...Object.fromEntries(Object.entries({ ...waiting(code, perJobs.lettered, perJobs.plain, true), ...records(code, perJobs, true) }).map(([name, went]) => [`${name}${PER}`, went])),
   });
   for (const [name, went] of Object.entries(all({ Runtime, DurableRuntime }))) line(went === null, `the host's own source of values: ${name}${went === null ? "" : `: ${went}`}`);
   await eachMutant(CHECKS, async (m, _check, from) => {
     const went = all({ ...((await from("runtime/index.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Code), missed = (m as (typeof CHECKS)[number]).finds.filter((name) => went[name] === null);
+    line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
+  }, false, false);
+  const timers = await loadGenerated(load(...TIMED), tmp, "timed");
+  for (const [name, went] of Object.entries(await timed({ serveHttp, serveDurable, StoreBreach }, timers))) line(went === null, `the step of a timer that \`fresh\` has refused: ${name}${went === null ? "" : `: ${went}`}`);
+  await eachMutant(ADAPTERS, async (m, _check, from) => {
+    const went = await timed({ ...((await from("runtime/http-store.ts")) as object), ...((await from("runtime/durable/index.ts")) as object) } as Served, timers), { finds, on } = m as (typeof ADAPTERS)[number], missed = finds.filter((name) => !went[name]?.includes(`${on}, a timer`) || !went[name].includes(`${on}, a timeout`));
     line(missed.length === 0, `mutation: ${m.name}${missed.length ? `: not seen by ${missed.join("; ")}` : ""}`);
   }, false, false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); disposeWorkers(); }

@@ -54,7 +54,7 @@ const FIELDS: Record<string, ["own" | "shared" | "passed on", why: string]> = {
   current: ["passed on", "the instance of the step that runs, of which that function asks"],
   freshThrew: ["passed on", "what the host's `fresh` threw in the step that runs"],
   generated: ["shared", "the program"], sem: ["shared", "the program's steps"], variables: ["shared", "the program's"], rules: ["shared", "the program's, of its time zones"], view: ["shared", "the program's: how its values are written"],
-  run: ["shared", "the name of this run, in every id"], ageFn: ["shared", "the host's `retention`, read once"],
+  run: ["shared", "the name of this run, in every id"], ageFn: ["shared", "the host's `retention`, read once"], newBy: ["shared", "what the host's `fresh` is, read once"],
   owners: ["shared", "the names of each instance key: a claim is seen by every entry from the moment that it is made, and a unit that is refused gives its own back"],
   asked: ["shared", "the key that an adapter asked the host for in this turn: it is used once"],
   identities: ["shared", "by the attempt's own list: of no use after it"], notes: ["shared", "the same"],

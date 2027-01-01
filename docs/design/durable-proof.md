@@ -1106,10 +1106,16 @@ one for each time that the clock moves, and log2 of the time it stands. The firi
 reading then below D, or below the instance's last instant, is the clock's error, and x is owed. (6) *Not marked:* a
 step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That
 timer fired and its step was refused: the host has its answer. A step that is refused for its own violation would be
-refused again, without end. One that a function of the host refused may be taken the next time: an external or `fresh`
-that throws, or a value of `fresh` that the instance holds already (`runtime.new_not_fresh`). No rule here tries it
-again: open item B24 of f9-redelivery-proof.md, 9.12. (A payment made for another error arms the timer once more, since
-the state holds it as due, and so does the restart of the next run.)
+refused again, without end. One that a function of the host refused may be taken the next time. For a value of `fresh`
+that the instance holds already (`runtime.new_not_fresh`) the adapter fires the timer again after `retryDelay`. That is
+no mark: nothing else of the instance is left to do, and its state is the one before. The timer is held as any armed one
+is, one for each name, so a step that cancels it or sets it anew takes it away, and so do the payment of another error,
+which arms it itself, and the shutdown (rule S). And it has the generation of the try before, by which the runtime
+discards it once the step is taken, or another generation is armed. So the step is taken once at most, and made again only
+after a refusal, which changed nothing of the state: a run with the tries is one in which the timer fired at the last.
+Where `fresh` or an external throws, no rule here tries it again: open item B24 of f9-redelivery-proof.md, 9.12. (A
+payment made for another error arms the timer once more, since the state holds it as due, and so does the restart of the
+next run.)
 
 *What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported

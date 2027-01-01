@@ -2050,9 +2050,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   excludes. So the runtime looks for each value of `fresh` in what it holds of the instance, and refuses a step that gets one that is there
   already (`runtime_error`, `runtime.new_not_fresh`): nothing of it stays, the sender gets what it gets for any violation, and the
   message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after such a
-  refusal, or where `fresh` or an external throws, `serveHttp` does not fire it again, and `serveDurable` does so only
-  at its next start, or after an error of the store or of the clock. A host that calls `fire` or `timeout` itself can call it again, with the
-  same generation. The runtime holds the state, the jobs that a broker is to send again, and those
+  refusal `serveHttp` and `serveDurable` fire it again, with the same generation, after a pause of `retryDelay` (200 ms by default, at
+  least 1 ms), and so on while `fresh` gives a value that is there, until the timer is cancelled or set anew, or the adapter closes. So it is taken once at most.
+  Each try runs the handler again, and asks the externals that it calls again, as a message that comes again does. `onViolation` hears of each
+  refusal; where there is none, `onError` or standard error has the first, and every 32nd after it. A host that calls `fire` or `timeout` itself
+  has the refusal as its answer, and can make the same call again. Where `fresh` or an external *throws* in such a step, the host is told, and
+  `serveHttp` does not fire it again; `serveDurable` does so only at its next start, or after an error of the store or of the clock. The runtime holds the state, the jobs that a broker is to send again, and those
   that it may still report as given up. The proofs need no more, but in two cases, which the host answers for: with `redeliver`
   and `dup` on a port, a copy of a job that is over can bring a value that the runtime no longer holds; and after a change from the
   default to a `fresh` of the host's own, or from an older version, or to a program that adds `dead_letter` to the port, the fields of the jobs that the broker may still
@@ -2123,7 +2126,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
   durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
   A step of such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`,
-  or else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the one
+  or else to `onError` (a `RefusedStep`, with the violation) or standard error. It is not made again, but for the cause
+  `runtime.new_not_fresh` ("The values of `new`", above). The message of a `RefusedStep`, the one
   standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own message is
   in its `violation`. An `onError` that throws (or cannot be read), or returns a promise that rejects, is not called
   again for that report: the adapter writes both to standard error, and the process goes on. In the durable mode
