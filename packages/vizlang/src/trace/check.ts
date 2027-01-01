@@ -1,0 +1,834 @@
+// The search of the trace checker (docs/design/item2-proof.md, section 3): the runs of the model that explain the trace
+// of one instance, entry by entry. The component's part of the state is the one that the trace gives, each step of it made
+// again by the step function and compared with its entry; of each conversation, the set of what its peer and the network
+// may have done is kept (./sets.ts). It ends with a run that explains every entry, written as a script, which ./witness.ts
+// plays and compares on its own; or with the first entry that no run explains.
+import { AnswerStop, Semantics, opaqueIn, type Action, type Conv, type Ded, type Memo, type Msg, type State, type StepResult } from "../run/step.js";
+import { checkValue } from "../check/impl.js";
+import { isRR, type RType, type Value } from "../lang/typecheck.js";
+import type { TraceState } from "./index.js";
+import type { TraceAct, TraceEntry, TraceMessage, TraceSent, TraceStep } from "./form.js";
+import { Cfgs, Sets, TooMany, itself, normal, placeId, type Ask, type Cfg, type Fate, type Hidden, type Item, type Place } from "./sets.js";
+
+/** Why no run explains an entry */
+export interface Why {
+  code: "trace_check.step" | "trace_check.state" | "trace_check.message" | "trace_check.settlement" | "trace_check.copies" | "trace_check.faults" | "trace_check.time" | "trace_check.refusal";
+  text: string;
+  /** what the model does where the entry says something else */
+  expected?: unknown; found?: unknown;
+  /** the conversation that it is of */
+  at?: Place;
+}
+/** Why what follows an entry is not checked: the assumptions of the proof are broken there, or the run ends at a violation */
+export interface End { e: number; why: "breach" | "dead_letter" | "late_response"; texts: string[] }
+/** What a run does in one conversation, in order, and the step that has the values of each message that its peer sent */
+export interface Script { at: Place; items: Item[]; values: Map<Item, { e: number; s: number }> }
+export type Found =
+  /** the run explains the entries before `n`, and the first `s` steps of that one; `tries`: for an entry of a refusal, what goes on from there to the violation */
+  | { k: "explained"; n: number; s: number; end?: End; scripts: Script[]; tries: Map<number, Script[]> }
+  | { k: "rejected"; e: number; s: number; why: Why; last: { at: Place; states: Cfg[] }[] }
+  | { k: "limit"; e: number };
+
+/** Whether two values of the model's form are equal; `bind`: whether the first, a name that `new` gave in this step and the entry does not say, may be the second */
+export function same(a: unknown, b: unknown, bind?: (a: string, b: unknown) => boolean): boolean {
+  if (a === b) return true;
+  if (typeof a === "string") return !!bind && a.startsWith("#?") && bind(a, b);
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((x, k) => same(x, (b as unknown[])[k], bind));
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  const ks = Object.keys(x).filter((k) => x[k] !== undefined);
+  return ks.length === Object.keys(y).filter((k) => y[k] !== undefined).length && ks.every((k) => same(x[k], y[k], bind));
+}
+const renamed = (x: unknown, as: Map<string, string>): unknown =>
+  typeof x === "string" ? as.get(x) ?? x : Array.isArray(x) ? x.map((y) => renamed(y, as)) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, renamed(y, as)])) : x;
+
+/** A map that may be tried on: what is set in the try is not in the map below */
+class Layer<V> {
+  private readonly m = new Map<string, V>();
+  constructor(private readonly below?: Layer<V>) {}
+  get(k: string): V | undefined { return this.m.has(k) ? this.m.get(k) : this.below?.get(k); }
+  set(k: string, v: V): void { this.m.set(k, v); }
+  /** the names set here, and not below */
+  own(): string[] { return [...this.m.keys()]; }
+}
+
+/** A point of the trace: what the component is, and what its peers may be */
+interface World {
+  K: State;
+  X: Layer<Cfg[]>;
+  /** the least that each conversation uses of what is shared, where there is a choice or a cost */
+  costs: Map<string, number[][]>;
+  /** it is a try, of which nothing is kept: the conversations that it is about, each with the configurations that it began from; and the messages that it took */
+  tried?: Map<Place, Cfg[]>; took?: Set<string>;
+}
+class Rejected extends Error { constructor(readonly why: Why, readonly seen: { at: Place; states: Cfg[] }[] = []) { super(why.text); } }
+class Ended extends Error { constructor(readonly end: End) { super(end.why); } }
+
+interface Sent { at: Place; e: number; copy: boolean }
+const HOST = (v: { kind: string; host?: true; copy?: string }): boolean => !!v.host || v.copy !== undefined || v.kind === "outside_date_range";
+
+export interface SearchOptions {
+  /** the most configurations of one conversation, or ways to share the budgets */
+  limit: number;
+  /** whether the trace to come chooses what is tried */
+  guided: boolean;
+}
+
+export class Search {
+  private readonly sets: Sets;
+  private readonly sem: Semantics;
+  private readonly places = new Map<string, Place>();
+  /** the number of the tag of each message that the trace names */
+  private readonly tags = new Map<string, string>();
+  /** the names of the answers that were given again from a record */
+  private readonly replays = new Set<string>();
+  /** the messages that the component sent, by tag; where each is settled, and where its copies are counted for the last time */
+  private readonly sent = new Map<string, Sent>();
+  private readonly settledAt = new Map<string, { e: number; how: string }>();
+  private readonly countedAt = new Map<string, number>();
+  private readonly counts = new Map<string, number>();
+  /** by conversation: the messages it is to take, in order; the ids of those it took; the replies of each */
+  private readonly ahead = new Map<string, { e: number; s: number; msg: string; copy: boolean }[]>();
+  private readonly seen = new Map<string, Set<string>>();
+  private readonly came = new Map<string, Set<string>>();
+  /** where the trace has a message for the last time */
+  private readonly lastOf = new Map<string, number>();
+  private readonly records = new Map<string, TraceSent[]>();
+  private readonly dedups = new Map<string, string>();
+  /** the keys used (`key fresh`), by port, and the values that `new` made, each with its number */
+  private readonly used: Set<Value>[];
+  private readonly made = new Map<Value, number>();
+  private news = 0;
+  /** the values that `new` gives in the step being made */
+  private gives: Value[] = [];
+  /** what each shared thing allows, and the conversations that may be in the way of an opening, by port */
+  private readonly budget: number[];
+  private readonly inWay: Set<string>[];
+  /** the openings that others may be in the way of, each by its number in `budget`, with the conversations that it is about; and the numbers that are free again */
+  private readonly rooms = new Map<number, string[]>();
+  private readonly free: number[] = [];
+  private began = false;
+  /** those of them that the tries of refusals need, each with the budget that the run itself has of it, if any; whether one of several ways to a refusal was followed alone */
+  private readonly kept = new Map<number, number>();
+  narrowed = false;
+  /** what is checked: the entries before the first breach */
+  readonly n: number;
+
+  /** `make`: the step function of the program, and that of its contracts alone, without properties and goals: of what a peer does, nothing is observed */
+  constructor(make: (fresh: (type: string, n: number) => Value, quiet?: true) => Semantics, private readonly entries: TraceEntry[], private readonly o: SearchOptions) {
+    this.sem = make((_type, n) => this.gives[n] ?? `#?${n}`);
+    this.sets = new Sets(this.sem, make(() => null, true), o.limit);
+    this.used = this.sem.ports.map(() => new Set());
+    this.inWay = this.sem.ports.map(() => new Set());
+    this.budget = this.sem.faults.map((f) => (f.n === "any" ? Infinity : f.n));
+    const at = entries.findIndex((e) => e.breach?.length);
+    this.n = at < 0 ? entries.length : at;
+    this.read();
+  }
+
+  /** What the trace to come says of each message: only what the sets must keep for it, and where to look first */
+  private read(): void {
+    const ids = new Set<string>();
+    for (const x of this.entries) for (const st of [...(x.steps ?? []), ...(x.refusal?.steps ?? [])]) for (const m of st.sent) if (m.copy && m.ref !== undefined) this.replays.add(`out ${m.ref}`);
+    for (let e = 0; e < this.n; e++) {
+      const x = this.entries[e];
+      for (const id of x.settles?.ids ?? []) { const t = this.outTag(id); if (!this.settledAt.has(t)) this.settledAt.set(t, { e, how: x.settles!.how }); }
+      for (const c of x.counted ?? []) this.countedAt.set(this.outTag(c.id), e);
+      for (const [s, st] of [...(x.steps ?? []), ...(x.refusal?.steps ?? [])].entries()) {
+        if (!st.message || (st.act.type !== "deliver" && st.act.type !== "redeliver")) continue;
+        const i = this.sem.ports.findIndex((p) => p.name === (st.act as { port: string }).port);
+        if (i < 0) continue;
+        const q = this.place(i, st.act.key ?? st.message.key), k = `${q.id} ${st.message.id}`, copy = st.message.id === undefined || ids.has(k);
+        this.lastOf.set(k, e);
+        into(this.ahead, q.id, [] as { e: number; s: number; msg: string; copy: boolean }[]).push({ e, s, msg: st.message.msg, copy });
+        if (st.outcome !== "rejected" && st.outcome !== "violation") ids.add(k);
+      }
+    }
+  }
+
+  private tag(name: string): string { let t = this.tags.get(name); if (!t) this.tags.set(name, (t = `${this.replays.has(name) ? "+" : "="}${this.tags.size}`)); return t; }
+  private outTag(id: string): string { return this.tag(`out ${id}`); }
+  /** (an instant or a timeline value is chosen where the message arrives, so a copy may have another) */
+  private inTag(q: Place, m: TraceMessage): string {
+    const fs = this.sem.ports[q.i].contract.messages.get(m.msg)?.fields ?? [];
+    return this.tag(`in ${q.id} ${m.id ?? ""} ${m.msg} ${JSON.stringify(m.values.filter((_v, k) => fs[k]?.type.k !== "time" && fs[k]?.type.k !== "timeline"))}`);
+  }
+  private place(i: number, key: Value | undefined): Place {
+    const kind = this.sem.kind[i], k = kind === "keyed" ? key ?? null : kind === "inst" ? this.ik : null, id = placeId(i, k);
+    let q = this.places.get(id);
+    if (!q) this.places.set(id, (q = { id, i, k }));
+    return q;
+  }
+  private ik: Value = null;
+  private port(name: string): number {
+    const i = this.sem.ports.findIndex((p) => p.name === name);
+    if (i < 0) throw new Rejected({ code: "trace_check.step", text: `the service has no port '${name}'` });
+    return i;
+  }
+
+  run(key: Value): Found {
+    const first = this.sem.initial({ key });
+    if (first.k !== "ok") throw new Error("internal error: no initial state");
+    this.ik = first.state.ik ?? null;
+    const w: World = { K: this.sets.bare(first.state), X: new Layer(), costs: new Map() };
+    let e = 0, s = 0;
+    try {
+      for (; e < this.n; e++) {
+        const x = this.entries[e], steps = x.steps ?? [];
+        for (s = 0; s < steps.length; s++) this.step(w, e, s, steps[s]);
+        for (const a of x.answered ?? []) if (a.id !== undefined) into(this.came, this.place(this.port(a.port), a.key).id, new Set()).add(a.id);
+        if (x.refusal && !HOST(x.refusal.violation)) this.refusal(w, e, x.refusal);
+        this.constraints(w, e, this.end(e), x);
+      }
+    } catch (r) {
+      if (r instanceof Rejected) return { k: "rejected", e, s, why: r.why, last: r.seen };
+      if (r instanceof TooMany) return { k: "limit", e };
+      if (r instanceof Ended) return { k: "explained", n: e, s, end: r.end, ...this.chosen(w) };
+      throw r;
+    }
+    const b = this.entries[this.n]?.breach;
+    return { k: "explained", n: this.n, s: 0, ...(b ? { end: { e: this.n, why: "breach", texts: b.flatMap((y) => y.breach) } } : {}), ...this.chosen(w) };
+  }
+  /** the place after the steps of entry `e`, those that it tried too */
+  private end(e: number): number { const x = this.entries[e]; return (x.steps?.length ?? 0) + (x.refusal?.steps.length ?? 0); }
+
+  // ---- the sets
+
+  private of(w: World, q: Place): Cfg[] {
+    let X = w.X.get(q.id);
+    if (!X) w.X.set(q.id, (X = [this.sets.first(q)]));
+    if (w.tried && !w.tried.has(q)) {
+      w.tried.set(q, X);
+      w.X.set(q.id, (X = X.map((y, root) => normal({ ...y, root, from: null, items: [], binds: undefined, tried: undefined }))));
+    }
+    return X;
+  }
+  /** the other conversations of the port of `q` that the component is in */
+  private others(w: World, q: Place): number { return this.sem.kind[q.i] === "keyed" ? w.K.cv![q.i].filter((c) => c.o === 1 && c.k !== q.k).length : 0; }
+  private asks(w: World, q: Place, e: number, s: number): Ask {
+    const end = this.end(e);
+    const ask: Ask = {
+      e, s, others: this.others(w, q), news: this.news, used: this.used[q.i].has(q.k),
+      settled: (t) => { const at = this.settledAt.get(t); return !!at && at.e >= e; },
+      counted: (t) => { const at = this.countedAt.get(t); return at !== undefined && at >= e; },
+      held: (t) => s < end && this.sent.get(t)?.e === e,
+    };
+    if (this.o.guided) ask.worth = this.worth(q, e, s);
+    return ask;
+  }
+  /** What the trace to come gives a reason for */
+  private worth(q: Place, e: number, s: number): Ask["worth"] {
+    const next = (this.ahead.get(q.id) ?? []).filter((d) => d.e > e || (d.e === e && d.s >= s)).slice(0, this.sem.ports[q.i].contract.queue + 2);
+    const names = next.filter((d) => !d.copy).map((d) => d.msg), copies = next.some((d) => d.copy), bk = this.sets.broker(q.i);
+    return (y, a) => {
+      if (a.type === "env_send") return names.filter((m) => m === a.msg).length > (y.c?.ci ?? []).filter((m) => m.m === a.msg && !m.d && (m.a[0] as string)[0] === "?").length;
+      if (bk) return true;
+      if (a.type === "lose") return a.queue === "from_component" && this.settledAt.get(y.c!.co[a.index].a[0] as string)?.how !== "taken" && this.settledAt.has(y.c!.co[a.index].a[0] as string);
+      if (a.type === "dup") return a.queue === "to_component" ? copies : this.countedAt.has(y.c!.co[a.index].a[0] as string);
+      if (a.type === "resend") return copies;
+      if (a.type === "env_receive") return this.settledAt.get(y.c!.co[a.index ?? 0].a[0] as string)?.how !== "lost";
+      return true;
+    };
+  }
+
+  /** What `q` may be in at step `s` of entry `e`. Where its opening needs room that others may have, what those may be in is
+   *  worked out there too, and each way is noted as one that takes the room */
+  private closed(w: World, q: Place, e: number, s: number): Cfg[] {
+    const ask = this.asks(w, q, e, s);
+    if (this.sem.kind[q.i] === "keyed" && !w.K.cv![q.i].some((c) => c.o === 1 && c.k === q.k)) {
+      const free = this.sem.max(q.i) - (this.sets.broker(q.i) ? 1 : 0) - ask.others, near = [...this.inWay[q.i]].filter((id) => id !== q.id);
+      if (free >= 0 && near.length > free) {
+        const r = this.free.pop() ?? this.budget.length;
+        this.budget[r] = near.length;
+        this.rooms.set(r, [q.id, ...near]);
+        ask.opens = { r, n: near.length - free };
+        for (const id of near) {
+          const p = this.places.get(id)!;
+          this.put(w, p, this.sets.closure(p, this.of(w, p), { ...this.asks(w, p, e, s), shut: true }).map((y) => (this.sets.inWay(p.i, y) ? { ...y, use: withUse(y.use, r, 1), from: y, items: [], binds: undefined, tried: undefined } : y)));
+        }
+      }
+    }
+    return this.sets.closure(q, this.of(w, q), ask);
+  }
+  private put(w: World, q: Place, ys: Cfg[]): void {
+    const set = new Cfgs();
+    for (const y of ys) set.add(y);
+    const X = set.list();
+    w.X.set(q.id, X);
+    if (this.sem.kind[q.i] === "keyed") if (X.some((y) => this.sets.inWay(q.i, y))) this.inWay[q.i].add(q.id); else this.inWay[q.i].delete(q.id);
+    this.costsOf(w, q.id);
+  }
+  private costsOf(w: World, id: string): void {
+    const min = least(w.X.get(id)!.map((y) => y.use), this.budget);
+    if (min.length === 1 && !min[0].some((n) => n)) w.costs.delete(id); else w.costs.set(id, min);
+  }
+
+  /** Whether the conversations can share what there is: each has a configuration, and together they use no more. The ways that no choice of
+   *  the others leaves room for are left out, and a room that all ways leave is forgotten */
+  private share(w: World): boolean {
+    for (const [r, ids] of this.rooms) {
+      const use = (y: Cfg) => y.use[r] ?? 0, low = ids.map((id) => Math.min(...w.X.get(id)!.map(use))), sum = low.reduce((a, b) => a + b, 0);
+      let high = 0;
+      for (const [k, id] of ids.entries()) {
+        const X = w.X.get(id)!, ok = X.filter((y) => use(y) - low[k] + sum <= this.budget[r]);
+        if (!ok.length) return false;
+        if (ok.length < X.length) { w.X.set(id, ok); this.costsOf(w, id); }
+        high += Math.max(...ok.map(use));
+      }
+      // (what a try leaves is not what the run leaves)
+      // (what the run itself has used by now of a budget is as much as the try did: the budget says the same)
+      const of = this.kept.get(r) ?? r, gone = of !== r && ids.every((id) => w.X.get(id)!.every((y) => (y.use[r] ?? 0) <= (y.use[of] ?? 0)));
+      if ((high > this.budget[r] && !gone) || w.tried) continue;
+      for (const id of ids) { for (const y of w.X.get(id)!) if (r < y.use.length) y.use[r] = 0; this.costsOf(w, id); }
+      this.rooms.delete(r);
+      this.kept.delete(r);
+      this.free.push(r);
+    }
+    return !w.costs.size || this.ways(w, [...w.costs.keys()]).length > 0;
+  }
+  /** the ways to share, each as what it uses in all and the choice of each conversation */
+  private ways(w: World, ids: string[]): { use: number[]; pick: number[][] }[] {
+    let ways: { use: number[]; pick: number[][] }[] = [{ use: [], pick: [] }];
+    for (const id of ids) {
+      const next: typeof ways = [];
+      for (const x of ways) for (const v of w.costs.get(id)!) {
+        const use = plus(x.use, v);
+        if (use.some((n, r) => n > this.budget[r]) || next.some((y) => below(y.use, use))) continue;
+        next.push({ use, pick: [...x.pick, v] });
+        if (next.length > this.o.limit) throw new TooMany();
+      }
+      ways = next;
+    }
+    return ways;
+  }
+
+  // ---- a step
+
+  /** Time passes to the step's instant, and each counter moves to its reading */
+  private time(w: World, e: number, st: TraceStep): void {
+    const { sem } = this, no = (text: string, expected?: unknown, found?: unknown): never => { throw new Rejected({ code: "trace_check.time", text, ...(expected !== undefined ? { expected } : {}), ...(found !== undefined ? { found } : {}) }); };
+    let K = w.K;
+    if (sem.timed) {
+      if (st.now === undefined) no("the program has time, and the step has no instant");
+      const now = st.now!;
+      if (!this.began) K = { ...K, now };
+      if (now < K.now!) no(`the instant of the step is ${K.now! - now} ms before the one of the step before it`, K.now, now);
+      for (const x of sem.invariants(K)) if (!x.tick && now - x.h > x.b) no(`time passed beyond the deadline of ${x.what}: it fires ${x.b} ms after its instant at the latest`, x.h + x.b, now);
+      const late = sem.alarms(K).filter((x) => now - x.h > x.b);
+      if (late.length) throw new Ended({ e, why: "late_response", texts: late.map((x) => x.property) });
+      K = { ...K, now, ...(K.dk ? { dk: structuredClone(K.dk) } : {}) };
+      if (!sem.syncDates(K)) no("the instant of the step is outside the ranges of the dates of the program");
+    }
+    if (K.tl && st.lines) {
+      const h = [...K.tl.h], r = [...K.tl.r];
+      if (st.lines.length !== h.length) no(`the step has ${st.lines.length} readings, and the program has ${h.length} timelines`);
+      st.lines.forEach((to, k) => {
+        const back = h[k] - to, l = sem.lines[k];
+        if (back > 0) { const moves = Math.ceil(back / l.R); if (moves > r[k]) no(`${l.name} moved back by ${back}, and has ${r[k]} moves back of ${l.R} left`, h[k], to); r[k] -= moves; }
+        h[k] = to;
+      });
+      K = { ...K, tl: { ...K.tl, h, r } };
+    }
+    this.began = true;
+    w.K = K;
+  }
+
+  /** Makes the action on `S` with what the entry says the step was given: what came of it, or what it asked that the entry does not answer */
+  private make(S: State, act: Action, st: TraceStep, bind: (a: string, b: unknown) => boolean): StepResult | { k: "asks"; text: string; expected: unknown; found: unknown } {
+    const answers = st.externals.filter((c) => !c.memo);
+    let n = 0;
+    try {
+      return this.sem.step(S, act, (name, args) => {
+        const c = answers[n++];
+        if (!c || c.name !== name || !same(args, c.args, bind) || typeof c.result !== "boolean") throw new AnswerStop({ text: c ? "the handler asks another question than the entry answers" : "the handler asks a question that the entry does not answer", expected: { name, args }, found: c ?? null });
+        return c.result;
+      });
+    } catch (x) {
+      if (x instanceof AnswerStop) return { k: "asks", ...(x.cause as { text: string; expected: unknown; found: unknown }) };
+      if (x instanceof TypeError || x instanceof RangeError || /^internal error/.test((x as Error).message)) throw x;
+      return { k: "disabled", why: (x as Error).message };
+    }
+  }
+
+  /** Where the result of a step is not what its entry says, or null; `bind`, for the values that `new` gave */
+  private differs(r: StepResult, st: TraceStep, bind: (a: string, b: unknown) => boolean): Why | null {
+    const no = (text: string, expected: unknown, found: unknown): Why => ({ code: "trace_check.step", text, expected, found });
+    if (r.k === "violation") return no("the step is a violation in the model, and the entry says that it was made", violationOf(r), st.outcome);
+    if (r.k !== "ok") return no("the step is not enabled in the model", r.k === "disabled" ? r.why : r.k, st.outcome);
+    const outcome = r.outcome ?? (st.act.type === "redeliver" ? "dead_letter" : "received");
+    if (outcome !== st.outcome) return no(`the message is ${outcome} in the model`, outcome, st.outcome);
+    if (!same(r.events, st.events, bind)) return no("the events are others in the model", r.events, st.events);
+    if (!same(r.calls ?? [], st.externals, bind)) return no("the calls of externals are others in the model", r.calls ?? [], st.externals);
+    // (the key that the runtime gives to a message of a port without keys names its queue there: the model has none)
+    const keyed = (port: string) => this.sem.kind[this.port(port)] === "keyed";
+    const sends = r.events.filter((ev) => ev.dir === "!" && !this.inEvents(ev.port)).map((ev) => ({ port: ev.port, ...(ev.key !== undefined ? { key: ev.key } : {}), msg: ev.msg, values: ev.values }));
+    const sent = st.sent.map((m) => ({ port: m.port, ...(m.key !== undefined && keyed(m.port) ? { key: m.key } : {}), msg: m.msg, values: m.values }));
+    if (!same(sends, sent, bind)) return no("the messages sent are others in the model", sends, sent);
+    return null;
+  }
+  /** a reply on a port with request clauses is taken where it is sent: no queue holds it */
+  private inEvents(port: string): boolean { const p = this.sem.ports[this.port(port)]; return p.provided && isRR(p); }
+
+  /** Where the component's part of `K` is not the one that the entry has after the step, or null. The records of `dedup` and the memo may be fewer in
+   *  the model (3.1), so each is compared one way */
+  private stateDiffers(K: State, after: Record<string, unknown>, st: TraceStep, bind: (a: string, b: unknown) => boolean, had?: Memo[]): Why | null {
+    const no = (what: string, expected: unknown, found: unknown): Why => ({ code: "trace_check.state", text: `after the step, ${what} is another in the model`, expected, found });
+    const v = (after.v ?? {}) as Record<string, unknown>;
+    for (const k of new Set([...Object.keys(K.v), ...Object.keys(v)])) if (!same(K.v[k] ?? null, v[k] ?? null, bind)) return no(`the variable '${k}'`, K.v[k] ?? null, v[k] ?? null);
+    for (const [i, p] of this.sem.ports.entries()) {
+      if (this.sem.kind[i] === "plain") { const got = (after.mv as string[] | undefined)?.[i]; if (got !== K.mv[i]) return no(`the state of port '${p.name}'`, K.mv[i], got ?? null); continue; }
+      const by = (cs: unknown[]) => cs.map((c) => { const { k, mv, te } = c as { k: Value; mv: string; te?: number }; return { k, state: mv, ...(te !== undefined && te !== null ? { since: te } : {}) }; });
+      const mine = by(K.cv![i].filter((c) => c.o === 1)), got = by(((after.cv as unknown[][] | undefined)?.[i] ?? []) as unknown[]);
+      if (mine.length !== got.length || !mine.every((c) => got.some((d) => same(c, d, bind)))) return no(`the conversations of port '${p.name}'`, mine, got);
+    }
+    for (const [name, what] of [["ik", "the instance's key"], ["now", "the instant"], ["tm", "the timers"], ["dk", "today's date"], ["tl", "the timelines"], ["mon", "the monitors of the properties"], ["tc", "the instants of the timed properties"], ["goal", "the progress of the goals"]] as const) {
+      if (!same(K[name], after[name], bind)) return no(what, K[name] ?? null, after[name] ?? null);
+    }
+    // (an answer is kept while a value of it is somewhere, and this state has no peer: what is kept is one that was given)
+    const memo = (after.px ?? []) as Memo[], mine = K.px ?? [], given = [...(had ?? []), ...st.externals.filter((c) => !c.memo).map((c) => ({ n: c.name, a: c.args, r: c.result }))];
+    for (const m of memo) if (!given.some((x) => same(x, m))) return no("an answer kept of a pure external", null, m);
+    if (mine.length > memo.length) {
+      const here = opaqueIn({ ...K, px: null, uk: null });
+      for (const m of mine) if (!memo.some((x) => same(m, x, bind)) && (this.sem.pure.get(m.n) ?? []).every((k) => m.a[k] === null || (typeof m.a[k] === "string" && (m.a[k] as string)[0] === "#" && here.has(m.a[k] as string)))) return no("an answer kept of a pure external", m, null);
+    }
+    return this.recordsDiffer((after.dd ?? []) as Ded[], st);
+  }
+  /** The records of `dedup` in the state after a step: the replies of each are those of the step that took its message, and, where a broker sends again, the
+   *  `Ack` of a later step after them (rule 12). (A number is the message's name in the runtime: it is that of the message that the step took where it is first seen) */
+  private recordsDiffer(dd: Ded[], st: TraceStep): Why | null {
+    for (const r of dd) {
+      const q = this.place(r.p, r.k ?? undefined), name = `${q.id} ${r.id}`;
+      let id = this.dedups.get(name);
+      if (id === undefined) {
+        if (st.act.type !== "deliver" || st.message?.id === undefined || this.place(this.port(st.act.port), st.act.key).id !== q.id) return { code: "trace_check.state", text: "after the step, a record of 'dedup' is of a message that no step took", expected: null, found: r };
+        this.dedups.set(name, (id = st.message.id));
+      }
+      const want = [...(this.records.get(`${q.id} ${id}`) ?? [])], ack = this.sets.broker(q.i) && r.r.length === want.length + 1 && st.outcome !== "replayed" ? st.sent.find((x) => x.msg === "Ack" && this.place(this.port(x.port), x.key) === q) : undefined;
+      if (ack) this.records.set(`${q.id} ${id}`, [...want, ack]);
+      if (ack) want.push(ack);
+      const all = r.r.map((m) => ({ msg: m.m, values: m.a }));
+      if (!this.replies(want, all)) return { code: "trace_check.state", text: `after the step, the record of '${id}' has other replies than it was given`, expected: want.map(({ msg, values }) => ({ msg, values })), found: all };
+    }
+    return null;
+  }
+  private replies(want: TraceSent[], got: { msg: string; values: Value[]; id?: string }[]): boolean {
+    return got.length === want.length && got.every((x, k) => x.msg === want[k].msg && same(x.values, want[k].values) && (x.id === undefined || x.id === want[k].id));
+  }
+
+  private action(act: TraceAct, index?: number): Action {
+    if (act.type === "timer") return { type: "timer", timer: act.timer, ...(act.key !== undefined ? { key: act.key } : {}) };
+    if (act.type === "timeout") return { type: "timeout", port: act.port, msg: act.msg, ...(act.key !== undefined ? { key: act.key } : {}) };
+    if (act.type === "redeliver") return { type: "redeliver", port: act.port, ...(act.key !== undefined ? { key: act.key } : {}) };
+    return { type: "deliver", port: act.port, ...(act.key !== undefined ? { key: act.key } : {}), ...(index ? { index } : {}), ...(act.times ? { times: act.times } : {}), ...(act.late ? { late: true as const } : {}), ...(act.lines && !act.late ? { lines: act.lines.map(Number) } : {}) };
+  }
+
+  /** Whether the message of a step may be one that no step took before, sent while `new` had made `born` values */
+  private mayBe(w: World, q: Place, m: TraceMessage, y: Cfg, born: number): boolean {
+    if (m.id !== undefined && (this.seen.get(q.id)?.has(m.id) || w.took?.has(`${q.id} ${m.id}`) || y.met.includes(m.id))) return false;
+    return ![...m.values, q.k].some((v) => (this.made.get(v) ?? 0) > born);
+  }
+  /** Why no peer sends the message of a step, whatever the run, or null */
+  private unsendable(q: Place, m: TraceMessage): string | null {
+    const p = this.sem.ports[q.i], fields = p.contract.messages.get(m.msg)?.fields;
+    if (!fields) return `port '${p.name}' has no message '${m.msg}'`;
+    if (fields.length !== m.values.length) return `'${m.msg}' has ${fields.length} values, not ${m.values.length}`;
+    for (const [k, f] of fields.entries()) try { checkValue(f.type as RType, m.values[k], `'${f.name}'`); } catch (x) { return (x as Error).message; }
+    if (!this.sem.allowed(p, `?${m.msg}`, m.values)) return `'allow' does not list the sender ${JSON.stringify(m.values.at(-1))}`;
+    if (p.contract.trans.size && ![...p.contract.trans.values()].some((to) => to.has(Semantics.peerSendDir(p) + m.msg))) return `the peer of '${p.name}' never sends '${m.msg}'`;
+    return null;
+  }
+
+  /** The configuration of `q` after a step: the conversation as the step left it, its new messages named as the entry names them. `o`: the step is of a message of this conversation */
+  private next(q: Place, y: Cfg, S: State, e: number, s: number, sent: TraceSent[], ask: Ask, o?: { index?: number; took?: { of: string; tag: string } }): Cfg | null {
+    const now = this.sets.get(S, q), had = y.c?.co.length ?? 0, c = now.c, fresh = c ? c.co.slice(had) : [];
+    const mine = sent.filter((m) => this.place(this.port(m.port), m.key) === q);
+    if (c && (fresh.length !== mine.length || fresh.some((m, k) => m.m !== mine[k].msg))) return null;
+    let fates = y.fates, binds: Cfg["binds"];
+    // (a conversation that a timeout closes takes what was on its way with it)
+    if (!c) for (const m of y.c?.co ?? []) { const t = m.a[0] as string; if (itself(m) && ask.settled(t)) fates = [...fates, [t, "gone"] as [string, Fate]].sort(); }
+    let out = c && { ...c, co: [...c.co.slice(0, had), ...fresh.map((m, k) => ({ ...m, a: [this.outTag(mine[k].ref ?? mine[k].id)] }))] };
+    if (o?.took && o.took.of !== o.took.tag) {
+      const { of, tag } = o.took;
+      if (out) out = named(out, of, tag);
+      binds = [{ of: y.sent[Number(of.slice(1))], tag, e, s }];
+    }
+    return normal({ ...y, c: out, dd: now.dd, fates, late: out?.rd?.l ? y.late : [], use: this.sets.spent(S, y.use), from: y, items: o ? [{ e, s, ...(o.index !== undefined ? { index: o.index } : {}) }] : [], binds, tried: undefined });
+  }
+
+  /** A step, as its entry says it was. The values that `new` gave are in the entry, but which is which is not said: the first time the step is made with names of its own for
+   *  them, which the entry then tells, and after that with them. `K`: the component's part after it, the same whatever the configuration (Lemma P) */
+  private making(w: World, st: TraceStep) {
+    let as = new Map<string, string>(), base: { S: State; a: Action } = { S: w.K, a: this.action(st.act) };
+    const bind = (a: string, b: unknown): boolean => {
+      const had = as.get(a);
+      if (had !== undefined) return had === b;
+      if (typeof b !== "string" || b[0] !== "#" || [...as.values()].includes(b)) return false;
+      as.set(a, b);
+      return true;
+    };
+    this.gives = [];
+    const out = {
+      K: undefined as State | undefined, why: undefined as Why | undefined,
+      /** the keys of the conversations that it closed, by port */
+      closed: [] as Value[][],
+      make: (S: State, a: Action): (StepResult & { k: "ok" }) | null => {
+        if (!out.K) as = new Map();
+        const r = this.make(S, a, st, bind);
+        if (r.k === "asks") { out.why ??= { code: "trace_check.step", text: r.text, expected: r.expected, found: r.found }; return null; }
+        const no = this.differs(r, st, bind);
+        if (no) { if (out.why?.code !== "trace_check.state") out.why = no; return null; }
+        const done = r as StepResult & { k: "ok" };
+        if (out.K) return done;
+        const K = this.sets.bare(renamed(done.state, as) as State), wrong = w.tried ? null : this.stateDiffers(K, st.after!, st, bind, w.K.px) ?? this.notNew(w.K, st, as);
+        if (wrong) { out.why = wrong; return null; }
+        // (the runtime forgets an answer of a pure external where a value of it is nowhere: when that comes again, it is another value)
+        if (K.px && !w.tried) K.px = (st.after!.px ?? []) as Memo[];
+        out.K = as.size ? renamed(K, as) as State : K;
+        out.closed = (done.state.uk ?? []).map((ks) => [...ks]);
+        base = { S, a };
+        for (const n of [...as.keys()].map((x) => Number(x.slice(2)))) while (this.gives.length <= n) this.gives.push(as.get(`#?${this.gives.length}`) ?? `#?${this.gives.length}`);
+        return done;
+      },
+      /** the same step where the conversation `t`, to which it sends, is as `y` has it */
+      again: (t: Place, y: Cfg): (StepResult & { k: "ok" }) | null => { const r = this.make(this.sets.put(base.S, t, y), base.a, st, bind); return r.k === "ok" ? r : null; },
+    };
+    return out;
+  }
+  /** `new` gives a value that nothing holds */
+  private notNew(K: State, st: TraceStep, as: Map<string, string>): Why | null {
+    if (!as.size) return null;
+    const here = opaqueIn({ ...K, px: null, uk: null, key: "key" in st.act ? st.act.key : null, values: st.message?.values ?? [] }), v = [...as.values()].find((x) => here.has(x));
+    return v === undefined ? null : { code: "trace_check.step", text: `'new' gives the value ${v}, which the component holds already`, found: v };
+  }
+
+  /** One step of an entry, made on each configuration of the conversations that it is about: that of its message, and those that it sends to */
+  private step(w: World, e: number, s: number, st: TraceStep): void {
+    this.time(w, e, st);
+    if (!w.tried) for (const [k, m] of st.sent.entries()) {
+      const id = m.ref ?? m.id;
+      if (this.sent.has(this.outTag(id)) || st.sent.slice(0, k).some((x) => (x.ref ?? x.id) === id)) throw new Rejected({ code: "trace_check.step", text: `the step sends a message with the id '${id}', which another has`, found: id });
+    }
+    if (st.outcome === "rejected" || st.outcome === "discarded" || st.outcome === "replayed") { this.unseen(w, e, s, st); return; }
+    const { act, message: m } = st, q = act.type === "timer" ? null : this.place(this.port(act.port), act.key), made = this.making(w, st);
+    if (!w.tried && q && act.type === "deliver" && m?.id !== undefined) this.records.set(`${q.id} ${m.id}`, st.sent.filter((x) => this.place(this.port(x.port), x.key) === q));
+    const near = this.told(st).filter((t) => t !== q);
+    this.before(w, q ? [q, ...near] : near, e, s);
+    if (!q) { if (!made.make(w.K, this.action(act))) throw new Rejected(made.why!); }
+    else {
+      const bad = m && this.unsendable(q, m);
+      if (bad) throw new Rejected({ code: "trace_check.message", text: `no peer sends the message: ${bad}`, at: q });
+      const Y = this.of(w, q), ask = this.asks(w, q, e, s), out: Cfg[] = [], ends: Cfg[] = [];
+      let tried = false;
+      for (const y of Y) for (const [index, given, of] of this.given(w, q, y, st)) {
+        tried = true;
+        const S = this.sets.put(w.K, q, given), a = this.action(act, index), took = of !== undefined ? { of, tag: this.inTag(q, m!) } : undefined;
+        if (act.type === "redeliver" && st.violated) {
+          // the event is a fact, and the run of the model ends at the property that it breaks
+          const r = this.make(S, a, st, () => false);
+          if (r.k === "violation" && r.kind === "property" && st.violated.includes(r.property!)) ends.push(this.last(q, m, y, r.state, e, s, index, of));
+          else made.why = { code: "trace_check.step", text: "the dead letter breaks no such property in the model", expected: r.k === "violation" ? violationOf(r) : null, found: st.violated };
+          continue;
+        }
+        const r = made.make(S, a), z = r && this.next(q, y, r.state, e, s, st.sent, ask, { index, took });
+        if (z) out.push(z);
+      }
+      if (ends.length) {
+        this.put(w, q, ends);
+        if (!this.share(w)) this.noShare(w);
+        throw new Ended({ e, why: "dead_letter", texts: st.violated! });
+      }
+      if (!out.length) throw new Rejected(tried ? made.why ?? { code: "trace_check.step", text: "the step gives another result in the model", at: q } : this.noMessage(q, st), [{ at: q, states: Y }]);
+      this.put(w, q, out);
+      if (m?.id !== undefined) if (w.tried) w.took!.add(`${q.id} ${m.id}`); else into(this.seen, q.id, new Set()).add(m.id);
+    }
+    for (const t of near) {
+      const Y = this.of(w, t), ask = this.asks(w, t, e, s);
+      const out = Y.flatMap((y) => { const r = made.again(t, y), z = r && this.next(t, y, r.state, e, s, st.sent, ask); return z ? [z] : []; });
+      if (!out.length) throw new Rejected({ code: "trace_check.step", text: `in every run the queue of '${this.sem.ports[t.i].name}' is full where the step sends to it`, at: t }, [{ at: t, states: Y }]);
+      this.put(w, t, out);
+    }
+    if (!w.tried) this.keep(w, e, st, made);
+    w.K = made.K!;
+    this.gives = [];
+    if (!this.share(w)) this.noShare(w);
+  }
+  /** What the conversations that a step is about may be in before it. (Each is put before the next one is asked for: one of them may be in the way of another) */
+  private before(w: World, qs: Place[], e: number, s: number): void { for (const q of qs) this.put(w, q, this.closed(w, q, e, s)); }
+  /** the conversations that a step sends to: a reply on a port with request clauses is in the events only */
+  private told(st: TraceStep): Place[] {
+    return [...new Set([...st.sent, ...st.events.filter((ev) => ev.dir === "!" && this.inEvents(ev.port))].map((x) => this.place(this.port(x.port), x.key)))];
+  }
+  private nameOf(q: Place): string { return `${this.sem.ports[q.i].name}${this.sem.kind[q.i] === "keyed" ? `[${q.k}]` : ""}`; }
+  private noMessage(q: Place, { act, message: m }: TraceStep): Why {
+    if (act.type === "timeout") return { code: "trace_check.step", text: `no conversation of ${this.nameOf(q)} waits for a timeout`, at: q };
+    return { code: "trace_check.message", text: act.type === "redeliver" ? `in no run does the broker give the message '${m!.msg}' of ${this.nameOf(q)} up here` : `in no run is '${m!.msg}' the next message that the component takes on ${this.nameOf(q)}`, at: q };
+  }
+  private noShare(w: World): never {
+    const what = this.sem.faults.map((f) => `${f.kind} ${f.n}`).join(", ");
+    throw new Rejected({ code: "trace_check.faults", text: `every run up to here needs more faults than the service declares (${what || "none"}), or more conversations at once than a port has` },
+      [...w.costs.keys()].slice(0, 3).map((id) => ({ at: this.places.get(id)!, states: w.X.get(id)! })));
+  }
+  /** `y`, whose run ends with the step, which left the state `S` */
+  private last(q: Place, m: TraceMessage | undefined, y: Cfg, S: State, e: number, s: number, index: number | undefined, of: string | undefined): Cfg {
+    return { ...y, use: this.sets.spent(S, y.use), tried: undefined, from: y, items: [{ e, s, ...(index !== undefined ? { index } : {}) }], binds: of?.[0] === "?" ? [{ of: y.sent[Number(of.slice(1))], tag: this.inTag(q, m!), e, s }] : undefined };
+  }
+
+  /** What a step adds to what the trace has said so far */
+  private keep(w: World, e: number, st: TraceStep, made: ReturnType<Search["making"]>): void {
+    const K = made.K!;
+    for (const m of st.sent) this.sent.set(this.outTag(m.ref ?? m.id), { at: this.place(this.port(m.port), m.key), e, copy: !!m.copy });
+    for (const v of this.gives) if (!String(v).startsWith("#?")) this.made.set(v, ++this.news);
+    if (!K.uk) return;
+    made.closed.forEach((ks, i) => ks.forEach((k) => this.used[i].add(k)));
+    // (a key that nothing holds is forgotten: where it comes again, it is another one of the model)
+    const here = opaqueIn({ ...K, px: null, uk: null });
+    for (const ks of this.used) for (const k of [...ks]) if (!here.has(String(k))) ks.delete(k);
+  }
+
+  /** the ways in which configuration `y` gives the component the message of the step: its index, the configuration with its values, and its tag */
+  private *given(w: World, q: Place, y: Cfg, st: TraceStep): Generator<[number | undefined, Cfg, string | undefined]> {
+    const { act, message: m } = st, c = y.c, p = this.sem.ports[q.i];
+    if (!c) return;
+    if (act.type === "timeout") { if (c.te !== undefined && c.te !== null) yield [undefined, y, undefined]; return; }
+    const is = (x: Msg): boolean => { const t = x.a[0] as string; return x.m === m!.msg && (t[0] === "?" ? this.mayBe(w, q, m!, y, y.born[Number(t.slice(1))]) : t === this.inTag(q, m!)); };
+    if (act.type === "redeliver") { if (c.rd && is(c.rd)) yield [undefined, { ...y, c: { ...c, rd: { ...c.rd, a: [...m!.values] } } }, c.rd.a[0] as string]; return; }
+    // (a message of a broker that has no place waits with the adapter)
+    if (this.sets.broker(q.i) && c.o === 0 && this.others(w, q) >= this.sem.max(q.i)) return;
+    for (const [index, x] of c.ci.entries()) {
+      if (index && !p.contract.orderNone && !this.sem.faults.some((f, k) => f.kind === "reorder" && f.ports.includes(q.i) && (f.n === "any" || (y.use[k] ?? 0) < f.n))) return;
+      if (is(x)) yield [index, { ...y, c: { ...c, ci: c.ci.map((z, n) => (n === index ? { ...z, a: [...m!.values] } : z)) } }, x.a[0] as string];
+    }
+  }
+
+  /** A step that changes nothing that the component sees: a message rejected, a copy discarded or answered from its record. The run may have it, and need not: the runtime
+   *  says what the component did with it, and the model is asked whether it does the same */
+  private unseen(w: World, e: number, s: number, st: TraceStep): void {
+    const m = st.message!, act = st.act as Extract<TraceAct, { type: "deliver" }>, q = this.place(this.port(act.port), act.key), p = this.sem.ports[q.i];
+    const no = (text: string, expected?: unknown, found?: unknown): never => { throw new Rejected({ code: "trace_check.step", text, at: q, ...(expected !== undefined ? { expected } : {}), ...(found !== undefined ? { found } : {}) }); };
+    const fields = p.contract.messages.get(m.msg)?.fields;
+    if (!fields) no(`port '${p.name}' has no message '${m.msg}'`);
+    if (st.events.length || st.externals.length) no(`a message that is ${st.outcome} gives no event, and runs no handler`, [], st.events);
+    const had = m.id !== undefined && !!this.seen.get(q.id)?.has(m.id);
+    if (st.outcome === "rejected") {
+      if (st.sent.length) no("a message that is rejected sends nothing", [], st.sent);
+      const c0 = this.sets.get(w.K, q).c ?? { k: q.k, o: 0 as const, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null };
+      const S = this.sets.put(w.K, q, { ...this.sets.first(q), c: { ...c0, ci: [{ m: m.msg, a: [...m.values] }] } });
+      const r = this.make(S, this.action(act), st, () => false);
+      if (r.k !== "ok" || r.outcome !== "rejected") no("the component takes this message in the model", r.k === "ok" ? r.outcome : r.k, "rejected");
+    } else if (st.outcome === "discarded") {
+      if (p.provided) no("a copy is discarded on a port that the component requires only", undefined, "discarded");
+      if (!had && !(m.id !== undefined && this.came.get(q.id)?.has(m.id)) && this.sem.kind[q.i] !== "exchange") no("the message is discarded as a copy, and no step took the message before");
+    } else {
+      const want = m.id === undefined ? undefined : this.records.get(`${q.id} ${m.id}`);
+      if (!want || !p.dedup) no("the message is answered from a record, and no step took the message before");
+      if (!st.sent.every((x) => x.copy && x.ref !== undefined) || !this.replies(want!, st.sent)) no(`the record of '${m.id}' answers with other messages, or with other ids than they were first sent with`, want!.map(({ msg, values, id }) => ({ msg, values, id })), st.sent.map(({ msg, values, id }) => ({ msg, values, id })));
+    }
+    if (!w.tried) {
+      const gate = this.stateDiffers(w.K, st.after!, st, () => false, w.K.px);
+      if (gate) throw new Rejected({ ...gate, at: q });
+      if (w.K.px) w.K = { ...w.K, px: (st.after!.px ?? []) as Memo[] };
+    }
+    const Y = this.closed(w, q, e, s), ask = this.asks(w, q, e, s), X = [...this.of(w, q)];
+    for (const y of Y) for (const [index, given, of] of this.given(w, q, y, st)) {
+      const r = this.make(this.sets.put(w.K, q, given), this.action(act, index), st, () => false);
+      if (r.k !== "ok" || r.outcome !== st.outcome) continue;
+      const z = this.next(q, y, r.state, e, s, st.sent, ask, { index, took: of !== undefined ? { of, tag: this.inTag(q, m) } : undefined });
+      if (z) X.push(st.outcome === "rejected" && m.id !== undefined && !y.met.includes(m.id) && this.lastOf.get(`${q.id} ${m.id}`)! > e ? normal({ ...z, met: [...z.met, m.id].sort() }) : z);
+    }
+    this.put(w, q, X);
+    if (!w.tried) {
+      for (const x of st.sent) this.sent.set(this.outTag(x.ref ?? x.id), { at: q, e, copy: true });
+      if (m.id !== undefined) into(st.outcome === "rejected" ? this.came : this.seen, q.id, new Set()).add(m.id);
+    }
+    if (!this.share(w)) this.noShare(w);
+  }
+
+  /** A refused step, or a unit refused whole: nothing of it is kept, and the run goes on from where a run to the same violation begins. That run is tried from
+   *  each configuration, and what it needs of the things that are shared is one thing more that those configurations share (`alongside`) */
+  private refusal(w: World, e: number, { steps, violation: v }: NonNullable<TraceEntry["refusal"]>): void {
+    const no = (text: string, expected?: unknown, at?: Place, seen: { at: Place; states: Cfg[] }[] = []): Rejected => new Rejected({ code: "trace_check.refusal", text, ...(expected !== undefined ? { expected } : {}), found: v, ...(at ? { at } : {}) }, seen);
+    const at0 = this.entries[e].steps?.length ?? 0, last = steps.length - 1, st = steps[last];
+    if (!st) throw no("the refusal says nothing of the step that was refused");
+    const T: World = { K: w.K, X: new Layer(w.X), costs: new Map(w.costs), tried: new Map(), took: new Set() }, rooms = new Set(this.rooms.keys());
+    for (let k = 0; k < last; k++) this.step(T, e, at0 + k, steps[k]);
+    this.time(T, e, st);
+    w.K = { ...w.K, ...(T.K.now !== undefined ? { now: T.K.now } : {}), ...(T.K.dk ? { dk: { ...T.K.dk, ta: w.K.dk!.ta } } : {}), ...(T.K.tl ? { tl: T.K.tl } : {}) };
+    const s = at0 + last, act = st.act, q = act.type === "timer" ? null : this.place(this.port(act.port), act.key);
+    if (q) this.before(T, [q], e, s);
+    const is = (r: ReturnType<Search["make"]>): boolean => r.k === "violation" && r.kind === v.kind && (v.property === undefined || r.property === v.property) && (r.kind !== "runtime_error" || (r.message === v.message && r.code === v.code));
+    const starts = (): { S: State; y?: Cfg; index?: number; of?: string }[] => (q ? this.of(T, q).flatMap((y) => [...this.given(T, q, y, st)].map(([index, g, of]) => ({ S: this.sets.put(T.K, q, g), y, index, of }))) : [{ S: T.K }]);
+    // (what the step sends, and to where, is the same in each configuration of its own conversation)
+    const sends = (r: ReturnType<Search["make"]>) => ("events" in r ? [...new Set(r.events.filter((ev) => ev.dir === "!" && !this.inEvents(ev.port)).map((ev) => this.place(this.port(ev.port), ev.key)))].filter((t) => t !== q) : []);
+    for (const { S, index } of starts()) { const to = sends(this.make(S, this.action(act, index), st, () => true)); if (to.length) { this.before(T, to, e, s); break; } }
+    // where the violation is: in the step itself, for which what it sends before has room in its queue, or in the full queue of another conversation
+    const own: Cfg[] = [], on: Cfg[] = [], room = new Map<Place, Cfg[]>(), full = new Map<Place, Cfg[]>();
+    let got: unknown, here = false;
+    for (const { S, y, index, of } of starts()) {
+      const a = this.action(act, index), r = this.make(S, a, st, () => true), z = y && "state" in r ? [this.last(q!, st.message, y, r.state, e, s, index, of)] : [];
+      const to = (by: Map<Place, Cfg[]>) => { for (const t of sends(r)) if (!by.has(t)) by.set(t, this.of(T, t).filter((x) => is(this.make(this.sets.put(S, t, x), a, st, () => true)))); };
+      if (is(r)) { here = true; own.push(...z); to(room); continue; }
+      got ??= r.k === "violation" ? violationOf(r) : r.k === "asks" ? { asks: r.expected } : { outcome: r.k === "ok" ? r.outcome ?? "received" : r.k };
+      if (v.kind !== "queue_full" || !("events" in r)) continue;
+      on.push(...z);
+      to(full);
+    }
+    const ways = [...(here && [...room.values()].every((xs) => xs.length) ? [[[q, own], ...room]] : []), ...[...full].filter(([, xs]) => xs.length).map(([t, xs]) => [[q, on], [t, xs]])] as [Place | null, Cfg[]][][];
+    if (!ways.length) throw no(got !== undefined ? "the step is no such violation in the model" : "in no run is there such a step here", got, q ?? undefined, q ? [{ at: q, states: this.of(T, q) }] : []);
+    const may = ways.flatMap((way) => {
+      const X = new Layer(T.X), one: World = { ...T, X, costs: new Map(T.costs) };
+      for (const [p, xs] of way) if (p) { X.set(p.id, xs); this.costsOf(one, p.id); }
+      return this.share(one) ? [one] : [];
+    });
+    if (!may.length) this.noShare(T);
+    // (which queue is full, the entry does not say: one is followed, and what is not found so is not said to be in no run)
+    if (may.length > 1) this.narrowed = true;
+    this.alongside(w, e, may[0], T);
+    for (const r of [...this.rooms.keys()].filter((x) => !rooms.has(x) && !this.kept.has(x))) { this.rooms.delete(r); this.free.push(r); }
+    for (const id of T.X.own()) this.put(w, this.places.get(id)!, this.of(w, this.places.get(id)!));
+    if (!this.share(w)) this.noShare(w);
+  }
+  /** The run goes on beside a try that ended in `F`: of each conversation, the configurations from which the try goes through, each with what the try used. A message that was on
+   *  its way where the try began, and that the try took, has the values that it took. A thing that the
+   *  tries of all of them might need more of than there is, is one more that they share from here on */
+  private alongside(w: World, e: number, F: World, T: World): void {
+    const ids = [...new Set([...F.costs.keys(), ...[...T.tried!.keys()].map((p) => p.id)])], more: [from: number, to: number][] = [];
+    for (const r of [...this.sem.faults.keys(), ...this.rooms.keys()].filter((x) => this.budget[x] !== Infinity)) {
+      if (![...T.tried!].some(([p, roots]) => F.X.get(p.id)!.some((y) => (y.use[r] ?? 0) > (roots[y.root!].use[r] ?? 0)))) continue;
+      if (ids.reduce((n, id) => n + Math.max(...F.X.get(id)!.map((y) => y.use[r] ?? 0)), 0) <= this.budget[r]) continue;
+      const to = this.free.pop() ?? this.budget.length;
+      this.budget[to] = this.budget[r];
+      more.push([r, to]);
+    }
+    for (const [from, to] of more) { this.rooms.set(to, ids); this.kept.set(to, from < this.sem.faults.length ? from : to); }
+    const uses = (use: number[], y: Cfg) => more.reduce((u, [r, to]) => withUse(u, to, y.use[r] ?? 0), use);
+    for (const id of ids) {
+      const p = this.places.get(id)!, roots = T.tried!.get(p);
+      if (roots) this.put(w, p, F.X.get(id)!.map((y) => {
+        const x = roots[y.root!], binds: NonNullable<Cfg["binds"]> = [];
+        for (let c: Cfg | null = y; c; c = c.from) binds.push(...(c.binds ?? []).filter((b) => x.sent.includes(b.of)));
+        const { key: _k, ...z } = x, c = x.c && binds.reduce((n, b) => named(n, `?${x.sent.indexOf(b.of)}`, b.tag), x.c);
+        return normal({ ...z, c, use: uses(x.use, y), from: x, items: [], binds, tried: { e, y } });
+      }));
+      else if (more.length) this.put(w, p, F.X.get(id)!.map((x) => ({ ...x, use: uses(x.use, x), from: x, items: [], binds: undefined, tried: undefined })));
+    }
+  }
+
+  // ---- what an entry says of messages that left their queues
+
+  private constraints(w: World, e: number, s: number, x: TraceEntry): void {
+    type Is = { text: string; code: Why["code"]; ok: (y: Cfg) => boolean; then?: (y: Cfg) => Cfg };
+    const by = new Map<string, { q: Place; is: Is[] }>();
+    const of = (id: string, code: Why["code"], what: string): { q: Place; t: string; copy: boolean } => {
+      const t = this.outTag(id), m = this.sent.get(t);
+      if (!m) throw new Rejected({ code, text: `the entry ${what} the message '${id}', which no step sent`, found: id });
+      return { q: m.at, t, copy: m.copy };
+    };
+    const say = (q: Place, is: Is) => { const had = by.get(q.id); if (had) had.is.push(is); else by.set(q.id, { q, is: [is] }); };
+    const inQueue = (y: Cfg, t: string) => !!y.c?.co.some((m) => m.a[0] === t && itself(m)), was = (y: Cfg, t: string, ...fs: Fate[]) => y.fates.some((f) => f[0] === t && fs.includes(f[1]));
+    for (const id of x.left?.ids ?? []) {
+      const { q, t } = of(id, "trace_check.settlement", "takes off its queue");
+      say(q, { code: "trace_check.settlement", text: `in no run has the message '${id}' left its queue here`, ok: (y) => !inQueue(y, t) });
+    }
+    for (const c of x.counted ?? []) {
+      const { q, t, copy } = of(c.id, "trace_check.copies", "counts a copy of");
+      const n = (this.counts.get(t) ?? 0) + 1;
+      this.counts.set(t, n);
+      if (copy) continue;
+      const later = this.countedAt.get(t)! > e;
+      say(q, { code: "trace_check.copies", text: `no run has ${n === 1 ? "a copy" : `${n} copies`} of the message '${c.id}': the service declares no more 'dup', or the message had left its queue`, ok: (y) => (y.copies.find((z) => z[0] === t)?.[1] ?? 0) >= n, ...(later ? {} : { then: (y) => ({ ...y, copies: y.copies.filter((z) => z[0] !== t) }) }) });
+    }
+    const how = x.settles?.how, by1 = x.settles?.operator ? " (settled by a person's word, not by the transport's)" : "";
+    for (const id of x.settles?.ids ?? []) {
+      const { q, t, copy } = of(id, "trace_check.settlement", "settles");
+      if (this.settledAt.get(t)!.e !== e) throw new Rejected({ code: "trace_check.settlement", text: `the message '${id}' was settled before`, at: q, found: id });
+      say(q, {
+        code: "trace_check.settlement",
+        text: `${how === "taken" ? `in no run has the peer taken the message '${id}' here` : how === "lost" ? `in no run is the message '${id}' lost here` : `in no run has the message '${id}' left its queue here`}${by1}`,
+        ok: (y) => {
+          const on = inQueue(y, t);
+          // (an answer that was given again need not be in the run)
+          if (copy && !on && !y.fates.some((f) => f[0] === t)) return true;
+          return how === "taken" ? was(y, t, "taken") : !on && (how === "unknown" || was(y, t, "lost", "ended"));
+        },
+        then: (y) => ({ ...y, fates: y.fates.flatMap((f): [string, Fate][] => (f[0] !== t ? [f] : how === "lost" && f[1] === "ended" && y.late.includes(t) ? [[t, "x"]] : [])) }),
+      });
+    }
+    for (const { q, is } of by.values()) {
+      const Y = this.closed(w, q, e, s);
+      let X = Y;
+      for (const x1 of is) {
+        const ok = X.filter(x1.ok);
+        if (!ok.length) throw new Rejected({ code: x1.code, text: x1.text, at: q }, [{ at: q, states: Y }]);
+        X = x1.then ? ok.map((y) => { const { key: _k, ...z } = x1.then!(y); return normal({ ...z, from: y, items: [], binds: undefined, tried: undefined }); }) : ok;
+      }
+      this.put(w, q, X);
+    }
+    if (by.size && !this.share(w)) this.noShare(w);
+  }
+
+  // ---- what is told of it
+
+  /** the conversation that a message with this port and key is of */
+  at(port: string, key: Value | undefined): Place { return this.place(this.port(port), key); }
+  private names: Map<string, string> | undefined;
+  private nameOfTag(t: string): string | undefined { return (this.names ??= new Map([...this.tags].map(([name, x]) => [x, name]))).get(t); }
+  /** A configuration in words */
+  shown(q: Place, y: Cfg): TraceState {
+    const p = this.sem.ports[q.i], c = y.c;
+    const text = (m: Msg): string => {
+      const name = this.nameOfTag(m.a[0] as string);
+      const id = name === undefined ? undefined : name.startsWith("out ") ? name.slice(4) : name.slice(`in ${q.id} `.length).split(" ")[0];
+      return `${m.m}${id ? ` ${id}` : ""}${m.d ? " (a copy)" : ""}`;
+    };
+    const used = Object.fromEntries(this.sem.faults.flatMap((f, k) => (y.use[k] && f.n !== "any" ? [[f.kind, y.use[k]]] : [])));
+    return { conversation: this.nameOf(q), peer: c ? c.ev : p.contract.initial, to_component: (c?.ci ?? []).map(text), from_component: (c?.co ?? []).map(text), ...(Object.keys(used).length ? { faults_used: used } : {}) };
+  }
+
+  // ---- the run that was found
+
+  private script(at: Place, y: Cfg): Script {
+    const items: Item[] = [], values: Script["values"] = new Map();
+    // (an answer whose time ended is named there as the trace has it)
+    const named = (i: Item): Item => { const a = i.act; return a?.type === "env_receive" && a.ack !== undefined ? { ...i, act: { ...a, ack: this.nameOfTag(a.ack)!.slice(4) } } : i; };
+    for (let c: Cfg | null = y; c; c = c.from) { items.push(...c.items.map(named)); for (const b of c.binds ?? []) values.set(b.of, b); }
+    return { at, items: items.reverse(), values };
+  }
+  /** One run of those that explain the trace: for each conversation, a configuration, which share what there is */
+  private chosen(w: World): { scripts: Script[]; tries: Map<number, Script[]> } {
+    const ids = [...w.costs.keys()], way = this.ways(w, ids)[0], run = new Map<string, Cfg>(), tries = new Map<number, Script[]>();
+    if (!way) throw new Error("internal error: no way to share what there is");
+    for (const id of w.X.own()) {
+      const v = way.pick[ids.indexOf(id)] ?? [], y = w.X.get(id)!.find((z) => below(this.limited(z.use), v));
+      if (!y) throw new Error("internal error: a way to share that no configuration has");
+      run.set(id, y);
+    }
+    for (const [id, y] of run) for (let c: Cfg | null = y; c; c = c.from) if (c.tried) into(tries, c.tried.e, [] as Script[]).push(this.script(this.places.get(id)!, c.tried.y));
+    return { scripts: [...run].map(([id, y]) => this.script(this.places.get(id)!, y)), tries };
+  }
+  /** what a configuration uses of the things that have a limit */
+  private limited(use: number[]): number[] { const v: number[] = []; for (let r = 0; r < use.length; r++) v.push(this.budget[r] === Infinity ? 0 : use[r] ?? 0); return v; }
+
+}
+
+/** `c`, with the message of the tag `of` named `tag` */
+function named(c: Conv, of: string, tag: string): Conv {
+  const as = (m: Msg): Msg => (m.a[0] === of ? { ...m, a: [tag, ...m.a.slice(1)] } : m);
+  return { ...c, ci: c.ci.map(as), last: c.last && as(c.last), ...(c.rd ? { rd: as(c.rd) } : {}) };
+}
+/** the value of `k` in `m`, which is `v` from now on when there was none */
+const into = <K, V>(m: Map<K, V>, k: K, v: V): V => { const had = m.get(k); if (had !== undefined) return had; m.set(k, v); return v; };
+const withUse = (use: number[], r: number, n: number): number[] => { const u = [...use]; u[r] = n; return u; };
+const plus = (a: number[], b: number[]): number[] => { const n: number[] = []; for (let r = 0; r < Math.max(a.length, b.length); r++) n.push((a[r] ?? 0) + (b[r] ?? 0)); return n; };
+const below = (a: number[], b: number[]): boolean => { for (let r = 0; r < Math.max(a.length, b.length); r++) if ((a[r] ?? 0) > (b[r] ?? 0)) return false; return true; };
+/** the least of these, of what has a limit */
+function least(us: number[][], budget: number[]): number[][] {
+  const vs = us.map((u) => { const v: number[] = []; for (let r = 0; r < u.length; r++) v.push(budget[r] === Infinity ? 0 : u[r] ?? 0); return v; }), out: number[][] = [];
+  for (const v of vs) {
+    if (out.some((x) => below(x, v))) continue;
+    for (let k = out.length - 1; k >= 0; k--) if (below(v, out[k])) out.splice(k, 1);
+    out.push(v);
+  }
+  return out;
+}
+const violationOf = (r: StepResult & { k: "violation" }): unknown => ({ kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.attempted ? { sends: r.attempted } : {}) });
