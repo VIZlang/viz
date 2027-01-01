@@ -147,19 +147,24 @@ const appended = (p: RPort): Message[] => [...p.contract.messages.keys()].filter
 const given = (p: RPort): Message[] => [...p.contract.messages.keys()].filter((m) => m !== TRUNCATED && compDir(p, m) === "?").map((m) => messageOf(p, m));
 /** Where the contract stops a key: a state in which the log hands over a message that is not allowed there. At the start of a conversation, and after the `Ack` in one that goes on, the log can hand over any of its
  *  messages; after a `Nack` in one that goes on, the same message again. (A contract that `viz check` proves ends with each `Ack`, and takes messages at its start alone: docs/spec.md, "Brokers") */
-function stops({ contract: c }: RPort, messages: readonly string[]): { message: string; state: string; after: string } | undefined {
-  const seen = new Set<string>(), todo: { state: string; open?: string; again?: true }[] = [{ state: c.initial }];
+function stops({ contract: c }: RPort, messages: readonly string[]): { message: string; why: string; mend: string } | undefined {
+  const seen = new Set<string>(), todo: { state: string; open?: string; again?: true; by?: string }[] = [{ state: c.initial }];
   for (let at = todo.pop(); at; at = todo.pop()) {
-    const { state, open, again } = at, l = c.trans.get(state)!, k = canonical([state, open ?? null, !!again]);
+    const { state, open, again, by } = at, l = c.trans.get(state)!, k = canonical([state, open ?? null, !!again]);
     if (seen.has(k)) continue;
     seen.add(k);
     if (open === undefined || again) for (const message of again ? [open!] : messages) {
       const to = l.get(`?${message}`);
-      if (to === undefined) return { message, state, after: again ? ", after a Nack" : state === c.initial ? "" : ", after an Ack" };
+      if (to === undefined) {
+        const why = `it is not allowed in the state ${state}`, back = (ev: string) => `'${by} ! ${ev} -> ${c.initial}' in place of '${by} ! ${ev} -> ${state}'`;
+        if (state === c.initial) return { message, why, mend: `A log can begin each conversation with any of its messages: add a transition '${state} ? ${message} -> …'` };
+        return again ? { message, why: `${why}, after a Nack`, mend: `After a Nack the log hands over the same message again. Let it lead back to the start: ${back("Nack")}` }
+          : { message, why: `${why}, after an Ack`, mend: `After an Ack the log goes on with its next message, whichever it is, and the contract goes on with the conversation. End it there: ${back("Ack")}, and what was to follow is a message at the start too` };
+      }
       todo.push({ state: to, open: message });
     } else for (const [ev, to] of [...l, ...(c.timeouts?.get(state) ?? []).map((x): [string, string] => ["!", x.to])]) {
       // (one that is over begins again, where each of them is allowed)
-      if (ev.startsWith("!") && !isFinal(c, to)) todo.push(ev === "!Ack" ? { state: to } : { state: to, open, ...(ev === "!Nack" && { again: true }) });
+      if (ev.startsWith("!") && !isFinal(c, to)) todo.push(ev === "!Ack" ? { state: to, by: state } : { state: to, open, ...(ev === "!Nack" && { again: true, by: state }) });
     }
   }
   return undefined;
@@ -397,8 +402,8 @@ function fitsRead(u: Use, type: LogType): void {
     const m = given(u.port).find((x) => x.name === t.name), why = m ? apart(t, m) : "it has no such message";
     if (why) throw misfit(u, t.name, why, `the log ${u.log} takes ${written(t)}, and ${its} cannot be given each of them: ${why}. Its key would stop at the first one`);
   }
-  const s = stops(u.port, [...type.messages.map((m) => m.name), ...(tells(u.port) ? [TRUNCATED] : [])]), why = s && `it is not allowed in the state ${s.state}${s.after}`;
-  if (why) throw misfit(u, s.message, why, `the log ${u.log} can hand over ${s.message} to ${its} where ${why}: the key would stop there. Let each Ack end the conversation, and allow each message of the log at its start`);
+  const s = stops(u.port, [...type.messages.map((m) => m.name), ...(tells(u.port) ? [TRUNCATED] : [])]);
+  if (s) throw misfit(u, s.message, s.why, `the log ${u.log} can hand over ${s.message} to ${its} where ${s.why}: the key would stop there. ${s.mend}`);
 }
 
 /** the most bytes that one step of the component appends by this port */
