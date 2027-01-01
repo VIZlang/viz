@@ -20,18 +20,34 @@ export interface Placed { now?: string[]; after?: string[] }
  *  message with its id was over before; `own`: a step that took a delivery of it sent its `Ack` (1; 2: and a message with its id was over before, so a
  *  report has to name the enqueue), and `on`: that delivery; `no`: the last delivery, whose `Nack` the broker refused; `came`: the greatest count of a send
  *  that came and was not run, since the message was over at the broker; `out`: the broker did not know a `Nack` before the last one, so it does not have the message: the `Ack`s that can be why, by what the transport calls them;
+ *  `gaps`: the counts below the greatest that have not come and that nothing has counted as lost, where such a send may still come (`Runtime.sendsPass`): the last `dup` of them at most;
  *  `upto`: what was on its way to the broker when the step of the last delivery ended, all of which the broker has passed once it sends the message again (9.4, "The room") */
-export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; came?: number; out?: string[] }
+export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; came?: number; gaps?: Gaps; out?: string[] }
+/** Counts of sends, each pair from..to */
+export type Gaps = [from: number, to: number][];
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
  *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
 export type How = "dead" | "presumed" | "replaced" | "dropped";
 /** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
  *  its key has come since: until then, a dead letter of it is in its place; `body`: such a message itself, with
  *  `Placed`, and where `new` has to differ from its fields (`Runtime.keepsFields`); `inferred`: the next message of its key made its dead letter, and its report
- *  has not come yet; `came`: the greatest count of a send that came after its end and was not run; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
-export interface Over extends Placed { how: How | "ack"; d: number; first?: First; c?: string; q?: string; body?: { m: string; a: (Value | null)[] }; inferred?: 1; e?: number; own?: 1 | 2; came?: number; w?: { q: string; d: number; ids: string[] } }
-/** The end `how` of the message that was held */
-export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, ...(k.first ? { first: k.first } : {}), ...(k.c !== undefined ? { c: k.c } : {}), ...(k.e !== undefined ? { e: k.e } : {}), ...(k.own ? { own: k.own } : {}), ...(k.came !== undefined ? { came: k.came } : {}) });
+ *  has not come yet (1: that message counted the sends that were lost; 2: the report does, as a send may still have been on its way); `came`: the greatest count of a send that came after its end, whether it was run as a copy or not at all; `gaps`: as in `Kept`; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
+export interface Over extends Placed { how: How | "ack"; d: number; first?: First; c?: string; q?: string; body?: { m: string; a: (Value | null)[] }; inferred?: 1 | 2; e?: number; own?: 1 | 2; came?: number; gaps?: Gaps; w?: { q: string; d: number; ids: string[] } }
+/** The end `how` of the message that was held. (Its `gaps` only where a later send or a report can still count them) */
+export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, ...(k.first ? { first: k.first } : {}), ...(k.c !== undefined ? { c: k.c } : {}), ...(k.e !== undefined ? { e: k.e } : {}), ...(k.own ? { own: k.own } : {}), ...(k.came !== undefined ? { came: k.came } : {}), ...(k.gaps && (how === "presumed" || how === "dead") ? { gaps: k.gaps } : {}) });
+/** The counts that have not come, once the send `d` did: of `gaps`, and of those after `last`, the greatest that had come */
+export const gapsPast = (gaps: Gaps | undefined, last: number, d: number): Gaps =>
+  (d > last ? [...(gaps ?? []), [last + 1, d - 1]] as Gaps : (gaps ?? []).flatMap(([a, b]): Gaps => (d < a || d > b ? [[a, b]] : [[a, d - 1], [d + 1, b]]))).filter(([a, b]) => a <= b);
+/** Of the counts `gaps` that have not come, once the broker made `last` sends: how many are `lost` for certain, and those that can still be on their way. While one is, each send after it needs a `dup`, and
+ *  the port has `dup` of them (9.4, "A hole") */
+export const lostOf = (gaps: Gaps, last: number, dup: number): { lost: number; gaps: Gaps } => {
+  const from = last - dup;
+  return { lost: gaps.reduce((n, [a, b]) => n + Math.max(0, Math.min(b + 1, from) - a), 0), gaps: gaps.map(([a, b]): [number, number] => [Math.max(a, from), b]).filter(([a, b]) => a <= b) };
+};
+/** How many of the `N` sends of the message `x`, which the broker gave up, did not come. (Each gap by itself first: no sum is more than `N` then, so each is exact) */
+export const notCome = (x: { d?: number; came?: number; gaps?: Gaps }, N: number): number => (x.gaps ?? []).reduce((n, [a, b]) => n + (b - a + 1), Math.max(0, N - Math.max(x.d ?? 0, x.came ?? 0)));
+/** Whether a report is to come that counts the sends of the message `x`, which is over: of one that is `presumed`, or whose dead letter was inferred where the next message did not count them */
+export const toReport = (x: Over): boolean => x.how === "presumed" || x.inferred === 2;
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
  *  message of the peer, or a later answer that settled, says that the peer has passed it. `h`: it settled as `unknown`, and waits for the word of another (L5). `had`: a later one was refused, or a later `Nack` taken, so it did not end the message. `in`: the
  *  step that took the delivery sent it, so a proof assumes that it comes in time (`answer_in_time`) */

@@ -53,7 +53,7 @@ export const proved = (s: Shape, most = 100_000): boolean => { const k = JSON.st
 const proofs = new Map<string, boolean>();
 
 /** one enqueue of a message, as the broker has it. `ran`: its deliveries that made a step; `empty`: its sends that made none, or were given up before they came; `own`: a step that took a delivery sent its `Ack`, which has not come */
-interface Enq { id: string; no: number; sends: number; over: boolean; /** it took an `Ack` after which the contract has more of the component to come */ mid?: boolean; nacked?: number; end: "" | "acked" | "dead" | "purged" | "told"; free: boolean; reported: boolean; ran: number; came: number; empty: number; /** those of `empty` that a later send, by its count, or the report has shown */ shown: number; failed?: number; /** the last one that had a step: once more, it is a copy, which `dup` counts */ took?: number; own: boolean; /** its dead letter was made */ event?: true; from: number }
+interface Enq { id: string; no: number; sends: number; over: boolean; /** it took an `Ack` after which the contract has more of the component to come */ mid?: boolean; nacked?: number; end: "" | "acked" | "dead" | "purged" | "told"; free: boolean; reported: boolean; ran: number; came: number; empty: number; /** the counts of those sends */ none: Set<number>; /** those of `empty` that a later send, by its count, or the report has shown to be lost */ shown: number; failed?: number; /** the last one that had a step: once more, it is a copy, which `dup` counts */ took?: number; own: boolean; /** its dead letter was made */ event?: true; from: number }
 interface Hand { id: string; msg: Msg; about?: { no: number; d: number }; done: (how: DurT.Answer) => void; open: boolean; slow?: DurT.Answer }
 export interface Ev { by: "job" | "go" | "letter"; n?: number; sends: string[] }
 export interface Out { bad: string | null; law?: string; log: string[]; kept: boolean; trace: Ev[] }
@@ -97,16 +97,31 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   const r: Told = { late: new Set(), refused: new Set(), notRun: new Set(), twice: new Set(), back: new Set(), later: new Set() }, events = new Map<string, number>();
   let cur: Enq | null = null, endless = false, noticed = false, copies = 0, before = new Set<string>(), up = true, g = 0, kept = true, bad: string | null = null, law = "", loss = shape.fault === "loss" ? 1 : 0, waits: (() => boolean) | null = null;
   const fail = (l: string, what: string) => { if (!bad) { bad = what; law = l; } };
+  /** With a `dup` and no order the broker can send the message again past a send that is on its way, and the later one can come first (9.4, "A hole"). Each later one needs a `dup`, and the port has one: so a send is
+   *  shown to be lost once two more were made, or by the report that the message was given up. This is said of what this broker did, and not of what the runtime keeps.
+   *  Its sends come one at a time, each before the next is made. So no send is on its way here while a later one comes, and this law sees no breach that is false for that reason: the scripts `holes:` of f9-runtime.ts do, and its walks of sends that pass each other */
+  const passes = shape.fault === "dup" && !!shape.loose, lostBy = (e: Enq, d: number): number => [...e.none].filter((n) => n < d && (!passes || d - n > 1)).length;
   const about = (o: { msg: string; answers?: { receipt?: string } }) => { const [no, d] = (o.answers?.receipt ?? "").split(".").map(Number); return o.answers?.receipt ? { about: { no, d } } : {}; };
   const push = (o: { id: string; msg: string; answers?: { receipt?: string } }, done: Hand["done"], first = false) => { const h: Hand = { id: o.id, msg: o.msg as Msg, ...about(o), done, open: true }, m = made.get(o.id); if (m) m.tries++; if (first) hands.unshift(h); else hands.push(h); };
+  // (what was told by a delivery whose step failed: the count that it told of went back with the step, so a later send tells those again, and a repeat of the same one makes it stand)
+  const undone = new Set<string>();
   const tell = (x: string) => {
     // (law c, of what it says of the Ack: that the broker took it, that nobody was handed it, that it was sent; as it is when it is told first)
     if (!told.includes(x)) {
+      // (law e, of the sends that it calls lost: no more than made no step, in all that is told of the message, and at a delivery no more than that one shows)
+      const lost = /broker_sends_lost: (\d+) send/.exec(x);
+      // (not where the broker has a message again that it had given up: its sends are made again)
+      if (lost && !r.back.size) {
+        const its = enqs.filter((e) => e.id === /, id "(\w+)"/.exec(x)?.[1]), d = Number(/, delivery (\d+)/.exec(x)?.[1] ?? 0), sum = [...[...new Set(told)].filter((y) => !undone.has(y)), x].reduce((n, y) => n + (/, id "(\w+)"/.exec(y)?.[1] === its[0]?.id ? Number(/broker_sends_lost: (\d+) send/.exec(y)?.[1] ?? 0) : 0), 0);
+        if (sum > its.reduce((n, e) => n + e.empty, 0)) fail("e", `"${x.slice(0, 200)}", so ${sum} sends are told of, and ${its.reduce((n, e) => n + e.empty, 0)} made no step`);
+        if (d && Number(lost[1]) > Math.max(...its.map((e) => lostBy(e, d)))) fail("e", `"${x.slice(0, 200)}", and the send ${d} shows ${Math.max(...its.map((e) => lostBy(e, d)))}`);
+      }
       const id = /, id "(\w+)"/.exec(x)?.[1], acks = [...made.values()].filter((m) => m.msg === "Ack" && m.job === id);
       if (/the broker took the Ack/.test(x) && !acks.some((m) => m.came)) fail("c", `"${x.slice(0, 260)}", and no Ack of it came to the broker`);
       if (/not handed over yet/.test(x) && !acks.some((m) => !m.tries)) fail("c", `"${x.slice(0, 260)}", and each Ack of it was handed over`);
       if (/Ack the component had (sent|handed)/.test(x) && !acks.some((m) => m.tries)) fail("c", `"${x.slice(0, 260)}", and no Ack of it was handed over`);
     }
+    if (up) undone.delete(x); else if (!told.includes(x)) undone.add(x);
     told.push(x);
     log.push(`told ${x.slice(0, 90)}`);
     // (the step of the delivery that showed the end of the one before threw: the notice is where its event is told, 9.5)
@@ -161,7 +176,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     timeEnds(e, e.sends < N!);
     // (what it would have sent is lost, or its proof is of a broker that sends it)
     const rest = N! - e.sends;
-    if (rest > 0) { e.empty += rest; loss -= rest; }
+    if (rest > 0) { e.empty += rest; loss -= rest; for (let n = e.sends + 1; n <= N!; n++) e.none.add(n); }
     e.end = "dead";
     cur = null;
     log.push(`${e.id}${e.no} is given up`);
@@ -169,7 +184,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   /** the time of its last delivery is over: an `Ack` of a step that took one is not there in time (A11) */
   const timeEnds = (e: Enq, again = false): void => { if (!e.free) e.over = true; if (e.own && (!e.free || again)) { r.late.add(e.id); kept = false; } };
   // (it sends a new job only where the contract lets it)
-  const put = (id: string): Enq => { if (enqs.at(-1)?.mid || enqs.at(-1)?.end === "told") kept = false; const e: Enq = { id, no: enqs.length, sends: 0, over: false, end: "", free: true, reported: false, ran: 0, came: 0, empty: 0, shown: 0, own: false, from: told.length }; enqs.push(e); cur = e; return e; };
+  const put = (id: string): Enq => { if (enqs.at(-1)?.mid || enqs.at(-1)?.end === "told") kept = false; const e: Enq = { id, no: enqs.length, sends: 0, over: false, end: "", free: true, reported: false, ran: 0, came: 0, empty: 0, none: new Set(), shown: 0, own: false, from: told.length }; enqs.push(e); cur = e; return e; };
   const steps = (port: string, d: RunT.Delivery | null, n?: number): void => {
     if (d?.inferred && !noticed) letter(d.inferred.event);
     noticed = false;
@@ -190,7 +205,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     // (the adapter hands the same delivery over until it is answered; one that the broker ended meanwhile is gone)
     for (const h of hands) if (h.open) { const m = made.get(h.id); if (m) m.flew = true; }
     const once = (): boolean => {
-      if (e.end || e.sends !== d) { e.empty++; loss--; return true; }
+      if (e.end || e.sends !== d) { e.empty++; e.none.add(d); loss--; return true; }
       up = !fails;
       let x: RunT.Delivery | null = null;
       try { x = rt.receive("jobs", "Job", [VALUE[e.id]], { id: e.id, key: KEY, delivery: d, receipt: `${e.no}.${d}`, ...(run.named ? { enqueued: `e${e.no}` } : {}) }); } catch (y) { if (fails) log.push("its step fails"); else throw y; } finally { up = true; }
@@ -198,14 +213,14 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       steps("jobs", x, VALUE[e.id]);
       if (x?.outcome === "deferred") return false;
       // (refused, so it made no step: judged by what is told of it)
-      if (x?.outcome === "violation") { e.empty++; loss--; }
+      if (x?.outcome === "violation") { e.empty++; e.none.add(d); loss--; }
       if (x?.outcome === "refused") fail("c", `${e.id} is refused for want of a place`);
       // (the adapter can hand one whose step failed over once more: then it is no send that made none)
-      if (!x) { if (e.failed !== d) { e.empty++; loss--; } e.failed = d; return true; }
-      if (e.failed === d) { e.empty--; loss++; e.failed = undefined; }
+      if (!x) { if (e.failed !== d) { e.empty++; e.none.add(d); loss--; } e.failed = d; return true; }
+      if (e.failed === d) { e.empty--; e.none.delete(d); loss++; e.failed = undefined; }
       e.came++;
       // (a send after the Ack is answered with no step, and what it shows is taken off no budget: 9.4, L4)
-      if (x.outcome !== "ignored" || e.empty > (shape.fault === "loss" ? 1 : 0)) e.shown = e.empty;
+      if (x.outcome !== "ignored" || e.empty > (shape.fault === "loss" ? 1 : 0)) e.shown = passes ? Math.max(e.shown, lostBy(e, d)) : e.empty;
       if (x.outcome === "received" && !x.replayed) { if ((e.took === d || (shape.fault === "dup" && !run.named && enqs.some((y) => y.id === e.id && y.no < e.no))) && ++copies > 1) kept = false; // (a new enqueue without a name is a copy to the runtime there: 9.6)
         e.took = d; e.ran++; if (shape.now.includes("Ack")) e.own = true; }
       else if (x.outcome === "ignored" || x.replayed) r.notRun.add(e.id);
@@ -231,7 +246,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     return true;
   };
   const says = (e: Enq): void => {
-    e.shown = e.empty;
+    if (!passes || e.end === "dead") e.shown = e.empty;
     if (cur && (cur as Enq).no > e.no) r.later.add(e.id);
     const x = rt.deadLetter("jobs", "Job", [VALUE[e.id]], { id: e.id, key: KEY, ...(N !== undefined ? { delivery: e.end === "dead" ? N : Math.max(1, e.sends) } : {}), ...(run.named ? { enqueued: `e${e.no}` } : {}), ...(e.end === "purged" ? { reason: "purged" } : {}) });
     log.push(`the report of ${e.id}${e.no}: ${x.outcome}${x.reason ? ` ${x.reason}` : ""}`);
@@ -280,7 +295,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
         return false;
       }
       // (a broker that has again what it ended, and the send of it before this one was lost: it breaks its rules)
-      case "back": { const e = enqs.at(-1)!; if (cur || waits || !e.end || e.reported || (N !== undefined && e.sends + 2 > N)) return false; log.push(`the broker has ${e.id}${e.no} again`); if (e.end === "dead" && N !== undefined) { e.empty -= N - e.sends; loss += N - e.sends; } r.back.add(e.id); e.end = ""; e.free = true; e.sends++; e.empty++; loss--; kept = false; cur = e; sends(e, false); return false; }
+      case "back": { const e = enqs.at(-1)!; if (cur || waits || !e.end || e.reported || (N !== undefined && e.sends + 2 > N)) return false; log.push(`the broker has ${e.id}${e.no} again`); if (e.end === "dead" && N !== undefined) { e.empty -= N - e.sends; loss += N - e.sends; for (let n = e.sends + 1; n <= N; n++) e.none.delete(n); } r.back.add(e.id); e.end = ""; e.free = true; e.sends++; e.empty++; loss--; kept = false; cur = e; sends(e, false); return false; }
       case "ends": if (cur && N !== undefined && !waits) giveUp(cur); return false;
       case "report": if (cur && N !== undefined && !waits) giveUp(cur); report(); return false;
       // (with no identity of the enqueue, one that comes once more while a new enqueue of the message is held is taken for the report of that)
@@ -339,7 +354,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
         if (/is settled lost/.test(x)) { if (!r.refused.size) fail("c", `"${x.slice(0, 160)}", and the broker refused nothing`); } else if (!test) fail("c", `"${x.slice(0, 200)}" is of a kind that no broker here gives cause for`);
         else if (!test({ x, id, of, r })) fail("c", `"${x.slice(0, 260)}" is not so`);
       }
-      // (more of its sends made no step than the port's `loss` allows: the count of a later send, or the report, shows it, where no new enqueue can be taken for the one before, 9.6)
+      // (more of its sends made no step than the port's `loss` allows: the count of a later send (`passes`: of the second one), or the report, shows it, where no new enqueue can be taken for the one before, 9.6)
       if (loss < 0) kept = false;
       const shown = enqs.reduce((k, e) => k + e.shown, 0);
       if (shown > (shape.fault === "loss" ? 1 : 0)) { if (!(r.back.size && shape.fault === "dup") && enqs.every((e) => run.named || enqs.filter((x) => x.id === e.id).length === 1) && !enqs.some((e) => e.shown && told.slice(e.from).some((x) => x.includes(`id "${e.id}"`) && (!x.startsWith("'e': ") || /told before/.test(x))))) fail("e", `${shown} sends made no step, more than the port's loss allows, and the host is not told`); }
