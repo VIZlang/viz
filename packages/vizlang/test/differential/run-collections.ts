@@ -12,7 +12,7 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generateCalls, generateCollections } from "./generate-collections.js";
 import { referenceKeyed } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -80,7 +80,7 @@ for (const seed of sh.seeds) {
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`collections differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
-const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
+const skipped = leftOut(tally, { from, count }, calls ? {} : { 40: 1 });
 if (disagreements) { console.log(`collections differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`collections differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
+if (skipped) { console.log(`collections differential test FAILED: ${skipped}`); process.exit(1); }
 console.log("collections differential test PASSED: the checker agrees with the reference and with itself in every order");

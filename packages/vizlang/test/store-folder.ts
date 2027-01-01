@@ -111,6 +111,8 @@ const UNCHOSEN: Record<string, string[]> = {
   "store/memory.ts": ["what", "v === null ? \"null\" : typeof v", "v", "k === null ? \"null\" : typeof k"],
   "store/rule.ts": ["k"],
   "store/types.ts": ["typeof x", "MAX_INSTANCE_BYTES", "k"],
+  // (a file that the host named, and the name of its own store)
+  "trace.ts": ["this.file", "JSON.stringify(store)"],
   "wire.ts": ["what"],
 };
 const GATES: Record<string, (w: World) => Promise<void>> = {
