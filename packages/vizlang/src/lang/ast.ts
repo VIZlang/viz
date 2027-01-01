@@ -170,8 +170,8 @@ export interface ServiceDecl {
   tz?: { release: string; loc: Loc };
   /** `time { timer lag L }` (F5): every timer and timeout fires within `lag` ms of its deadline */
   time?: { lag: number; loc: Loc };
-  /** the broker's freedoms (F9), in `faults { … }`: `redeliver on p` and `dead_letter N on p` */
-  broker?: { kind: "redeliver" | "dead_letter"; n?: number; on: { name: string; loc: Loc }[]; loc: Loc }[];
+  /** the broker's freedoms (F9), in `faults { … }`: `redeliver on p` and `dead_letter N on p`; and `log on p`, the peer of p is a log */
+  broker?: { kind: "redeliver" | "dead_letter" | "log"; n?: number; on: { name: string; loc: Loc }[]; loc: Loc }[];
   /** `service S durable { … }` (F10): the profile for durable backends, checked by a warning only */
   durable?: boolean;
   /** item 9: who may send each message and make each read of the ports with `from`, in order */

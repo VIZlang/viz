@@ -264,6 +264,15 @@
       "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
     },
     {
+      "code": "runtime.log_unsupported",
+      "area": "runtime",
+      "rule": "spec.md#logs-02",
+      "summary": "serveHttp was given a program that appends to a log, which it does not have; or the durable runtime a program with 'log on' a port, which it does not run yet.",
+      "values": [
+        "port"
+      ]
+    },
+    {
       "code": "runtime.missing_entry",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -733,7 +742,7 @@
       "code": "syntax.expected_fault",
       "area": "syntax",
       "rule": "spec.md#faults",
-      "summary": "The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter'.",
+      "summary": "The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver', 'dead_letter' or 'log'.",
       "values": [
         "found"
       ]
@@ -1466,7 +1475,7 @@
       "code": "type.duplicate_broker_fault",
       "area": "type",
       "rule": "spec.md#brokers-01",
-      "summary": "'redeliver' or 'dead_letter' written twice on one port.",
+      "summary": "'redeliver', 'dead_letter' or 'log' written twice on one port.",
       "values": [
         "port"
       ]
@@ -2036,6 +2045,49 @@
       "summary": "A keyed port without 'max N'.",
       "values": [
         "port"
+      ]
+    },
+    {
+      "code": "type.log_append_contract",
+      "area": "type",
+      "rule": "spec.md#logs-02",
+      "summary": "'log on p' on a 'requires' port whose contract has more than appended messages: one from the peer, a timeout, a request clause, a read, or the message 'Truncated'.",
+      "values": [
+        "port",
+        "contract",
+        "message"
+      ]
+    },
+    {
+      "code": "type.log_excludes",
+      "area": "type",
+      "rule": "spec.md#logs-02",
+      "summary": "'log on p' beside what a log does not have: 'redeliver', 'dead_letter', 'dedup' or 'order none' where the component reads it; 'loss', 'dup', 'reorder' or 'order none' where it appends.",
+      "values": [
+        "port",
+        "with"
+      ]
+    },
+    {
+      "code": "type.log_truncated",
+      "area": "type",
+      "rule": "spec.md#logs-02",
+      "summary": "A port that reads a log has the message 'Truncated' with fields, sent by the component, or not allowed in the initial state.",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.log_window",
+      "area": "type",
+      "rule": "spec.md#logs-02",
+      "summary": "A port that reads a log has a message with an instant, or with a date or a timeline value that has a window, and a contract without 'Truncated', or one in which the component's part can end without an 'Ack'.",
+      "values": [
+        "port",
+        "contract",
+        "message",
+        "field"
       ]
     },
     {
