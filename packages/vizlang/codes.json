@@ -185,6 +185,16 @@
       ]
     },
     {
+      "code": "runtime.component_missing",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "serveFolder was given a component that the folder has not, without create: true: it is new, or its state is under another name or in another folder. Nothing is run.",
+      "values": [
+        "folder",
+        "component"
+      ]
+    },
+    {
       "code": "runtime.contract_mismatch",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-02",
@@ -262,6 +272,103 @@
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
+    },
+    {
+      "code": "runtime.log_circle",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "Components and logs wait for each other in a circle ('path'): over logs whose room is at an end and that refuse an append, and over answers of one component to another. Each could come to wait for the next one for ever.",
+      "values": [
+        "path"
+      ]
+    },
+    {
+      "code": "runtime.log_form",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "The host asks for a form of a log that this version of vizlang has not yet: 'by_piece', 'layouts', 'share', 'lag_drop', 'compaction', 'type_growth', 'made_again' or 'other_store'.",
+      "values": [
+        "form"
+      ]
+    },
+    {
+      "code": "runtime.log_group",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A component cannot go on with a log, or begin with it, as the host asks ('why'): its group was 'removed'; the group on record is of another 'port', of another 'log', of other 'terms', or began at another 'place'; no port goes on with it ('unread'); the log had messages, and the host does not say 'from' where the component begins; or it is to begin at the beginning, and messages are 'gone'.",
+      "values": [
+        "component",
+        "port",
+        "log",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.log_limits",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "Other limits for a log that do not fit who is bound to it, or what it has ('why'). 'loses': so many messages that are not done would leave at once, more than half of them, and the host does not say that it is meant; else null.",
+      "values": [
+        "log",
+        "why",
+        "loses"
+      ]
+    },
+    {
+      "code": "runtime.log_missing",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "serveFolder was given a log that the folder has not, without create: true: it is new, or its name is mistyped, or it is in another folder. Nothing is run.",
+      "values": [
+        "folder",
+        "log"
+      ]
+    },
+    {
+      "code": "runtime.log_needs_truncated",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A port reads a log that can remove what it has not had, by age or to make room, and its contract has no message 'Truncated' by which it would be told.",
+      "values": [
+        "component",
+        "port",
+        "log"
+      ]
+    },
+    {
+      "code": "runtime.log_too_small",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A limit of a log is too small ('has', 'needs', in bytes): 'room', for what one step of a component can append at once, or for one message; 'largest', for the texts that a component is given by another log and appends to this one; 'key', for those that it appends as a key.",
+      "values": [
+        "log",
+        "limit",
+        "has",
+        "needs"
+      ]
+    },
+    {
+      "code": "runtime.log_type",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A port does not fit what its log takes ('why'): it would append a message, or a value, that is not of the log; or the log has one that its contract does not take wherever the log goes on ('message': which one). Of a new log: nothing says what it takes, or its components do not agree on it ('component' and 'port' are then null, and 'message' where it is no single one).",
+      "values": [
+        "component",
+        "port",
+        "log",
+        "message",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.log_unbound",
+      "area": "runtime",
+      "rule": "spec.md#components-and-logs-in-one-folder",
+      "summary": "A port with 'log on' for which the host names no log, or a log that it names for a port without 'log on'.",
+      "values": [
+        "component",
+        "port"
+      ]
     },
     {
       "code": "runtime.missing_entry",

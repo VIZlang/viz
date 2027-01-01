@@ -19,6 +19,8 @@ import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import * as binding from "../src/runtime/log/bind.js";
+import { Folder, REFUSALS } from "./log-services.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -655,6 +657,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { fs.readdirSync = list; }
       if (!code.endsWith("_ended")) o.close();
     }
+  }
+  // the binding of components to the logs of a folder (test/log-bind.ts has each of these hosts beside one that is bound)
+  for (const { what, code, before, bad } of REFUSALS) {
+    const f = new Folder(binding);
+    before?.(f);
+    let got: unknown;
+    try { f.start(bad); } catch (e) { got = e; }
+    expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // and, under 'key fresh', an opening with a used key
   {

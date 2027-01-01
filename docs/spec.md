@@ -2542,6 +2542,67 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | `runtime.store_format` | a later version of vizlang wrote it, in a form of its files that this version does not know (`stored`, `known`): it is not damaged, no file of that version is changed, and that version runs it |
 | `runtime.store_unusable` | it cannot be made, read or written; it has other files; it is on a network's file system, or on one without hard links; or the disk failed or is full (`why`) |
 
+### Components and logs in one folder
+
+```ts
+import { serveFolder } from "vizlang/runtime/http";
+import { generated as shop } from "./shop.js"; // takes orders, and appends each:       requires out: Append,   log on out
+import { generated as mail } from "./mail.js"; // reads them, and sends a mail for each: provides jobs: Entries, log on jobs
+
+const service = await serveFolder({
+  folder: "data",
+  create: process.argv.includes("--create"), // for a start that has something new
+  logs: { orders: { room: { bytes: 64_000_000, policy: "refuse" } } },
+  components: {
+    shop: { generated: shop, logs: { out: "orders" }, port: 8080 },
+    mail: { generated: mail, logs: { jobs: "orders" }, externals: { send } },
+  },
+});
+```
+
+`serveFolder` (0.2; docs/design/0.4-log.md) serves several components of one process from one folder, and the logs between them ("Logs"). Each component has a name there, and its state is on record under that name.
+
+**What is there, and what is made.** A folder, a log or a component that is not there is made by a start with `create: true`, and by no other. A start without it that misses one is refused
+(`runtime.store_missing`, `runtime.log_missing`, `runtime.component_missing`): the path may be wrong, or a name mistyped. On each start that made something the host is told each thing by its name.
+
+**A log** has in `logs`:
+
+- `age`: how long it keeps a message, in ms. `room`: `bytes` for all messages together, and a `policy` for when there is no room for one more: `"refuse"`, and the step that appends waits; or `"oldest"`, and the first ones leave, read or not. Both can be there, or none: `{}` has no limit. What every reader has done leaves for room first of all, and a log with neither keeps everything.
+- `largest`: the longest text of a message, in bytes as JSON has it (1 MiB, if it is not said).
+- `takes`: the names of the messages that a new log takes. Without it: those that a component appends; and where none appends, those that each of its readers takes.
+
+A log that is not in `logs` is as it is on record. What it takes does not change later.
+
+**The binding.** Each port with `log on` has the name of its log in `logs` of its component; one without is `runtime.log_unbound`. Before the folder is changed, and before anything is served, these are asked:
+
+- *What a reader is given is of its contract* (`runtime.log_type`). Each message that the log takes is one that the contract takes wherever the log goes on, with the same fields, and each value of a field there is one of the field here. The contract may have more. And each message that a component appends is one of the log, in the same way. The names of types do not count, but for a timeline; a window does not count, since it is counted from the delivery; two dates are compared by
+  their clock, their range and their unit.
+- *Nobody misses a message without a word* (`runtime.log_needs_truncated`). A log with an `age`, or with `"oldest"`, is read by contracts with `Truncated` alone.
+- *What was read can be appended* (`runtime.log_too_small`). A text (an opaque or an ordered value) that a component gets from a log is never longer than the log to which it appends values of that type takes it, or than a key, which has at most 259 bytes. So a component that copies from one log to another needs the same `largest` in both, or a larger one in the second. A text that comes in by another way, a request say, is refused there if it is longer.
+  And `room` has a place for all that one step can append.
+- *No circle waits for itself* (`runtime.log_circle`). A component waits for room in a log that refuses, the log for each component that reads it, and a component for the answer of another one that it calls in the same host. If such a way leads back to where it began, all of them can come to stand still. The host sees the calls between its own components, and no others: a way over a service of somebody else is for you to look at.
+- *Each instance goes on where it was* (`runtime.log_group`). A port that reads is a *group* of its log, by the name `component.port`, and what it has done is on record there. The group stays with the log, with the port and with the component. A port that is to read another log, a component that read a log once and was removed from it, and two ports of one component on one log are refused: an
+  instance would get a message again, or miss one. Under another name the component begins with new instances.
+
+**A reader that comes late.** In a log that has had messages, the host says where a new group begins, `logs: { jobs: { log: "orders", from: "left" } }`: at the `"end"`, with what comes from now on; with what is `"left"`; or at the `"beginning"`, which is refused once a message has left. It may stay in the file, and says nothing later.
+
+**Other limits.** A start with another `age`, `room` or `largest` changes them, and the host is told the old ones, the new ones, and how many messages leave by it. `largest` does not become less. If more than half of the messages that are not done would leave, the start is refused (`runtime.log_limits`), since a limit that was mistyped takes away what nobody can bring back: `7 * 86_400` is ten minutes, and not a week.
+If it is meant, `loses: N` in the options of the log allows that N messages leave that are not done, and no more. In a log that nobody reads each message counts as not done.
+
+**A folder that was copied back** lacks what was appended after the copy, and would give the same places to other messages. Say so with `restored: true`, for one start: each log gets a new identity, and a place from before is refused to readers outside. A start that is killed meanwhile is completed by the next one, with the option or without.
+
+| code | when |
+|---|---|
+| `runtime.component_missing`, `runtime.log_missing` | the folder has no such component, or no such log, and `create` is not true (`folder`, and `component` or `log`) |
+| `runtime.log_unbound` | a port with `log on` without a log, or a log for a port without the word (`component`, `port`) |
+| `runtime.log_type` | a port does not fit what its log takes, or nothing says what a new log takes (`component`, `port`, `log`, `message`, `why`) |
+| `runtime.log_needs_truncated` | the log removes messages, and the contract has no `Truncated` (`component`, `port`, `log`) |
+| `runtime.log_too_small` | a limit of a log is below what comes to it (`log`; `limit`: `room`, `largest` or `key`; `has`, `needs`) |
+| `runtime.log_circle` | components and logs wait for each other (`path`: the names on the way, a log as `log NAME`) |
+| `runtime.log_group` | a group does not go on so, or does not begin so (`component`, `port`, `log`; `why`: `removed`, `port`, `log`, `terms`, `place`, `unread`, `from` or `gone`) |
+| `runtime.log_limits` | other limits that do not fit (`log`, `why`; `loses`: how many messages would leave that are not done) |
+| `runtime.log_form` | a form of a log that this version has not yet (`form`: `by_piece`, `layouts`, `share`, `lag_drop`, `compaction`, `type_growth`, `made_again`, `other_store`) |
+
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
 branch of the examples (see `test/conformance/`).
