@@ -299,6 +299,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity.
 - `dedup` could forget a record too soon, so that a copy ran its handler again. A pure external could be asked again.
 - A timeline could take a step that the checker does not have, with counters near 2^53.
+- A counter that moved back twice between two steps, each time within `back R max N`, was told as a breach. The runtime now counts the fewest moves that a fall needs. Once more than
+  `max` were needed, each later fall is a breach too.
 - An `async` function of the host that rejects no longer ends the process. A `retryDelay` or `timeout` over 2^31 - 1 ms works.
 - The answer 413 could be lost, because the connection was closed too soon.
 - A hook that is a method kept no `this`.

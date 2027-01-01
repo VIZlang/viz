@@ -15,15 +15,19 @@ export function plain(v: unknown): string {
 }
 export const hashText = (t: string): string => crypto.createHash("sha256").update(Buffer.from(t, "utf8")).digest("hex");
 
+/** the state record with the hash of its own commit's entry empty: what `hstate` of that commit is of, and `hprev` of the next one (item2-proof.md, I2-F5) */
+export const ownEmpty = (S: NonNullable<Txn["state"]>): unknown => ({ ...S, man: { ...S.man, live: S.man.live.map((e) => (e.key === commitKey(S.v, S.c) ? { ...e, hash: "" } : e)) } });
+
 /** what is wrong with the hashes of a transaction computed from the state record `prev` */
 export function hashesOf(T: Txn, prev: Txn["state"] | null): string[] {
   const { state, commit, outbox } = T, own = commitKey(state.v, state.c), bad: string[] = [];
   const is = (what: string, got: string | null | undefined, v: unknown) => { const want = v === null ? null : hashText(plain(v)); if (got !== want) bad.push(`${what} is ${got}, not ${want}`); };
-  is("hprev", state.man.hprev, prev); is("the commit record's hprev", commit.hprev, prev);
+  const was = prev && ownEmpty(prev);
+  is("hprev", state.man.hprev, was); is("the commit record's hprev", commit.hprev, was);
   is("hout", state.man.hout, outbox);
   is("the commit record's hash", state.man.live.find((e) => e.key === own)?.hash, commit);
   for (const o of outbox) is(`the hash of entry ${o.j}`, state.man.live.find((e) => e.key === `O:${o.v}:${o.c}:${o.j}`)?.hash, o);
-  is("hstate", commit.hstate, { ...state, man: { ...state.man, live: state.man.live.map((e) => (e.key === own ? { ...e, hash: "" } : e)) } });
+  is("hstate", commit.hstate, ownEmpty(state));
   return bad;
 }
 

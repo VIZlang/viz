@@ -206,8 +206,8 @@
 //             and ρ', the trace with each counted copy as the model's dup and env_receive, runs in viz run, refused for
 //             want of budget exactly when the runtime reported a budget breach (`extendedRun` of the harness). Where the
 //             peer's side of ρ' cannot be replayed, the run without faults of Lemma S is compared in its place. Each unit
-//             handed is the first of its queue that the store holds unsettled, with its messages; each count is of its
-//             port and names them; and no run counts twice for one hand-off. A run
+//             handed is the first of its queue that the store holds unsettled, with its messages; each count names its
+//             entries and their ids; and no run counts twice for one hand-off. A run
 //             whose network duplicates a message of the component on a port whose dup budget the runtime's copies
 //             spend is outside EA6, and one that needs Lemma S on a service with a broker is outside the lemma: only these
 //             are excused (any other refusal fails, with viz run's message).
@@ -691,7 +691,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
     edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","!learned"]] },
   { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
-    edits: [["{ step: \"observation\", breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, trace: { copies: { port, ids }, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });","{ step: \"observation\", breach, mon: P.mon, trace: { copies: { port, ids } } });"]] },
+    edits: [["{ step: \"observation\", breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, entry: { kind: \"observation\", counted, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });","{ step: \"observation\", breach, mon: P.mon, entry: { kind: \"observation\", counted } });"]] },
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
     edits: [["      if (count) {\n        const had = p.counted,","      yield \"pi1\";\n      if (count) {\n        const had = p.counted,"],["      yield \"pi1\";\n      // (OU: with `steps`","      // (OU: with `steps`"]] },
   { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
@@ -955,7 +955,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-count-other-port", what: "Theorem 1': a copy spends a dup budget of another port", file: DUR,
     edits: [["f.kind === \"dup\" && f.ports.includes(i) && (f.n","f.kind === \"dup\" && (f.n"]] },
   { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
-    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.slice(1) }, ..."]] },
+    edits: [["entry: { kind: \"observation\", counted, ...", "entry: { kind: \"observation\", counted: counted.slice(1), ..."]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
     edits: [["if (had && (dedup ? takes(ds[k]) : ds[k].outcome === \"discarded\") && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
@@ -1110,8 +1110,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["const again = rest || u.keys.some((k) => m.unknown.has(k));", "const again = rest || u.keys.some((k) => m.unknown.has(k));\n      if (again) { const port = u.queue.port, es = [...D.records.values()].filter((r) => r.kind === \"outbox\" && messageOf(r as OutboxEntry).port === port) as OutboxEntry[]; if (es.length) u = { ...u, entries: u.entries.map(() => es.at(-1)!) }; }"]] },
   { name: "g1x-last-unit", what: "4.7: after a restart the last unit of the queue is counted and handed in place of the first", file: DUR,
     edits: [["const again = rest || u.keys.some((k) => m.unknown.has(k));", "const again = rest || u.keys.some((k) => m.unknown.has(k));\n      if (again) { const live = (D.state?.man.live ?? []).filter((e) => e.kind === \"outbox\" && e.status === \"unsettled\").map((e) => D.records.get(e.key)).filter((r) => r?.kind === \"outbox\" && queueKey(r.queue) === qk) as OutboxEntry[]; live.sort((a, b) => a.v - b.v || a.j - b.j); const l = live.at(-1)!, es = live.filter((e) => e.v === l.v && e.c === l.c); u = { keys: es.map((e) => outboxKey(e.v, e.c, e.j)), entries: es, queue: l.queue }; }"]] },
-  { name: "g1x-count-of-another-port", what: "4.7: the count's commit names another port than the one of the hand-off", file: DUR,
-    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port: this.inner.sem.ports.find((p) => p.name !== port)?.name ?? port, ids }, ..."]] },
+  { name: "g1x-count-of-another-entry", what: "4.7: the count's commit names the key of another outbox entry than the one handed", file: DUR,
+    edits: [["entry: { kind: \"observation\", counted, ...", "entry: { kind: \"observation\", counted: counted.map((e) => ({ ...e, key: `${e.key}0` })), ..."]] },
   { name: "g1x-another-conversation", what: "4.7: a unit handed again is handed to another conversation of its port", file: DUR,
     edits: [["entity: x, queue: u.queue, messages", "entity: x, queue: again && u.queue.conv != null ? { ...u.queue, conv: \"#9\" } as Queue : u.queue, messages"]] },
   { name: "g1x-equal-texts", what: "G1''s run ρ' delivers a message by the index of a later one of the same text, which viz run does not list", file: HARNESS,
@@ -1121,7 +1121,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-count-twice", what: "4.7: two counts are committed for one hand-off, so that a `dup` is spent that no copy used", file: DUR,
     edits: [["else try { yield* this.countSteps(n, x, D, r6, p, u); } catch", "else try { yield* this.countSteps({}, x, D, r6, p, u); yield* this.countSteps(n, x, this.readFor(x).D, r6, p, u); } catch"]] },
   { name: "g1x-names-unknown", what: "4.7: the count's commit names messages that do not exist", file: DUR,
-    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.map((i) => `${i}?`) }, ..."]] },
+    edits: [["entry: { kind: \"observation\", counted, ...", "entry: { kind: \"observation\", counted: counted.map((e) => ({ ...e, id: `${e.id}?` })), ..."]] },
   { name: "g1x-replay-short", what: "G1''s replay taken as complete when viz run stops ρ' early (a violation the trace does not end in, or an external result missing), its later copies unchecked", file: HARNESS,
     edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
   // M4c, authenticated peers (durable-op6.md 11.7): each fails the gate peer-auth
@@ -1418,13 +1418,13 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-taken-waits", what: "OU: `taken` refused too while an earlier run may hand the unit", file: DUR,
     edits: [["const runs = as === \"lost\" ? ", "const runs = true ? "]] },
   { name: "operator-log-after", what: "OU: the command logged after its commit (a crash between leaves a settlement no log has)", file: DUR,
-    edits: [["      hear(o.log(`OU: the operator", "      const said = ((x: string, _f: unknown) => x)((`OU: the operator"], ["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });\n      o.log(said);"]] },
+    edits: [["      hear(o.log(`OU: the operator", "      const said = ((x: string, _f: unknown) => x)((`OU: the operator"], ["how: as, operator: { unit, reason, at } } } });", "how: as, operator: { unit, reason, at } } } });\n      o.log(said);"]] },
   { name: "operator-lifts-hold", what: "OU, R4: the operator's settlement lifts the hold as an answer of the receiver does", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, settles: u.keys, trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
+    edits: [["how: as, operator: { unit, reason, at } } } });", "how: as, operator: { unit, reason, at } } }, settles: u.keys });"]] },
   { name: "operator-forgets-peer", what: "OU: the operator's `taken` read as an answer of a receiver outside VIZ (the port's VIZ peer forgotten)", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, ...(as === \"taken\" ? { answeredOn: { port } } : {}), trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
+    edits: [["how: as, operator: { unit, reason, at } } } });", "how: as, operator: { unit, reason, at } } }, ...(as === \"taken\" ? { answeredOn: { port } } : {}) });"]] },
   { name: "operator-trace-empty", what: "OU: the settlement's record does not hold the assertion", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still });"]] },
+    edits: [["how: as, operator: { unit, reason, at } } } });", "how: as } } });"]] },
   { name: "operator-not-counted", what: "OU: the operator's settlements not counted", file: DUR,
     edits: [["        this.operatorUnits[as]++;\n", ""]] },
   { name: "operator-attempt-goes-on", what: "OU: the attempt under way goes on trying after the operator settled its unit", file: DUR,
@@ -1486,7 +1486,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-log-hands", what: "OU: a unit handed from the log of the command settled all the same, that attempt live", file: DUR,
     edits: [["        if (p.token !== turn) throw new Error(plain(`settleUnit:", "        if (false) throw new Error(plain(`settleUnit:"]] },
   { name: "operator-commit-hands", what: "OU: a unit handed, or the run stopped, by a callback that the settlement's commit calls, after the last look at it: settled all the same", file: DUR,
-    edits: [["      before = m.expect;\n      of = {", "      still();\n      before = m.expect;\n      of = {"], ["breach: [...cap.breach], still, trace", "breach: [...cap.breach], trace"]] },
+    edits: [["      before = m.expect;\n      of = {", "      still();\n      before = m.expect;\n      of = {"], ["breach: [...cap.breach], still, entry", "breach: [...cap.breach], entry"]] },
   { name: "operator-answered-lives", what: "OU: an attempt that was answered unknown or deferred, or whose transport threw, live for ever after the operator settled its unit", file: DUR,
     edits: [["        if (of.its) this.over(of.p);", "        if (of.its && of.p.busy) this.over(of.p);"]] },
   { name: "operator-as-taken", what: "OU: a unit settled lost is settled taken in the instance", file: DUR,
@@ -1827,7 +1827,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-kept-record-counted", what: "3.2: a record the model keeps past its expiry counted against the capacity (the capacity-1 dedup port stalls)", file: DUR,
     edits: [["const counted = every.filter((g) => !past(r, g.x));", "const counted = every.filter((g) => !past(r, g.x) || g.ids.some((id) => seen.has(id)));"]] },
   { name: "aged-public-option", what: "3.2: aged reachable from the public options before item 9's M3 (a field of DurableOptions)", file: DUR,
-    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
+    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\" | \"trace\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\" | \"trace\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
   { name: "age-public-key", what: "3.2: age reachable from the public 0.1 options (a key age of retention taken and used)", file: "runtime/index.ts",
     edits: [
       ["    if (opts.retention && typeof opts.retention === \"object\" && \"age\" in opts.retention) throw new TypeError(", "    if (opts === null) throw new TypeError("],
@@ -3108,7 +3108,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   };
   const takenIn = new Set<string>();
   // (the messages that the run's last count names, until a hand-off follows it)
-  let counts: { g: number; port: string; ids: string[] } | undefined;
+  let counts: { g: number; keys: RecordKey[]; ids: string[] } | undefined;
+  /** the port of each outbox entry committed */
+  const portAt = new Map<RecordKey, string>();
   // G1' (Theorem 1', 4.7): the receivers act on copies (the runtime's default). The last two commits on the entity, to
   // check that each unit handed again was counted, against the model's dup budgets, by the commit just before it
   let lastCommits: Txn[] = [];
@@ -3135,15 +3137,17 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       opCommits.push(e.T);
       lastCommits = [...lastCommits.slice(-1), e.T];
       const raw = e.T.commit.trace;
-      const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { copies?: { port: string; ids: string[] }; beyond?: { id: string; copies: number } } | null;
-      if (e.T.commit.step === "observation" && tr?.copies) {
-        if (counts?.g === g) log.copies.push(`two counts of copies with no hand-off between them: of ${counts.ids.join(", ")}, then of ${tr.copies.ids.join(", ")}`);
-        counts = { g, port: tr.copies.port, ids: tr.copies.ids };
-        for (const id of tr.copies.ids) {
+      const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { counted?: { key: RecordKey; id: string }[]; beyond?: { id: string; copies: number } } | null;
+      for (const o of e.T.outbox) portAt.set(mod.S.outboxKey(o.v, o.c, o.j), o.queue.port);
+      if (e.T.commit.step === "observation" && tr?.counted) {
+        const ids = tr.counted.map((c) => c.id);
+        if (counts?.g === g) log.copies.push(`two counts of copies with no hand-off between them: of ${counts.ids.join(", ")}, then of ${ids.join(", ")}`);
+        counts = { g, keys: tr.counted.map((c) => c.key), ids };
+        for (const { key, id } of tr.counted) {
           plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1);
           plan.at!.set(id, curStep + (opCommits.some((T) => T.commit.step === "timer") ? 0.5 : 0));
           log.countedCopies++;
-          copyOn(tr.copies.port, "most");
+          copyOn(portAt.get(key) ?? "", "most");
         }
       }
       // (a unit's copies beyond the budget are one finding, which the count that first goes beyond records, and every one names)
@@ -3192,7 +3196,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     if (absorbed ? missed > 0 || (last?.commit.step === "observation" && delta > 0) : !last || last.commit.step !== "observation" || delta + missed !== copies)
       log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
     else if (!absorbed && JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
-    if (count && count.port !== h.queue.port) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' is of the port '${count.port}'`);
+    if (count && !absorbed && JSON.stringify(count.keys) !== JSON.stringify(h.keys)) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' is of the entries ${count.keys.join(", ")}`);
     const fs = dr.inner.sem.faults;
     for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
     log.copied += h.keys.length;
@@ -6494,6 +6498,30 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(u === "refused" && first === 0 && r.got.length === 1 && /moved back from 15 to 14, more than the 1 time\(s\) of 'back 6 max 1'/.test(r.got[0].text),
       `[${b}] 'back 6 max 1', the one move back spent by a refused unit: the next one is a breach (${String(u)}; ${first}; ${JSON.stringify(r.got)})`);
   }
+  // a fall of two moves between two readings takes both from what is left, in a refused unit too, and over a restart
+  {
+    const g = await generatedFor(mod, load(`type H = timeline back 6 max 3\n${FRONT}service S { provides cli: Front }\n`,
+      "component C for S {\n  var h: H\n  on cli?Ping { h = now(H) }\n  on cli?Arm { }\n  on cli?Go { }\n  on cli?Nope { }  on cli?Over { send cli!Zed }\n}\n"), "kept-least");
+    const be = backendOf(mod, b), told: string[] = [], left: (number | undefined)[] = [];
+    let hv = 30;
+    const start = (generation: number) => {
+      const d = new mod.D.DurableRuntime(g, { store: be.forRun(), generation, transport: () => {}, schedule: () => {}, counters: { H: () => hv }, onBreach: (_x, br) => { told.push(...br); } });
+      d.start();
+      return d;
+    };
+    const note = (d: DurT.DurableRuntime) => left.push(d.payload("e")?.inst?.state.tl?.r[0]);
+    const d1 = start(1);
+    d1.receive("e", "cli", "Ping", [], { id: "a", ack: () => {} });
+    hv = 20;
+    const u = unit(d1, "e", "u", ["Ping", "Over"]);
+    note(d1);
+    const d2 = start(2);
+    hv = 14; d2.receive("e", "cli", "Ping", [], { id: "b", ack: () => {} }); note(d2);
+    const before = told.length;
+    hv = 13; d2.receive("e", "cli", "Ping", [], { id: "c", ack: () => {} });
+    f.ok(u === "refused" && left.join() === "1,0" && before === 0 && told.length === 1 && /moved back from 14 to 13, more than the 3 time\(s\) of 'back 6 max 3'/.test(told[0]!),
+      `[${b}] 'back 6 max 3', a fall by 10 read by a refused unit, a restart, a fall by 6: no breach, and the next fall is one (${String(u)}; ${left.join()}; ${before}; ${JSON.stringify(told)})`);
+  }
   // a unit refused because its member is deferred keeps the counter it read
   {
     const g = await generatedFor(mod, load("type H = timeline\ntype K = opaque\ncontract Front {\n  message Ping\n  protocol { initial I  I ? Ping -> I }\n}\ncontract Side {\n  key k: K\n  message Req\n  message Ok\n  protocol { initial Idle  Idle ? Req -> Busy  Busy ! Ok -> Done }\n}\nservice S {\n  provides cli: Front\n  provides side: Side max 1\n}\n",
@@ -6866,6 +6894,8 @@ function hookHost(): HookHost {
     transport: (u: DurT.HandOff) => { h.handed.push(u); }, copies: () => false, outside: () => true, binds: () => true, counters: () => { if (h.down) throw new Error("the counter is down"); return 5; }, externals: () => true, authenticate: () => "a caller",
     onDeferred: (_x: string, _h: DurT.HandOff, release: () => void) => { release(); },
     ...Object.fromEntries(["onViolation", "onBreach", "onOccurrences", "onLost", "onError", "onStoreBreach", "onUnknown", "onOwed", "onNotice", "hook", "observe", "onRequestError"].map((x) => [x, () => {}])),
+    // (of the durable runtime it gives a sink; the in-process one gives it a line, and hears no more of what it answers than of any)
+    trace: () => ({ write: () => {}, sync: () => {} }),
   } };
   return h;
 }
@@ -6958,6 +6988,7 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
         tryIt(() => rt.fire(x, "T", t.generation));
         // (asked only of a queue with a tombstone or a hold: the read a commit is computed from gives it)
         if (durable) (rt as unknown as { readFor(x: string): { r6: { outside(q: StoreT.Queue): boolean } } }).readFor(x).r6.outside({ port: "out", conv: null });
+        if (durable) (rt as DurT.DurableRuntime).exportTrace();
         if (how === "the durable runtime") {
           const dr = rt as DurT.DurableRuntime, out = () => h.handed.filter((u) => u.queue.port === "out").at(-1)!;
           out().done("unknown"); dr.wake(x); out().done("deferred"); dr.wake(x); if (last) tryIt(() => out().done("fenced"));
@@ -7009,7 +7040,8 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
       });
     } catch (e) { h.apart.add(`(${(e as Error).message})`); }
     if (receiver) { receiver.closeAllConnections(); await new Promise<void>((go) => { receiver.close(() => { go(); }); }); }
-    const want = names.filter((x) => !(replaced && x !== "fresh" ? h.next : h.called).has(x));
+    // (the sink of a trace is made once in a run)
+    const once = (x: string) => x === "fresh" || (durable && x === "trace"), want = names.filter((x) => !(replaced && !once(x) ? h.next : h.called).has(x));
     if (replaced) f.ok(!h.stale.size && !want.length, `[${b}] ${how}: each hook is read each time it is called, so one that puts another in its place is called no more (called after: ${[...h.stale].join() || "none"}; no second call: ${want.join() || "none"})`);
     else f.ok(!unmade.length && !want.length && !h.apart.size, `[${b}] ${how}, its options ${shape}: each hook called as a method of the host's object (apart from it: ${[...h.apart].join() || "none"}; not called: ${want.join() || "none"}; not in this test: ${unmade.join() || "none"})`);
   }
@@ -10446,7 +10478,12 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const notesA: string[] = [];
     const onBreach = () => {}, copies: { e: string; port?: string }[] = [];
     // (the counts committed, by their traces: the breach of a unit's copies is reported once)
-    const observe = (q: DurT.RunEvent) => { if (q.t === "commit" && q.result === "ok" && typeof q.T.commit.trace === "string") copies.push({ e: q.x, port: (JSON.parse(q.T.commit.trace) as { copies?: { port: string } }).copies?.port }); };
+    const portAt = new Map<RecordKey, string>();
+    const observe = (q: DurT.RunEvent) => {
+      if (q.t !== "commit" || q.result !== "ok") return;
+      for (const o of q.T.outbox) portAt.set(mod.S.outboxKey(o.v, o.c, o.j), o.queue.port);
+      if (typeof q.T.commit.trace === "string") copies.push({ e: q.x, port: portAt.get((JSON.parse(q.T.commit.trace) as { counted?: { key: RecordKey }[] }).counted?.[0]?.key ?? "") });
+    };
     const copiesOf = (e: string) => copies.filter((c) => c.e === e && c.port === "log").length;
     const noted = (e: string, what: RegExp) => notesA.some((n) => n.includes(`'${e}'`) && what.test(n));
     const authA = (ports?: Record<string, string>): HttpT.PeerAuth => ({ key: kA.privateKey, peers: { [sidB]: kB.publicKey, [sidB2]: kB2.publicKey, SC: kC.publicKey }, ...(ports ? { ports } : {}) });
@@ -12878,10 +12915,10 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       dups.push(`${verOf(be) - v}`);
       traces.push(traceOf(be).trace);
     }
-    const id = r1.told[0]?.id, ids = JSON.stringify(idsOf(r1.handed[0]));
+    const id = r1.told[0]?.id, h0 = r1.handed[0], counted = JSON.stringify((h0?.messages ?? []).map((m, k) => ({ key: h0!.keys[k], id: m.id })));
     f.ok(r1.handed.length === 7 && r1.told.length === 1 && r1.told[0]!.breach.length === 1 && beyond.test(r1.told[0]!.breach[0]!) && /^f-[0-9a-f]{32}$/.test(String(id)),
       `[${b}] a unit handed again six times, five beyond its port's budget, is one finding, with an id of its own (${r1.handed.length} hand-offs; ${JSON.stringify(r1.told)})`);
-    f.ok(dups.join() === "1,1,1,1,1,1" && JSON.stringify(traces[0]) === `{"copies":{"port":"log","ids":${ids}}}` && traces.slice(1).every((t) => JSON.stringify(t) === `{"copies":{"port":"log","ids":${ids}},"beyond":{"id":"${id}","copies":1}}`),
+    f.ok(dups.join() === "1,1,1,1,1,1" && JSON.stringify(traces[0]) === `{"form":1,"kind":"observation","short":true,"counted":${counted}}` && traces.slice(1).every((t) => JSON.stringify(t) === `{"form":1,"kind":"observation","short":true,"counted":${counted},"beyond":{"id":"${id}","copies":1}}`),
       `[${b}] each of them is counted by a commit before its hand-off, whose trace names the finding (${dups.join()} commits; ${JSON.stringify(traces)})`);
     const left = r1.dr.payload("x")?.breaches.length;
     f.ok(left === 0, `[${b}] once reported, it is pending no more, whatever is counted after it (${left} pending)`);
@@ -13011,7 +13048,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.handed[0]!.done("unknown");
     r.dr.settleUnit("x", cmd(r.handed[0], "taken"));
     const t = traceOf(be);
-    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ operator: { as: "taken", unit: nameOf(r.handed[0]), port: "log", ids: idsOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
+    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ form: 1, kind: "settlement", short: true, settles: { queue: r.handed[0]!.queue, keys: r.handed[0]!.keys, ids: idsOf(r.handed[0]), how: "taken", operator: { unit: nameOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
   }
   // refused, with nothing logged or changed: a command that does not name the head unit whole, or has no reason, or whose
   // log throws, or stops the run, or that comes within an entry on the instance
@@ -13709,7 +13746,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     go(r.dr, "a1");
     r.handed[0]!.done("unknown");
     r.dr.wake("x");
-    const at = (traceOf(be).trace as { operator?: { at?: string } } | null)?.operator?.at;
+    const at = (traceOf(be).trace as { settles?: { operator?: { at?: string } } } | null)?.settles?.operator?.at;
     f.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(at)) && lines[0]!.includes(`; ${at})`), `[${b}] a command that gives no instant is logged and recorded with one (${lines.join()}; ${String(at)})`);
     f.ok(r.handed.length === 1 && !/under way/.test(lines.join()), `[${b}] a command from the report of the count, before the hand-off: the line says of none under way (${lines.join()})`);
   }
@@ -13973,8 +14010,8 @@ interface OwesEntry {
   /** `before` is an earlier run's: the entry is the restart, or the first one after it */
   restart?: "itself" | "before";
   /** it takes no step (item 9: a read, or a question about a sender): an error in it is the caller's alone, so nobody is told
-   *  and the instance owes nothing by it; `asks`: whether it reads the store at all */
-  still?: { asks: boolean };
+   *  and the instance owes nothing by it; `asks`: whether it reads the store at all, or how often */
+  still?: { asks: boolean | 2 };
 }
 const answered1 = (how: DurT.Answer) => (h: OwesHost) => { h.handed.shift()!.done(how, how === "fenced" ? { store: "SV", generation: 1 } : { store: "SV", generation: 2 }); };
 const owesEntries: OwesEntry[] = [
@@ -14009,6 +14046,7 @@ const owesEntries: OwesEntry[] = [
   { name: "a unit over the capacity", via: "receiveUnit", at: 1300, out: /more than the port's capacity/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
   { name: "the restart", via: "start", at: 1300, restart: "itself", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.dr.start() },
   { name: "the first message after a restart", via: "receive", at: 1300, restart: "before", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.send("Beat", "b2") },
+  { name: "the export of the trace", via: "exportTrace", at: 1300, opts: { trace: () => ({ write: () => {}, sync: () => {} }) }, still: { asks: 2 }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.exportTrace(); } },
   { name: "a read", via: "read", svc: "reading", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.read("x", "cli", "Held", []); } },
   { name: "the report of a message that its broker gave up", via: "deadLetter", svc: "broker", at: 1300, before: (h) => h.send("Go", "a1"),
     run: (h) => { h.dr.deadLetter("x", "jobs", "Job", [], { id: "j1", key: "#j", delivery: 3, ack: () => {} }); } },
@@ -14188,7 +14226,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   for (const e of owesEntries) {
     const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
     if (e.still) f.ok(plays.every((p) => !p.told && !p.error && !p.owing), `[${b}] ${e.name}, with no error, leaves the instance owing (${JSON.stringify(plays.map((p) => [p.told, p.error, p.owing]))})`);
-    f.ok(e.still ? made === (e.still.asks ? 1 : 0) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? "one operation of the store and reads no clock" : "no operation of the store and reads no clock") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
+    f.ok(e.still ? made === Number(e.still.asks) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? `${e.still.asks === true ? "one operation" : `${e.still.asks} operations`} of the store and reads no clock` : "no operation of the store and reads no clock") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
   }
   for (const e of owesEntries) for (const at of ["store", "clock"] as const) for (const close of closings) {
     if (f.full) return;
@@ -15113,7 +15151,7 @@ type NestCall = typeof NEST_CALLS[number];
 /** every hook of the durable options that is the host's own, as the gate edges plays them: those, and the ones a step asks for
  *  a value (`binds`, `hook` and `observe` are the adapter's and the tests'; `instanceKey`, asked only by a component with a
  *  key, has a case of its own there) */
-const EDGE_CALLS = [...NEST_CALLS, "fresh", "counters"] as const;
+const EDGE_CALLS = [...NEST_CALLS, "fresh", "counters", "trace"] as const;
 /** an entry going on, by the test's account of it */
 interface NestFrame {
   x: string;
@@ -15552,7 +15590,9 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
         copies: () => { cb("copies"); return r?.dr !== undefined; }, outside: () => { cb("outside"); return true; },
         schedule: () => { cb("schedule"); if (loud) throw new Error("the host's schedule is down"); }, unschedule: () => { cb("unschedule"); },
         onBreach: () => { cb("onBreach"); }, onViolation: () => { cb("onViolation"); }, onUnknown: () => { cb("onUnknown"); }, onDeferred: () => { cb("onDeferred"); },
-        onOwed: () => { cb("onOwed"); }, onNotice: () => { cb("onNotice"); }, onStoreBreach: () => { cb("onStoreBreach"); } };
+        onOwed: () => { cb("onOwed"); }, onNotice: () => { cb("onNotice"); }, onStoreBreach: () => { cb("onStoreBreach"); },
+        // (an export has a line for each commit before it, so the calls of it would count those: ten take an entry)
+        trace: () => { let lines = 0; cb("trace"); return { write: () => { if (++lines <= 10) cb("trace"); }, sync: () => { cb("trace"); } }; } };
       let r: EdgeRun;
       const srv = http.createServer((q, res) => {
         cb("transport");
@@ -15579,6 +15619,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
         ...(d ? [] : [["the restart", () => r.dr.start()] as [string, () => unknown]]), ["a message", () => r.dr.receive("x", "cli", "Go", [], { id: "e1", ack: () => { cb("ack"); } })],
         ["a message whose step asks an external", () => send(r, "Nop", "e4")],
         ["a violation", () => r.dr.receive("x", "cli", "Bad", [], { id: "e2" })], ["a late tick", () => { at = 1200; r.dr.tick("x"); }],
+        ["an export of the trace", () => r.dr.exportTrace()],
         ["a cancel", () => send(r, "End", "e3")], ["a wake owed", () => { r.dr.owe("x"); r.dr.wake("x"); }],
         // (the transport of the others answers itself, within the entries that hand)
         ...(!d && how === "none" ? [["an answer", () => { for (const h of r.handed.splice(0, 2)) h.done("lost", { store: "SV", generation: 1 }); }] as [string, () => unknown]] : []),
@@ -19889,7 +19930,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "dedup-reply \"…\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-copy-received-twice"],
     "last-again \"long\" crashed at …: the messages handed on 'cli' are not those of the unit ": ["g1x-hands-last"],
     "last-again \"long\" crashed at …: the unit handed on {…} is not the first of that queue not yet settled: ": ["g1x-last-unit"],
-    "last-again \"long\" crashed at …: the count before the unit … is handed again on 'cli' is of the port '": ["g1x-count-of-another-port"],
+    "last-again \"long\" crashed at …: the count before the unit … is handed again on 'cli' is of the entries ": ["g1x-count-of-another-entry"],
     "cases/keyed-max \"…\" crashed at …: the unit handed on {…} is not the first of that queue not yet settled: ": ["g1x-another-conversation"],
     "equal-texts \"long\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-equal-texts"],
     "equal-texts-apart \"long\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-equal-texts-apart"],
@@ -20078,7 +20119,7 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "copies-finding-unrecorded": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
   "g1x-hands-last": { pair: "last-again", trace: "long" },
   "g1x-last-unit": { pair: "last-again", trace: "long" },
-  "g1x-count-of-another-port": { pair: "last-again", trace: "long" },
+  "g1x-count-of-another-entry": { pair: "last-again", trace: "long" },
   "g1x-another-conversation": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
   "g1x-equal-texts": { pair: "equal-texts", trace: "long" },
   "g1x-equal-texts-apart": { pair: "equal-texts-apart", trace: "long" },

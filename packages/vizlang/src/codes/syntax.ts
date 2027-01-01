@@ -42,7 +42,7 @@ export const SYNTAX = {
   "syntax.first_needs_each": { rule: "spec.md#properties", summary: "'first' without 'precedes each'." },
   "syntax.expected_time_lag": { rule: "spec.md#time-01", summary: "A 'time' block without 'timer lag' and a duration.", values: ["found"] },
   "syntax.broker_needs_ports": { rule: "spec.md#brokers-01", summary: "A broker clause that does not name its ports." },
-  "syntax.expected_fault": { rule: "spec.md#faults", summary: "The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter'.", values: ["found"] },
+  "syntax.expected_fault": { rule: "spec.md#faults", summary: "The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver', 'dead_letter' or 'log'.", values: ["found"] },
   "syntax.expected_service_item": { rule: "spec.md#service-ports-externals-properties-goals-and-faults", summary: "The parser expected an item of a service.", values: ["found"] },
   "syntax.no_functions": { rule: "spec.md#component", summary: "A function declaration: the language has none." },
   "syntax.expected_component_item": { rule: "spec.md#component", summary: "The parser expected 'var', 'timer', 'read' or 'on'.", values: ["found"] },
