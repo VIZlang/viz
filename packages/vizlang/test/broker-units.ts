@@ -780,7 +780,7 @@ const UN = "runtime/undo.ts" as Mutation["file"];
 const ALONE: (Mutation & { on: string })[] = ([
   ["a step that is cut is not undone", "    undo(hold.undo);\n", "", "per key: a first"],
   ["a step is undone once the host has something of it", "    this.handsOver(hold);\n    // the step is done", "    // the step is done", "per key: a second"],
-  ["a report is undone once the host has something of it", "    then?.(out);\n    this.handsOver(hold);\n", "    then?.(out);\n", "asks for a timer again"],
+  ["a report is undone once the host has something of it", "    this.handsOver(hold);\n    if (of) hold.ended = ", "    if (of) hold.ended = ", "asks for a timer again"],
   ["the ids of a step that is undone are not given again", "    if (hold.seq !== undefined) this.seq = Math.max(hold.seq, this.given);\n", "", "a second request"],
   ["an undone step gives back an id that a step of another instance has", "Math.max(hold.seq, this.given)", "hold.seq", "left"],
   ["what a done step takes away stays in memory", "    hold.undo.log.length = 0;\n", "", "left"],
@@ -844,6 +844,9 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a step whose messages are not in the outbox is committed", "if (lost !== undefined) throw", "if (lost !== undefined && !ids.length) throw", "owed", "runtime/durable/index.ts"],
   ["a commit is known once more than one thing is written of it", "      m.expect = c; // (first: were it cut before this, the check after it would take the commit for a stranger's)\n      if (inst) m.none = false;\n      this.unsure.delete(x);\n", "      this.unsure.delete(x);\n      m.expect = c;\n      if (inst) m.none = false;\n", "owed", "runtime/durable/index.ts"],
   ["an answer that was cut before its entry had begun leaves its unit in flight", " if (ownError(e) && !this.owing(x)) this.owe(x); }", " }", "owed", "runtime/durable/index.ts"],
+  ["an error of the runtime as the pause after an unknown outcome begins leaves the unit to nobody", "        p.hold = undefined;\n        if (!this.owing(x)) this.owe(x);\n", "        p.hold = undefined;\n", "owed", "runtime/durable/index.ts"],
+  ["such an error leaves the unit held", "        p.hold = undefined;\n        if (!this.owing(x))", "        if (!this.owing(x))", "owed", "runtime/durable/index.ts"],
+  ["such an error is not looked for where the settlement was cut before", "catch (o) { unheld(o); this.keep(errs, o); }", "catch (o) { this.keep(errs, o); }", "owed", "runtime/durable/index.ts"],
   ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    });", "    });", "owed", HT],
   ["an error as a request to a peer connects is heard by nobody", "try { on = !closed && h.live(); } catch { req.destroy(); end(\"unsent\"); return; }", "on = !closed && h.live();", "owed", HT],
   ["an error of a request to a peer that is not made whole is heard by nobody", "    req.on(\"error\", () => end(gone ? null : \"unsent\"));\n", "    setTimeout(() => { req.on(\"error\", () => end(gone ? null : \"unsent\")); }, 0);\n", "owed", HT],

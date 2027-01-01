@@ -230,22 +230,33 @@ history the checker needs was lost.
 
 ```
 EXPORT
-  1  for each instance x (in the order of list()): D := read(x); CHECK(x, D) or skip x
-  2  for each commit record of D not marked exported in S(x).man.live, by version:
-       append its entry to the export file                    ε1 before; ε2 after
-  3  fsync the export file (and, for a new file, its directory)
+  1  for each instance x with a commit that no file has (in the first export of a run: each of list()): D := read(x); CHECK(x, D) or skip x
+  2    for each commit record of D not marked exported in S(x).man.live, by version:
+         append its entry to the export file                  ε1 before; ε2 after
+       (with a limit: until so many entries are appended, or so many instances read)
+  3  fsync the export file (and, for a new file, its directory), if anything was appended
                                                               ε3 after
-  4  exported(x) += those keys                                (in memory, as acked(x))
+  4  for each such x: exported(x) += the keys appended        (in memory, as acked(x))
 ```
 
 **The deletion rule's clause D3.** A commit record is released only if, besides the conditions of 3.4, it is marked
 `exported` in the live set of the state record the commit read. The mark is a status in the manifest, like
 `acknowledged` (2.2: a status changes no record and no hash), set by the next commit of the executor on `x` from
 `exported(x)`, which it then empties; after a restart, every record not marked is exported again (the exporter starts
-from the store, not from memory). A crash at ε1 or ε2 exports nothing durable or part of a line (the checker drops a
-last line that does not parse, and the next run appends the record again); at ε3 the record is in the file twice once
+from the store, not from memory). A crash at ε1 or ε2 exports nothing durable or part of a line (the checker drops the
+last line of a file that does not parse, and the next run appends the record again); at ε3 the record is in the file twice once
 exported again, and the checker counts it once by its key (W1). An instance with no further commit keeps its last
-records until one: they are in the store, which is part of the log (1.3).
+records until one: they are in the store, which is part of the log (1.3). Which instances have a commit that no file has, a run knows from its own commits: each puts its
+instance on the list, before the store is asked for it (an error of the engine between the two would hide the commit until the next one), and an export takes it off once its entries are synced and no commit came since (`unfiled`); the first export of a run has every instance on it, since the run before
+may have left some. So one that changes nothing is read once in a run, and an instance that an export skips, or whose lines the disk did not take, stays on the list.
+
+**How long an export lasts.** It is one call, and the process does nothing else meanwhile. It syncs the file once, whatever the number of instances: a sync for each took most of the time of an export of many (shown: 10,000 instances in 14.5 s,
+and 6 s with one), and 4.5 s were spent on the reads where nothing was new, which take none now (`unfiled`). Most of the rest is the reads, so what a host bounds is their number with that of the entries: `exportTrace(most)` stops once it has appended `most` entries or read `most` instances, and `more` says that the next call goes on
+(the same 10,000 in calls of 100: none above 0.12 s). An instance that it reads goes to the end of the list, so that one whose read fails again and again keeps no other from its turn. A cut between two entries of one instance is as a crash at ε1, with a sync: the marks are of single records, so D3 holds for each.
+
+**One export at a time.** An export calls functions of the host: `onStoreBreach` of an instance in breach, a notice, and the file itself. One of them that exports too is refused (`runtime.reentrant_export`). They would write to one file, and a write that fails takes each line off it that is not synced (below), those of the export around it too, of which line 4 would then mark what no file has
+(shown, with a full disk: two entries of an instance were in no file, and gone from the store). It is refused with an error, and not answered with `more`: that would stay true until the function returns, and one that goes on while there is `more` would not return (shown). Nothing else that such a function can call touches the file: after `stop()` the export goes on, and a step that it takes of an
+instance already read puts that instance on the list again.
 
 D3 is one more clause of the same shape as the `acknowledged` mark of 3.4: it only withholds releases, so every proof
 about the deletion rule that rests on "a record is released only if ..." holds with it (P5 and D1 of durable-p5.md,
@@ -253,17 +264,20 @@ P4F and D2 of durable-op6.md: adding a conjunct to a release condition keeps eve
 record lives until the exporter has passed it, so a stopped exporter grows the store; the measurement of section 5
 reports the exporter's lag, and Q2 weighs the alternatives.
 
-**With no trace.** A trace is kept when the host gives the option `trace`. Without it nothing is exported, D3 does not
-hold and the deletion rule is item 1's, a refused step commits what it did before (nothing, or an observation), and each entry is `short`: its kind, and what the
+**With no trace.** A trace is kept when the host gives the option `trace`. Without it nothing is exported, D3 holds only for the whole entries that an earlier run left unmarked (below), and for a store that never had a trace the deletion rule is item 1's; a refused step commits what it did before (nothing, or an observation), and each entry is `short`: its kind, and what the
 runtime reads back of its own records (`first`) or a person may look for in the store (`counted`, `beyond`, `settles.operator`). So an
 instance that took steps with no trace has records that no checker can replay, and `viz trace check` says so (`short`, 2.6).
+A run with no trace on a store that had one lets go of no whole entry that is not marked `exported` (`isWhole` in `src/runtime/store/rule.ts`): the next run with a trace exports it (shown: four steps of a run with a trace, which had not exported them, were gone after a run
+without). It costs a store that never had a trace one look at the first characters of each record that it lets go of, and the other as many records as the earlier run left, until they are exported.
+To export them is not enough: the next commit on `x` marks them, and the one after it lets them go (shown: a run that exported and took no step let go of none of six, and the run with no trace after it kept them too). So an instance that takes no step keeps its own.
 
 **The file.** JSON lines, LF, one file per store and run of the exporter, named by the store's id and a sequence
 number (`<store>.<n>.viztrace`); its first line is a header: `{"viz-trace": 1, "runtime": "durable", "store": <id>, "service": <SHA-256 of the service's canonical
 form>, "component": <the same for the component>, "generated": <SHA-256 of the code of the module that viz gen wrote>, "options":
-{"horizon", "copies", ...}}`. The checker refuses a log whose header names another program (the log is about the
+{"horizon", "idHorizon", "recordHorizon"}}` (in process `{"retention"}`). The checker refuses a log whose header names another program (the log is about the
 program it ran, as the tz pin of item 4 is about its rules). A write that stops in the middle (a full disk), or a sync that fails, is put back to where the last sync left
-the file, so that it has whole lines only whatever fails; the entries since then are written again by the next export.
+the file, so that it has whole lines only whatever fails; the entries since then are written again by the next export. A run that is killed puts nothing back, so the last line of *each* file may be cut, the header included, and the file of a run that was killed
+as it made it may be empty. A reader leaves such a line out: what it was of is not marked, so it is in a later file or in the store. A line cut anywhere else is damage (shown: a reader that left out the last line of the last file alone took the files of a run that was killed, and of the one after it, for malformed).
 
 ### 2.4 Well-formedness
 
@@ -295,7 +309,8 @@ and the entry; it says the log or the store is damaged, not that the run left th
   `dup` of the port's budget (the explanation set has no successor for a copy beyond it); on a port with `order none`
   or a `reorder` budget it may repeat the id of any input of its queue, a copy explained as rule 7's `dup`, made while
   the original was in the queue and overtaken there; on a port with `redeliver` it may repeat any, since the broker sends a message again, and may
-  have the same id for another enqueue of it; any other repeated id is allowed only in a step whose commit
+  have the same id for another enqueue of it; in process it may repeat any, since that runtime tells no copy from a message
+  (`lastId` is the durable runtime's) and each id that the host gives again is a message as any other; any other repeated id is allowed only in a step whose commit
   records the breach "a copy out of place", where the check stops (Q10). The runtime records that breach too for a
   copy whose first take left the response index (4.7: it cannot show the copy is of this queue), so the breach may be
   on a copy the model has. Every input `discarded` or `replayed` has the id of
@@ -309,8 +324,10 @@ and the entry; it says the log or the store is damaged, not that the run left th
   `src/runtime/durable/index.ts`) is settled inside that step's commit, which names it in `left`, and no settlement follows it (the transport's later answer for
   that unit changes nothing, `publishSteps`), but on a port with `redeliver`, where the broker's word on an answer that was `left` may still come. The checker
   asks nothing more of a `left`: it is an `env_receive` or a `lose` of `U`, placed by the closure (3.2), at or before its entry.
-- **W7, invisible steps** (Q9). A `rejected`, `discarded`, `replayed` or `refused` step has no event and its `after` equals the
-  previous component part but for the instant; a `rejected` message is one the component's protocol state in the
+- **W7, invisible steps** (Q9). A `rejected`, `discarded` or `replayed` step has no event and its `after` equals the
+  previous component part but for the instant. A `refused` one (an opening past `max`) is a visible step of the model (durable-l0.md 2.1): it has
+  the one event `p~Refused` of its conversation, and its `after` is the previous component part but for the instant and what sees that event, the monitors and
+  the goals; what these are then, the step function says (3.2). (M6b took it as invisible, and its rule refused the trace of each such step: found by the gate `trace-g1`.) A `rejected` message is one the component's protocol state in the
   previous `after` does not allow (the gate of rule 4 reads only the component part, lemma P of durable-l0.md), or one
   with a value outside its window, each window computed from the entry alone as the runtime computes it
   (`receiveIn` and `apply` in `src/runtime/index.ts`, `reason` `late` or `window` of `Delivery`): an instant
@@ -336,7 +353,7 @@ the breach when it is not the last, unless the port's order allows it and the co
 response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
 (`Instance.replies`). W6: PUBLISH's
 units (3.5) and settlement by `ref`. W7: lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no
-component part but `now`), and the runtime rejects a message for one of three reasons only, `protocol`, `late` or
+component part but `now`); an opening refused past `max` is answered before its handler is called, with the one event `p~Refused`, and nothing but the monitors and the goals sees an event; and the runtime rejects a message for one of three reasons only, `protocol`, `late` or
 `window` (`Delivery.reason`), each one W7 allows. W8: PO11 restated (a breach id names one occurrence). ∎
 
 ### 2.5 PostgreSQL
@@ -1035,6 +1052,16 @@ not monitored: a sequence number per queue would monitor it, N6 in 0.4).
 - the checker: time to a verdict, states per second (the scripts of item 11, `scripts/bench-states.ts` and
   `scripts/bench-scale.ts`, unchanged).
 
+**What a trace costs (M6b, measured).** A step of a small service, which takes a message and sends two, so that it has three commits with their settlements; 1,500 steps over 300 instances, after a warm-up; the CPU time of the process for each
+step, the median of six runs, one version after the other in turn, on a machine with other work:
+
+| store | the runtime before M6b | with no `trace` | with `trace`: a file, and an export every 200 steps |
+|---|---|---|---|
+| in memory | 9.2 ms | 9.0 ms | 10.5 ms |
+| in a folder | 15.5 ms | 15.8 ms | 17.4 ms |
+
+The first two are not told apart: the runs of one version differ by more. With a trace a step takes about a tenth to a sixth more, its exports included, and an entry of this service has 500 bytes. How long one export takes is in 2.3.
+
 **How it stays outside the proof.** The runtime reports to an **observer**: a function the host passes, called with a
 frozen copy of an event (a commit, an effect, a check, a settlement, an export, a stop, as `RunEvent` already lists for
 tests), whose return value the runtime never reads and whose exception it catches and counts, never rethrows. The
@@ -1118,7 +1145,7 @@ these rest):
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
 | G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted (Corollary 4.1), each witness replayed by `viz run`; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on traces with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`) | PO4 |
-| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key; on the reference store and the engine | PO4 |
+| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`) | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
 ### 7.2 The mutations
@@ -1148,13 +1175,21 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | a unit's own message leaves its queue before the unit ends (3.1 (d)); a refused step is tried without the others that share its budget | G10 (ii) |
 | the trace entry without `externals` (I2-F1 unfixed) | G10 (i): no step with a call can be replayed |
 | a replay's copies with new ids (F1 unfixed, `replay-new-ids`) | G10: `malformed` W5 |
-| `hprev` over the whole state record read (I2-F5 unfixed) | G10 (i): every log with two commits on an instance is `malformed` W2; G11 as well (`log-hprev-whole`: W2 on the gate's logs) |
+| `hprev` over the whole state record read (I2-F5 unfixed) | G10 (i): every log with two commits on an instance is `malformed` W2; G11 as well (`trace-hprev-whole`: W2 on the gate's traces), and the store's own gate `ref` (`commit-hprev-whole`) |
 | the checker asks for no record of `dedup`, or takes a record with other answers, or without the later `Ack` of rule 12 | G10 (ii); and (i) for the last |
-| the component part counts the `dedup` records the model does not keep (3.1) | G11 (vi): a settlement that drops a group by age changes the component part (`log-dropped-records-counted`) |
+| the component part counts the `dedup` records the model does not keep (3.1) | G11 (vi): a settlement that drops a group by age changes the component part (`trace-dropped-records-counted`) |
 | the deletion rule without D3 | G11: a record deleted before its export is missing |
-| the exporter marks before `fsync` | G11: a crash at ε2 loses a record |
+| the exporter marks before `fsync`, or never | G11: an export cut before its sync, with commits since, loses a record; or the store releases nothing |
 | the acknowledgement before the commit (STEP lines 7 and 10 swapped) | G11 |
-| a refusal answered before its entry (Q3 (a)) | G11 |
+| a refusal answered before its entry (Q3 (a)), or with none | G11 |
+| an entry without what 2.2 names: a dead letter not `inferred` or without what it broke, what a commit takes off (`left`), a delivery answered with no step, the copies past the budget, the instant, the readings, the calls, the calls answered from what the step had read before (`memo`), the mark `short` | G11: the entries of two scripts, one by one |
+| an export that reads an instance again with no commit of it since the last one, forgets one that came while it ran, or leaves out an instance that this run has not read yet | G11: what an export reads, and the count of what it wrote |
+| a limit that counts no entry within an instance, or no instance read; no `more` at its end; an instance that the store cannot read first at each export; a sync for each | G11: what each of several exports with a limit appends, says and syncs |
+| an export from within an export; one that threw and leaves the next ones refused; a commit that an error of the engine keeps off the list | G11: a function of the host that exports as the disk is full, from each place where an export calls one; the export after one that failed; the last version in the store and in the files |
+| a run with no trace lets go of what the one before it had not exported | G11: a run with none between two that have one |
+| in process, an entry after the hand-offs, none for a unit, or the state after a step that is refused | G11: the steps are those of the durable runtime, each before any effect |
+| a rule of 2.4, or a refusal of 2.6, left out, and one made too strict (33 mutations) | G11: the trace that breaks it, and no other, is then taken; or one that breaks none is refused |
+| a line that is not synced, half a line left in the file, a file that goes on after one, a file of an earlier run used again | G11, on a real folder |
 | the runtime reads the observer's return value (a measured latency sets `retryDelay`) | G12 |
 | the observer's exception rethrown | G12 |
 
@@ -1355,7 +1390,7 @@ durable-proof.md 2.1, 2.2 and 5.6 amended when it lands.
   runtime's others are its memory of the network-copy assumption (Q10, L9a), not the model's state, so a drop by age or
   by count changes no component part (3.1; `componentPart` in `src/runtime/trace.ts` changed with it; W7 reads `dd` only
   through the component part). G11 (vi) checks it on a settlement commit that drops a group by age, with the mutation
-  `log-dropped-records-counted`; the case, written first, failed on the code before the change (the head's component
+  `trace-dropped-records-counted`; the case, written first, failed on the code before the change (the head's component
   part lost the dropped record, the last step's `after` held it). Retention by age (M4c) is so covered (3.6).
 - **Reentrant refusals** have no entry: the refusal is thrown before the instance's exclusive window is entered, which
   the running step holds; an entry would be a commit between that step's read and its commit (L7), and the refusal

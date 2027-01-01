@@ -1038,7 +1038,7 @@ async function exports(mod: Mod, small: Any, must: (ok: boolean, what: string) =
     const d = rt.receive("e", "u", "Go", [], { id: "1" }), d2 = rt.receive("e", "u", "Go", [], { id: "2" });
     let e: unknown, n = -1;
     try { rt.exportTrace(); } catch (x) { e = x; }
-    try { n = rt.exportTrace(); } catch (x) { must(false, `${it}: the next one throws ${textOf(x)}`); }
+    try { n = rt.exportTrace().entries; } catch (x) { must(false, `${it}: the next one throws ${textOf(x)}`); }
     await wait(1);
     const vs = new Set(file.slice(0).map((l) => (JSON.parse(l) as { v?: number }).v));
     must(fell.length === was, `${it}: ends the process (${fell.slice(was)[0]})`);

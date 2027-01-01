@@ -204,7 +204,7 @@ export class TraceLines implements Tap {
     if (st.outcome === "violation") this.refused(x, [st], st.violation!, seen);
     else this.write(x, { kind: st.act.type === "deliver" ? "delivery" : st.act.type === "redeliver" ? "dead_letter" : st.act.type, steps: [st], ...leftOf(left) }, seen);
   }
-  refused(x: string, steps: TraceStep[], violation: TraceViolation, seen: Seen): void { this.write(x, { kind: "refusal", refusal: { steps, violation } }, seen); }
+  refused(x: string, steps: TraceStep[], violation: TraceViolation, seen: Seen): void { this.write(x, { kind: "refusal", refusal: { steps: steps.map(({ after: _a, ...st }) => st), violation } }, seen); }
   unit(x: string, k: Kept): void { this.write(x, { kind: "unit", steps: k.steps, ...(k.answered.length ? { answered: k.answered } : {}), ...leftOf(k.left) }, { breach: k.breach, notes: k.notes }); }
   none(x: string, a: TraceAnswered, { report, bare }: { report: boolean; bare: boolean }, seen: Seen): void { if (!bare) this.write(x, { kind: report ? "dead_letter" : "delivery", answered: [a] }, seen); }
   settled(x: string, { port, id, how }: { port: string; id: string; how: "taken" | "lost" | "unknown" }, left: readonly string[], seen: Seen): void { this.write(x, { kind: "settlement", settles: { queue: { port }, ids: [id], how }, ...leftOf(left) }, seen); }
@@ -324,35 +324,38 @@ function unknownIn(e: TraceEntry): string | null {
 /** what W7 does not compare of two component parts: the parts of time, which a closure moves (`advance`, `tick`, `move`), and the `dedup` records and the memo of the
  *  pure externals, of which an entry goes with the messages and the values that it is of (compared apart) */
 const APART = ["now", "dk", "tl", "dd", "px"];
-function invisiblePart(after: Json): string {
+/** what the event of an opening refused past `max` may move: the monitors, and how far the goals are */
+const WATCHES = ["mon", "goal"];
+function invisiblePart(after: Json, but: readonly string[] = []): string {
   const a = { ...(after as Record<string, Json>) };
-  for (const k of APART) delete a[k];
+  for (const k of [...APART, ...but]) delete a[k];
   return canonical(a);
 }
 
 /**
  * Checks the rules W1 to W8 of a trace: `lines`, its header then its entries (one file, or the files of one store
- * with the entries of the records it still holds, in any order); a last line that does not parse is dropped (a crash
- * cut it, 2.3). `sem`: the program's semantics (the ports' kinds, the contracts, the windows). `heads`: for the trace of
+ * with the entries of the records it still holds, in any order); or a list of lines for each file. The last line of a file (a header begins another)
+ * that does not parse is dropped: a crash cut it (2.3). `sem`: the program's semantics (the ports' kinds, the contracts, the windows). `heads`: for the trace of
  * a store, the state record of each instance in the store (W2's head: the chain ends there). Returns the entries by
  * instance, in the order of their versions, or the first rule broken.
  */
-export function wellFormed(lines: string[], o: { sem: Semantics; heads?: Map<string, StateRecord | null> }): WellFormed {
+export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; heads?: Map<string, StateRecord | null> }): WellFormed {
   const sem = o.sem;
-  const ls = lines.filter((l, i) => l !== "" || i !== lines.length - 1);
   const parse = (l: string): unknown => { try { return JSON.parse(l); } catch { return undefined; } };
+  const isHead = (e: unknown): boolean => typeof e === "object" && e !== null && (e as { "viz-trace"?: unknown })["viz-trace"] !== undefined;
+  const files = lines.length && lines.every((l) => typeof l !== "string") ? lines as string[][] : [lines as string[]];
+  const ls = files.flatMap((ls) => { const es = ls.map((l, i) => ({ e: parse(l), at: i + 1 })); return es.filter(({ e }, i) => e !== undefined || (i < es.length - 1 && !isHead(es[i + 1].e))); });
   if (!ls.length) return { ok: false, rule: "form", why: "no header" };
-  const header = parse(ls[0]) as TraceHeader | undefined;
+  const header = ls[0].e as TraceHeader | undefined;
   if (!header || header["viz-trace"] !== 1) return { ok: false, rule: "form", why: "the first line is not the header of a trace (viz-trace 1)" };
   const durable = header.runtime === "durable";
   // W1: two lines of one key are identical, and one is kept
   const byKey = new Map<string, { text: string; e: TraceEntry }>();
-  for (let i = 1; i < ls.length; i++) {
-    const e = parse(ls[i]) as TraceEntry | undefined;
-    if (e === undefined && i === ls.length - 1) break; // a last line a crash cut
-    if (e && typeof e === "object" && (e as unknown as { "viz-trace"?: unknown })["viz-trace"] !== undefined) continue; // the header of another file of the store
+  for (const { e: read, at } of ls.slice(1)) {
+    if (isHead(read)) continue; // the header of another file of the store
+    const e = read as TraceEntry | undefined;
     if (!e || typeof e !== "object" || typeof e.x !== "string" || !Number.isSafeInteger(e.v) || typeof e.c !== "string" || typeof e.kind !== "string")
-      return { ok: false, rule: "form", why: `line ${i + 1} is not an entry` };
+      return { ok: false, rule: "form", why: `line ${at} is not an entry` };
     const known = unknownIn(e);
     if (known) return { ok: false, rule: "form", x: e.x, v: e.v, why: known };
     const k = `${e.x}\u0000${e.v}\u0000${e.c}`, text = canonical(e as unknown as Json);
@@ -420,7 +423,8 @@ export function wellFormed(lines: string[], o: { sem: Semantics; heads?: Map<str
           if (s.outcome === "received" && t.has(id) && !redelivers(p.name)) {
             const copy = p.provided && !p.dedup;
             const outOfPlace = (e.breach ?? []).some((b) => b.breach.some((y) => y.includes("a copy out of place")));
-            if (!(copy && (last.get(conv) === id || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? " and not the last taken on its queue" : ""}`);
+            // (in process the runtime tells no copy from a message: whatever the host gives it is one)
+            if (!(copy && (!durable || last.get(conv) === id || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? " and not the last taken on its queue" : ""}`);
           }
           if (s.outcome === "discarded" && !a.has(id) && !redelivers(p.name) && !(sem.kind[pi] === "exchange" && !p.provided))
             return fail("W4", e, `'${id}' discarded on '${p.name}' with no delivery of it before`);
@@ -438,11 +442,12 @@ export function wellFormed(lines: string[], o: { sem: Semantics; heads?: Map<str
             if (!is(mine.map((y) => y.id)) && !(redelivers(p.name) && butOneAck(mine).some(is))) return fail("W5", e, `the replay of '${id}' sends ${JSON.stringify(mine.map((y) => y.id))}, its record's replies were sent as ${JSON.stringify(want ?? null)}`);
           }
         }
-        // W7: an invisible step has no event, changes no component part but time, and is a rejection the gate makes
+        // W7: an invisible step has no event, changes no component part but time, and is a rejection the gate makes. An opening refused past `max` has the one event that says so, which the properties see
         if (s.outcome === "rejected" || s.outcome === "discarded" || s.outcome === "replayed" || s.outcome === "refused") {
-          if (s.events.length) return fail("W7", e, `a step ${s.outcome} with events`);
+          const past = s.outcome === "refused", told = s.events.length === 1 && s.events[0].dir === "~" && s.events[0].msg === "Refused" && s.events[0].port === p?.name && canonical((s.events[0].key ?? null) as Json) === canonical((m?.key ?? null) as Json);
+          if (past ? !told : s.events.length) return fail("W7", e, past ? "an opening refused past max whose one event is not its refusal" : `a step ${s.outcome} with events`);
           if (prev !== undefined && s.after !== undefined) {
-            if (invisiblePart(s.after) !== invisiblePart(prev)) return fail("W7", e, `a step ${s.outcome} that changes the component part`);
+            if (invisiblePart(s.after, past ? WATCHES : []) !== invisiblePart(prev, past ? WATCHES : [])) return fail("W7", e, `a step ${s.outcome} that changes the component part`);
             const had = new Set((((prev as Record<string, Json>).dd ?? []) as Json[]).map((r) => canonical(r)));
             if ((((s.after as Record<string, Json>).dd ?? []) as Json[]).some((r) => !had.has(canonical(r)))) return fail("W7", e, `a step ${s.outcome} that adds a dedup record`);
           }

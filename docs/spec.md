@@ -2574,20 +2574,29 @@ import { serveDurable } from "vizlang/runtime/http";
 import { traceFiles } from "vizlang/runtime";
 
 const service = await serveDurable(generated, { folder: "data", peers, trace: traceFiles("traces") });
-const timer = setInterval(() => { try { service.runtime.exportTrace(); } catch (e) { console.error(e); } }, 1000);
-void service.ended.then(() => { clearInterval(timer); });
+let timer: ReturnType<typeof setTimeout>;
+const exports = () => {
+  let more = false;
+  try { ({ more } = service.runtime.exportTrace(50)); } catch (e) { console.error(e); }
+  timer = setTimeout(exports, more ? 1 : 1000);
+};
+exports();
+void service.ended.then(() => { clearTimeout(timer); });
 ```
 
-- **Where it is.** The entry of a step is in the record of its commit, written with the state and before anything of the step leaves, so no crash can part the two. `exportTrace()` appends the entries that no export has yet to a file, puts them on the disk, and returns how many they were. Until then the store keeps
+- **Where it is.** The entry of a step is in the record of its commit, written with the state and before anything of the step leaves, so no crash can part the two. `exportTrace()` appends the entries that no export has yet to a file, puts them on the disk, and returns how many `entries` they were. It looks only at the instances with something new; in the first export of a run, at all. The process does nothing else meanwhile, so give it a limit, as above: a call then
+  appends so many entries at most, from so many instances at most, and says with `more` whether the next one has to go on. Until then the store keeps
   them, also over a restart: a run exports what the one before it had not, after `close()` and after a kill. (A service that has ended exports nothing: the call throws.) So a host that never calls it has a folder that grows with each step, and one whose export throws (a full disk, say) loses no entry: the next export has them. An entry may be in the files twice, after a crash between the two: it is the same line, and counts once.
-- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it.
+  One export at a time: a call from a function of the host that an export is calling (`onStoreBreach`, or the trace's own file) throws a `RuntimeError` with the code `runtime.reentrant_export`, and the export that is going on goes on.
+- **The files.** `traceFiles(dir)` makes one for each run that exports, `<store>.<n>.viztrace`, in the folder `dir`, which must be there. The folder is the host's, and is not the service's own. All the files of a store together are its trace, in any order: each entry says its instance, and its place in it. A run that is killed as it writes leaves the last line of its file cut: a reader leaves that line out, since a later run exports the entry again.
 - **In process** (`serveHttp`, and `Runtime` of `vizlang/runtime`) the option is a function of a line, and `traceFile(path)` makes one for a new file, which writes and syncs each line before its step has any effect. There is nothing to export, and nothing to go on from: the file is the trace of that one run.
 - **A file of the host's own.** `trace` may be any function of these forms: of a line (in process), or of the store's id to an object with `write(line)` and `sync()`. Each returns once it has done it. One that throws stops what it was for (in process the step, which changes nothing; of `exportTrace`, the export), and its error goes to the caller. One that gives a promise is refused so too, since a promise
   does not say that the line is there.
 - **What is in it.** The values of the messages and of the state, as they are: a trace with personal data is to be kept as the store itself is.
 - **The form.** A file is lines of JSON. The first is a header: `viz-trace`, the number of its form, 1; the `runtime`, `in-process` or `durable`; the `store`; the SHA-256 of the `service`, of the `component` and of the code that was `generated`; and the `options` that say what the runtime may do. Each line after it is an entry, of `form` 1. Its instance is `x`, and its version there is `v`, which counts from 1 with no gap; `hprev` is the `hstate`
   of the entry before it, so that one that is missing, or changed, is seen. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
-- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). So give `trace` at the first start of a store whose run is to be checked.
+- **What it costs.** With a trace a step took a tenth to a sixth more processor time, its exports included, on a small service whose entries have 500 bytes; without, nothing that could be measured. The numbers are in section 5 of the document.
+- **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). What an earlier run wrote with a trace, and did not export, stays in the store all the same, and takes its room there. To have that room back, run with `trace` again and export until there is no `more`: each instance then lets its own go within the next two steps that it takes (the first one notes the export in the store), and one that takes none keeps them. So give `trace` at the first start of a store whose run is to be checked.
 
 ### Checking a trace
 

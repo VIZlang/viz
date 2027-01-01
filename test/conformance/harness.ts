@@ -403,7 +403,7 @@ export interface Transport {
   read?(port: string, read: string, args: unknown[], sender?: Value): Promise<Value>;
   /** the peer took the message, or the network lost it: either way the runtime settles it. `id`: what the runtime settles it
    *  by, its `ref` where it has one (F1: a reply given again has the id of the first) */
-  settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
+  settle(port: string, id: string, how: "taken" | "lost" | "unknown"): Promise<void>;
   /** the runtime's state for the comparison */
   snapshot(): Promise<{ variables: unknown; protocol: unknown; in_flight: Record<string, string[]>; now?: number; timers?: Record<string, number> }>;
   /** the messages the runtime sent since the last call, in order */
@@ -642,6 +642,9 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   /** rules 9 and 10 of the broker: by slot, each late `Ack` whose delivery's time ended, and that the broker takes later in the trace. The runtime is told
    *  nothing in between, and holds it: an answer settles as lost only where no try of it was taken, or will be (docs/spec.md, the adapter of a broker) */
   const ended = new Map<string, Flying[]>();
+  /** the messages that the broker gave up, and reported: the model's state does not tell a last send of one that was still on its way from a send that an `Ack` crossed. No adapter hands one over after the report (A7 of docs/design/f9-redelivery-proof.md, 9.7);
+   *  to the runtime it is new work, which is what the model makes of it where the port has no `dedup`; with `dup` it is a copy to both */
+  const gaveUp = new Set<string>();
   /** with a broker, with reads, or with exchanges of the component's own: the model's state before each step of the trace, and after the last */
   const before: State[] = [];
   if (brokers.size || ports.some((p) => p.contract.reads?.length || (p.contract.exchange && !p.provided))) {
@@ -656,8 +659,9 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     return [await or(() => net.read!(p.name, r.name, datesOf(r.params, args, "out"), by)), await or(() => datesOf([{ name: "value", type: r.type }], [impl.read(v, r.name, args, pair.component.per ? "#1" : undefined)], "out")[0])];
   };
   const timeEnds = (k: number): boolean => {
-    const a = trace.steps[k].act;
-    return a.type === "lose" && a.queue === "from_component" && !!before[k] && !!queueOf(sem, before[k], ports.findIndex((p) => p.name === a.port), a, "co")[a.index]?.l;
+    const a = trace.steps[k].act, i = ports.findIndex((p) => p.name === a.port);
+    // (as `Semantics.timeEnds`: behind another answer it is a `loss`)
+    return a.type === "lose" && a.queue === "from_component" && !!before[k] && (a.index === 0 || !!ports[i].contract.orderNone) && !!queueOf(sem, before[k], i, a, "co")[a.index]?.l;
   };
   const comesLate = (k: number): boolean => {
     const on = (x: Action) => slot(ports.findIndex((p) => p.name === x.port), x.key), sl = on(trace.steps[k].act);
@@ -743,7 +747,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     let got: Omit<Did, "outcome"> & { outcome?: string } = { events: [] };
     let request: string | undefined;
     // (the step that is a violation is refused, so the runtime has this state after it too)
-    const was = k === trace.steps.length - 1 && ir.result === "violation" ? strictText(await net.snapshot()) : undefined;
+    const had = sent, was = k === trace.steps.length - 1 && ir.result === "violation" ? strictText(await net.snapshot()) : undefined;
     switch (act.type) {
       case "advance": {
         clock += act.ms;
@@ -788,14 +792,15 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         });
         // item 9: the sender is not one of the message's fields
         const from = ports[i].from ? values.pop() as Value : undefined;
-        const over = before[k] && crossed(sem, before[k], act) ? strictText(await net.snapshot()) : undefined;
+        const over = before[k] && !gaveUp.has(f.id) && crossed(sem, before[k], act) ? strictText(await net.snapshot()) : undefined;
         got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, over === undefined ? trace.steps[k].externals : [], key, from, f.nth);
         if (over !== undefined) {
-          const said = got.violation ? `the violation ${got.violation}` : got.outcome !== "ignored" || got.events.length || got.replies?.length || got.copy || (await net.calls()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)} and the replies ${JSON.stringify(got.replies ?? [])}`
+          const said = got.violation ? `the violation ${got.violation}` : got.outcome !== "ignored" || got.events.length || got.replies?.length || got.copy || (await net.calls()).length || (await net.drain()).length ? `${got.outcome}, with the events ${JSON.stringify(got.events)} and the replies ${JSON.stringify(got.replies ?? [])}`
             : strictText(await net.snapshot()) !== over ? "ignored, and the instance changed" : null;
           if (said === null && k < trace.steps.length - 1) return `step ${k + 1} (${JSON.stringify(act)}): the runtime makes no step of a send that the Ack crossed, and the trace goes on`;
           return said && `step ${k + 1} (${JSON.stringify(act)}): a send that the Ack crossed is ${said}`;
         }
+        if (gaveUp.has(f.id) && ports[i].dedup && !sem.faults.some((x) => x.kind === "dup" && x.ports.includes(i))) return got.outcome === "received" && k === trace.steps.length - 1 ? null : `step ${k + 1} (${JSON.stringify(act)}): a send of a message that was given up and reported is ${got.outcome}, and not new work at the end of the trace`;
         request = f.id;
         await take();
         break;
@@ -803,7 +808,9 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "env_receive": {
         const f = act.late_ack === "taken" ? q(ended, sl).pop() : q(fromComp, sl).splice(act.index ?? 0, 1)[0];
         if (!f) return `step ${k + 1} (${JSON.stringify(act)}): nothing from the component on that slot; held: ${JSON.stringify([...fromComp])}`;
-        if (!f.d) await net.settle(act.port, f.ref ?? f.id, "taken");
+        // (the broker gave the message up at a `Nack`, and then this answer came: its adapter says `unknown`, 9.2 of f9-redelivery-proof.md)
+        const c = brokers.has(act.port) ? before[k]?.cv![i].find((x) => slot(i, x.k) === sl) : undefined, N = pair.service.broker?.[act.port]?.deadLetter;
+        if (!f.d) await net.settle(act.port, f.ref ?? f.id, c?.rd && N !== undefined && c.nk! > N ? "unknown" : "taken");
         break;
       }
       case "lose": {
@@ -829,8 +836,10 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         // F9': past the last delivery of `dead_letter N` the broker gives the message up, and its adapter reports it
         const f = holds.get(sl)!;
         if (want?.events?.some((e) => e.endsWith("~DeadLetter"))) {
+          gaveUp.add(f.id);
           const fields = ports[i].contract.messages.get(f.m)!.fields, vs = datesOf(fields, f.a, "out") as Value[], from = ports[i].from ? vs.pop() : undefined;
           got = await net.dead(act.port, f.m, vs, f.id, f.nth!, sem.kind[i] === "keyed" ? act.key : undefined, from);
+          await take();
         } else {
           holds.set(sl, { ...f, nth: f.nth! + 1 });
           q(toComp, sl).push({ ...f, d: 1, nth: f.nth! + 1 });
@@ -861,6 +870,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
           if (!strictEqual(v, theirs[key])) return `step ${k + 1} (${JSON.stringify(act)}): the runtime_error's ${key} is ${strictText(v)} in the runtime, ${strictText(theirs[key])} in viz run`;
         }
       }
+      if (sent !== had && got.outcome !== "dead_letter") return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${w}, and sends ${sent - had} message(s) of the step that it refuses`;
       // a refused step: the runtime says so, and keeps its state (the interpreter shows the partial one). It tells the events up to the violation: viz run shows the send that was refused
       // too, and none of a step whose message it could not show. (Time that passes is no step of the runtime. A dead letter cannot be refused: that step stands, and all of it is compared below)
       if (got.outcome !== undefined && got.outcome !== "dead_letter") {

@@ -907,6 +907,11 @@ export class DurableRuntime {
   private sink: TraceSink | undefined;
   /** whether its header is in it */
   private headed = false;
+  /** the instances that may have a commit which no file of the trace has, each with the number of its newest one; undefined before the first export of the run, which looks at every instance */
+  private unfiled: Map<string, number> | undefined;
+  private commits = 0;
+  /** an export is going on. One at a time: a write that fails takes each line off the file that is not synced, and so those of an export around it, which would then mark what no file has */
+  private exporting = false;
   constructor(readonly generated: Generated, opts: DurableOptions, internal: InternalOptions = {}) {
     this.opts = calledSafely(opts);
     this.emptied = internal.emptied;
@@ -1080,9 +1085,11 @@ export class DurableRuntime {
    *  receiver, is handed again); refused before the restart, whose fence the publisher's checks need (K6) */
   wake(entity: string): void { this.drive(entity, this.wakeSteps(entity)); }
   /** Appends to the trace's file (`DurableOptions.trace`, without which it throws) the entry of each commit that is not in it yet, of every instance, in the
-   *  order of its commits, and syncs the file. Returns how many it appended. One that throws (a full disk, say) has lost nothing: the next call appends what the file does not have for certain,
-   *  so an entry may be there twice, the same both times. An instance with an entry going on, or in quarantine, is left for a later call */
-  exportTrace(): number { return this.drive("", this.exportSteps()); }
+   *  order of its commits, and syncs the file once. Returns how many `entries` it appended. Nothing else of the process runs meanwhile, so give it `most`: it then stops once it has appended that many, or read that many
+   *  instances, and says with `more` that the next call goes on from there. One that throws (a full disk, say) has lost nothing: the next call appends what the file does not have for certain,
+   *  so an entry may be there twice, the same both times. An instance with an entry going on, or in quarantine, is left for a later call.
+   *  One export at a time: a call from a function of the host that an export calls (`onStoreBreach`, the trace's own file) throws `runtime.reentrant_export` */
+  exportTrace(most?: number): { entries: number; more: boolean } { return this.drive("", this.exportSteps(most)); }
   /** OU, the operator's command (durable-op6.md 11.5): settles the unit at the head of one queue of `entity`, given by its
    *  name (`HandOff.unit`), whatever is left of it, as `taken` (the operator asserts that its receiver took it) or as `lost`
    *  (that no receiver took it and none will, an attempt under way included): for a unit no answer settles (Lemma U). The
@@ -1108,7 +1115,7 @@ export class DurableRuntime {
     receive: (entity: string, port: string, msg: string, values: unknown[], o: ReceiveOptions = {}) => this.entry(entity, this.receiveSteps(entity, port, msg, values, o)),
     fire: (entity: string, timer: string, generation: number, key?: Value) => this.entry(entity, this.fireSteps(entity, timer, generation, key)),
     wake: (entity: string) => this.entry(entity, this.wakeSteps(entity)),
-    exportTrace: () => this.entry("", this.exportSteps()),
+    exportTrace: (most?: number) => this.entry("", this.exportSteps(most)),
   };
 
   /** whether the restart has checked every instance (from there entries are taken) */
@@ -1236,20 +1243,34 @@ export class DurableRuntime {
   }
 
   /** EXPORT (item2-proof.md 2.3) */
-  private *exportSteps(): Gen<number> {
+  private *exportSteps(most = Infinity): Gen<{ entries: number; more: boolean }> {
     if (!this.started) throw new Error("the durable runtime takes no entry before its restart (start)");
     if (!this.tracing) throw new Error("exportTrace: the runtime was made without the option 'trace'");
+    if (most !== Infinity && !(Number.isSafeInteger(most) && most > 0)) throw new TypeError("exportTrace: the most entries that one call appends are a whole number, 1 or more");
+    if (this.exporting) throw new RuntimeError("exportTrace from a function of the host that an export is calling: one export at a time. Nothing is lost: the one that is going on goes on, and says whether there is more", undefined, { code: "runtime.reentrant_export", values: {} });
+    this.exporting = true;
+    try { return yield* this.exportOnce(most); } finally { this.exporting = false; }
+  }
+  private *exportOnce(most: number): Gen<{ entries: number; more: boolean }> {
     const sink = this.sink ??= sinkOf(this.opts.trace!(this.sid));
     if (!this.headed) {
       sink.write(canonical(headerOf(this.generated, "durable", { horizon: this.R, idHorizon: this.opts.idHorizon ?? 4096, recordHorizon: this.opts.recordHorizon ?? 64 }, this.sid)));
       sink.sync();
       this.headed = true;
     }
-    const errs: HostErrors = { first: null };
-    let n = 0;
-    for (const x of this.store.list()) {
+    const errs: HostErrors = { first: null }, put: { x: string; m: Mem; newest: number; keys: RecordKey[]; all: boolean }[] = [];
+    let entries = 0, reads = 0, more = false;
+    const unfiled = this.unfiled ??= new Map(this.store.list().map((x) => [x, 0]));
+    let round = unfiled.size;
+    for (const [x, newest] of unfiled) {
+      if (!round--) break;
       const m = this.mem(x);
       if (m.quarantined || this.holding(x)) continue;
+      if (reads === most || entries === most) { more = true; break; }
+      reads++;
+      // (to the end of the list: one that the store cannot read, at each export, keeps no other from its turn)
+      unfiled.delete(x);
+      unfiled.set(x, newest);
       // line 1: x read and checked in its window, as any read has it; and of it the commit records that are not exported, by version
       let todo: (readonly [RecordKey, CommitRecord])[];
       try {
@@ -1262,21 +1283,29 @@ export class DurableRuntime {
         this.keep(errs, e); // (what the store throws of one instance keeps no other's from the file)
         continue;
       }
-      if (!todo.length) continue;
+      const now = todo.slice(0, most - entries), all = now.length === todo.length;
+      if (!all) more = true;
       // line 2: each appended, outside the window, so that no step waits for the file
-      for (const [, r] of todo) {
+      for (const [, r] of now) {
         yield "eps1";
         sink.write(canonical(entryOf(x, r)));
         yield "eps2";
       }
-      // line 3: the file synced; and line 4, after that: exported(x), for the next commit on x to mark
+      entries += now.length;
+      put.push({ x, m, newest, keys: now.map(([k]) => k), all });
+    }
+    // line 3: the file synced, once for all of them
+    if (entries) {
       sink.sync();
       yield "eps3";
-      for (const [k] of todo) m.exported.add(k);
-      n += todo.length;
+    }
+    // line 4, after that: exported(x), for the next commit on x to mark. And x has nothing that no file has, unless a commit came since
+    for (const { x, m, newest, keys, all } of put) {
+      for (const k of keys) m.exported.add(k);
+      if (all && unfiled.get(x) === newest) unfiled.delete(x);
     }
     this.rethrow(errs);
-    return n;
+    return { entries, more };
   }
 
   private *wakeSteps(x: string): Gen<void> {
@@ -2874,6 +2903,8 @@ export class DurableRuntime {
     if (this.stopped) throw new RunStopped("no commit is made after the stop");
     this.sound(x);
     o.still?.();
+    // (before the commit: were an error of the engine to cut the entry between the two, no export would look for this commit until the next one on x)
+    this.unfiled?.set(x, ++this.commits);
     if (!P.inst && inst) this.unsure.add(x);
     m.doubt = true; // (if it throws)
     if (this.frame) this.frame.due = true;
@@ -3654,7 +3685,15 @@ export class DurableRuntime {
         this.free(p);
       }
       this.keep(errs, e);
-      if (mine && !committed && h) this.guard(errs, () => this.opts.onUnknown?.(x, h));
+      // (an error of the runtime itself as the host is told of a unit that is in flight with no attempt under way: the host's pause for it may not have begun, or the unit be held for that
+      // with nobody to let it go. So it is held no more, and x is owed: rule O)
+      const unheld = (o: unknown) => {
+        if (committed || p.token !== token || !ownError(o)) return;
+        p.hold = undefined;
+        if (!this.owing(x)) this.owe(x);
+      };
+      if (mine && !committed && h) try { this.opts.onUnknown?.(x, h); } catch (o) { unheld(o); this.keep(errs, o); }
+      else unheld(e);
       // (an error of the host before the commit, an onUnknown that threw: what x owes is given all the same, below)
       if (committed || this.frame!.own.has(e)) this.rethrow(errs);
     }

@@ -22,6 +22,11 @@ export function released(e: LiveEntry, read: { v: number; c: CommitId } | null, 
   return e.input.status === "acknowledged" && !index.has(e.key);
 }
 
+/** whether the entry of the commit record `r` is whole, and no `short` one: of a run that kept a trace. One that keeps none leaves it in the store, for a later run to export (item2-proof.md 2.3). By the text that
+ *  both are written with (`commitSteps` of ../durable/index.ts), since each commit asks it of each record that it would let go */
+const WHOLE = /^\{"form":\d+,"kind":"[a-z_]+"(?!,"short":true[,}])/;
+const isWhole = (r: CommitRecord | OutboxEntry | undefined): boolean => r?.kind === "commit" && typeof r.trace === "string" && WHOLE.test(r.trace);
+
 /**
  * The SHA-256 a commit takes of the state record `S` it writes (`hstate`), and the next commit of the record it reads
  * (`hprev`, I2-F5 (a)): `S` with its own commit's entry of `live` holding the empty hash. That entry holds the hash of
@@ -62,7 +67,7 @@ export interface StepSpec {
    *  an answered hand-off) until the stop records lift it (O2 (b), `stopLifts`) */
   settledBy?: RecordKey[];
   /** D3 (item2-proof.md 2.3), when the runtime keeps a log: a commit record is released only once the read's live set
-   *  marks it `exported`; and the keys the exporter has exported (its memory, `exported(x)`), which this commit marks */
+   *  marks it `exported` (when it keeps none, one that a run with a log wrote is too); and the keys the exporter has exported (its memory, `exported(x)`), which this commit marks */
   d3?: boolean;
   exported?: ReadonlySet<RecordKey>;
   /** R6 (durable-op6.md 6.2), when the runtime applies it: whether the receiver of a queue is outside VIZ (a peer that
@@ -210,8 +215,8 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
 export function prepare(s: StepSpec): Txn {
   const D = s.read, read = D.state;
   const Lr = read?.man.live ?? [];
-  // D3: one more conjunct of the release of a commit record (it only withholds releases): its entry is exported
-  const K = Lr.filter((e) => released(e, read, s.index) && (!s.d3 || e.kind !== "commit" || e.exported === true)).map((e) => e.key);
+  // D3: one more conjunct of the release of a commit record (it only withholds releases): its entry is exported, or is one that waits for no export
+  const K = Lr.filter((e) => released(e, read, s.index) && (e.kind !== "commit" || e.exported === true || (!s.d3 && !isWhole(D.records.get(e.key))))).map((e) => e.key);
   const recordOf = (k: RecordKey) => D.records.get(k);
   const head = read ? recordOf(commitKey(read.v, read.c)) : null;
   if (read && head?.kind !== "commit") throw new Error("prepare: the read lacks the commit record of its state record (its check did not pass)");

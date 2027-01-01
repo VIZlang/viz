@@ -365,3 +365,4 @@ trace.starts_later
 trace.state
 trace.step
 trace.time
+runtime.reentrant_export
