@@ -1693,21 +1693,24 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     }
     // the trace's files that are open: none once the run has ended, or the host has closed the one of a run in process, which takes no line after that. And none where the folder's own sync fails: no file is left, so the next try makes it
     {
-      const data = fresh(), traces = fresh(), file = path.join(traces, "one.viztrace"), open = new Map<number, string>(), saw: unknown[] = [];
+      const data = fresh(), traces = fresh(), file = path.join(traces, "one.viztrace"), folder = `${fresh()}.folder`, open = new Map<number, string>(), saw: unknown[] = [];
       fs.mkdirSync(traces);
+      fs.writeFileSync(folder, "");
       const tries = <T>(f: () => T): T | string => { try { return f(); } catch (x) { return (x as { code?: string }).code ?? String(x).replace(/^.*(takes no more lines: it was closed)$/, "$1"); } };
-      await patched("openSync", (real) => ((f: string, flags: string) => { const fd = f === traces ? real(file, "r+") : real(f, flags); if (f === traces || f.endsWith(".viztrace")) open.set(fd, path.basename(f)); return fd; }) as never, () => patched("closeSync", (real) => ((fd: number) => { open.delete(fd); real(fd); }) as never, async () => {
+      // (a folder is synced where the system can. So that each system plays this, the code is told that it is on such a one, and another file stands for the folder, which not every system opens)
+      const on = process.platform, synced = <T>(f: () => T): T => { Object.defineProperty(process, "platform", { value: "linux" }); try { return f(); } finally { Object.defineProperty(process, "platform", { value: on }); } };
+      await patched("openSync", (real) => ((f: string, flags: string) => { const fd = f === traces ? real(folder, "r+") : real(f, flags); if (f === traces || f.endsWith(".viztrace")) open.set(fd, path.basename(f)); return fd; }) as never, () => patched("closeSync", (real) => ((fd: number) => { open.delete(fd); real(fd); }) as never, async () => {
         for (const how of ["close", "stop"] as const) {
           const s = await w.serve(data, { trace: traceFiles(traces) });
           await add(s.url, "e", how);
-          s.runtime.exportTrace();
+          synced(() => s.runtime.exportTrace());
           const was = open.size;
           if (how === "stop") s.runtime.stop();
           await s.close();
           saw.push(was, open.size);
         }
         same(saw.splice(0), [1, 0, 1, 0], "the trace's files that are open in a run that has exported, and once it has ended");
-        const to = traceFile(file), rt = new Runtime(g, { trace: to, output: () => {} }), go = (id: string) => tries(() => rt.receive("e", "cli", "Add", [1], { id }).outcome);
+        const to = synced(() => traceFile(file)), rt = new Runtime(g, { trace: to, output: () => {} }), go = (id: string) => tries(() => rt.receive("e", "cli", "Add", [1], { id }).outcome);
         saw.push(go("1"), open.size);
         to.close();
         saw.push(open.size);
@@ -1716,14 +1719,9 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         to.close();
         saw.push(go("2"), rt.snapshot("e")!.variables.n, fs.statSync(file).size - size, fs.statSync(other).size, tries(() => { fs.closeSync(fd); return "open"; }));
         same(saw.splice(0), ["received", 1, 0, "takes no more lines: it was closed", 1, 0, 0, "open"], "a run in process whose file the host closes");
-        const on = process.platform;
         for (const make of [() => { traceFile(path.join(traces, "two.viztrace")).close(); }, () => { (traceFiles(traces)("S") as { close(): void }).close(); }]) {
           let bad = true;
-          await patched("fsyncSync", (real) => ((n: number) => { if (bad) { bad = false; throw EIO("EIO"); } real(n); }) as never, async () => {
-            // (a folder is synced where the system can)
-            Object.defineProperty(process, "platform", { value: "linux" });
-            try { saw.push(tries(make), open.size, tries(make), open.size); } finally { Object.defineProperty(process, "platform", { value: on }); }
-          });
+          await patched("fsyncSync", (real) => ((n: number) => { if (bad) { bad = false; throw EIO("EIO"); } real(n); }) as never, async () => { synced(() => { saw.push(tries(make), open.size, tries(make), open.size); }); });
         }
         same([...saw, fs.readdirSync(traces).filter((n) => /^(two|S)/.test(n)).sort().join()], ["EIO", 0, undefined, 0, "EIO", 0, undefined, 0, "S.1.viztrace,two.viztrace"], "a file whose folder could not be synced, and the next try");
       }));

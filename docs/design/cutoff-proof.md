@@ -325,7 +325,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
 | `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
-| `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that |
+| `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that. Where the host's file failed it has what the host was told and the file did not take, each with its entity: the file is given these before the next line of any entity, and a file that fails at one of them fails the step of that line, as it would at the line itself |
 
 | Of the modules | Whose |
 |---|---|
@@ -337,7 +337,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `Past.of` | by the list of answers, or of names, of one state |
 | `ownComponents` | the program |
 | `formats`, `data`, `vendored` | the time zones |
-| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP`, `HOST`, `KINDS`, `OUTCOMES`, `APART`, `WATCHES` | the language and the runtime: constants, which nothing writes |
+| `SYNTAX`, `TYPE`, `RUNTIME`, `LIMIT`, `WARNING`, `STOP`, `TRACE`, `CLI`, `CODES`, `ROUND_MODES`, `RESERVED_PORT_NAMES`, `MAXB`, `NOW`, `PLAIN_CONV`, `PLAIN_STATE`, `REASONS`, `OWN`, `HOLDERS`, `CALLED`, `ROOM`, `PEER_START_KEEP`, `HOST`, `KINDS`, `OUTCOMES`, `APART`, `WATCHES`, `ofAfter`, `ofStep`, `ofTaken`, `ofEntry` | the language and the runtime: constants, which nothing writes |
 | `ACTS` | a constant: a pattern that is used for replacing alone, which starts at the beginning each time |
 | `more` | a function that keeps one number, which nothing writes |
 | `shareHooks`, `searchHooks` | the tests, which set them. A runtime only reads them, but for a count (`compared`) where the environment asks for that check |

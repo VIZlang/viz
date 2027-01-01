@@ -158,8 +158,8 @@ export interface Tap {
   none(entity: string, a: TraceAnswered, o: { report: boolean; bare: boolean }, seen: Seen): void;
   /** a settlement by the host's word, `left` the other messages that it took off */
   settled(entity: string, s: { port: string; id: string; how: "taken" | "lost" | "unknown" }, left: readonly string[], seen: Seen): void;
-  /** the entry is over: what it found and no call above had */
-  ends(entity: string, seen: Seen): void;
+  /** the entry is over: what it found and no call above had. `told`: the host is told of that whatever comes of this call, and nothing finds it again */
+  ends(entity: string, seen: Seen, told?: boolean): void;
 }
 /** The internal channel of the durable runtime: what it registers under the options object that it makes the in-process runtime with */
 export const tapOf = new WeakMap<object, Tap>();
@@ -197,6 +197,8 @@ export function saidDone(answer: unknown, unheard: boolean): void {
 export class TraceLines implements Tap {
   private readonly chain = new Map<string, { v: number; h: string | null }>();
   private readonly news = new News();
+  /** what the host was told and no line has, since the sink did not take the one it was for: an observation each, oldest first. The next line that the sink takes comes after them */
+  private readonly owed: { x: string; seen: Seen }[] = [];
   private count = 0;
   private begun = false;
   constructor(private readonly out: (line: string) => void, private readonly header: () => TraceHeader, private readonly run: string) {}
@@ -208,9 +210,25 @@ export class TraceLines implements Tap {
   unit(x: string, k: Kept): void { this.write(x, { kind: "unit", steps: k.steps, ...(k.answered.length ? { answered: k.answered } : {}), ...leftOf(k.left) }, { breach: k.breach, notes: k.notes }); }
   none(x: string, a: TraceAnswered, { report, bare }: { report: boolean; bare: boolean }, seen: Seen): void { if (!bare) this.write(x, { kind: report ? "dead_letter" : "delivery", answered: [a] }, seen); }
   settled(x: string, { port, id, how }: { port: string; id: string; how: "taken" | "lost" | "unknown" }, left: readonly string[], seen: Seen): void { this.write(x, { kind: "settlement", settles: { queue: { port }, ids: [id], how }, ...leftOf(left) }, seen); }
-  ends(x: string, seen: Seen): void { const n = this.news.of(seen); if (n.breach.length || n.notes.length) this.write(x, { kind: "observation" }, seen); }
+  ends(x: string, seen: Seen, told = false): void {
+    const { breach, notes } = this.news.of(seen);
+    if (!breach.length && !notes.length) return;
+    try { this.write(x, { kind: "observation" }, seen); } catch (e) {
+      if (told) {
+        // (a breach is told once. A notice is told at each attempt of the message that it is of, and is kept once)
+        const more = notes.filter((n) => !this.owed.some((o) => o.x === x && o.seen.notes.includes(n)));
+        if (breach.length || more.length) this.owed.push({ x, seen: { breach, notes: more } });
+        this.news.had(seen);
+      }
+      throw e;
+    }
+  }
   private write(x: string, body: Partial<TraceEntry>, seen: Seen): void {
     if (!this.begun) { this.out(canonical(this.header() as unknown as Json)); this.begun = true; }
+    for (let o = this.owed[0]; o; o = this.owed[0]) { this.put(o.x, { kind: "observation" }, o.seen); this.owed.shift(); }
+    this.put(x, body, seen);
+  }
+  private put(x: string, body: Partial<TraceEntry>, seen: Seen): void {
     const { breach, notes } = this.news.of(seen), at = this.chain.get(x) ?? { v: 0, h: null }, c = `${this.run}.${++this.count}`;
     const e = { form: FORM, x, v: at.v + 1, c, g: 0, hprev: at.h, ...body, ...(breach.length ? { breach: [{ id: c, breach }] } : {}), ...(notes.length ? { notes } : {}) } as unknown as Json;
     const hstate = sha256(e);
@@ -260,6 +278,8 @@ class Lines {
     this.end += b.length;
   }
   sync(): void { this.sure(() => { fs.fsyncSync(this.fd); }); this.synced = this.end; }
+  /** (`TraceSink`: each call that throws has done it) */
+  cut(): void { if (this.broken !== undefined) throw this.broken; }
   /** once: the number of a descriptor that is closed may be that of another file the next moment */
   close(): void { if (this.closed) return; this.closed = true; fs.closeSync(this.fd); }
   private sure(f: () => void): void {
@@ -290,10 +310,23 @@ export function traceFile(file: string): ((line: string) => void) & { close(): v
   return Object.assign((line: string) => { to.write(line); to.sync(); }, { close: () => { to.close(); } });
 }
 
-/** A file of the durable runtime's trace (2.3): lines appended, then synced. After one of them threw, the lines since the last `sync` are to be written again. `close`, where there is one, is called once the run has stopped. */
-export interface TraceSink { write(line: string): void; sync(): void; close?(): void }
-/** the host's sink `to`, whose answers are read (`saidDone`) */
-export const sinkOf = (to: TraceSink): Required<TraceSink> => { saidDone(to, false); return { write: (line) => { saidDone(to.write(line), true); }, sync: () => { saidDone(to.sync(), true); }, close: () => { hear(to.close?.(), rejected("trace", [])); } }; };
+/** A file of the durable runtime's trace (2.3): lines appended, then synced. A `write` or a `sync` that throws may have left a part of what it was given, and the lines since the last `sync` are written again: `cut`, where there is one, is called then,
+ *  and takes off what came after the last `sync`. Without it, or where it throws too, the run gives the sink no more lines, and the next run exports them. `close`, where there is one, is called once the run has stopped. */
+export interface TraceSink { write(line: string): void; sync(): void; cut?(): void; close?(): void }
+/** the host's sink `to`, whose answers are read (`saidDone`), and which takes no line after half a line: one there would spoil both, and the store would let go of an entry that no file has */
+export const sinkOf = (to: TraceSink): Omit<Required<TraceSink>, "cut"> => {
+  saidDone(to, false);
+  let spoilt: { e: unknown } | undefined;
+  const sure = (f: () => unknown) => {
+    if (spoilt) throw new Error("the trace's file takes no more lines: an earlier one failed, and what it left was not taken off. The store keeps what no export has, and the next run exports it", { cause: spoilt.e });
+    try { saidDone(f(), true); } catch (e) {
+      spoilt = { e };
+      if (to.cut) try { saidDone(to.cut(), true); spoilt = undefined; } catch { /* the first error is the one to tell */ }
+      throw e;
+    }
+  };
+  return { write: (line) => { sure(() => to.write(line)); }, sync: () => { sure(() => to.sync()); }, close: () => { hear(to.close?.(), rejected("trace", [])); } };
+};
 /** The files of the durable runtime's trace in the folder `dir`, which is there (2.3; `DurableOptions.trace`): one per store and run, named by the store's id and a sequence
  *  number (`<store>.<n>.viztrace`, the first number free), made at the run's first export. */
 export function traceFiles(dir: string): (store: string) => TraceSink {
@@ -319,12 +352,36 @@ export type WellFormed =
 const KINDS = new Set<string>(["delivery", "unit", "dead_letter", "timer", "timeout", "settlement", "observation", "refusal"] satisfies EntryKind[]);
 const ACTS = new Set<string>(["deliver", "redeliver", "timer", "timeout"] satisfies TraceAct["type"][]);
 const OUTCOMES = new Set<string>(["received", "rejected", "discarded", "replayed", "refused", "dead_letter", "violation"] satisfies TraceStep["outcome"][]);
+// what the fields that the rules read are in form 1: a line in which one is something else is damaged
+type Is = (v: unknown) => boolean;
+const isText: Is = (v) => typeof v === "string", isWhole: Is = (v) => Number.isSafeInteger(v), isAny: Is = () => true;
+const listOf = (is: Is): Is => (v) => Array.isArray(v) && v.every(is);
+/** an object whose fields are as `fields` says (one whose name ends with `?` may be left out) */
+const objectOf = (fields: Record<string, Is>): Is => {
+  const each = Object.entries(fields).map(([k, is]) => ({ k: k.replace("?", ""), free: k.endsWith("?"), is }));
+  return (v) => typeof v === "object" && v !== null && !Array.isArray(v) && each.every(({ k, free, is }) => { const at = (v as Record<string, unknown>)[k]; return at === undefined ? free : is(at); });
+};
+const ofAfter = objectOf({
+  "mv?": listOf(isText), "cv?": listOf(listOf(objectOf({ mv: isText }))), "dd?": listOf(objectOf({ p: isWhole, id: isWhole, r: listOf(objectOf({ m: isText })) })),
+  "dk?": objectOf({ t: listOf(isWhole) }),
+});
+const ofStep = objectOf({
+  act: objectOf({ type: isText, "port?": isText, "lines?": listOf((v) => isWhole(v) || (typeof v === "string" && /^-?\d+$/.test(v))) }), outcome: isText, "message?": objectOf({ msg: isText, values: listOf(isAny), "id?": isText }),
+  events: listOf(objectOf({ dir: isText, msg: isText, port: isText })), sent: listOf(objectOf({ port: isText, msg: isText, id: isText, "ref?": isText })), "now?": isWhole, "after?": ofAfter,
+});
+const ofTaken = objectOf({ "keys?": listOf(isText), ids: listOf(isText) });
+const ofEntry: [field: keyof TraceEntry, is: Is][] = [
+  ["steps", listOf(ofStep)], ["refusal", objectOf({ steps: listOf(ofStep), violation: objectOf({ kind: isText }) })], ["answered", listOf(objectOf({ port: isText, "id?": isText, outcome: isText }))],
+  ["settles", ofTaken], ["left", ofTaken], ["breach", listOf(objectOf({ id: isText, breach: listOf(isText) }))], ["notes", listOf(isText)],
+];
 /** what this version does not know of the entry `e` (`FORM`), so that it can conclude nothing from it; null when there is nothing */
 function unknownIn(e: TraceEntry): string | null {
   if (e.form !== FORM) return `an entry of the form ${JSON.stringify(e.form) ?? "of no number"}: this version reads the form ${FORM}`;
   if (e.kind === "start") return "the trace of this instance starts in the middle, which this version does not check";
   if (!KINDS.has(e.kind)) return `an entry of the kind ${JSON.stringify(e.kind)}, which this version does not know`;
   if (e.short) return "an entry written while no trace was kept: what its steps were is not in it";
+  const damaged = ofEntry.find(([k, is]) => e[k] !== undefined && !is(e[k]));
+  if (damaged) return `an entry whose '${damaged[0]}' is not what form ${FORM} has there: the line is damaged`;
   for (const s of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]) {
     if (!ACTS.has(s.act?.type)) return `a step of the act ${JSON.stringify(s.act?.type)}, which this version does not know`;
     if (!OUTCOMES.has(s.outcome)) return `a step of the outcome ${JSON.stringify(s.outcome)}, which this version does not know`;
@@ -361,6 +418,14 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   const header = ls[0].e as TraceHeader | undefined;
   if (!header || header["viz-trace"] !== 1) return { ok: false, rule: "form", why: "the first line is not the header of a trace (viz-trace 1)" };
   const durable = header.runtime === "durable";
+  // what the runs forget (W4): the ids that each port keeps, and its `dedup` records, by the header; of several files, the least. (In process a port that is given no count keeps every id, and its last 64 records: `DEDUP_KEEP` of index.ts)
+  const keeps = { ids: Infinity, records: Infinity };
+  for (const { e } of ls) if (isHead(e)) {
+    const o = ((e as TraceHeader).options ?? {}) as { retention?: { ids?: number; records?: number } | null; idHorizon?: number; recordHorizon?: number };
+    const { ids, records } = durable ? { ids: o.idHorizon ?? Infinity, records: o.recordHorizon ?? Infinity } : { ids: o.retention ? o.retention.ids ?? 0 : Infinity, records: o.retention?.records ?? 64 };
+    keeps.ids = Math.min(keeps.ids, ids);
+    keeps.records = Math.min(keeps.records, records);
+  }
   // W1: two lines of one key are identical, and one is kept
   const byKey = new Map<string, { text: string; e: TraceEntry }>();
   for (const { e: read, at } of ls.slice(1)) {
@@ -370,7 +435,9 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
       return { ok: false, rule: "form", why: `line ${at} is not an entry` };
     const known = unknownIn(e);
     if (known) return { ok: false, rule: "form", x: e.x, v: e.v, why: known };
-    const k = `${e.x}\u0000${e.v}\u0000${e.c}`, text = canonical(e as unknown as Json);
+    const k = `${e.x}\u0000${e.v}\u0000${e.c}`;
+    let text: string;
+    try { text = canonical(e as unknown as Json); } catch (x) { return { ok: false, rule: "form", x: e.x, v: e.v, why: `${(x as Error).message}: the line is damaged` }; }
     const had = byKey.get(k);
     if (had && had.text !== text) return { ok: false, rule: "W1", x: e.x, v: e.v, why: `two entries of key (${e.x}, ${e.v}, ${e.c}) differ` };
     if (!had) byKey.set(k, { text, e });
@@ -413,21 +480,37 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   /** the ids of the replies `sent` but for one `Ack`: each list that leaves one out */
   const butOneAck = (sent: TraceSent[]) => sent.flatMap((y, k) => (y.msg === "Ack" ? [sent.filter((_y, n) => n !== k).map((z) => z.id)] : []));
   for (const [x, es] of entries) {
-    // per conversation (port and key): the ids taken (received, replayed or discarded), the ids of any committed
-    // delivery, the last id taken, and the replies each received id sent on its port and conversation
-    const took = new Map<string, Set<string>>(), any = new Map<string, Set<string>>(), last = new Map<string, string>();
+    // per port, what it has on record: each id by its number (an id that comes again once it was forgotten has a new one), how many numbers it gave, and how many messages it took that have a record
+    const ports = new Map<string, { at: Map<string, number>; n: number; takes: number }>();
+    const seenOf = (port: string) => { let s = ports.get(port); if (!s) ports.set(port, (s = { at: new Map(), n: 0, takes: 0 })); return s; };
+    const past = (port: string, id: string) => { const s = seenOf(port), at = s.at.get(id); return at === undefined || s.n - at > keeps.ids; };
+    /** Whether the runtime forgot `id`, which its port took as the `take`-th message. A port keeps its last `ids` ids. A `dedup` port keeps the records of its last `records` messages at least, and the durable runtime the id of each record too (a copy
+     *  whose record alone has gone does not run there): the trace does not show each record that is there, so this says where one may have gone, and is exact on the other ports */
+    const forgot = (port: string, id: string, take: number | undefined) => { const s = seenOf(port); return sem.ports[portOf(port)].dedup ? take === undefined || ((!durable || s.at.size > keeps.ids) && s.takes - take >= keeps.records) : past(port, id); };
+    const sees = (port: string, id: string) => { const s = seenOf(port); if (past(port, id)) s.at.set(id, s.n++); };
+    // per conversation (port and key): the ids taken (received, replayed or discarded), each with the count of its port at the time, the last id taken for the first time, and the replies each received id sent on its port and conversation
+    const took = new Map<string, Map<string, number>>(), last = new Map<string, string>();
     const replies = new Map<string, string[]>();
-    const setOf = (m: Map<string, Set<string>>, q: string) => { let s = m.get(q); if (!s) m.set(q, (s = new Set())); return s; };
+    // per port, the ids of any committed delivery
+    const any = new Map<string, Set<string>>(), ofPort = (port: string) => { let s = any.get(port); if (!s) any.set(port, (s = new Set())); return s; };
     // the messages appended (outbox key or id), and whether settled
     const appended = new Map<string, { v: number; c: string; port: string; key?: Value; id: string; ref?: string; off?: "settled" | "left" }>();
     // the messages of each unit that are neither settled nor taken off. A unit is what one commit appended to one queue; on a port with `redeliver` each message is one (Q1)
     const open = new Map<string, number>(), unitOf = (a: { v: number; c: string; port: string; key?: Value }, k: string) => canonical(redelivers(a.port) ? [k] : [a.v, a.c, a.port, a.key ?? null]);
     const counts = (u: string, by: number) => { open.set(u, (open.get(u) ?? 0) + by); };
     let prev: Json | undefined;
+    /** the `dedup` records that the entries had, each as the last one had it, by port, conversation and number */
+    const records = new Map<string, string>();
+    type Shown = { p: number; k?: Value; id: number };
+    const shownIn = (part: Json | undefined) => (part as { dd?: Shown[] } | undefined)?.dd ?? [], whole = (r: Shown) => canonical(r as unknown as Json), recordName = (r: Shown) => canonical([r.p, r.k ?? null, r.id]);
     const fail = (rule: WRule, e: TraceEntry, why: string): WellFormed => ({ ok: false, rule, x, v: e.v, why });
     for (const e of es) {
       let j = 0;
-      for (const a of e.answered ?? []) if (a.id !== undefined) setOf(any, canonical([a.port, sem.kind[portOf(a.port)] === "keyed" ? (a.key ?? null) : null] as Json)).add(a.id);
+      // (the header names the program that made the trace, so each port is one of it)
+      const each = [...(e.steps ?? []), ...(e.refusal?.steps ?? [])], strange = [...each.flatMap((s) => [...("port" in s.act || s.act.type !== "timer" ? [(s.act as { port?: string }).port ?? ""] : []), ...s.sent.map((y) => y.port)]), ...(e.answered ?? []).map((a) => a.port)].find((name) => portOf(name) < 0);
+      if (strange !== undefined) return fail("form", e, `the port '${strange}', which the service does not have: the line is damaged`);
+      if (each.some((s) => s.act.type === "deliver" && !s.message)) return fail("form", e, "a delivery with no message: the line is damaged");
+      for (const a of e.answered ?? []) if (a.id !== undefined) ofPort(a.port).add(a.id);
       for (const s of e.steps ?? []) {
         const pi = s.act.type === "deliver" ? portOf(s.act.port) : -1;
         const p = pi >= 0 ? sem.ports[pi] : undefined;
@@ -435,9 +518,12 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
         const conv = p && m ? canonical([p.name, sem.kind[pi] === "keyed" ? (m.key ?? null) : null] as Json) : "";
         // W4: ids
         if (p && m?.id !== undefined) {
-          const id = m.id, t = setOf(took, conv), a = setOf(any, conv);
+          const id = m.id, a = ofPort(p.name);
+          let t = took.get(conv);
+          if (!t) took.set(conv, (t = new Map()));
           // (a broker that delivers again gives an id again, for the same message or for another enqueue of it, and its copies are of that)
-          if (s.outcome === "received" && t.has(id) && !redelivers(p.name)) {
+          const again = !forgot(p.name, id, t.get(id));
+          if (s.outcome === "received" && again && !redelivers(p.name)) {
             const copy = p.provided && !p.dedup;
             const outOfPlace = (e.breach ?? []).some((b) => b.breach.some((y) => y.includes("a copy out of place")));
             // (in process the runtime tells no copy from a message: whatever the host gives it is one)
@@ -446,12 +532,19 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
           if (s.outcome === "discarded" && !a.has(id) && !redelivers(p.name) && !(sem.kind[pi] === "exchange" && !p.provided))
             return fail("W4", e, `'${id}' discarded on '${p.name}' with no delivery of it before`);
           if (s.outcome === "replayed" && !t.has(id) && !redelivers(p.name)) return fail("W4", e, `'${id}' replayed on '${p.name}' with no delivery of it taken before`);
-          if (s.outcome === "received" || s.outcome === "replayed" || s.outcome === "discarded") { t.add(id); last.set(conv, id); }
+          // (a copy is not the last message of its queue: 3.2 of durable-proof.md, `lastId`)
+          if (s.outcome === "received" && !again) last.set(conv, id);
+          // (a requires port and one with `dedup` number a message that they reject too)
+          if (s.outcome === "received" || ((s.outcome === "rejected" || s.outcome === "refused") && (!p.provided || p.dedup))) sees(p.name, id);
+          // (and on one with request clauses a request that it rejects has a record)
+          if (s.outcome === "received" || s.outcome === "refused" || (s.outcome === "rejected" && p.contract.requests)) seenOf(p.name).takes++;
+          if (s.outcome === "received" || ((s.outcome === "replayed" || s.outcome === "discarded") && !t.has(id))) t.set(id, seenOf(p.name).takes);
           a.add(id);
           // W5: a replay's copies are copies, with the ids its record's replies were first sent with
           const rk = `${conv}\u0000${id}`;
           const mine = s.sent.filter((y) => y.port === p.name && (sem.kind[pi] !== "keyed" || canonical(y.key as Json ?? null) === canonical(m.key as Json ?? null)));
-          if (s.outcome === "received" && (redelivers(p.name) || !replies.has(rk))) replies.set(rk, mine.map((y) => y.id));
+          // (one that is received again on a port with `dedup` is another message: its broker's, or one whose id was forgotten)
+          if (s.outcome === "received") replies.set(rk, mine.map((y) => y.id));
           if (s.outcome === "replayed") {
             if (s.sent.some((y) => y.copy !== true || typeof y.ref !== "string")) return fail("W5", e, `the replay of '${id}' sends a message that is not a copy with its own ref`);
             // (rule 12 of f9-redelivery-proof.md: the record of a message that a broker delivers again has the `Ack` of a later step too)
@@ -465,8 +558,11 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
           if (past ? !told : s.events.length) return fail("W7", e, past ? "an opening refused past max whose one event is not its refusal" : `a step ${s.outcome} with events`);
           if (prev !== undefined && s.after !== undefined) {
             if (invisiblePart(s.after, past ? WATCHES : []) !== invisiblePart(prev, past ? WATCHES : [])) return fail("W7", e, `a step ${s.outcome} that changes the component part`);
-            const had = new Set((((prev as Record<string, Json>).dd ?? []) as Json[]).map((r) => canonical(r)));
-            if ((((s.after as Record<string, Json>).dd ?? []) as Json[]).some((r) => !had.has(canonical(r)))) return fail("W7", e, `a step ${s.outcome} that adds a dedup record`);
+            const had = new Set(shownIn(prev).map(whole));
+            // (the part has the records of the message that each conversation is at. A broker may go back to one that it had replaced by another of its key, a breach, and that one's record is then in the part again, as
+            // it was when it left it: it takes a later `Ack` only while the conversation is at its message)
+            const back = (r: Shown) => !!sem.ports[r.p] && redelivers(sem.ports[r.p].name) && records.get(recordName(r)) === whole(r);
+            if (shownIn(s.after).some((r) => !had.has(whole(r)) && !back(r))) return fail("W7", e, `a step ${s.outcome} that adds a dedup record`);
           }
           if (s.outcome === "rejected") {
             const why = p && m ? rejection(sem, pi, s, m) : null;
@@ -474,7 +570,7 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
             if (why !== s.reason) return fail("W7", e, `a rejection for ${s.reason} that the gate computes as ${why ?? "taken"}`);
           }
         }
-        if (s.after !== undefined) prev = s.after;
+        if (s.after !== undefined) { prev = s.after; for (const r of shownIn(prev)) records.set(recordName(r), whole(r)); }
         // the messages appended, by outbox key (a durable log: the commit's outbox in order) or by id
         for (const y of s.sent) {
           j++;
@@ -503,6 +599,7 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
         const st = e.settles;
         if (!st || !Array.isArray(st.ids) || !st.ids.length || !["taken", "lost", "unknown"].includes(st.how)) return fail("W6", e, "a settlement with no messages or fate");
         const bad = named("a settlement", st, (a, k) => {
+          if (a.v === e.v) return fail("W6", e, `a settlement of ${k}, which the same entry sends`);
           if (a.off === "settled" || (a.off && !redelivers(a.port))) return fail("W6", e, `a settlement of ${k}, ${a.off === "left" ? "taken off" : "settled"} before`);
           const u = unitOf(a, k);
           units.add(u);

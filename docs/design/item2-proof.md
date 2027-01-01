@@ -37,8 +37,8 @@ says so; section 9 lists the dependency as an open item.
   first rejection** is the first entry no run explains, and no later entry can repair it. **Write-ahead**: every
   effect of a step (an acknowledgement, a retry's answer, a hand-off, and with Q3 a refusal's answer) leaves after the
   step's record is committed, and an answer that asserts no step was taken (a deferral, a refusal before any step)
-  changes no committed state and tells nothing the log lacks (Lemma W), and every record ever committed is in the
-  export or still in the store (Lemma X), at every point and across crashes, given SA3 for the store and for the export file. With Theorem 1
+  changes no committed state and tells nothing the log lacks (Lemma W), and every record that a run with a trace committed is in the
+  export or still in the store (Lemma X; of a run with no trace, 2.3 says what is kept), at every point and across crashes, given SA3 for the store and for the export file. With Theorem 1
   (and 1'), every log the durable runtime writes is accepted up to the first breach of a monitored assumption
   (Corollary 4.1); so a log the checker rejects is evidence of a breach no monitor reported, or of a fault outside the
   proof boundary.
@@ -214,7 +214,7 @@ this document was reviewed (the ledger of f9-redelivery-proof.md, units over eve
 11. *A reply to a request* (item9-proof.md): `replies`, beside the event. In the model it is a send like any other, which the client takes.
 12. *A read* (item9-proof.md, 3). It changes nothing, and no action of the model is one: no entry, and not in `U`. What its answers were is an open item (section 9).
 13. *Copies past the budget*: `counted` with `beyond`; of a message that a step refuses since no `dup` is left, `violation.copy`. *A function of the host that failed* in a step: `violation.host` (3.2).
-14. *A commit that keeps what a request showed and no step*: a fence raised, an id that left the retention, a unit that was turned away whole. An `observation`.
+14. *A commit that keeps what a request showed and no step*: a fence raised, an id that left the retention, a unit that was turned away whole. An `observation`. In process it is also what the host was told and no line had (2.3).
 15. *Which occurrence of a breach it was* (PO11), and *the key of the instance*: the first is a count of the monitors, in the payload alone; the second is in `after`, as the model has it (`ik`).
 16. *A notice* (a broker's answer that came too late, say): `notes`. It binds nothing.
 
@@ -276,11 +276,19 @@ To export them is not enough: the next commit on `x` marks them, and the one aft
 
 **The file.** JSON lines, LF, one file per store and run of the exporter, named by the store's id and a sequence
 number (`<store>.<n>.viztrace`); its first line is a header: `{"viz-trace": 1, "runtime": "durable", "store": <id>, "service": <SHA-256 of the service's canonical
-form>, "component": <the same for the component>, "generated": <SHA-256 of the code of the module that viz gen wrote>, "options":
+form>, "component": <the same for the component>, "generated": <SHA-256 of the canonical form of `{"init", "handlers"}`, the source text of the module's `init` and of each of its handlers,
+by name (`headerOf`); the runtime does not know the bytes of the module that viz gen wrote>, "options":
 {"horizon", "idHorizon", "recordHorizon"}}` (in process `{"retention"}`). The checker refuses a log whose header names another program (the log is about the
 program it ran, as the tz pin of item 4 is about its rules). A write that stops in the middle (a full disk), or a sync that fails, is put back to where the last sync left
-the file, so that it has whole lines only whatever fails; the entries since then are written again by the next export. A run that is killed puts nothing back, so the last line of *each* file may be cut, the header included, and the file of a run that was killed
+the file, so that it has whole lines only; the entries since then are written again by the next export. Where the file cannot be put back either (the disk is away), it may end in half a line, and a line after that would spoil both: so it takes no more lines. Each export of that run then throws and marks nothing,
+the store keeps the entries, and the next run exports them to a file of its own, which it does from the start. The same holds for a file of the host's own (`TraceSink`): it can say how it is put back (`cut`, called after a `write` or a `sync` that threw), and where it does not, or `cut` throws too, the run gives it no line more
+(shown, with one that left half a line and took the next export after it: a line of two halves, which no reader takes, and three entries that the store had let go of and no file has). A run that is killed puts nothing back, so the last line of *each* file may be cut, the header included, and the file of a run that was killed
 as it made it may be empty. A reader leaves such a line out: what it was of is not marked, so it is in a later file or in the store. A line cut anywhere else is damage (shown: a reader that left out the last line of the last file alone took the files of a run that was killed, and of the one after it, for malformed).
+
+**In process, what the host is told and the file does not take.** There is no store, so a line is written before what it is of, and a step whose line fails is not made. Two things are left. A *breach* that a step found is told to the host whatever comes of the step (an external throws, say), and it is told once:
+the runtime knows it from then on. Where the file fails at that one line (an `observation`), the breach is kept, and is an `observation` of its own before the next line that the file takes, of whatever instance (shown: it was in no line, and the entries after it were those of a run that had broken nothing).
+A run that ends before the file takes a line again has no entry after the breach either, so what it has is a trace up to there. A notice, which is told at each attempt, is kept once. And a *refusal* that the file does not take is none: the step ends with the file's error, and `onViolation` is told of no violation,
+for a unit as for a message by itself (shown of the unit: it was told).
 
 ### 2.4 Well-formedness
 
@@ -305,7 +313,7 @@ and the entry; it says the log or the store is damaged, not that the run left th
   runtime's sink, Q4, has no store and so no head: a tail lost there after `fsync` rests on LA1.)
 - **W3, generations.** Per instance, `g` never decreases along the chain (SA2g of durable-proof.md 1.3: no commit of
   generation `g` applies once the store is fenced above `g`).
-- **W4, ids.** Every input that a step `received` has an id no earlier step of its port and conversation took, but on
+- **W4, ids.** Every input that a step `received` has an id that no earlier step of its port and conversation took and that the runtime still has on record, but on
   a `provides` port without `dedup`, where an input copy runs the handler (Theorem 1', durable-proof.md 4.7): there a
   `received` step may repeat the id of the message last taken for the first time on its queue (`lastId`,
   durable-proof.md 3.2: a copy does not move it), a copy that the checker explains as `resend` and that spends one
@@ -317,18 +325,24 @@ and the entry; it says the log or the store is damaged, not that the run left th
   records the breach "a copy out of place", where the check stops (Q10). The runtime records that breach too for a
   copy whose first take left the response index (4.7: it cannot show the copy is of this queue), so the breach may be
   on a copy the model has. Every input `discarded` or `replayed` has the id of
-  one taken before on its port and conversation, or is a broker's redelivery (F9).
+  one taken before on its port, or is a broker's redelivery (F9).
+  *What is on record.* An id that the runtime forgot is that of a new message, and the header says how much it keeps (`idHorizon` and `recordHorizon`; in process `retention`, and with none of it every id and 64 records; of several files, the least). Ids are kept by port, whatever the conversation: each has a number, given as the
+  port first takes it, also in a step that rejects it on a `requires` port or one with `dedup`, and the last `ids` numbers are there (3.2 of durable-proof.md). Each of these steps has its entry, so the checker counts the same numbers, and is exact on a port without `dedup`. On one with `dedup` a message has its record besides, and the
+  durable runtime keeps the id for as long as the record. The runtime keeps the last `records` records of the port and those that the model keeps, and which ones these are is not in the trace (3.1): so there W4 takes an id again from where its record *may* have gone, which is after `records` further messages with a record on its port
+  (and, in the durable runtime, more than `ids` ids; in process the record alone answers a copy). What it does not see there is an id that is taken again although its record was still there, past so many messages (section 9, "An id that is taken again while its record is kept"). A port with request clauses has `dedup`, and a
+  request that it rejects has a record too.
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
-  the record's replies were first sent with; on a port with `redeliver` one `Ack` more may be among them, since the record takes the late `Ack` of its
+  the record's replies were first sent with (a message that is taken again, as W4 allows, has a new record, with the replies of that take); on a port with `redeliver` one `Ack` more may be among them, since the record takes the late `Ack` of its
   message (rule 12 of f9-redelivery-proof.md).
-- **W6, settlements.** A settlement names messages sent before and not settled, a unit whole (the messages one commit
+- **W6, settlements.** A settlement names messages sent in an earlier entry and not settled (those of its own entry leave once that is committed), a unit whole (the messages one commit
   appended to one queue, or one message on a port with `redeliver`: Q1; without those that a `left` named, in the same entry or before), at least one, and a copy by its `ref`. Each message is settled once, by a `settles` or by a `left`:
   a lazy receipt (an outbox entry a step found taken, or a timeout dropped: `settledBy` in
   `src/runtime/durable/index.ts`) is settled inside that step's commit, which names it in `left`, and no settlement follows it (the transport's later answer for
   that unit changes nothing, `publishSteps`), but on a port with `redeliver`, where the broker's word on an answer that was `left` may still come. The checker
   asks nothing more of a `left`: it is an `env_receive` or a `lose` of `U`, placed by the closure (3.2), at or before its entry.
 - **W7, invisible steps** (Q9). A `rejected`, `discarded` or `replayed` step has no event and its `after` equals the
-  previous component part but for the instant. A `refused` one (an opening past `max`) is a visible step of the model (durable-l0.md 2.1): it has
+  previous component part but for the instant. It adds no `dedup` record to the part, with one exception on a port with `redeliver`: the part has the record of the message that each conversation is at (3.1), and a broker may go back to one that it had replaced by another message of its key, a breach.
+  Its record is then in the part again, and exactly as the part last had it, since a record takes a late `Ack` only for the message that its conversation is at (rule 12 of f9-redelivery-proof.md). A `refused` one (an opening past `max`) is a visible step of the model (durable-l0.md 2.1): it has
   the one event `p~Refused` of its conversation, and its `after` is the previous component part but for the instant and what sees that event, the monitors and
   the goals; what these are then, the step function says (3.2). (M6b took it as invisible, and its rule refused the trace of each such step: found by the gate `trace-g1`.) A `rejected` message is one the component's protocol state in the
   previous `after` does not allow (the gate of rule 4 reads only the component part, lemma P of durable-l0.md), or one
@@ -342,21 +356,22 @@ and the entry; it says the log or the store is damaged, not that the run left th
 - **W8, breaches.** Each breach id appears with one content.
 
 Before any of them, an entry that this version cannot read is no entry of a well-formed log (2.6): a `form`, a `kind`, an
-act or an outcome that it does not know, a `start`, a `short` one.
+act or an outcome that it does not know, a `start`, a `short` one. Nor is a line that is damaged: one with a field that these rules read and that is not what it is in form 1 (a list that is no list, a number that is no whole one), a step on a port that the service does not have, a delivery with no message. It is refused under `form`, by the name of the field, since the rules below would skip it or stop with an error of their own.
 
 **Lemma W' (the runtime writes well-formed logs).** Under SA1 to SA4, every log the durable runtime and its exporter
-write passes W1 to W8. *Proof.* W1: an entry is a function of its record (2.2), and records are insert-only (2.1). W2:
+write passes W1 to W8, where no run that exported nothing kept fewer ids or records than the headers say (section 9, "The horizons of a run that exported nothing"). *Proof.* W1: an entry is a function of its record (2.2), and records are insert-only (2.1). W2:
 L7 (one chain per instance), and every commit writes `hprev` as the SHA-256 of the state record it read with that
 record's own commit entry of `live` left empty (I2-F5's fix), which is the input over which the commit that wrote the
 record computed its `hstate` (`prepare` in `src/runtime/store/rule.ts`); the record read is the one written (SA3). W2's
 head: the state record is the one the last commit wrote, and the same input gives its `hstate`. W3: SA2g. W4: the
-runtime takes an id once (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4), but on a
+runtime takes an id once while it has it (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4). It gives a port's ids their numbers in the order of its steps, each of which has its entry, and lets go of the oldest past the horizon, so the checker's count is the runtime's; on a `dedup` port an id goes with its record at the earliest, and that is
+one of the last `records` of the port until so many messages more have one. The exception is a
 `provides` port without `dedup`, where a copy runs the handler and the runtime compares its id with `lastId`, recording
 the breach when it is not the last, unless the port's order allows it and the commit that first took the id, which the
 response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
-(`Instance.replies`). W6: PUBLISH's
-units (3.5) and settlement by `ref`. W7: lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no
-component part but `now`); an opening refused past `max` is answered before its handler is called, with the one event `p~Refused`, and nothing but the monitors and the goals sees an event; and the runtime rejects a message for one of three reasons only, `protocol`, `late` or
+(`Instance.replies`), and a take anew writes them anew. W6: PUBLISH's
+units (3.5) and settlement by `ref`; a unit is handed over after the commit that has it, so its settlement is a later commit. W7: lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no
+component part but `now`); an opening refused past `max` is answered before its handler is called, with the one event `p~Refused`, and nothing but the monitors and the goals sees an event; a record that comes back into the part was not touched while it was out of it (rule 12: only `rd`'s record takes an `Ack`); and the runtime rejects a message for one of three reasons only, `protocol`, `late` or
 `window` (`Delivery.reason`), each one W7 allows. W8: PO11 restated (a breach id names one occurrence). ∎
 
 ### 2.5 PostgreSQL
@@ -1028,7 +1043,9 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | a run with no trace lets go of what the one before it had not exported | G11: a run with none between two that have one |
 | in process, an entry after the hand-offs, none for a unit, or the state after a step that is refused | G11: the steps are those of the durable runtime, each before any effect |
 | in process, the line of a message that its broker ended (`expired`) after the message has gone | G11: a script whose file fails at each line in turn: the host asks again, and the trace is that of a file which never failed |
-| a rule of 2.4, or a refusal of 2.6, left out, and one made too strict (40 mutations) | G11: the trace that breaks it, and no other, is then taken; or one that breaks none is refused |
+| a rule of 2.4, or a refusal of 2.6, left out, and one made too strict (61 mutations) | G11: the trace that breaks it, and no other, is then taken; or one that breaks none is refused; random messages with ids that come again, on a port of each kind, with so few ids and records kept that they are forgotten; and each field of each kind of line, damaged |
+| in process, a breach that was told and whose line the file did not take is in no later line, or is after what came next, or is lost where the file fails at it again; a unit that is refused with no line of it | G11: a script whose file fails at each line in turn, and at some lines on end: the breaches in the trace are those that the host was told |
+| a file of the host's own that failed takes the next lines; its `cut` is not called, or is not listened to | G11: such a file leaves half a line, or does not sync, and the entries of all the runs are each in a file |
 | a line that is not synced, half a line left in the file, a file that goes on after one, a file of an earlier run used again | G11, on a real folder |
 | the runtime reads the observer's return value (a measured latency sets `retryDelay`) | G12 |
 | the observer's exception rethrown | G12 |
@@ -1164,6 +1181,12 @@ stands.
   whose observer blocks for a set time at every call; this covers a slow observer, not one that never returns.
   **Recommended: (a)**; its proof obligation: Lemma M without the condition on the calls, and G12 with an observer that
   never returns.
+- **The horizons of a run that exported nothing** (2.4, W4). The header says how many ids and records a run keeps, and W4 takes the least of the files. A run that keeps few, takes steps and exports none of them has no file; if the next run keeps more and exports those steps, its header says more than the run that made them kept, and W4 may refuse an
+  id that had been forgotten, which is a trace that the runtime wrote (shown: `a`, `b`, `c`, `a` on a `requires` port under `idHorizon` 1, exported by a run with 99). Ways to close it: (a) the entry of each start, or the first entry of a run, names the horizons (a field that W4 reads, so a new number of the form, or one that goes with a new kind, 2.6); (b) the run writes its header as it starts, with no entry, so that each run with a trace has a file;
+  (c) the horizons go into the store's manifest, and the exporter writes a header line wherever they change. **Recommended: (b)**, which changes no form: a file may have a header and no entry already. Until then a store whose horizons are made larger is to be exported to the end before the change.
+- **An id that is taken again while its record is kept** (2.4, W4). On a port with `dedup` W4 takes an id again once `records` further messages of the port have a record. The runtime may have the record for longer: it counts only those that the model does not keep, and the model keeps one for as long as its message is the last of its conversation.
+  A runtime that ran such a copy, which it has to answer from the record, would leave a trace that W4 takes, and in which the copy is a new message with an old id; that the runtime answers it is what G1 and G1' compare (case 5 of durable-proof.md 4.6), and not the trace. Proposed: W4 counts as the runtime does (`pruneRecords`). The component parts say which
+  records the model keeps, but for a conversation that ends at a settlement, whose record leaves the part with no step (shown: a keyed port with no record kept, where the last part has the record of a message that is rightly taken again after the settlement of its answer): so the rule needs the end of a conversation as well, from the settlements and the protocol.
 - **Pauses** (D-FT-8: "the gates inject crashes, not pauses"). Proposed: the `pause` directive of 4.2, with and without
   takeover, at every crash point (M6d).
 

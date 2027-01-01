@@ -904,7 +904,7 @@ export class DurableRuntime {
   private readonly emptied: InternalOptions["emptied"];
   /** what makes the trace's file, where a trace is kept, as it was when the runtime was made; and the file, from the first export of the run to its stop */
   private readonly tracing: DurableOptions["trace"];
-  private sink: Required<TraceSink> | undefined;
+  private sink: ReturnType<typeof sinkOf> | undefined;
   /** whether its header is in it */
   private headed = false;
   /** the instances that may have a commit which no file of the trace has, each with the number of its newest one; undefined before the first export of the run, which looks at every instance */
