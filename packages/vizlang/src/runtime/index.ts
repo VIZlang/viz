@@ -53,7 +53,7 @@ import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js"
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn, withAck } from "../run/step.js";
-import { anothers, type Answered, endOf, type First, gapsPast, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notCome, notOver, overOf } from "./broker.js";
+import { anothers, type Answered, endOf, type First, gapsPast, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notCome, notOver, overOf, toReport } from "./broker.js";
 import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
@@ -2727,7 +2727,8 @@ export class Runtime {
     // (the last count again is a retry, or a send of a new enqueue: nothing tells which. The record's answer is right for both. The adapter does nothing at the broker for it, so a new enqueue
     //  comes again, which is told, or is given up, and its report makes the event; `acknowledged` would end the job. Its record gone, it is refused: Q10)
     if (dead?.how === "presumed" && n !== undefined && n === dead.d) return false;
-    if (dead?.how === "presumed") return this.presumed(l, i, dead, id, enq, n, c) !== "over" || (n !== undefined && n > dead.d && !this.hasFault(i, "dup"));
+    // (a send that has not come is no repeat of a request: the ledger counts it for the report, and with `dup` it runs as a copy. 9.5, 9.6)
+    if (dead?.how === "presumed") return this.presumed(l, i, dead, id, enq, n, c) !== "over" || (n !== undefined && (n > (this.hasFault(i, "dup") ? Math.max(dead.d, dead.came ?? 0) : dead.d) || !!dead.gaps?.some(([a, b]) => n >= a && n <= b)));
     if (dead) return true;
     return enq !== undefined && (kept?.id === id || !!overOf(new Map([...l.done, ...l.dead]), i, id));
   }
@@ -2830,7 +2831,7 @@ export class Runtime {
         if (!dup && this.unsure(kept, i, enq, d, c)) this.note(fresh, "message_not_run", i, key, { id }, this.gaveUp(i, c)
           ? "a message that the broker had given up came again before its report, and is not run: it is a late send, or a new enqueue of it. With the broker's identity of the enqueue there is no doubt, and none once it is reported"
           : "a message came with a smaller count than its last delivery, and is not run: it is a late send, or a new enqueue of it. With the broker's identity of the enqueue there is no doubt");
-        if (!dup) return first(kept.first);
+        if (!dup) { this.cameToo(i, kept, d); return first(kept.first); }
         arrival = { is: "copy", name, holes: 0 };
       } else if (mine && !dup && kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)) {
         // (9.4, L5: the broker does not have it any more, and an `Ack` of it that has not settled may be why)
@@ -2845,13 +2846,13 @@ export class Runtime {
       if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that, or a send before that reached no step");
       if (done && !dup) return ignored();
       // (an identity of the broker's that ended does not come back. One in whose place another came, which the broker still holds, may)
-      if (dead && !dup && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) return answer({ outcome: "ignored", reason: "told" });
+      if (dead && !dup && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) { if (d !== undefined && toReport(dead)) this.cameToo(i, dead, d); return answer({ outcome: "ignored", reason: "told" }); }
       const is = dead?.how === "presumed" ? this.presumed(L, i, dead, id!, enq, d, what) : undefined;
       if (is === "maybe") this.note(fresh, "message_not_run", i, key, { id }, dup ? "a message whose Ack may have reached the broker came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt"
         : "a message whose Ack may have reached the broker came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
       if (is && is !== "new" && !dup) {
         if (d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component made the Ack of the message, which may have reached the broker, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
-        if (d !== undefined && d > dead!.d) saved(dead!).came = Math.max(d, dead!.came ?? 0);
+        if (d !== undefined) this.cameToo(i, dead!, d);
         return ignored();
       }
       // (9.6: where the network makes copies, a late one of a message that ended cannot be told from a new enqueue: it is run, as a copy)
@@ -2866,7 +2867,7 @@ export class Runtime {
     if ((!c || c.o === 0) && ct.trans.get(ct.initial)!.has(`?${m.m}`) && this.placesOf(inst, i).places === 0) {
       // (a copy of one that was given up may be a new enqueue: it comes again when a place is free)
       // (it makes no step, and the send came all the same: 9.5)
-      if (over?.how === "presumed" && d !== undefined) { this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }
+      if (over && toReport(over) && d !== undefined) { this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.holes(L, i, arrival.holes, true); this.cameToo(i, over, d); }
       if (arrival.is === "stale") return answer(over && over.how !== "presumed" ? { outcome: "refused" } : { outcome: "ignored", reason: "acknowledged" });
       if (arrival.is === "copy") { if (d !== undefined) this.cameToo(i, kept!, d); return first(kept?.first); }
       this.tell(inst, fresh, "broker_places", i, key, of, "a message came for which the port has no free place: the adapter asked the broker for more than Runtime.places said, or the component opened a conversation in between");
@@ -3046,8 +3047,7 @@ export class Runtime {
     } else if (a.is === "copy") this.cameToo(i, was!, name.d);
     else if (name.id !== undefined) {
       const x = overOf(L.dead, i, name.id, name.enq, a.c);
-      // (one whose dead letter was inferred has a report to come, which counts the sends where the next message did not)
-      if (x?.how === "presumed" || x?.inferred === 2) this.cameToo(i, x, name.d);
+      if (x && toReport(x)) this.cameToo(i, x, name.d);
     }
     if (a.past) this.nowPast(L, qk, a.past);
     if (a.holes) this.holes(L, i, a.holes, true);

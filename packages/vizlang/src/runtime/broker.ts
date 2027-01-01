@@ -38,8 +38,10 @@ export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, 
 /** The counts that have not come, once the send `d` did: of `gaps`, and of those after `last`, the greatest that had come */
 export const gapsPast = (gaps: Gaps | undefined, last: number, d: number): Gaps =>
   (d > last ? [...(gaps ?? []), [last + 1, d - 1]] as Gaps : (gaps ?? []).flatMap(([a, b]): Gaps => (d < a || d > b ? [[a, b]] : [[a, d - 1], [d + 1, b]]))).filter(([a, b]) => a <= b);
-/** How many of the `N` sends of the message `x`, which the broker gave up, did not come */
-export const notCome = (x: { d?: number; came?: number; gaps?: Gaps }, N: number): number => (x.gaps ?? []).reduce((n, [a, b]) => n + b - a + 1, Math.max(0, N - Math.max(x.d ?? 0, x.came ?? 0)));
+/** How many of the `N` sends of the message `x`, which the broker gave up, did not come. (Each gap by itself first: no sum is more than `N` then, so each is exact) */
+export const notCome = (x: { d?: number; came?: number; gaps?: Gaps }, N: number): number => (x.gaps ?? []).reduce((n, [a, b]) => n + (b - a + 1), Math.max(0, N - Math.max(x.d ?? 0, x.came ?? 0)));
+/** Whether a report is to come that counts the sends of the message `x`, which is over: of one that is `presumed`, or whose dead letter was inferred where the next message did not count them */
+export const toReport = (x: Over): boolean => x.how === "presumed" || x.inferred === 2;
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
  *  message of the peer, or a later answer that settled, says that the peer has passed it. `h`: it settled as `unknown`, and waits for the word of another (L5). `had`: a later one was refused, or a later `Nack` taken, so it did not end the message. `in`: the
  *  step that took the delivery sent it, so a proof assumes that it comes in time (`answer_in_time`) */
