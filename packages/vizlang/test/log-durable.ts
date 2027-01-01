@@ -1,0 +1,157 @@
+// A log of the store in the durable runtime (src/runtime/durable/index.ts; docs/design/log-proof.md 5.1), on the reference store: what log-reader.ts asks of the
+// small executor, asked of the one that serves.
+//   crash     a run without a fault, and the same one killed at each of its points, and with no room at each of its commits, and both: it comes to the same logs, the
+//             same states and the same answers, each commit is a step of the model, and its trace is well formed
+//             and a settlement that found no room, in a run that is killed at each point of what comes after it: the peer is told the same again
+//   trips     the same with one call that throws, of those that the reader makes to the store, to a clock and to its host. --trips N: about so many runs of each (60), 0 for every call
+//   own       what only this runtime has to do with a log: log-durable-own.ts
+//   turns     the stories of log-reader-turns.ts
+//   both      random runs, and the actions that the model took beside them in `viz run`: --count N of them
+//   tsx test/log-durable.ts [section...] [--mutations [the beginning of a name, with a space in it]]
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as native from "../src/runtime/log/native.js";
+import * as reader from "../src/runtime/log/reader.js";
+import * as rules from "../src/runtime/log/rules.js";
+import * as runtime from "../src/runtime/index.js";
+import * as durable from "../src/runtime/durable/index.js";
+import * as trace from "../src/runtime/trace.js";
+import * as store from "../src/runtime/store/index.js";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { forth } from "./log-reader-both.js";
+import { own } from "./log-durable-own.js";
+import { stories } from "./log-reader-turns.js";
+import { type DurableKit, DurableWorld } from "./log-durable-world.js";
+import { type Mutation, eachMutant } from "./mutant.js";
+import { ALL, COPY, type Kit, type Program, SINK, type Setting, type Source, TIMED, script } from "./log-reader-world.js";
+
+const worlds = (k: DurableKit): DurableKit => { const kit: DurableKit = { ...k, world: (p, o) => new DurableWorld(kit, p, o) }; return kit; };
+const KIT = worlds({ reader, rules, native, runtime, store, durable, trace });
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-durable-"));
+let failed = 0;
+const number = (name: string, or: number): number => { const i = process.argv.indexOf(name); return i < 0 ? or : Number(process.argv[i + 1]); }, count = number("--count", 60);
+const asked = process.argv.slice(2).filter((a) => /^[a-z]+$/.test(a)), only = (section: string): boolean => !asked.length && !process.argv.includes("--mutations") || asked.includes(section);
+const took = (t0: number): string => `${((performance.now() - t0) / 1000).toFixed(1)} s`;
+const ok = (c: boolean, what: string): boolean => { if (!c) { failed++; console.log(`FAIL ${what}`); } return c; };
+async function program(s: Source, name: string, reads: Record<string, string>, appends: Record<string, string>): Promise<Program> {
+  const pair = load(s.service, s.component);
+  return { name, source: s, service: pair.service, component: pair.component, generated: await loadGenerated(pair, dir, `p_${pair.component.name}`), reads, appends };
+}
+const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "tries" });
+const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
+const sink = await program(SINK, "sink", { jobs: "out" }, {});
+const timed = await program(TIMED, "timed", { jobs: "in" }, {});
+const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
+const told = (kit: Kit, s: (typeof stories)[number]): string | null => bad(() => { s.run(kit, { copy, all, sink, timed } as never); });
+// ---------------------------------------------------------------- mutations
+const D = "runtime/durable/index.ts", R = "runtime/log/reader.ts", T = "runtime/trace.ts", I = "runtime/index.ts";
+const mutations: Mutation[] = [
+  { name: "C1: a step on a message of a log is in the trace as one of a timer", file: D, from: "Object.assign(cap, { of: \"log\", hand, who } satisfies Partial<Capture>);", to: "Object.assign(cap, { hand, who } satisfies Partial<Capture>);" },
+  { name: "C1: the trace does not say that a message is given again", file: D, from: "...(hand.held && { held: true as const }), ", to: "" },
+  { name: "C1: the key names the instance, whoever has it", file: D, from: "(per ? this.inner.ownerOf(key as string) : ONE)", to: "(per ? String(key).slice(1) : ONE)" },
+  { name: "C1: each key has an instance of its own where the component is one for all", file: D, from: "(per ? this.inner.ownerOf(key as string) : ONE)", to: "(per ? this.inner.ownerOf(key as string) : String(key).slice(1))" },
+  { name: "C1: a step that threw is told each time", file: D, from: "if (this.causes.get(who) !== why) {", to: "if (this.causes.get(who) !== why || why) {" },
+  { name: "C1: a step that was refused is told to nobody", file: D, from: "      else if (!this.opts.onViolation) tell(", to: "      else if (this.opts.onViolation) tell(" },
+  { name: "C1: a message of which the host threw is taken for one that was given", file: D, from: "return over ? \"off\" : its ?? \"refused\";", to: "return over ? \"off\" : its ?? { outcome: \"received\", events: [], sent: [] };" },
+  { name: "C2: the log's part is not in the commit", file: D, from: "clock: part.clock, ...(part.logs && { logs: part.logs }) });", to: "clock: part.clock });" },
+  { name: "C2: what was appended is handed to a peer too", file: D, from: "sent = did ? did.rest : o.sent ?? [];", to: "sent = o.sent ?? [];" },
+  { name: "C2: nobody hears of what was committed", file: D, from: "if (part) this.ofStore(x, () => this.reader!.after(x, res, part, did));", to: "if (part && res !== \"ok\") this.reader!.after(x, res, part, did);" },
+  { name: "C2: the hand is not said to the reader", file: D, from: "o.sent ?? [], o.hand), sent", to: "o.sent ?? []), sent" },
+  { name: "C2: the logs do not hear that a later run has the store", file: D, from: "answered fenced`);\n      this.logs?.run.lost();", to: "answered fenced`);", also: [["is ${result.F}`);\n      this.logs?.run.lost();", "is ${result.F}`);"]] },
+  { name: "C3: a client without room is told of an error", file: D, from: "if (inp && isA(e, NoRoom)) room = true;", to: "if (!inp && isA(e, NoRoom)) room = true;" },
+  { name: "C3: a timer without room is forgotten", file: D, from: "      this.reader!.waits(who, () => { this.alone(", to: "      if (!who) this.reader!.waits(who, () => { this.alone(" },
+  { name: "C3: a settlement without room is owed by nobody", file: D, from: "      this.storeError(e);\n      this.owe(x);\n      return e;", to: "      return e;" },
+  { name: "C3: a step on a message of a log without room is taken for one that was refused", file: D, from: "if (isA(e, NoRoom)) return \"room\";", to: "if (isA(e, NoRoom)) return \"refused\";" },
+  { name: "C4: the check of an instance does not look at the logs", file: D, from: "const wrong = its.verdict === \"pass\" && this.reader ? this.ofStore(x, () => this.reader!.check(x, D)) : []", to: "const wrong: string[] = []" },
+  { name: "C4: a log whose check fails goes on", file: R, from: "if (wrong.length) this.logs.shut.set(", to: "if (wrong.length > 9) this.logs.shut.set(" },
+  { name: "C5: the ports of a log have a ledger as those of a broker", file: D, from: "    if (this.logs) nativeOf.add(opts);\n", to: "" },
+  { name: "C5: a program with a log is taken without one", file: D, from: "refuseClauses(generated.service, this.logs !== undefined);", to: "refuseClauses(generated.service, true);" },
+  { name: "C5: the host names the instances as it likes", file: D, from: "if (this.logs?.served.reads.size && opts.instanceKey) throw", to: "if (this.logs?.served.reads.size === -1) throw" },
+  { name: "doubted: the messages of such a log are given", file: R, from: "if (this.reader.shut(this.of.log) !== undefined) return undefined;", to: "if (this.reader.shut(this.of.log) === \"\") return undefined;" },
+  { name: "doubted: a step appends to such a log", file: R, from: "this.open(into); const refuse", to: "const refuse" },
+  { name: "OL-18: the length of a text is not looked at", file: R, from: "return n > most ? `a text", to: "return n < 0 ? `a text" },
+  { name: "OL-18: the length of a text is that of its letters", file: R, from: "Buffer.byteLength(JSON.stringify(v), \"utf8\")", to: "JSON.stringify(v).length" },
+  { name: "OL-18: half of a surrogate pair is a text", file: R, from: "return \"a text with half", to: "if (!v) return \"a text with half" },
+  { name: "OL-18: the name of an instance has any length", file: D, from: "    ask(this.inner.sem.opts.per, Runtime.instanceKey(x), \"the name of the instance\");\n", to: "" },
+  { name: "trace: what was appended is in no step", file: I, from: "          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });\n", to: "" },
+  { name: "trace: a right trace is refused, as what was appended is counted among the queues", file: T, from: "          if (durable && sem.ports[portOf(y.port)]?.append) continue;\n", to: "" },
+];
+/** each part of the gate, short: what it finds, or null */
+function short(kit: DurableKit): string | null {
+  for (const s of own) { const why = bad(() => { s.run(kit, { copy, all, sink }); }); if (why) return `own, ${s.name}: ${why}`; }
+  for (const programs of [[copy, sink], [all, sink]]) {
+    const why = bad(() => {
+      const base = run(programs, {}, kit), seen = new Map<string, number>();
+      // (of each kind of commit the first two)
+      for (const [k, { kind }] of base.kinds) { const n = (seen.get(kind) ?? 0) + 1; seen.set(kind, n); if (n < 3 && run(programs, { fullAt: k }, kit).result() !== base.result()) throw new Error(`with no room at ${k}, a commit of the kind ${kind}, it comes to something else`); }
+      for (const k of base.apart.filter((_, i) => i > 110 && i % 12 === 3)) { const why = trip(programs, k, base.result(), {}, kit); if (why) throw new Error(why); }
+      for (let k = 3; k < base.points; k += 29) if (run(programs, { killAt: k }, kit).result() !== base.result()) throw new Error(`killed at ${k} it comes to something else`);
+    });
+    if (why) return `crash: ${why}`;
+  }
+  for (const s of stories) if (!s.alone) { const why = told(kit, s); if (why) return `turns, ${s.name}: ${why}`; }
+  return null;
+}
+/** the run whose call `k` throws comes to the same */
+function trip(programs: Program[], k: number, want: string, o: Setting = {}, kit = KIT): string | null {
+  const why = bad(() => { const w = new DurableWorld(kit, programs, { ...o, tripAt: k }).trying(); w.open(); script(w); if (w.result() !== want) throw new Error(`it comes to\n${w.result()}\nand not to\n${want}`); });
+  return why && `the call ${k} throws${o.fullAt === undefined ? "" : `, and the commit ${o.fullAt} finds no room`}: ${why}`;
+}
+function run(programs: Program[], o: Setting = {}, kit = KIT): DurableWorld { return new DurableWorld(kit, programs, o).all((w) => { script(w); }) as DurableWorld; }
+
+try {
+  if (only("turns")) {
+    const t0 = performance.now(), its = stories.filter((s) => !s.alone);
+    for (const s of its) { const why = told(KIT, s); ok(why === null, `${s.name}: ${why}`); }
+    console.log(`turns: ${its.length} stories, ${took(t0)}`);
+  }
+  if (only("own")) {
+    const t0 = performance.now();
+    for (const s of own) { const why = bad(() => { s.run(KIT, { copy, all, sink }); }); ok(why === null, `${s.name}: ${why}`); }
+    console.log(`own: ${own.length} stories, ${took(t0)}`);
+  }
+  if (only("both")) {
+    const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, sets = [[copy, sink], [all, sink], [copy, all, sink], [copy]];
+    for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { forth(KIT, sets[seed % sets.length]!, seed, met); }); ok(why === null, `seed ${seed}: ${why}`); }
+    console.log(`both ways: ${count} runs of the runtime in viz run, ${met.steps} actions, ${met.gaps} markers, ${met.kills} killed, ${took(t0)}`);
+  }
+  if (process.argv.includes("--mutations")) {
+    const t0 = performance.now(), names = process.argv.slice(2).filter((a) => a.includes(" ")), none = short(KIT);
+    ok(none === null, `the short gate without a mutation: ${none}`);
+    console.log(`the short gate: ${took(t0)}`);
+    await eachMutant(mutations.filter((m) => !names.length || names.some((n) => m.name.startsWith(n))), async (m, _c, load) => {
+      const mutant = worlds({
+        reader: await load(R) as DurableKit["reader"], rules: await load("runtime/log/rules.ts") as DurableKit["rules"], native: await load("runtime/log/native.ts") as DurableKit["native"], runtime: await load(I) as DurableKit["runtime"],
+        store: await load("runtime/store/index.ts") as DurableKit["store"], durable: await load(D) as DurableKit["durable"], trace: await load(T) as DurableKit["trace"],
+      }), t1 = performance.now(), found = short(mutant);
+      ok(found !== null, `mutation '${m.name}' is not found`);
+      if (found) console.log(`mutation '${m.name}' (${took(t1)}): ${found.replace(/\s+/g, " ").slice(0, 220)}`);
+    }, false, false);
+    console.log(`mutations: ${mutations.length}, ${took(t0)}`);
+  }
+  if (only("trips")) for (const [name, programs] of [["copy", [copy, sink]], ["all", [all, sink]]] as const) {
+    const t0 = performance.now(), base = run([...programs]), want = base.result(), by = number("--trips", 60) ? Math.ceil(base.calls / number("--trips", 60)) : 1;
+    let n = 0;
+    for (let k = by >> 1; k < base.calls && failed < 5; k += by, n++) { const why = trip([...programs], k, want, n % 2 ? { fullAt: Math.floor(k * base.commits / base.calls * 0.9) } : {}); ok(why === null, `${name}, ${why}`); }
+    console.log(`trips, ${name}: ${base.calls} calls, ${n} runs, ${took(t0)}`);
+  }
+  if (only("crash")) for (const [name, programs] of [["copy", [copy, sink]], ["all", [all, sink]]] as const) {
+    const t0 = performance.now(), base = run([...programs]), want = base.result();
+    let n = 0;
+    const one = (what: string, o: Setting): void => {
+      n++;
+      try { const w = run([...programs], o); ok(w.result() === want, `${name}, ${what}: it comes to\n${w.result()}\nand not to\n${want}`); } catch (e) { ok(false, `${name}, ${what}: ${(e as Error).message}`); }
+    };
+    for (let k = 0; k < base.points && failed < 5; k++) one(`killed at ${k}`, { killAt: k });
+    for (let k = 0; k < base.commits && failed < 5; k++) one(`no room at ${k}`, { fullAt: k });
+    // (the settlement is made again, by this run or by the next one)
+    const settled = [...base.kinds].filter(([, { kind }]) => kind === "settlement");
+    for (const [k, { at }] of settled) for (let p = at + 1; p < at + 16 && failed < 5; p++) one(`no room at the settlement ${k}, and killed at ${p}`, { fullAt: k, killAt: p });
+    const kinds = new Set([...base.kinds.values()].map((c) => c.kind));
+    if (name === "copy") ok(["log", "timer", "delivery", "settlement"].every((c) => kinds.has(c)), `the commits are of ${[...kinds].join(", ")}`);
+    console.log(`crash, ${name}: ${base.points} points (${[...base.passed].map(([p, c]) => `${p} ${c}`).join(", ")}), ${base.commits} commits, ${n} runs, ${took(t0)}`);
+  }
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+console.log(failed ? `${failed} failed` : "log-durable: all passed");
+process.exitCode = failed ? 1 : 0;

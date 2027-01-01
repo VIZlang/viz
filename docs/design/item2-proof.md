@@ -148,14 +148,14 @@ the same entry is the same bytes everywhere). Its fields:
 | `form` | 1, the number of the form of the entry (2.6) |
 | `x`, `v`, `c`, `g` | the instance, the version the commit wrote, its commit id, the generation of its run |
 | `hprev`, `hstate` | as in the commit record (durable-proof.md 2.1), with I2-F5's fix (`hprev` is the `hstate` of the commit that wrote the state record read): the chain the checker verifies (W2, section 2.4) |
-| `kind` | what the commit is of: `delivery`, `unit`, `dead_letter`, `timer`, `timeout`, `settlement`, `observation`, `refusal`; `start` and `log` are reserved (2.6) |
+| `kind` | what the commit is of: `delivery`, `unit`, `dead_letter`, `timer`, `timeout`, `settlement`, `observation`, `refusal`, `log`; `start` is reserved (2.6) |
 | `steps` | one step for each step of the model that the commit keeps, in order, whatever the kind (R1 below); their fields are in the next table |
 | `answered` | the deliveries of its input that made no step of the model: a copy that the response index or the broker's ledger answered, a report of the broker that changes nothing of the component. Each has its `port`, `key`, `id`, `outcome`, and the `reason` or the `code`. They bind nothing |
 | `settles` | the messages that it settles by a word from outside the instance: their `queue`, the outbox `keys` (none in the log of the in-process runtime), the `ids` (a copy's `ref`), and `how`: `taken`, `lost`, or `unknown`, for an answer to a broker that does not have the message any more (rule 11 of f9-redelivery-proof.md, or a count that was behind). `operator` (the `unit`, the `reason`, the instant `at`) says that the word is a person's; `rejected` and `unread` say what the receiver did with them as the transport has it, and bind nothing |
 | `left` | the messages that it took off their queues with no word of a transport: their outbox `keys` and `ids`. A lazy receipt, or a late `Ack` that the broker passed |
 | `counted`, `beyond` | the copies the commit counted before a hand-off again (Theorem 1'): each copy's outbox `key` and message `id`; and, where they go past the `dup` budget or are out of place, the `id` of that finding and the number of `copies` past it |
 | `losses` | the losses that the commit counted against the `loss` budgets (Q12): the `port`, `key`, and the `id` of the message; `n`, 1 for a message of the component settled `lost`, and for a message of a broker the number of its sends that reached no step; `over`, how many of them are past the budget, and then `finding`, the id of their breach. No version writes it yet (M6d) |
-| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone. No version writes it yet |
+| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone |
 | `readings` | for `observation`: the counters' readings the monitors kept (`observeLines`), and the ledgers' changes: data of the monitors, which bind no counter of the model (3.1) |
 | `refusal` | for `refusal`: `steps`, what was tried and is not kept, each with no `after` (the state is the one before), the last one with the outcome `violation`; and the `violation` (`kind`, `property`, and for a `runtime_error` its `message`, `where`, `code`, `values`; `copy`, the id of a copy that no `dup` is left for; `host`, when no step of the model gives it, 3.2) |
 | `breach` | the breaches the commit recorded, each with its id (PO11 restated) |
@@ -365,8 +365,10 @@ The runtime itself reads back `first` alone, which an entry may lack, so a store
 
 **Reserved in form 1.** The kind `start`, with `instance`: the whole instance as it was at its version, with which the
 trace of an instance begins when the trace was turned on after its first step. No version writes it yet; a reader of 0.2.0 that finds one says that the trace starts
-in the middle, which it does not check, and not that it does not know the word. `losses`, for M6d. The kind `log`, with the field `log`, for a port at a log:
-a message that a step appends to a log is in its `sent` as any, and has no outbox entry.
+in the middle, which it does not check, and not that it does not know the word. `losses`, for M6d.
+
+**A port at a log.** A message that a step appends to a log is in its `sent` as any, and has no outbox entry: the commit of the step puts it there, so no settlement of it is waited for
+(W6 passes over it). What a component answers to a log (its `Ack`) is in the `events` alone: the same commit has taken it.
 
 ## 3. PO4: trace checking
 

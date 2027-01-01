@@ -99,7 +99,7 @@ export interface TraceEntry {
    *  (Of form 1, and written by no version yet) */
   losses?: { port: string; key?: Value; id?: string; n: number; over?: number; finding?: string }[];
   /** of the kind `log`, a step whose message comes from the log of a port with `log on`: the port, the name of the log, where the message is in it (the life of the log, its layout, the
-   *  piece and the offset), and whether it was given again after a hold, or stands for records that are gone. (Of form 1, and written by no version yet) */
+   *  piece and the offset), and whether it was given again after a hold, or stands for records that are gone */
   log?: { port: string; log: string; at: [life: number, layout: number, piece: number, offset: number]; held?: true; mark?: true };
   /** an observation commit: the monitors' data (no counter of the model) */
   readings?: Json;
@@ -304,7 +304,7 @@ export type WellFormed =
   | { ok: true; header: TraceHeader; entries: Map<string, TraceEntry[]> }
   | { ok: false; rule: WRule; x?: string; v?: number; why: string };
 
-const KINDS = new Set<string>(["delivery", "unit", "dead_letter", "timer", "timeout", "settlement", "observation", "refusal"] satisfies EntryKind[]);
+const KINDS = new Set<string>(["delivery", "unit", "dead_letter", "timer", "timeout", "settlement", "observation", "refusal", "log"] satisfies EntryKind[]);
 const ACTS = new Set<string>(["deliver", "redeliver", "timer", "timeout"] satisfies TraceAct["type"][]);
 const OUTCOMES = new Set<string>(["received", "rejected", "discarded", "replayed", "refused", "dead_letter", "violation"] satisfies TraceStep["outcome"][]);
 /** what this version does not know of the entry `e` (`FORM`), so that it can conclude nothing from it; null when there is nothing */
@@ -455,6 +455,8 @@ export function wellFormed(lines: string[], o: { sem: Semantics; heads?: Map<str
         if (s.after !== undefined) prev = s.after;
         // the messages appended, by outbox key (a durable log: the commit's outbox in order) or by id
         for (const y of s.sent) {
+          // (what goes to a log of the store is in the commit itself, and in no queue)
+          if (durable && sem.ports[portOf(y.port)]?.append) continue;
           j++;
           const k = durable ? `O:${e.v}:${e.c}:${j}` : (y.ref ?? y.id);
           appended.set(k, { v: e.v, c: e.c, port: y.port, ...(y.key !== undefined ? { key: y.key } : {}), id: y.id, ...(y.ref !== undefined ? { ref: y.ref } : {}) });

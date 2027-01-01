@@ -12,7 +12,7 @@ import type * as RuntimeModule from "../src/runtime/index.js";
 import type * as StoreModule from "../src/runtime/store/index.js";
 import type { Delivery, Generated, InstanceData, Outbound } from "../src/runtime/index.js";
 import type { Json } from "../src/runtime/store/canonical.js";
-import type { Change, Key, Limits, Log, Position, Snapshot } from "../src/runtime/store/types.js";
+import type { Change, CommitResult, Key, Limits, Log, Position, Snapshot, Txn } from "../src/runtime/store/types.js";
 import type { RComponent, RService, Value } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { type Action, Semantics, type State, entryTimersOf } from "../src/run/step.js";
@@ -20,7 +20,7 @@ import { type Action, Semantics, type State, entryTimersOf } from "../src/run/st
 /** the conversations of a state. The number of a message is left out: it only tells a copy from the message, and both sides count on their own */
 export const conversations = (s: State): unknown => s.cv!.map((l) => l.map((c) => ({ ...c, last: c.last && { ...c.last, id: 0 } })));
 /** the modules under test: those of the package, or the copies of a mutant */
-export interface Kit { reader: typeof ReaderModule; rules: typeof RulesModule; native: typeof NativeModule; runtime: typeof RuntimeModule; store: typeof StoreModule }
+export interface Kit { reader: typeof ReaderModule; rules: typeof RulesModule; native: typeof NativeModule; runtime: typeof RuntimeModule; store: typeof StoreModule; /** the world that the stories and the random runs are in, where it is not the one of this file */ world?: (programs: Program[], o?: Setting) => World }
 const J = JSON.stringify;
 /** the same text for the same value, whatever the order of its fields */
 export const sorted = (v: unknown): string => J(v, (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
@@ -150,17 +150,19 @@ interface Ever { at: Position; key: Key; body: Json; gone?: true; passed?: true 
 /** what a group was given of one key: up to which of its messages it is done, and what it has in hand */
 interface Given { done: number; hand?: { at: Position; mark: boolean; told: number } }
 /** What a step did, until the store takes it */
-interface Plan { p: Served; x: string; acts: Action[]; answers: boolean[]; events: string[]; after: InstanceData; sends: [log: string, key: Key, body: Json][]; hand?: { port: string; key: Key; at: Position; mark: boolean; held: boolean } }
+export interface Plan { p: Served; x: string; acts: Action[]; answers: boolean[]; events: string[]; after: InstanceData; sends: [log: string, key: Key, body: Json][]; hand?: { port: string; key: Key; at: Position; mark: boolean; held: boolean } }
 interface Model { sem: Semantics; s: State }
 
 /** the run was killed */
 export class Killed extends Error {}
+/** what the reader asked for threw, once */
+export class Trip extends Error {}
 export class Wrong extends Error {}
 interface Payload { inst: InstanceData; out: Outbound[] }
-interface Served { prog: Program; name: string; store: StoreModule.MemoryStore; rt: InstanceType<typeof RuntimeModule.Runtime>; r: ReaderModule.Reader }
+export interface Served { prog: Program; name: string; store: StoreModule.MemoryStore; rt: InstanceType<typeof RuntimeModule.Runtime>; r: ReaderModule.Reader }
 /** What is done wrong on purpose, as the controls of Theorem 3 */
 export type Control = "the appends in a second commit" | "the appends before the commit" | "the answers in a second commit";
-export interface Setting { limits?: Record<string, Partial<Limits>>; killAt?: number; fullAt?: number; control?: Control; again?: number; max?: number; stall?: { times: number; ms: number }; skew?: () => number }
+export interface Setting { limits?: Record<string, Partial<Limits>>; killAt?: number; fullAt?: number; /** the call of this number that the reader makes, to the store, to a clock or to its host, throws, and the run goes on */ tripAt?: number; control?: Control; again?: number; max?: number; stall?: { times: number; ms: number }; skew?: () => number; /** what is done to the store before a run has it */ store?: (s: StoreModule.MemoryStore) => void; /** another store, which is fenced, for one run alone: with its generation */ on?: { store: StoreModule.MemoryStore; g: number }; texts?: ReadonlyMap<string, number> }
 export const LARGEST = 4096;
 
 export class World {
@@ -168,6 +170,10 @@ export class World {
   now = 1_000; g = 0; n = 0;
   /** how many points a run has passed at which it can be killed; and how many commits were asked for */
   points = 0; commits = 0;
+  /** how many calls the reader has made of what it was given; whether one of them threw in this entry; and how many commits of steps were made */
+  calls = 0; tripped = false; steps = 0;
+  /** the calls that were made in no turn: a step of a client, of a timer or of the mail, or a record from outside */
+  readonly apart: number[] = []; private turning = false;
   logs!: ReaderModule.Logs;
   served: Served[] = [];
   readonly told: string[] = [];
@@ -184,21 +190,26 @@ export class World {
   /** of each instance, the actions of the model: for `viz run` */
   readonly acts = new Map<string, { act: Action; answers: boolean[] }[]>();
   /** the bodies that a step on record was refused for: the next time they are not */
-  private readonly refused = new Set<string>();
+  protected readonly refused = new Set<string>();
   /** what a client, and the peer of the mail, were told under an id: a copy is told the same, also by the next run */
-  private readonly said = new Map<string, string>();
+  protected readonly said = new Map<string, string>();
   private answers: boolean[] = [];
-  private plan: Plan | undefined;
+  protected plan: Plan | undefined;
+  /** the instance of a component that is not `per` key */
+  readonly one: string = "one";
   /** the body for which the step that is being made was refused */
-  private no: string | undefined;
+  protected no: string | undefined;
   constructor(readonly kit: Kit, readonly programs: Program[], readonly o: Setting = {}) {
-    this.store = new kit.store.MemoryStore({ id: "5".repeat(32) });
+    this.store = o.on?.store ?? new kit.store.MemoryStore({ id: "5".repeat(32) });
     this.watch(this.store);
     for (const p of programs) if (p.name !== undefined) this.watch(this.store.view(p.name));
-    this.store.fence(++this.g);
+    this.g = o.on?.g ?? 1;
+    if (!o.on && this.store.fence(this.g) !== "ok") throw new Error("the store is not given");
+    this.now = Math.max(this.now, this.store.times().least);
     const names = new Set(programs.flatMap((p) => [...Object.values(p.reads), ...Object.values(p.appends)]));
+    for (const name of names) this.ever.set(name, []);
+    if (this.store.logs().length) return;
     for (const name of names) {
-      this.ever.set(name, []);
       const r = kit.rules.make({ id: `log-${name}`, limits: { largest: LARGEST, ...o.limits?.[name] }, type: null });
       this.put(name, r);
     }
@@ -224,26 +235,76 @@ export class World {
   private watch(s: StoreModule.MemoryStore): void {
     const commit = s.commit.bind(s), change = s.change.bind(s), ask = (logs: readonly { log: string; changes: readonly Change[] }[], f: () => ReturnType<typeof commit>): ReturnType<typeof commit> => {
       this.point();
-      if (this.commits++ === this.o.fullAt) return "full";
-      const r = f();
+      if (this.commits++ === this.o.fullAt) { this.plan = this.no = undefined; return "full"; }
+      const r = this.asks(f);
+      // (the step is made again later, and is another one then)
+      if (r === "full") this.plan = this.no = undefined;
       if (r === "ok") this.took(logs);
       this.point();
       return r;
     };
-    s.commit = (x, v, g, T) => ask(T.logs ?? [], () => commit(x, v, g, T));
+    s.commit = (x, v, g, T) => { this.before(s, x, T); return ask(T.logs ?? [], () => { const r = commit(x, v, g, T); if (r === "ok") this.steps++; return r; }); };
     s.change = (g, T) => (this.served.length || this.g > 1 ? ask(T.log ? [T.log] : [], () => change(g, T)) : change(g, T));
   }
 
+  /** the store is asked */
+  asks: (f: () => CommitResult) => CommitResult = (f) => f();
+  /** a commit that the store is asked for, where the world does not make it itself */
+  protected before(_s: StoreModule.MemoryStore, _x: string, _T: Txn): void { /* (`commit` has said what it is) */ }
+
   // -------------------------------- a run
-  open(): this {
+  /** the run on the logs */
+  protected begins(): void {
     const { kit, o } = this;
-    if (this.store.fence(++this.g) !== "ok") throw new Error("the store is not given");
+    if (!o.on && this.store.fence(++this.g) !== "ok") throw new Error("the store is not given");
     this.plan = this.no = undefined;
     const from = this.now;
-    this.logs = new kit.reader.Logs({
-      store: this.store, g: this.g, id: () => this.id(), now: () => this.now + (o.skew?.() ?? 0), lasts: () => this.now - from,
+    o.store?.(this.store);
+    this.logs = new kit.reader.Logs(this.trips({
+      store: this.trips(this.store), g: this.g, id: () => this.id(), now: () => this.now + (o.skew?.() ?? 0), lasts: () => this.now - from, lost: () => { this.told.push("lost"); },
       stalled: (s) => this.told.push(`stalled ${s.port} ${s.key} ${s.at[3]} ${s.why} ${s.times}`), shut: (s) => this.told.push(`shut ${s.open - s.shut} ${s.lasted}`), full: (f) => this.told.push(`full ${f.log} ${f.group ?? ""}`),
-    });
+    } satisfies ConstructorParameters<typeof ReaderModule.Logs>[0]));
+    const { logs } = this, turn = logs.turn.bind(logs);
+    logs.turn = () => { this.turning = true; try { return turn(); } finally { this.turning = false; } };
+    // (a host makes what threw again. A turn came to nothing; of a record from outside it looks whether it is there)
+    if (o.tripAt === undefined) return;
+    const its = logs.turn, append = logs.append.bind(logs), sound = logs.sound.bind(logs);
+    logs.turn = () => this.again(its, () => ({ did: true }));
+    logs.append = (...a) => (this.turning ? append(...a) : this.again(() => append(...a), () => "full"));
+    logs.sound = () => this.again(sound);
+  }
+  /** what is called of it is counted, and one call throws */
+  private trips<T extends object>(of: T): T {
+    return new Proxy(of, { get: (t, k) => { const v = Reflect.get(t, k) as unknown; return typeof v !== "function" ? v : (...a: unknown[]) => { if (!this.turning) this.apart.push(this.calls); if (this.calls++ === this.o.tripAt) { this.tripped = true; throw new Trip(`the call ${this.calls - 1}, of ${String(k)}`); } return (v as (...q: unknown[]) => unknown).apply(t, a); }; } });
+  }
+  /** an entry of the host. One that threw is made again, or is over: then `or` says what it came to */
+  protected again<T>(f: () => T, or?: () => T | undefined): T {
+    for (;;) {
+      this.tripped = false;
+      try { return f(); } catch (e) { if (!this.tripped && !(e instanceof Trip)) throw e; const r = or?.(); if (r !== undefined) return r; }
+    }
+  }
+  /** what a host does where something can throw: another run where this one does not begin; and a client does not ask again for what is on record */
+  trying(): this {
+    const open = this.open.bind(this), client = this.client.bind(this), timers = this.timers.bind(this), mail = this.mail.bind(this);
+    this.open = () => this.again(open);
+    this.client = (s, x, port, msg, values, opts = { id: `own-${++this.n}` }) => { const { steps } = this; return this.again(() => client(s, x, port, msg, values, opts), () => (this.steps > steps ? { outcome: "received", events: [], sent: [] } : undefined)); };
+    this.timers = (s, x) => this.again(() => timers(s, x), () => true);
+    this.mail = () => this.again(mail, () => true);
+    return this;
+  }
+  /** what the binding says of a component */
+  protected bound(prog: Program): Omit<ReaderModule.Served, "instance" | "step"> {
+    const { o } = this, name = prog.name ?? "";
+    return {
+      ...(prog.name !== undefined && { component: prog.name }), set: `set-${name}`, service: prog.service, ...(o.texts && { texts: o.texts }),
+      reads: new Map(Object.entries(prog.reads).map(([port, log]) => [port, { log, group: `g-${name}-${port}`, again: o.again ?? 2_000, stall: o.stall ?? { times: 3, ms: 60_000 } }])), appends: new Map(Object.entries(prog.appends)),
+      given: (_port, body) => { const [msg, ...values] = body as [string, ...Json[]]; return { msg, values }; }, body: (_port, msg, values) => [msg, ...values] as Json,
+    };
+  }
+  open(): this {
+    const { kit } = this;
+    this.begins();
     this.served = this.programs.map((prog): Served => {
       const store = prog.name === undefined ? this.store : this.store.view(prog.name), opts = {
         clock: () => this.now, externals: { pay: (b: Value) => this.answer("pay", String(b)), slow: (b: Value) => this.answer("slow", String(b)) },
@@ -252,10 +313,8 @@ export class World {
       kit.native.nativeOf.add(opts);
       const s = { prog, name: prog.name ?? "", store, rt: new kit.runtime.Runtime(prog.generated, opts) } as Served, per = !!prog.component.per;
       s.r = this.logs.serve({
-        ...(prog.name !== undefined && { component: prog.name }), set: `set-${prog.name ?? ""}`, service: prog.service,
-        reads: new Map(Object.entries(prog.reads).map(([port, log]) => [port, { log, group: `g-${s.name}-${port}`, again: o.again ?? 2_000, stall: o.stall ?? { times: 3, ms: 60_000 } }])), appends: new Map(Object.entries(prog.appends)),
-        instance: (_port, key) => (per ? String(key).slice(1) : "one"),
-        given: (_port, body) => { const [msg, ...values] = body as [string, ...Json[]]; return { msg, values }; }, body: (_port, msg, values) => [msg, ...values] as Json,
+        ...this.bound(prog), of: store.component,
+        instance: (_port, key) => (per ? String(key).slice(1) : this.one),
         step: (x, port, key) => this.hands(s, x, port, key),
       });
       return s;
@@ -263,7 +322,7 @@ export class World {
     return this;
   }
   /** what a host function answers: by the body, and for one with n by what is on record, so that a step which is made again hears the same */
-  private answer(name: "pay" | "slow", b: string): boolean {
+  protected answer(name: "pay" | "slow", b: string): boolean {
     let r = name === "slow" && b.includes("w");
     if (name === "pay" && !(r = !this.always.has(b) && (!b.includes("n") || this.refused.has(b)))) this.no = b;
     this.answers.push(r);
@@ -271,7 +330,7 @@ export class World {
   }
 
   // -------------------------------- C1 to C4: what the durable runtime does
-  private read(s: Served, x: string): { D: Snapshot; was: Payload | null } { const D = s.store.read(x); return { D, was: D.state ? D.state.payload as unknown as Payload : null }; }
+  protected read(s: Served, x: string): { D: Snapshot; was: Payload | null } { const D = s.store.read(x); return { D, was: D.state ? D.state.payload as unknown as Payload : null }; }
   /** a step begins from what is on record, and nothing is left of one that was not made */
   private put0(s: Served, x: string, was: Payload | null): void { s.rt.importInstance(x, was ? JSON.parse(J(was.inst)) as InstanceData : null); this.answers = []; this.no = undefined; this.plan = undefined; }
   /** C1: one hand-over */
@@ -335,7 +394,7 @@ export class World {
     this.says(name, o, port);
     return o;
   }
-  private says(name: string, o: Pick<Delivery, "sent">, port: string): void {
+  protected says(name: string, o: Pick<Delivery, "sent">, port: string): void {
     const now = J(o.sent.filter((q) => q.port === port).map((q) => [q.id, q.msg, q.values])), had = this.said.get(name);
     if (had !== undefined && had !== now) throw new Wrong(`${name} was told ${had}, and its copy is told ${now}`);
     this.said.set(name, now);
@@ -385,20 +444,21 @@ export class World {
       if (at === Infinity || (!due.length && this.idle())) return this;
       this.now = Math.max(at, this.now + 1);
     }
-    throw new Wrong(`it does not come to rest: ${this.told.slice(-3).join("; ")}`);
+    throw new Wrong(`it does not come to rest: ${this.told.slice(-3).join("; ")}${this.hears()}`);
   }
+  /** what a host was told besides, for the text of an error */
+  protected hears(): string { return ""; }
   /** whether nothing is left that a group has not done */
   idle(): boolean { return this.served.every((s) => Object.values(s.prog.reads).every((name) => { const log = this.store.log(name)!; return log.groups.every((g) => g.rows.size === 0 || [...g.rows.values()].every((r) => !r.h && !r.m)) && log.groups.every((g) => [...log.pieces[0]!.records.from(g.floors[0]!)].every((e) => this.kit.rules.done(g, e))); })); }
   /** a run that goes through: it is killed once where the setting says, and another one goes on */
   all(f: (w: World) => void): this {
-    this.open();
-    try { f(this); } catch (e) { if (!(e instanceof Killed)) throw e; this.waits.clear(); this.open(); f(this); }
+    try { this.open(); f(this); } catch (e) { if (!(e instanceof Killed)) throw e; this.waits.clear(); this.open(); f(this); }
     return this;
   }
 
   // -------------------------------- the book
   /** the store took a commit */
-  private took(logs: readonly { log: string; changes: readonly Change[] }[]): void {
+  protected took(logs: readonly { log: string; changes: readonly Change[] }[]): void {
     if (this.plan && this.no !== undefined) this.refused.add(this.no);
     this.no = undefined;
     // (a control is told by what the run comes to, and not here)
@@ -439,18 +499,20 @@ export class World {
       for (const [n, g] of this.given) { const [c, q, key] = JSON.parse(n) as [string, string, Key]; if (c === p.name && q === port && g.hand && this.holder(p, key) === x && !has.has(key)) { g.done = g.hand.told; delete g.hand; } }
     }
   }
-  private holder(p: Served, key: Key): string { return p.prog.component.per ? (JSON.parse(key) as string).slice(1) : "one"; }
+  protected holder(p: Served, key: Key): string { return p.prog.component.per ? (JSON.parse(key) as string).slice(1) : this.one; }
+  /** the conversations that are compared */
+  protected sides(_p: Program, s: State): unknown { return conversations(s); }
   /** N5: the same step in the model: each action is one that it allows there, and the events and the state are the same */
   private model({ p, x, acts, answers, events, after }: Plan): void {
     const id = `${p.name}|${x}`, { service, component } = p.prog;
     let m = this.models.get(id);
     if (!m) {
       const impl = new DslComponent(component, service), sem = new Semantics(service, impl, { ...(component.per ? { per: component.per.type } : {}), timers: component.timers ?? [], entryTimers: entryTimersOf(impl.variables()) });
-      const s = (sem.initial(component.per ? { key: `#${x}` } : {}) as { state: State }).state;
+      const s = (sem.initial(component.per ? { key: x[0] === "#" ? x : `#${x}` } : {}) as { state: State }).state;
       this.models.set(id, m = { sem, s });
       this.acts.set(id, []);
     }
-    const timed = m.s.now !== undefined, all: string[] = [], seen = (s: State): string => sorted([s.v, conversations(s), timed ? s.tm : null, s.mon]);
+    const timed = m.s.now !== undefined, all: string[] = [], seen = (s: State): string => sorted([s.v, this.sides(p.prog, s), timed ? s.tm : null, s.mon]);
     const list = [...(timed && after.state.now! > m.s.now! ? [{ type: "advance", ms: after.state.now! - m.s.now! } as Action] : []), ...acts];
     const go = (a: Action): void => {
       let r: ReturnType<Semantics["step"]>;
@@ -491,5 +553,17 @@ export class World {
   }
   /** what each log has, key by key, and each instance: the same after a run that was killed as after one that was not */
   result(): string { return sorted([[...this.ever].map(([name, l]) => { const by: Record<string, Json[]> = {}; for (const e of l) (by[e.key] ??= []).push(e.body); return [name, Object.entries(by).sort(([a], [b]) => (a < b ? -1 : 1))]; }), this.served.map((s) => s.store.list().sort().map((x) => [x, this.read(s, x).was!.inst.state.v]))]); }
+}
+export const worldOf = (kit: Kit, programs: Program[], o: Setting = {}): World => kit.world?.(programs, o) ?? new World(kit, programs, o);
+
+/** what goes in, and the clients */
+export function script(w: World, n = 0): void {
+  const copyOf = w.served.find((s) => s.name === "copy"), allOf = w.served.find((s) => s.name === "all");
+  const put = (key: string, body: string, at: number): void => { if (w.ever.get("in")!.length > at) return; if (w.logs.append("in", [{ log: "in", key: JSON.stringify(key), body: ["Entry", body] }] as never) === "full") put(key, body, at); };
+  ["a:1", "a:n1", "b:1", "a:w1", "b:n2", "c:w2", "a:3", "b:w3"].forEach((t, i) => { const [k, b] = t.split(":"); put(`#${k}`, `#${b}.${n}`, i); });
+  const go = (): void => { if (allOf) for (let i = 0; i < 4; i++) { w.client(allOf, w.one, "adm", "Go", []); w.quiet(); } };
+  w.quiet();
+  if (copyOf) { const r = w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); if (r === "room") w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); }
+  w.quiet(); go(); w.end();
 }
 export type { Change, Log };

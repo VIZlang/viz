@@ -95,7 +95,7 @@ const MADE_NAMES: [string, string][] = [
 const ESCAPES = new Set(["BadMessage", "EngineError", "RunStopped", "Malformed"]);
 /** what the errors of each file of the runtime hold as it is: of the program, of the host's options, or a number */
 const UNCHOSEN: Record<string, string[]> = {
-  "durable/index.ts": ["quoted(entity)", "needs.slice(0, 8).map(quoted).join(\", \")", "needs.length", "String(g)", "name", "min", "String(v)", "port", "k", "AGED_MAX", "a.expiry + a.skew", "not", "not === this.g ? \"this run, which has not ended\" : \"above this run's\"", "t", "String(as)"],
+  "durable/index.ts": ["quoted(entity)", "needs.slice(0, 8).map(quoted).join(\", \")", "needs.length", "String(g)", "name", "min", "String(v)", "port", "k", "[...this.logs.served.reads.keys()][0]", "AGED_MAX", "a.expiry + a.skew", "not", "not === this.g ? \"this run, which has not ended\" : \"above this run's\"", "t", "String(as)"],
   "errors.ts": ["CHAIN"],
   "frontend.ts": ["p.name", "log.name"],
   "hooks.ts": ["hook"],
@@ -200,6 +200,36 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const q = await open(hurt, { shop, mail: mail2 }), q1 = await serve(q, "shop", shop), q2 = await serve(q, "mail", mail2);
       same([q.view("shop").quarantined!().map((x) => x.x), q.view("mail").quarantined!().map((x) => x.x), await add(q1.url, "x", "7"), (await add(q2.url, "x", "3")).status === 200, await add(q2.url, "z", "1")], [[], ["x"], got(7), false, got(1)], "one instance of one component is stopped");
       await q1.close(); await q2.close(); end(q);
+
+      // the host fences for all of them, before its own work on the logs; then each begins as if it were alone
+      const early = fresh(), step = (h: Run, name: string, v: number) => { const s = h.view(name); return s.commit("x", v, h.generation, L.prepare({ read: s.read("x"), c: `s${++n}.1`, g: h.generation, payload: { v }, step: "in", index: new Set(), acked: new Set(), firstOfRun: false })); };
+      const record = (h: Run) => fs.existsSync(path.join(early, `STOP-${h.generation}`)), stop = (h: Run, name: string) => { h.view(name).stop(h.generation, { reason: L.CLEAN_STOP }); };
+      const h1 = await open(early, both, { create: true });
+      same([h1.fence(), h1.fence(), h1.view("shop").logs!(), h1.view("shop").look!().list(), h1.view("shop").fence(h1.generation), h1.view("shop").fence(h1.generation), step(h1, "shop", 0)], ["ok", "ok", [], [], "ok", "fenced", "ok"], "the host's fence, and the start of the first one");
+      // (it stops before the other has begun: the run goes on, and has no stop record)
+      stop(h1, "shop");
+      same([record(h1), h1.ending(), h1.view("shop").fence(h1.generation), h1.view("mail").look!().list(), h1.view("mail").fence(h1.generation), step(h1, "mail", 0)], [false, undefined, "fenced", [], "ok", "ok"], "one that stops before the other has begun");
+      stop(h1, "mail");
+      same([record(h1), await over(h1)], [true, "closed"], "the end of both"); end(h1);
+      // a program that is another one is refused before anything is written, by the host's fence as by a look
+      const was2 = files(early), h2 = await open(early, { shop, mail: mail2 });
+      let refusal: unknown;
+      try { h2.fence(); } catch (e) { refusal = h2.refusal(e); }
+      h2.abandon("refused");
+      same([(refusal as { code?: unknown } | undefined)?.code, files(early)], ["runtime.store_other_program", was2], "another program, at the host's fence");
+      // given up before any of them has begun, and where the first one failed as it began: each has its stop record, and the next start goes on from what is there
+      const h3 = await open(early, both); h3.fence(); stop(h3, "mail");
+      same(h3.view("mail").fence(h3.generation), "fenced", "one that was stopped before it began"); h3.abandon("the host gave it up");
+      const h4 = await open(early, both); h4.fence(); h4.view("shop").fence(h4.generation); h4.view("shop").stop(h4.generation, { reason: "it failed as it began" });
+      same([record(h3), record(h4)], [true, false], "the stop records of two runs that were given up"); h4.abandon("the first one failed");
+      same(record(h4), true, "once the host has given it up");
+      // (closed alone, as a run that was killed: no record, and nothing is lost)
+      const h5 = await open(early, both); h5.fence(); end(h5);
+      const h6 = await open(early, { shop });
+      same([record(h5), h6.fence(), h6.view("shop").look!().list(), h6.view("shop").fence(h6.generation), h6.view("shop").stops().stopped, step(h6, "shop", 1)], [false, "ok", ["x"], "ok", [h1, h3, h4].map((h) => h.generation), "ok"], "the next start, with one of them");
+      // (it is given alone, and the look after the fence reads no file)
+      const h6s = h6.view("shop"); await patched("openSync", () => (() => { throw new Error("a file is read"); }) as never, async () => { same(h6s.look!().list(), ["x"], "a look after the host's fence"); });
+      stop(h6, "shop"); end(h6);
 
       // a new folder; the disk fills, and has room again: each is told once, and what a killed run kept of the disk goes before anything is written
       const floor = COMPACT.floor, sizes = { ...E.SIZES };
@@ -1901,7 +1931,13 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "'replaces' is of every component", gate: "components", edits: [{ from: "Object.hasOwn(replaces, name) ? replaces[name] : undefined", to: "Object.values(replaces)[0]" }] },
   { name: "a component that stops ends the run", gate: "components", edits: [{ from: "if (this.engine.serving().some((c) => c !== of) && !reason.endsWith(REFUSED)) {", to: "if (!this.g) {" }] },
   { name: "the word of a peer is of one component", gate: "components", edits: [{ from: "some((c) => c !== of) && !reason.endsWith(REFUSED)) {", to: "some((c) => c !== of)) {" }] },
-  { name: "each component that begins fences the store", gate: "components", edits: [{ from: "if (this.begun) return this.on(() => this.engine.fence(h, of));", to: "" }] },
+  { name: "the host's fence is the start of the first component", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.served.set(of, null); this.early.add(of); }", to: "this.served.set(of, null); }" }] },
+  { name: "the stop record waits for those alone that have begun", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "if (r === \"ok\") for (const of of all) { this.served.set(of, null); this.early.add(of); }", to: "if (r === \"ok\") this.served.clear();" }] },
+  { name: "a component begins after its stop", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "      this.early.delete(of);\n", to: "" }] },
+  { name: "the host's fence asks for no program", gate: "components", edits: [{ from: "if (all && !this.looked) this.look(all[0]);", to: "" }] },
+  { name: "a second fence of the host is the start of a component", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(", to: "if (this.begun) return this.on(" }] },
+  { name: "a look after the host's fence reads the whole log", gate: "components", edits: [{ from: "(this.checks.size > 1 || this.hosted)) return", to: "this.checks.size > 1) return" }] },
+  { name: "each component that begins fences the store", gate: "components", edits: [{ from: "if (this.begun) return all ? \"ok\" : this.on(() => this.engine.fence(h, of));", to: "" }] },
   { name: "the damaged commit of one component stops all", gate: "components", edits: [{ from: "return this.engine.quarantined(of); }", to: "return [undefined, \"mail\"].flatMap((c) => this.engine.quarantined(c)); }" }] },
   { name: "a second name is not tried", gate: "components", edits: [{ from: "const why = probe(files, nonce, second);", to: "const why = probe(files, nonce);" }] },
   { name: "the room that a killed run kept stays until the fence", gate: "components", edits: [{ from: "/^(?:tmp-(?=\\d+-)|ROOM-(?=\\d+$))(\\d+)/", to: "/^(?:tmp-(?=\\d+-))(\\d+)/" }] },

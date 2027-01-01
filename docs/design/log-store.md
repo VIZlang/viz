@@ -258,7 +258,12 @@ asked when a port is bound.
 | the lock, the generation and the fence; the order of the commits; the clock; the logs; the disk | its instances, its program, its records, its stop |
 
 - *One fence.* The first component that begins fences the store. The others join with the same generation. One that has
-  stopped does not begin again in the same run.
+  stopped does not begin again in the same run. *A host that has work of its own on the logs* (it makes them, and
+  registers the groups) needs the fence before any of them begins: `fence()` of what `openComponents` gives. It asks for
+  the programs first, so a program that is another one is refused with no file changed. Then it fences for all components
+  that were given: each still begins with its own fence, once, and the run has its stop record when each has stopped,
+  also one that never began. So a component that stops before another one has begun ends nothing. A host that gives the
+  start up calls `abandon`, which writes the record. `close` alone writes none then, as if the run had been killed.
 - *One component ends by an error of its own:* the others go on, and the run is not over. What it has not done stays in
   the folder, for the next start.
 - *One stop record,* written when the last component has stopped, with a word of each. Until then the run can still

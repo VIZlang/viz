@@ -44,7 +44,8 @@
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
 // provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
 // "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), or whose step finds no room
-// on a broker's queue while messages there are not settled (f9-redelivery-proof.md 9.4), not taken: the
+// on a broker's queue while messages there are not settled (f9-redelivery-proof.md 9.4), or, with "reason": "room", one whose
+// step appends to a log of the store that has no room, or finds the disk full (log-proof.md 5.1), not taken: the
 // sender sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500
 // {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
@@ -1047,11 +1048,15 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
       reason: "acknowledgement",
       error: `${port}?${msg}: the broker may have taken the Ack of the last message of this key, or have given that message up: hand this delivery over again once the Ack is answered, or the message is reported`,
     } : {}),
+    ...(d.outcome === "deferred" && d.reason === "room" ? {
+      reason: "room",
+      error: `${port}?${msg}: the step appends to a log that has no room for it now, or the disk is full; nothing has changed: send it again later`,
+    } : {}),
     ...(d.outcome === "ignored" ? { reason: d.reason } : {}),
     // F9': a dead letter's event is a fact: what it broke is told, and it is not refused. One that this message showed, before it
     ...(d.violated ? { violated: d.violated } : {}),
     ...(d.inferred ? { inferred: d.inferred } : {}),
-    ...(d.outcome === "deferred" && d.reason !== "receipt" && d.reason !== "retention" && d.reason !== "acknowledgement" ? {
+    ...(d.outcome === "deferred" && d.reason !== "receipt" && d.reason !== "retention" && d.reason !== "acknowledgement" && d.reason !== "room" ? {
       error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
         + "still in flight included; retry later",
     } : {}),
