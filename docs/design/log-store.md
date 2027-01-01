@@ -310,9 +310,30 @@ full, and the store writes only what is small and keeps the logs going:
 The clock is among them because nothing leaves by age before the time is on record.
 
 **What makes the room.** A record that has left gives nothing back by itself. A file goes when no log has a body in it,
-and after a compaction. So while the disk is full a compaction comes as soon as the log since the last snapshot,
-together with the files in which there is no body any more, is longer than 4 KB and than the snapshot, in place of 16
-MiB. It needs room for the new snapshot, and is put off while there is none.
+and after a compaction. So while the disk is full a compaction comes as soon as it gives back more than 4 KB and more
+than the last snapshot, in place of 16 MiB. What it gives back is the segments since that snapshot in which no log has a
+body, and the files of bodies that are of no more use. It is left out where there is no room for the new snapshot, and
+where the new snapshot and the next segment would take more than goes: one that wins nothing uses up the room.
+
+**After a compaction the next one comes only when something was added since.** This holds on every disk, full or not.
+What counts for the next one is what others wrote after it. What it wrote itself does not count: the first frame of its
+segment, which has the programs of all components of the run, and the bodies that are written again. So 0 bytes count
+after each, whatever the snapshot, the programs, the number of instances and the 16 MiB or 4 KB are. A body that was
+written again counts once it has left there. It follows that the work is bounded by what was written:
+
+- *Those that are made.* The next one comes when more counts than the last snapshot is long. Each byte that others write
+  counts once, and that of a body once more at the most, when it leaves. So all snapshots but the last one are together
+  shorter than twice what others wrote. (While the disk is full the file of the last body that left counts whole, once,
+  with the programs in it.)
+- *Those that are not made,* since there is no room or nothing to win. Each costs the making of the snapshot in memory,
+  and what was written of it is deleted. None is tried again by the time alone. The next one comes after a commit, once a
+  quarter of that snapshot was added, or of what makes a compaction due if that is more. So these snapshots, but the
+  last one, are together no longer than four times what was added. A disk that becomes full, or has room again, gives
+  one try more.
+- *A start* counts all that is there, with its own first frame. So it gives one compaction more at the most.
+
+Gates: `edges` of `test/log-engine.ts` plays a host that compacts as soon as it may, with no least size, and holds the
+first bound and the 0; `components` of `test/store-folder.ts` counts them in a folder on a full disk, made and not made.
 
 **What the store does needs a little room itself:** some hundred bytes for a frame that takes something away, and the
 snapshot, which is as large as all that is alive without the bodies. The reserve is that room while a run goes on. A
@@ -511,9 +532,9 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 73 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`; 77 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 36 mutations | the table of section 7, a full disk, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 38 mutations | the table of section 7, a full disk, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -544,6 +565,15 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
 - **OS-7. A loss of power in an unanswered frame stops its log until somebody acts** (section 5). Ways to tell such a frame from one that was answered: (a) a sector of it that is all zeros, where the file has its full length, was never
   synced (P2, P3): the text of a frame has no zero byte, so no form changes. It rests on a disk that does not give zeros for a sector that it has lost, which has to be said and weighed; (b) the next frame, or a mark in a second file, says
   that the one before was answered: a mark that is not synced proves nothing by its absence, and one that is synced doubles the cost of a commit. *Recommended:* (a) in 0.2.x, with its proof beside point 1 of the claim and the images of the gate `crash` for it.
+- **OS-8. What is over by age can use up the last room of a full disk.** Each record that becomes too old gets a frame of its own, or shares it with the few that are due at the same moment: about 385 bytes for the frame, and 42 for each
+  record. Where a body that is needed holds the segments, no compaction can follow, and these frames win nothing. Measured: with 400 records that stay and 27 KB of room, the room was gone within a second, in about 60 frames for 97 records, and
+  17 records past their age stayed until there was room. Nothing is lost by it, and a compaction that wins nothing no longer takes a part of it (section 6). Ways: (a) while the disk is full, the run takes away what is over by age in one frame for each beat,
+  with up to 256 records, in place of one as soon as a record is due; the 97 would take 5 KB; (b) the clock is then put on record with such a frame alone; (c) the store keeps the last part of the room (64 KB of the reserve) for the frames that
+  let a whole file go. (a) and (b) are in the run (`ages` and `beat` of log/reader.ts), (c) is in the store. *Recommended:* (a) in 0.2.x, since it is small and changes no form; then (c), which is the one that gives a bound, with a gate that fills the disk to the last byte.
+- **OS-9. Who reads a stopped log from outside is not told.** When a log is stopped (`log_damaged`), an append from outside is an error that says why, and the host has a notice at each start. `read` of the same log gives what is there: after one of three records was
+  lost, two, without a word. Its `next` then lies behind the gap, so a reader that keeps its place never comes back to it. It belongs in `read` of the handle (log/host.ts), which asks for the check of the log as an append does (4 µs). Ways: (a) the error
+  that an append gives; the place of the reader stays where it was; (b) a field `damaged` in the answer, beside the records; a program that was written without it goes on as if nothing were. *Recommended:* (a), and an option `{ damaged: true }` for
+  an operator who wants what is there, whose answer then has the field. It goes with a case in `test/log-host.ts` for each of the two, and a line in the specification.
 - **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an
   error of a timer without `onError`, one of a request without `onRequestError`, a breach of the store that a restart finds, a hook that threw, and a stop record that could not be written. An operator sees
   the instance, and has to know of which component it is. Ways: (a) `serveFolder` gives the name beside the internals of the log, and each line of a service, of the adapter (`http.ts`, `http-frontend.ts`) and of the

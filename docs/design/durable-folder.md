@@ -140,7 +140,7 @@ what was alive at the last one, and 32 MiB, and the files that another program k
 and with synchronous calls of `runtime.receive`, all that the host makes before it gives a turn, which nothing limits. The turn after them brings the folder back (gate `grows`: 300 steps in one turn, with a floor of 20 KB, make a log of 9 MB, and 0.3 MB remain). A compaction writes all that is alive, and nothing is answered meanwhile (open item 7).
 
 It needs room for that beside what is there. It makes its two files, the snapshot and the next segment, before it changes anything; when one finds no room (`ENOSPC`, a quota, too many open files), the part that was written is deleted, the host is told, and the run goes on with the log
-as it was. It is tried again each time the log has grown by a quarter of what makes a compaction due. A disk with no room for a commit ends the run, as before (6.4). A killed compaction may leave a snapshot that fills the disk: a start deletes the temporary files of the runs that have ended
+as it was. It is tried again once the log has grown by a quarter of what makes a compaction due, or of the snapshot that found no room, if that is more; so what the tries cost together is bounded by what was written (log-store.md 6). A disk with no room for a commit ends the run, as before (6.4). A killed compaction may leave a snapshot that fills the disk: a start deletes the temporary files of the runs that have ended
 before it writes anything.
 
 Recovery and a snapshot read and write files over

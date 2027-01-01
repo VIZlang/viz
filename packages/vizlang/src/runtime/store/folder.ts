@@ -483,11 +483,12 @@ class Watched implements Store {
   /** how long the log is before it is compacted, at the least */
   private get floor(): number { return this.engine.full ? COMPACT.full : COMPACT.floor; }
   private compact(): void {
-    const again = this.engine.hindered !== undefined, from = performance.now(), r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
+    const again = this.engine.hindered !== undefined, from = performance.now(), r = this.on(() => this.engine.compact()), { base, log, need } = this.engine.sizes();
     if (r === "ok") this.paused(this.engine, from, "writing the files of the store anew");
     if (r === "later") {
-      this.wait = log + Math.max(this.floor, base) / 4;
-      if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
+      // (the next try costs as much as this one, so it waits for a part of that)
+      this.wait = log + Math.max(this.floor, base, need) / 4;
+      if (!again && this.engine.hindered !== undefined) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
     } else if (r === "ok") { this.wait = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
     if (r === "fenced") this.beaten();
@@ -594,6 +595,8 @@ class Watched implements Store {
     this.tell(now ? "the disk of the store is full: no step is taken, and nothing that is sent is kept, until there is room. What is in the logs stays there, and a record that leaves by their limits leaves. The service goes on, and asks for room again at each step. Delete nothing in the folder to make room"
       : "there is room again on the disk of the store: every step is taken as before");
     this.full = now;
+    // (what counts is another measure then)
+    this.wait = 0;
   }
   /** What a commit gives rise to, one that stands, or one that found the disk full. `of`: the component whose program has changed its state; null: none has */
   private after(r: "ok" | "full", of: string | undefined | null): void {

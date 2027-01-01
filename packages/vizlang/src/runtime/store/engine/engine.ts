@@ -69,8 +69,9 @@ export interface EngineOptions {
 interface PartOf { n: number; name: string; program?: Json }
 /** where the body of a record is: in which segment, from where on, and how long it is */
 interface Place { n: number; off: number; len: number }
-/** what the logs have of the bodies in one segment: how many, and how long they are together; `size`: of the whole file; `named`: it has its second name */
-interface Bodies { count: number; bytes: number; size: number; named: boolean }
+/** what the logs have of the bodies in one segment: how many, and how long they are together; `size`: of the whole file; `named`: it has its second name; `added`: what of `logged` is in it; `moved`: how long the bodies are that were written
+ *  again into it */
+interface Bodies { count: number; bytes: number; size: number; named: boolean; added: number; moved: number }
 /** what the last recovery found: notices (void frames beyond a seal, torn tails, clean stops), and the instances
  *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts), each with the names of the logs that the
  *  file is of; `torn`: the segments that this recovery found to end within a frame, when their run left no word of where its log ended; `empty`:
@@ -200,9 +201,13 @@ export class Engine implements Store {
   private closed = false;
   private broken: unknown = null;
   report: Report = { notices: [], quarantined: [], torn: [], empty: [] };
-  /** the bytes of the snapshot the log starts from, and of the segments after it (6.6: what a compaction would drop) */
+  /** The bytes of the snapshot the log starts from, and of what was written after it (6.6: what a compaction would drop): without what the compaction wrote itself, which is the first frame of its segment (`head` bytes) and the bodies that
+   *  are written again. At an opening: all that is there */
   private based = 0;
   private logged = 0;
+  private head = 0;
+  /** the bytes of the snapshot that the last compaction did not write, since there was no room for it, or none to be won; 0: it was written */
+  private need = 0;
 
   constructor(private readonly fs: EngineFS, private readonly o: EngineOptions) {}
 
@@ -247,9 +252,14 @@ export class Engine implements Store {
   get beaten(): boolean { return this.F > this.g; }
   /** the disk was full, and there is no reserve yet: only what makes room is written */
   get full(): boolean { return this.cramped; }
-  /** The bytes of the snapshot, and those of the log after it: a host compacts when the second pass the first (6.6). While the disk is full the files count too in which no body is any more, and which go with the next frame: it may be long
-   *  until there is one, and a compaction takes them away */
-  sizes(): { base: number; log: number } { return { base: this.based, log: this.logged + (this.cramped ? [...this.files].reduce((n, [k, b]) => n + (b.count === 0 && b.named && k !== this.n ? b.size : 0), 0) : 0) }; }
+  /** The bytes of the snapshot, and those that count for the next compaction: a host compacts when the second pass the first (6.6). They are 0 after a compaction, whatever it wrote, and grow by what others write alone. Of bodies that were
+   *  written again those count that have left since. So each byte of others counts twice at the most, and the snapshots together, without the last one, are no longer than twice what others wrote (log-store.md 6). While the disk is full: what a compaction gives back of it, which are the segments in which no body is, and the files of bodies
+   *  that are of no more use; it may be long until there is a frame after which these go. `need`: see there */
+  sizes(): { base: number; log: number; need: number } {
+    let log = this.logged;
+    for (const [k, b] of this.files) log += k > this.covered ? (this.cramped ? (b.count ? -b.added : b.moved) : Math.max(0, b.moved - b.bytes)) : this.cramped && !b.count && b.named ? b.size : 0;
+    return { base: this.based, log, need: this.need };
+  }
   /** the instances whose last commit in the log is damaged, and may have been acknowledged (6.5 step 3, Q12) */
   quarantined(of?: string): { x: string; why: string }[] {
     return this.report.quarantined.filter((q) => q.x !== "" && (q.of?.component ?? 0) === this.number(of)).map(({ x, file }) => ({ x, why: `its last commit in the log is damaged, and may have been acknowledged: its bytes are in ${file}, and no step is taken on it while that file is there. Without the file that commit counts as not made: before it is moved away, find out what the commit answered` }));
@@ -482,7 +492,7 @@ export class Engine implements Store {
     };
     const stepped = new Map<number, number>(); // (of each component, the last segment with a commit)
     let G = Math.max(0, ...gens), nonce = log.base?.wide?.nonce;
-    for (const [n, size] of [...log.base?.wide?.files ?? [], ...log.segs.map((s) => [s.n, s.buf.length] as const)]) files.set(n, { count: 0, bytes: 0, size, named: false });
+    for (const [n, size] of [...log.base?.wide?.files ?? [], ...log.segs.map((s) => [s.n, s.buf.length] as const)]) files.set(n, { count: 0, bytes: 0, size, named: false, added: n > log.M ? size : 0, moved: 0 });
     if (log.base && log.base.store !== store) throw damage(`${baseName(log.M)} belongs to the store ${log.base.store}, not ${store}`);
     if (log.base) for (const b of log.base.insts) { const to = own(b.of ?? 0, baseName(log.M)); if (b.state) to.write(b.x, b.state); for (const r of b.records) to.insert(b.x, r); }
     for (const p of log.base?.pages ?? []) {
@@ -565,7 +575,7 @@ export class Engine implements Store {
     this.links = this.twin ? 2 : 1;
     gens.add(h);
     const logged = log.segs.reduce((a, s) => a + s.buf.length, 0) + size - next.bytes.length;
-    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, acked: size, storeId: store, by, gens, parts, files, covered: log.M, based: log.base?.bytes ?? 0, logged, report: { notices, quarantined, torn, empty } });
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, acked: size, storeId: store, by, gens, parts, files, covered: log.M, based: log.base?.bytes ?? 0, logged, head: 0, need: 0, report: { notices, quarantined, torn, empty } });
     if (idx.logs().length && !this.o.copy) this.reserve();
     return "ok";
   }
@@ -738,7 +748,7 @@ export class Engine implements Store {
     const frame = placed(this.size, frameOf(FT.COMMIT, x, commitBody(x, expect, g, this.o.nonce, t)));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
-      this.size += frame.length; this.logged += frame.length;
+      this.size += frame.length; this.wrote(frame.length);
       this.fs.fdatasync(this.fd); // step 4
       if (!this.writerCheck()) return false; // step 5: the frame applied if and only if the fencing run's seal covers it (E2 (b))
       // (within the panic: with the frame on the disk and an index that does not have it, the next commit would be of the same version, and the log one that no start takes)
@@ -806,11 +816,13 @@ export class Engine implements Store {
     }
     const at = placed(this.size, frame);
     try { this.fs.append(this.fd, at); } catch (e) { if (!logs || !noRoom(e)) throw e; return this.sealed(at.length, e); }
-    this.size += at.length; this.logged += at.length;
+    this.size += at.length; this.wrote(at.length);
     own.size = this.size;
     this.fs.fdatasync(this.fd);
     return this.writerCheck() ? this.size - frame.length : "fenced";
   }
+  /** bytes of the open segment that count for the next compaction */
+  private wrote(n: number): void { this.logged += n; this.files.get(this.n)!.added += n; }
   /** The disk was full within an append of `len` bytes (`why`). What is there of the frame is void: the run goes on in the next segment, whose first frame says where the one before ends. That needs room, which the reserve gives. Where
    *  there is none all the same (another program took it, or has the reserve open, so that its room is not free yet), the next commit makes that segment, and until then nothing is written behind the part of the frame. A part
    *  is never whole, whatever a crash leaves of it. But should all of it be there, a start would take it for made, and the run ends: then nobody was told that it was not */
@@ -833,7 +845,9 @@ export class Engine implements Store {
         if (fd < 0) return this.fenced(), "fenced";
         if (this.fs.fstat(this.fd).nlink < this.links) { this.made = -1; this.fs.close(fd); return this.fenced(), "fenced"; }
         this.syncNewSegment();
+        this.wrote(this.scrap);
         this.goesOn(fd, encodeFrame(FT.SEG, "", head as unknown as Json).length);
+        this.wrote(this.size);
         return "ok";
       });
     } catch (e) {
@@ -847,7 +861,7 @@ export class Engine implements Store {
     // (the segment and its size change together, with nothing called between: this run's stop record names both, and one of the old segment's size would say that the new one was cut)
     const old = this.fd;
     this.fd = fd; this.n++; this.size = this.acked = size; this.scrap = 0; this.links = this.twin ? 2 : 1;
-    this.files.set(this.n, { count: 0, bytes: 0, size, named: false });
+    this.files.set(this.n, { count: 0, bytes: 0, size, named: false, added: 0, moved: 0 });
     this.fs.close(old);
   }
   /** The reserve, made where there is none; whether it is there. The one before it may have its name still, when another program has that file open. Then this one has the name of a temporary file, which the next start deletes as it does any */
@@ -864,7 +878,7 @@ export class Engine implements Store {
   /** Deletes the second name of each segment in which no log has a body any more. The frame that took the last one away is on record, and one after it is, or a snapshot: should that frame be damaged on the disk while it is the
    *  last one, it counts as not made until somebody has looked at it, and the bodies that it took away are there again */
   private freed(): void {
-    for (const [n, b] of this.files) if (b.count === 0 && n !== this.n) { this.files.delete(n); if (b.named) this.drop(bodyName(n)); }
+    for (const [n, b] of this.files) if (b.count === 0 && n !== this.n) { this.files.delete(n); if (n > this.covered) this.logged += b.moved; if (b.named) this.drop(bodyName(n)); }
   }
   /** After a compaction: writes the bodies again that are in a segment of which the most is gone (`sparse`), so that the disk has at most twice what is alive of them, beside the open segment (log-store.md 5). `more`: call it again,
    *  in a later turn (one call writes one frame) */
@@ -888,8 +902,10 @@ export class Engine implements Store {
         this.moving.pop();
       }
       if (!moves.length) return "done";
-      const { frame, texts: first } = wideFrame(FT.MOVED, "", [], 0, [canonical({ g: this.g, nonce: this.o.nonce, moves })], texts), r = this.append(frame, true, true);
+      const { frame, texts: first } = wideFrame(FT.MOVED, "", [], 0, [canonical({ g: this.g, nonce: this.o.nonce, moves })], texts), was = this.size, r = this.append(frame, true, true);
       if (typeof r === "string") { this.moving = []; return r === "full" ? "done" : r; }
+      this.wrote(was - this.size);
+      this.files.get(this.n)!.moved += bytes;
       this.freed();
       let off = r + first;
       for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }
@@ -968,7 +984,7 @@ export class Engine implements Store {
 
   /** write the snapshot of the log up to the end of this segment, roll to the next one, link the snapshot as BASE, delete the
    *  segments it covers in increasing order. The two files that need room are made before anything is changed: `later`, with
-   *  the log as it was and the run going on, when there is no room for one (`hindered`). `fenced` if a fence came first: the writer's check fails before the roll,
+   *  the log as it was and the run going on, when there is no room for one (`hindered`), or when the disk is full and they would take more of it than they give back. `fenced` if a fence came first: the writer's check fails before the roll,
    *  the next segment exists, or the old segment lost its name by the time the new one is linked (a higher run that
    *  freed the name of the next segment by a compaction deleted the old one before it: Lemma E2, in increasing order). */
   compact(): "ok" | "fenced" | "later" {
@@ -980,10 +996,13 @@ export class Engine implements Store {
       const n = this.n, twin = this.twin;
       const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size, ...this.named() };
       const tmp = this.tmp(`${baseName(n)}${this.tries ? `.${this.tries}` : ""}`, this.g);
+      const first = encodeFrame(FT.SEG, "", head as unknown as Json).length, back = this.based + this.sizes().log + (this.files.get(this.covered + 1)?.count ? 0 : this.head);
       let snap: Buffer, fd: number;
       this.linked = false;
       try {
         snap = this.snapshot(n);
+        this.need = snap.length;
+        if (this.cramped && snap.length + first >= back) return "later";
         this.fs.create(tmp, snap);
         fd = this.newSegment(n + 1, head, this.g);
       } catch (e) {
@@ -997,7 +1016,7 @@ export class Engine implements Store {
       if (fd < 0) { this.drop(tmp); return this.fenced(), "fenced"; }
       if (!this.stillNamed()) { this.made = -1; this.fs.close(fd); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
-      this.goesOn(fd, encodeFrame(FT.SEG, "", head as unknown as Json).length);
+      this.goesOn(fd, first);
       try { this.fs.link(tmp, baseName(n)); }
       catch (e) {
         this.drop(tmp);
@@ -1015,7 +1034,7 @@ export class Engine implements Store {
       // (one that could not be deleted, or that a run made as this one fenced it. None above `n`: that would be of a later run)
       for (const k of nums(names, BODY_RE)) if (k <= n && !this.files.has(k)) this.drop(bodyName(k));
       if (this.cramped) this.reserve();
-      this.based = snap.length; this.logged = this.size;
+      this.based = snap.length; this.head = first; this.logged = this.need = 0;
       this.hindered = undefined;
       return "ok";
     }));
