@@ -15,6 +15,7 @@ import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { serveHttp } from "../src/runtime/http.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
+import { openComponents } from "../src/runtime/store/folder.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -641,6 +642,12 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     await refused("runtime.store_damaged", "a start on a store without its log", folder);
     fs.writeFileSync(path.join(folder, "log-000009.viz"), "VIZ2, and what a later version writes");
     await refused("runtime.store_format", "a start on a store that a later version wrote", folder);
+    // a folder of several components: one that it does not have, and a service of one alone on it
+    const shared = path.join(dir, "shared"), second = { ...g, component: { ...g.component, name: "Other" } }, opened = await openComponents(shared, { first: g }, { create: true });
+    opened.view("first").fence(opened.generation); opened.close();
+    try { (await openComponents(shared, { first: g, second })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.component_missing", "a start with a component that the folder does not have", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    await refused("runtime.store_shared", "a service of one component on the folder of several", shared);
     fs.writeFileSync(path.join(dir, "file"), "");
     // (a folder whose identity changes as the start goes on: another one, put in its place)
     const real = fs.statSync, its = fs as unknown as { statSync: unknown };

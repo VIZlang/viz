@@ -585,6 +585,16 @@
       ]
     },
     {
+      "code": "runtime.store_shared",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that serveFolder has opened: it has several components, or logs, which 'components' names. Nothing is run, and no file of it was changed; serveFolder serves it.",
+      "values": [
+        "folder",
+        "components"
+      ]
+    },
+    {
       "code": "runtime.store_taken",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",

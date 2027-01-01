@@ -1,0 +1,888 @@
+// The logs of a store on VIZ's engine (docs/design/log-store.md): src/runtime/store/engine/ against the reference model of test/log-store.ts, which each gate
+// drives beside it. A state is all that a store has: the instances of each component, every thing of every log, and each body, read from its place on the disk.
+//
+//   model   random frames of two components on two logs, restarts with and without a clean stop, compactions, and the bodies written again, on the emulated file system and on a
+//           real folder: after each operation the engine has what the model has; a frame that is refused, or that throws, leaves it as it was; and once the bodies are written again no
+//           file of them is half empty, or short;
+//   crash   a fixed chain of two runs (log-store.md 5: a commit that pushes out a held message, the second name of a segment, the last reader of a body, a compaction, the bodies
+//           written again, a run that is killed between an append and its sync), crashed before every file operation: a recovery has every frame that was answered, each whole, with
+//           all its bodies, and no file that nobody reads; and it goes on from there;
+//   full    the disk full at each part of a frame, and a second error at each operation that follows: the answer is `full`, or the run ends; what is there of the frame is read by nobody, ever;
+//           what makes room is done in the meantime, and once there is room everything is; on a store without a log the run ends;
+//   fence   a run that is stopped at every file operation of its appends, a compaction and the bodies written again, while a later run takes the folder: what it was answered is there, what
+//           comes after is not, and it takes nothing away that the later run reads;
+//   parts   two components of one folder: their instances, programs and stop records; a folder of one that gets a second; a last frame that is damaged, which stops its instance and its
+//           logs, and nothing else;
+//   edges   files that something else deleted or damaged; a body whose bytes are others; logs by the hundred in one commit;
+//   form    the bytes of a store with logs: those of the version that wrote them first.
+//
+//   tsx test/log-engine.ts [--quick] [--real] [--gate NAME] [--mutant NAME | --no-mutants] [--shard K/N]
+//   node --expose-gc --import tsx test/log-engine.ts --measure N     what an opening costs with N records (npm run build first)
+// --shard: the K-th of N parts of the seeds of `model`, of the cases of `full`, and of the mutations, with the other gates in the first; the parts run side by side.
+// With --real also `killed`: a process that appends, killed at random moments (SIGKILL; TerminateProcess on Windows). The exit code is 1 when a gate fails on the code, or a mutation
+// passes the gate that its row names, or cannot run.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkArgs, partOf, passed } from "./durable-args.js";
+import { Emu, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
+import { checkNames } from "./names.js";
+import { hashText, plain } from "./texts.js";
+import * as R from "../src/runtime/store/index.js";
+import type { LogOf } from "../src/runtime/store/logs.js";
+import type * as Real from "../src/runtime/store/engine/index.js";
+import type { Change, CommitResult, GroupRecord, Json, Position, StepSpec, Store } from "../src/runtime/store/index.js";
+
+type Eng = typeof Real;
+const here = path.dirname(fileURLToPath(import.meta.url)), storeDir = path.join(here, "..", "src", "runtime", "store");
+const quick = process.argv.includes("--quick");
+const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+/** the part of the seeds, and of the other cases that a gate has many of, that this process runs: of --shard, and every one of a mutated engine */
+let spread: readonly number[] | null = null;
+const mine = (i: number): boolean => !spread || i % spread[1]! === spread[0]! - 1;
+
+interface Mutation { name: string; gate: string; what: string; file: string; from: string; to: string }
+const E = "engine/engine.ts", F = "engine/frame.ts";
+const MUTATIONS: Mutation[] = [
+  // the form
+  { name: "head-names-no-log", gate: "parts", what: "the head of a frame does not name its logs", file: F, from: "const all = `,${of.join(\",\")}`", to: "const all = `,${of[0] ?? 0}`" },
+  { name: "head-too-long", gate: "parts", what: "the head of a frame names more logs than a reader takes", file: F, from: "its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*`", to: "its = all" },
+  { name: "head-many-none", gate: "parts", what: "a frame on too many logs to name them says that it is of none", file: F, from: "logs: m[2] === \",*\" ? null : ", to: "logs: m[2] === \",*\" ? [] : " },
+  { name: "texts-written", gate: "model", what: "the place of the first text is taken from the wrong end of a length", file: F, from: "texts: h.length + HASH + 8 + n }", to: "texts: h.length + HASH + n }" },
+  { name: "texts-read", gate: "model", what: "the same as a recovery finds it", file: F, from: "texts: bodyAt + 8 + first }", to: "texts: bodyAt + first }" },
+  // the second names
+  { name: "name-not-on-record", gate: "crash", what: "the second name is not on the disk before the frame that needs it", file: E, from: "      this.fs.syncDir(); // the name on record before the frame that needs it\n", to: "" },
+  { name: "name-not-counted", gate: "edges", what: "a segment that lost its first name is the run's own, since it has the second", file: E, from: "own.named = true; this.links++;", to: "own.named = true;" },
+  { name: "name-goes-at-once", gate: "parts", what: "the file of the last reader goes with the frame that ends it, which may yet be damaged", file: E, from: "      this.freed();\n      apply(placesOf(t?.parts ?? [], this.n, r + texts));", to: "      apply(placesOf(t?.parts ?? [], this.n, r + texts));\n      this.freed();" },
+  { name: "name-goes-at-once-moved", gate: "parts", what: "the same of bodies that are written again", file: E, from: "      this.freed();\n      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }", to: "      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }\n      this.freed();" },
+  { name: "name-goes-early", gate: "crash", what: "a file goes before the frame that takes its last body away", file: E, from: "    const { frame, texts } = wideFrame(FT.WIDE, x, of, head,", to: "    for (const [n] of this.files) if (n !== this.n && t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\" && c.why === \"age\"))) this.drop(bodyName(n));\n    const { frame, texts } = wideFrame(FT.WIDE, x, of, head," },
+  { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { this.files.delete(n); if (b.named) this.drop(bodyName(n)); }", to: "if (b.count === 0 && n !== this.n) this.files.delete(n);" },
+  { name: "name-stays-start", gate: "crash", what: "a start leaves the names that no body is read by", file: E, from: "    for (const n of nums(names, BODY_RE)) if (!files.has(n) || n === open) this.drop(bodyName(n));\n", to: "" },
+  { name: "name-stays-fenced", gate: "fence", what: "a compaction leaves the name that a run made as it was fenced", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "void k;" },
+  { name: "name-of-later-run", gate: "fence", what: "a compaction takes the names away that it does not know, also those of a later run", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "if (!this.files.has(k)) this.drop(bodyName(k));" },
+  { name: "name-not-again", gate: "edges", what: "a name that something deleted is not made again while the first one is there", file: E, from: "if (b.named && !names.includes(bodyName(n))) {", to: "if (b.named && !names.includes(bodyName(n)) && !names.includes(segName(n))) {" },
+  { name: "bodies-gone-unsaid", gate: "edges", what: "a store is opened whose bodies are gone", file: E, from: "if (!names.includes(segName(n))) throw damage(`${bodyName(n)} is gone", to: "if (!names.includes(segName(n))) continue; if (n < 0) throw damage(`${bodyName(n)} is gone" },
+  { name: "lost-body-unsaid", gate: "edges", what: "the second name of a file of the log that is gone says nothing", file: E, from: "if (B > Math.max(n, M)) return", to: "if (B < 0) return" },
+  { name: "body-unchecked", gate: "edges", what: "a body is given as it is on the disk, whatever it is", file: E, from: "if (crypto.createHash(\"sha256\").update(text).digest(\"hex\") !== b.hash) throw", to: "if (text.length !== p.len) throw" },
+  // the bodies written again
+  { name: "moves-not-read", gate: "crash", what: "a recovery does not see that bodies were written again", file: E, from: "{ idx.made(log).move(at, { n: s.n, off, len }); off += len; }\n        } else if (f.type === FT.CLOSE)", to: "{ void log; void at; off += len; }\n        } else if (f.type === FT.CLOSE)" },
+  { name: "moves-of-log-alone", gate: "model", what: "a body that is kept aside is not written again with its record", file: "logs.ts", from: "for (const e of [this.record(at), ...(this.aside.get(at.join()) ?? [])]) if (e)", to: "for (const e of [this.record(at)]) if (e)" },
+  { name: "sparse-half", gate: "model", what: "a file of which the most is gone stays", file: E, from: "(b.bytes * 2 < b.size || b.size < SIZES.portion)", to: "b.size < SIZES.portion" },
+  { name: "sparse-short", gate: "edges", what: "short files stay, one for each start", file: E, from: "(b.bytes * 2 < b.size || b.size < SIZES.portion)", to: "b.bytes * 2 < b.size" },
+  { name: "sparse-any", gate: "edges", what: "the bodies of a file are written again that the log needs all the same", file: E, from: "n <= this.covered && b.count > 0", to: "n !== this.n && b.count > 0" },
+  { name: "moving-stays", gate: "edges", what: "what was to be written again before a compaction is all that is after it", file: E, from: "this.covered = n; this.moving = [];", to: "this.covered = n;" },
+  // a full disk
+  { name: "full-ends", gate: "full", what: "a full disk ends the run", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed();", to: "throw e;" },
+  { name: "full-of-no-log", gate: "full", what: "a full disk does not end the run on a store without a log", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed();", to: "if (!noRoom(e)) throw e; return this.sealed();" },
+  { name: "full-goes-on-behind", gate: "full", what: "the run goes on behind what is there of the frame", file: E, from: "return this.sealed(); }", to: "return this.cramped = true, \"full\"; }" },
+  { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() };\n    return this.making", to: "seal: this.fs.fstat(this.fd).size, ...this.named() };\n    return this.making" },
+  { name: "reserve-kept", gate: "full", what: "the reserve does not give way", file: E, from: "if (this.room) { this.room = false; this.drop(`ROOM-${this.g}`); }\n    const head", to: "const head" },
+  { name: "reserve-for-ever-gone", gate: "full", what: "there is no reserve again once there is room", file: E, from: " && !this.guard(() => this.reserve())) return \"full\";", to: ") return \"full\";" },
+  { name: "cramped-writes", gate: "full", what: "what is left of the reserve is for any frame", file: E, from: "if (this.cramped && !t?.parts", to: "if (this.cramped && false && !t?.parts" },
+  { name: "cramped-nothing-leaves", gate: "full", what: "nothing leaves while the disk is full", file: E, from: "!t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\") && !lengthsOf([p]).length)", to: "t !== null" },
+  { name: "start-without-reserve", gate: "full", what: "a start that finds no room for the reserve takes what it has for enough", file: E, from: "    this.cramped = !this.room;\n", to: "    if (this.room) this.cramped = false;\n" },
+  { name: "name-full-ends", gate: "full", what: "no room for the second name ends the run", file: E, from: "        if (logs && noRoom(e)) { this.cramped = true; return \"full\"; }\n", to: "" },
+  { name: "reserve-of-older-run", gate: "model", what: "the reserve of each run stays", file: E, from: "if (k < h) this.drop(`ROOM-${k}`);", to: "if (k < 0) this.drop(`ROOM-${k}`);" },
+  // the components
+  { name: "numbers-anew", gate: "parts", what: "each run numbers the components for itself", file: E, from: "had = s.parts ?? []; }", to: "had = []; }" },
+  { name: "base-of-one", gate: "model", what: "a snapshot has the instances of each component as the first one's", file: E, from: "{ ...(of > 0 && { of }), state: D.state, records }", to: "{ state: D.state, records }" },
+  { name: "base-no-programs", gate: "parts", what: "a snapshot forgets the programs of the other components", file: E, from: "...(n > 0 && this.by.get(n) && { program: this.by.get(n)! })", to: "" },
+  { name: "seg-no-programs", gate: "parts", what: "a segment does not say which program of another component its run served", file: E, from: "...(n > 0 && this.its(name) && { program: this.its(name)! })", to: "" },
+  { name: "damaged-wide-nobody", gate: "parts", what: "a damaged last frame of a log is of nobody", file: E, from: "else if (t.type !== FT.COMMIT && t.type !== FT.WIDE) notices.push(", to: "else if (t.type !== FT.COMMIT) notices.push(" },
+  { name: "damaged-every-component", gate: "parts", what: "a damaged last frame stops the instance of its name in each component", file: E, from: "q.x !== \"\" && (q.of?.component ?? 0) === this.number(of)", to: "q.x !== \"\"" },
+  { name: "damaged-log-unsaid", gate: "parts", what: "a damaged last frame says nothing of its logs", file: E, from: "for (const l of of ? of.logs?.flatMap((n) => logs[n] ?? []) ?? logs : []) out.set(l.name, file);", to: "if (!of) out.set(\"\", file);" },
+  { name: "stop-of-one", gate: "parts", what: "the first component that stops writes the stop record", file: E, from: "      if ([...this.served.values()].includes(null)) return;\n", to: "" },
+  { name: "joins-after-stop", gate: "parts", what: "a component begins in a run that has its stop record", file: E, from: "&& !this.served.has(of) && !this.over)", to: "&& !this.served.has(of))" },
+  // what a recovery holds a frame against
+  { name: "replay-any-version", gate: "edges", what: "a recovery takes a frame on another version", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (idx.moved(on)) throw" },
+  { name: "replay-any-count", gate: "edges", what: "a recovery takes a frame on another count of its log", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (b.x !== undefined && to.version(b.x) !== b.expect) throw" },
+  { name: "replay-head", gate: "edges", what: "a frame whose head and body are of two instances", file: E, from: "if ((b.x ?? \"\") !== f.x || b.of !== f.of!.component) throw", to: "if (b.of !== f.of!.component) throw" },
+  { name: "replay-generation", gate: "edges", what: "a frame of another generation than its segment", file: E, from: "if (b.g !== sg) throw damage(`${where}: a frame of generation", to: "if (b.g < 0) throw damage(`${where}: a frame of generation" },
+  { name: "closing-each-segment", gate: "model", what: "a run that goes on in another segment tells of a closing", file: E, from: "if (b.nonce !== nonce) idx.clock.opens();", to: "idx.clock.opens();" },
+  { name: "closing-lost-in-base", gate: "model", what: "a run that writes all anew before its first frame has no closing before it", file: E, from: "...(!this.idx.clock.fresh && { nonce: this.o.nonce }), clock,", to: "nonce: this.o.nonce, clock," },
+  { name: "closing-not-on-disk", gate: "model", what: "a frame does not say that the store was closed while its run went on", file: E, from: "...(on?.clock && { clock: on.clock })", to: "...(on?.clock && { clock: { now: on.clock.now, next: on.clock.next } })" },
+  { name: "clock-not-in-base", gate: "model", what: "a snapshot loses the clock and the closings", file: E, from: "if (log.base?.wide) idx.clock.load(log.base.wide.clock, log.base.wide.closings);", to: "" },
+];
+
+let tmpRoot: string | null = null; // made when it is needed first, removed at the end
+const tmpDir = (name: string): string => { tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-engine-")); return path.join(tmpRoot, `${name}-${fs.readdirSync(tmpRoot).length}`); };
+async function load(mu?: Mutation): Promise<Eng> {
+  if (!mu) return await import("../src/runtime/store/engine/index.js");
+  const dir = tmpDir(mu.name);
+  fs.cpSync(storeDir, dir, { recursive: true });
+  const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8"), n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+  checkNames(mu.name, mu.file, src, src.replace(mu.from, () => mu.to));
+  fs.writeFileSync(f, src.replace(mu.from, () => mu.to));
+  return await import(pathToFileURL(path.join(dir, "engine", "index.ts")).href) as Eng;
+}
+class Fails {
+  list: string[] = [];
+  notes: string[] = [];
+  ok(cond: boolean, what: string) { if (!cond && this.list.length < 5) this.list.push(what); return cond; }
+}
+const said = (fn: () => unknown): string => { try { return String(fn()); } catch (e) { return `throws ${(e as Error).message}`; } };
+/** numbers below `n`, the same for one seed */
+function numbers(seed: number): (n: number) => number { let s = seed >>> 0 || 1; return (n) => { s = (Math.imul(s, 48271) + 11) >>> 0; s ^= s >>> 15; return (s >>> 3) % n; }; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The engine beside the model
+
+type Full = Store & Required<Pick<Store, "log" | "logs" | "body" | "change" | "times" | "view">>;
+const logOf = (s: Full, name: string): LogOf<{ n: number }> => s.log(name) as LogOf<{ n: number }>;
+/** all that a store has */
+function stateOf(s: Full, comps = ["B"]): string {
+  const of = (v: Store) => v.list().map((x) => { const D = v.read(x); return [x, D.state, [...D.records.keys()].sort().map((k) => [k, D.records.get(k)])]; });
+  const log = (name: string) => {
+    const l = logOf(s, name), bodies = (v: unknown): unknown => { const at = (v as { at?: Position } | null)?.at; return at?.length === 4 ? s.body(name, at) : null; };
+    return [name, l.seen, l.c, l.sum, l.found(), l.kept, [...l.things()].map(({ t }) => plain([t, t.of === "record" || t.of === "kept" ? bodies(t.value) : null])).sort()];
+  };
+  return plain([of(s), ...comps.map((c) => of(s.view(c))), s.logs().map(log), s.times()]);
+}
+/** what a check of each log says, by itself and with each instance */
+const checks = (s: Full): string[] => s.logs().flatMap((name) => [undefined, "B"].flatMap((of) => { const v = of ? s.view(of) : s; return [...v.list().flatMap((x) => R.checkLog(name, s.log(name), undefined, { ...v.read(x), x, ...(of && { of }) })), ...R.checkLog(name, s.log(name))]; }));
+/** the segments that the bodies of the logs are in */
+const places = (e: Real.Engine): Map<number, number> => { const out = new Map<number, number>(); for (const name of e.logs()) for (const { place, t } of logOf(e as Full, name).things()) if (place) out.set(place.n, (out.get(place.n) ?? 0) + Buffer.byteLength(plain(e.body(name, (t.value as { at: Position }).at)), "utf8")); return out; };
+const bodyFiles = (f: Real.EngineFS): number[] => f.list().flatMap((n) => { const k = /^body-(\d+)\.viz$/.exec(n); return k ? [Number(k[1])] : []; }).sort((a, b) => a - b);
+
+const specOf = (D: R.Snapshot, c: string, g: number, over: Partial<StepSpec>): StepSpec => ({ read: D, c, g, payload: { c }, step: "in", index: new Set(), acked: new Set(), firstOfRun: false, ...over });
+const optionsOf = (nonce: string) => ({ nonce, store: "S", first: "A", program: { p: "a" }, parts: [{ name: "B", program: { p: "b" } }] });
+/** a run on `f`, of the components A and B, fenced with the next generation */
+function opened(E: Eng, f: Real.EngineFS, nonce: string): Real.Engine {
+  const e = new E.Engine(f, optionsOf(nonce)), g = e.last() + 1;
+  for (const s of [e, e.view("B")]) if (s.fence(g) !== "ok") throw new Error("a fence is fenced");
+  return e;
+}
+
+/** An image that a crash left, as a recovery has it: its state; whether a file kept a part of its bytes; what the recovery says of a last frame that may have been answered */
+interface Left { where: string; state: string; torn: boolean; quarantined: string[] }
+type Lists = Record<string, Change[]>;
+class Two {
+  readonly ref = new R.MemoryStore({ id: "S" });
+  e!: Real.Engine;
+  g = 0; now = 1000; n = 0;
+  /** the model's state, which every answer so far is in; and what crashes left since the last answer */
+  state: string;
+  left = new Map<string, Left>();
+  images = 0; points = 0;
+  /** what the operation under way is of, when it is one that commits; and the state before the one that a run died in */
+  private of: { x: string; of?: string; logs: string[] } | null = null;
+  private lost: string | null = null;
+  private readonly all: Real.Engine[] = [];
+  constructor(readonly E: Eng, readonly f: Real.EngineFS, readonly fails: Fails, readonly name: string) { this.state = stateOf(this.ref as Full); }
+  get emu(): Emu { return this.f as Emu; }
+
+  open(): this {
+    this.g++;
+    for (const s of [this.ref, this.ref.view("B")]) s.fence(this.g);
+    this.all.push((this.e = opened(this.E, this.f, `${this.name}${this.g}`)));
+    // (of a run that died between an append and its sync: a crash may leave that frame or not, and the next start, which finds it, has it)
+    this.settle(this.lost !== null, this.lost ?? undefined);
+    this.lost = this.of = null;
+    this.same("after a start");
+    return this;
+  }
+  /** on a real folder, the files that the runs have open still */
+  end(): void { for (const e of this.all) try { e.close(); } catch { /* it is closed */ } }
+  /** the engine's state, with no crash meanwhile */
+  shown(e = this.e): string { const { before } = this.emu; this.emu.before = undefined; try { return said(() => stateOf(e as unknown as Full)); } finally { this.emu.before = before; } }
+  same(what: string): boolean {
+    const is = this.shown();
+    return this.fails.ok(is === this.state, `${this.name}, ${what}: the engine has ${differ(is, this.state)}`) && this.fails.ok(!checks(this.e as unknown as Full).length, `${this.name}, ${what}: a check says ${checks(this.e as unknown as Full).join("; ").slice(0, 300)}`);
+  }
+  private do(of: NonNullable<Two["of"]>, go: (s: Full) => string): string {
+    this.of = of;
+    const r = said(() => go(this.e as unknown as Full)), was = this.state, died = r.startsWith("throws the process died");
+    if (r === "ok" || died) { const own = said(() => go(this.ref as Full)); this.fails.ok(own === "ok", `${this.name}: the model says ${own}`); this.state = stateOf(this.ref as Full); }
+    this.settle(r === "ok" || died, was);
+    if (died) this.lost = was; else this.of = null;
+    return r;
+  }
+  /** what the crashes left since the last answer is what was answered, or that and the frame under way, whole */
+  private settle(ok: boolean, was = this.state): void {
+    for (const { where, state, torn, quarantined } of this.left.values()) {
+      this.fails.ok(state === was || (ok && state === this.state), `${this.name}, a crash ${where}: a recovery has ${differ(state, was)}`);
+      const { of } = this, may = of && plain(of.x ? [`${of.of ?? "A"} ${of.x}`, ...of.logs] : of.logs);
+      this.fails.ok(!quarantined.length || (torn && state === was && plain(quarantined) === may), `${this.name}, a crash ${where}: a recovery quarantines ${quarantined.join()}, and the frame under way is of ${may}`);
+    }
+    this.left.clear();
+  }
+  /** from now on, a crash before every file operation. `error`: the operations that fail, with their code */
+  crashes(o: { dirBound: number; sectorBound: number; max: number }, goOn = 7, error?: (ev: { op: string; arg: string }) => string | undefined): void {
+    this.emu.before = (ev) => {
+      this.crash(`before ${ev.op} ${ev.arg}`, o, goOn);
+      const code = error?.(ev);
+      // (an append that is whole, and whose sync fails: nobody knows whether it is on the disk, as of a process that died there)
+      if (code) throw Object.assign(new Error(`${ev.op === "fdatasync" ? "the process died: " : ""}${code}: ${ev.op} ${ev.arg}`), { code });
+    };
+  }
+  private crash(when: string, o: { dirBound: number; sectorBound: number; max: number }, goOn: number): void {
+    if (this.fails.list.length) return;
+    this.points++;
+    for (const { fs: img, torn } of this.emu.images(o)) {
+      img.room = Infinity;
+      const where = `${when} (image ${++this.images})`, its: Left = { where, torn, state: "", quarantined: [] }, named = bodyFiles(img);
+      try {
+        const e = opened(this.E, img, "img");
+        its.state = stateOf(e as unknown as Full);
+        const q = [e, e.view("B")].flatMap((s, i) => s.quarantined!().map(({ x }) => `${"AB"[i]} ${x}`));
+        if (e.report.quarantined.length) its.quarantined = [...q, ...e.doubted().map((d) => d.log)];
+        const bad = checks(e as unknown as Full), used = [...places(e).keys()].sort((a, b) => a - b), there = bodyFiles(img);
+        if (bad.length) its.state = `a check that says ${bad.join("; ")}`;
+        if (used.some((n) => !named.includes(n))) its.state = `bodies in ${used.join()}, and the disk had the second names ${named.join()} alone`;
+        if (plain(there) !== plain(used)) its.state = `the second names ${there.join()}, and bodies in ${used.join()}`;
+        if (this.images % goOn === 0) { const went = goesOn(this.E, e, its.state); if (went) its.state = went; }
+      } catch (e) { its.state = `nothing: ${(e as Error).message}`; }
+      if (!this.left.has(its.state) || its.quarantined.length) this.left.set(its.quarantined.length ? where : its.state, its);
+    }
+  }
+  calm(): void { this.emu.before = undefined; }
+
+  clock(): R.Clock { const { shut } = this; this.shut = undefined; return { now: this.now, next: this.now + 60_000, ...(shut !== undefined && { shut }) }; }
+  /** the clock is put on while the run goes on */
+  jump(ms: number): void { this.shut = this.now + Math.min(ms, 60_000); this.now += ms; }
+  private shut: number | undefined;
+  /** a step of the instance `x` of a component, which does this to the logs. `wrong`: on another version, or by another generation */
+  step(of: "A" | "B", x: string, lists: Lists, o: { wrong?: { v?: number; g?: number; seen?: number }; del?: boolean } = {}): string {
+    const c = R.commitId(`${this.name}${this.g}`, ++this.n), at = (s: Full) => (of === "A" ? s : s.view("B")), D = at(this.ref as Full).read(x), v = D.state?.v ?? 0, g = this.g + (o.wrong?.g ?? 0);
+    const logs = Object.entries(lists).filter(([, l]) => l.length).map(([name, list]) => R.partOf(name, this.ref.log(name), list, { gen: g, c, by: { ...(of === "B" && { of: "B" }), x, v: v + 1 } }));
+    const clock = this.ref.logs().length || logs.length ? { clock: this.clock() } : {}, T = R.prepare(specOf(D, c, g, { logs, ...clock, payload: { c, text: "p".repeat(this.n % 5 * 90) } }));
+    if (o.wrong?.seen && T.logs) T.logs[0]!.seen += o.wrong.seen;
+    return this.do({ x, ...(of === "B" && { of: "B" }), logs: logs.map((l) => l.part.log) }, (s) => at(s).commit(x, v + (o.wrong?.v ?? 0), g, T));
+  }
+  change(log: string, list: Change[], o: { seen?: number; g?: number } = {}): string {
+    const c = R.commitId(`${this.name}${this.g}`, ++this.n), g = this.g + (o.g ?? 0), { part } = R.partOf(log, this.ref.log(log), list, { gen: g, c }), clock = this.clock();
+    if (o.seen) part.seen += o.seen;
+    return this.do({ x: "", logs: [log] }, (s) => s.change(g, { c, clock, log: part }) as CommitResult);
+  }
+  /** an operation that is no commit: it changes nothing of the state */
+  other(what: string, go: (e: Real.Engine) => string, want = "ok"): void {
+    const r = said(() => go(this.e));
+    this.settle(false);
+    this.fails.ok(r === want, `${this.name}: ${what}: ${r}`);
+    this.same(`after ${what}`);
+  }
+  compact(): void { this.other("a compaction", (e) => e.compact()); }
+  /** the bodies written again, until nothing is left to do */
+  tend(): void {
+    this.other("the bodies written again", (e) => { let r = e.tend(); for (let k = 0; r === "more" && k < 500; k++) r = e.tend(); return r; }, "done");
+  }
+  /** what must hold once that is done: no file of bodies is half empty or short, but for the open one */
+  dense(): void {
+    const own = Math.max(...this.f.list().map((n) => Number(/^log-(\d+)/.exec(n)?.[1] ?? 0))), used = places(this.e);
+    for (const n of bodyFiles(this.f)) if (n !== own && used.has(n)) { const size = this.f.read(this.E.bodyName(n)).length; this.fails.ok(used.get(n)! * 2 >= size && size >= this.E.SIZES.portion, `${this.name}: the segment ${n} has ${size} bytes, and ${used.get(n)} are bodies that are alive`); }
+  }
+}
+/** where two states part */
+function differ(is: string, want: string): string {
+  if (is.length < 300) return is;
+  let i = 0;
+  while (i < is.length && is[i] === want[i]) i++;
+  return `"... ${is.slice(Math.max(0, i - 120), i + 120)}" and not "... ${want.slice(Math.max(0, i - 120), i + 120)}"`;
+}
+/** a store that a crash left is one that goes on: a frame more, all written anew, and read by the next run. What is wrong, if anything */
+function goesOn(E: Eng, e: Real.Engine, was: string): string | null {
+  const s = e as unknown as Full, name = s.logs()[0];
+  if (name === undefined) return null;
+  const now = s.times().least + 1, c = "on.1", part = R.partOf(name, s.log(name), [app('"new"', "one more", now)], { gen: e.generation(), c }).part, clock = { now, next: now };
+  const fsys = (e as unknown as { fs: Emu }).fs;
+  for (const go of [() => s.change(e.generation(), { c, clock, log: part }), () => e.compact(), () => { let r = e.tend(); while (r === "more") r = e.tend(); return r === "done" ? "ok" : r; }]) { const r = said(go); if (r !== "ok") return `a store that does not go on: ${r}`; }
+  const then = stateOf(s);
+  if (then === was) return "a frame that nobody sees";
+  const next = opened(E, fsys, "next");
+  return stateOf(next as unknown as Full) === then && !checks(next as unknown as Full).length ? null : "another state after the next start";
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// changes
+
+const at = (n: number): Position => [0, 0, 0, n], K1 = '"k1"', K2 = '"k2"';
+const app = (key: string, body: Json, time: number): Change => ({ do: "append", key, size: R.sizeOf(key, body), time, body });
+const LIMITS = { age: 1000, room: { bytes: 100_000, policy: "oldest" as const }, largest: 4000 };
+const make = (id: string): Change => ({ do: "make", id, layouts: [{ pieces: 1, type: { Entry: "text" } }], limits: LIMITS });
+const group = (id: string): GroupRecord => ({ name: `g-${id}`, id, component: "B", set: `set-${id}`, by: "key", tells: true, began: { place: "left", from: [0], gone: 0 }, floors: [0] });
+const text = (n: number): Json => ({ text: "The t\u00e9xt of \"one\" \ud83d\udca1. ".repeat(1 + Math.floor(n / 24)).slice(0, n) });
+
+/** changes that apply to a log as it is (`make`, when there is none) */
+function some(l: LogOf<unknown> | undefined, rnd: (n: number) => number, now: number, n: number): Change[] {
+  const out: Change[] = [], KEYS = [K1, K2, "7", '{"a":1}'], one = <T>(list: readonly T[]): T => list[rnd(list.length)]!, put = (c: Change) => { out.push(c); };
+  if (!l) put(make(`id-${rnd(9999)}`));
+  let recs = [...l?.pieces[0]!.records ?? []].map((e) => ({ at: e.at, size: e.size })), end = l?.pieces[0]!.end ?? 0, sets = l?.past.length ?? 0;
+  const life = l?.life ?? 0, groups = [...l?.groups ?? []].map((g) => ({ id: g.id, floor: g.floors[0]!, kept: new Set([...g.rows].filter(([, r]) => r.kept).map(([k]) => k)) }));
+  for (let i = 0; i < n; i++) {
+    const g = groups.length ? one(groups) : undefined, r = recs.length ? recs[rnd(Math.min(4, recs.length))]! : undefined, what = rnd(22), key = one(KEYS);
+    if (what < 8) { const body = one([null, "a", text(rnd(200)), text(rnd(2000))]), c = app(key, body, now); put(c); recs.push({ at: [life, 0, 0, end++], size: (c as { size: number }).size }); }
+    else if (what < 13 && r) { put({ do: "leave", at: r.at, why: "room" }); recs = recs.filter((x) => x !== r); }
+    else if (what < 15 && g) { const p: Position = [life, 0, 0, rnd(end + 1)]; put({ do: "row", group: g.id, key, ...(rnd(4) && { row: { ...(rnd(2) && { c: p }), ...(rnd(2) && { h: { at: p, by: one(["x", "y"]) } }) } }) }); }
+    else if (what < 18 && g && r) { put({ do: "keep", group: g.id, key, at: r.at, size: r.size }); g.kept.add(key); }
+    else if (what === 18 && g?.kept.size) { const k = [...g.kept][0]!; put({ do: "unkeep", group: g.id, key: k }); g.kept.delete(k); }
+    else if (what === 19 && groups.length < 3) { const id = `${sets++}-${groups.length}-${rnd(1e6)}`; put({ do: "register", group: group(id) }); groups.push({ id, floor: 0, kept: new Set() }); }
+    else if (what === 20 && g && !rnd(3)) { put({ do: "remove", group: g.id }); groups.splice(groups.indexOf(g), 1); sets++; }
+    else if (what === 21) put({ do: "limits", limits: { ...LIMITS, age: rnd(99) } });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate model
+
+function gateModel(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 1500, room: 4096 });
+  let refused = 0, threw = 0, again = 0;
+  for (let seed = 1; seed <= (quick ? 16 : 150) && !f.list.length; seed++) {
+    if (!mine(seed)) continue;
+    const rnd = numbers(seed * 7919), real = seed % 8 === 0;
+    let dir = "";
+    if (real) { dir = tmpDir("model"); fs.mkdirSync(dir); }
+    const t = new Two(E, real ? new E.RealFS(dir) : new Emu(), f, `s${seed}-`).open();
+    for (let n = 1; n <= (quick ? 70 : 140) && !f.list.length; n++) {
+      const what = rnd(40), of = rnd(3) ? "A" : "B", x = rnd(2) ? "x" : "y", names = rnd(4) ? [rnd(2) ? "L" : "M"] : ["L", "M"];
+      const lists = (): Lists => Object.fromEntries(names.map((name) => [name, some(t.ref.log(name) as LogOf<unknown> | undefined, rnd, t.now, 1 + rnd(5))]));
+      if (rnd(12)) t.now += rnd(20); else t.jump(1 + rnd(9_000_000));
+      if (what < 24) { const r = t.step(of, x, rnd(5) ? lists() : {}); f.ok(r === "ok", `${t.name}, operation ${n}: a step is refused: ${r}`); }
+      else if (what < 29) { const r = t.change(names[0]!, lists()[names[0]!]!); f.ok(r === "ok", `${t.name}, operation ${n}: a change is refused: ${r}`); }
+      else if (what < 32) {
+        const its = lists(), r = [() => t.step(of, x, its, { wrong: { v: 1 } }), () => t.step(of, x, its, { wrong: Object.values(its).some((l) => l.length) ? { seen: 1 } : { v: 1 } }), () => t.change(names[0]!, lists()[names[0]!]!, { seen: 1 })][rnd(3)]!();
+        f.ok(r === "conflict", `${t.name}, operation ${n}: a frame on another version, or another count, is ${r}`); refused++;
+      } else if (what === 32) { const r = rnd(2) ? t.step(of, x, {}, { wrong: { g: -1 } }) : t.change("L", lists().L ?? [make("i")].filter(() => !t.ref.log("L")), { g: -1 }); f.ok(r === "fenced" || r === "conflict", `${t.name}, operation ${n}: a frame of another generation is ${r}`); }
+      else if (what === 33 && t.ref.log("L")) { const L = t.ref.log("L")!; const part = R.partOf("L", L, [{ do: "limits", limits: LIMITS }], { gen: t.g, c: "bad" }).part, r = said(() => t.e.change(t.g, { c: "bad", clock: t.clock(), log: { ...part, changes: [{ do: "leave", at: at(99_999), why: "age" }] } })); f.ok(r.startsWith("throws"), `${t.name}, operation ${n}: a record that is not there leaves: ${r}`); threw++; }
+      else if (what < 36) { t.compact(); if (rnd(3)) { t.tend(); t.dense(); again++; } }
+      else if (what === 36) { let r = ""; for (let k = rnd(3); k >= 0 && r !== "done"; k--) r = said(() => t.e.tend()); f.ok(r === "more" || r === "done", `${t.name}, operation ${n}: ${r}`); }
+      else if (what < 39) { if (rnd(2)) t.e.close(); t.open(); }
+      t.same(`operation ${n}`);
+    }
+    if (!f.list.length) { t.open(); t.compact(); t.tend(); t.dense(); t.open(); f.ok(t.f.list().filter((n) => n.startsWith("ROOM-")).length === (t.ref.logs().length ? 1 : 0), `${t.name}: the reserve: ${t.f.list().join()}`); }
+    t.end();
+  }
+  f.ok(spread !== null || (refused > 20 && threw > 5 && again > 20), `of each kind: ${refused} ${threw} ${again}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate crash
+
+/** the chain of gate `crash`, and of gate `form`. `die`: what makes the run die in the append of its next frame */
+function story(t: Two, die: () => void): void {
+  const must = (what: string, r: string) => { t.fails.ok(r === "ok", `${t.name}: ${what}: ${r}`); t.same(what); };
+  t.open();
+  must("a step on a store without a log", t.step("A", "x", {}));
+  must("a log is made", t.change("L", [make("i-L"), { do: "register", group: group("g1") }]));
+  must("another is made", t.change("M", [make("i-M")]));
+  must("an append", t.step("A", "x", { L: [app(K1, "one", t.now)] }));
+  must("a step on two logs", t.step("A", "y", { L: [app(K2, text(900), t.now), app(K1, text(40), t.now)], M: [app(K1, { m: 1 }, t.now)] }));
+  must("a step of the other component", t.step("B", "x", { L: [{ do: "row", group: "g1", key: K1, row: { c: at(0) } }, { do: "leave", at: at(0), why: "age" }], M: [app('"k3"', "from B", t.now)] }));
+  t.compact(); t.tend();
+  // the store holds the place of a message that is being worked on, and the room is for a newer one
+  must("a commit that pushes out a held message", t.step("A", "x", { L: [{ do: "keep", group: "g1", key: K2, at: at(1), size: R.sizeOf(K2, text(900)) }, { do: "row", group: "g1", key: K2, row: { h: { at: at(1), by: "x", again: t.now } } }, { do: "leave", at: at(1), why: "room" }, app(K2, text(700), t.now)] }));
+  must("a step that leaves the logs alone", t.step("A", "x", {}));
+  t.compact(); t.tend();
+  must("the held one is done: the last reader of its body", t.step("B", "y", { L: [{ do: "unkeep", group: "g1", key: K2 }, { do: "row", group: "g1", key: K2, row: { c: at(1) } }] }));
+  must("and everything that is in an older file leaves", t.change("L", [{ do: "leave", at: at(2), why: "age" }, { do: "leave", at: at(3), why: "age" }]));
+  must("the next frame", t.step("A", "y", { L: [app(K1, text(600), t.now)] }));
+  t.fails.ok(plain(bodyFiles(t.f)) === plain([...places(t.e).keys()].sort((a, b) => a - b)), `${t.name}: the files of bodies are ${bodyFiles(t.f).join()}, and bodies are in ${[...places(t.e).keys()].join()}`);
+  die();
+  t.fails.ok(t.step("A", "x", { L: [app(K1, text(300), t.now)] }).startsWith("throws the process died"), `${t.name}: the run goes on`);
+  t.open();
+  must("the next run goes on", t.step("B", "x", { L: [app(K2, "of run 2", t.now)], M: [{ do: "leave", at: at(0), why: "age" }] }));
+  t.compact(); t.tend();
+  must("limits", t.change("M", [{ do: "limits", limits: { ...LIMITS, age: 5 } }]));
+  must("a group goes", t.change("L", [{ do: "keep", group: "g1", key: K1, at: at(4), size: R.sizeOf(K1, text(600)) }, { do: "leave", at: at(4), why: "room" }]));
+  must("with the body that it kept", t.change("L", [{ do: "remove", group: "g1" }]));
+  must("the last frame", t.step("A", "x", {}));
+  for (const s of [t.e, t.e.view("B")]) s.stop(t.g, { reason: "done" });
+  t.e.close();
+}
+/** makes the run on `emu` die once it has appended its next frame, and before the sync */
+const dies = (emu: Emu) => () => { emu.after = (ev) => { if (ev.op === "append") { emu.after = undefined; throw new Error("the process died"); } }; };
+
+function gateCrash(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 1200, room: 2048 });
+  const t = new Two(E, new Emu(), f, "c");
+  t.crashes(quick ? { dirBound: 3, sectorBound: 2, max: 7 } : { dirBound: 5, sectorBound: 4, max: 60 }, quick ? 7 : 3);
+  story(t, dies(t.emu));
+  f.ok(t.points > 250 || f.list.length > 0, `${t.points} crash points`);
+  f.notes.push(`${t.points} crash points, ${t.images} images recovered`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+// gate full
+
+/** the files, and how long each is */
+const sizes = (f: Real.EngineFS): string => f.list().map((n) => `${n} ${f.read(n).length}`).join(", ");
+/** a store with two logs, some records in an older file and some in the open one */
+function prepared(E: Eng, f: Fails, name: string): Two {
+  const t = new Two(E, new Emu(), f, name).open(), must = (r: string) => { f.ok(r === "ok", `${name}: it is prepared: ${r}`); };
+  must(t.change("L", [make("i-L"), { do: "register", group: group("g1") }]));
+  must(t.step("B", "x", { L: [app(K1, text(300), t.now), app(K2, text(200), t.now)] }));
+  t.compact();
+  must(t.step("A", "x", { L: [app(K1, text(250), t.now)] }));
+  return t;
+}
+function gateFull(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 1200, room: 4096 });
+  const next = (t: Two) => t.step("A", "x", { L: [app(K1, text(900), t.now)] }), leave = (t: Two, n: number) => t.change("L", [{ do: "leave", at: at(n), why: "age" }]), err = (code: string) => Object.assign(new Error(code), { code });
+  const bounds = quick ? { dirBound: 2, sectorBound: 2, max: 5 } : { dirBound: 4, sectorBound: 3, max: 24 };
+  const long = (() => { const t = prepared(E, f, "long"), was = t.emu.used(); next(t); return t.emu.used() - was; })();
+  let points = 0, images = 0;
+  /** once there is room again, everything goes on, and the next run reads what was answered */
+  const goes = (t: Two, every = !quick) => {
+    if (!every) t.calm();
+    t.emu.room = Infinity;
+    f.ok(next(t) === "ok", `${t.name}: there is room again`);
+    f.ok(t.f.list().some((n) => n === `ROOM-${t.g}`), `${t.name}: and a reserve`);
+    t.compact(); t.tend(); t.open();
+    f.ok(next(t) === "ok", `${t.name}: and the next run goes on`);
+    t.calm(); t.same("at the end");
+    points += t.points; images += t.images;
+  };
+  const cuts = [0, 1, 4, 13, 40, 99, 101, 300, 512, 700, long - 44, long - 1].filter((_, i) => !quick || i % 2 === 1 || i === 0).filter((_, i) => mine(i));
+  for (const cut of cuts) for (const eaten of [false, true]) {
+    if (f.list.length) return;
+    const t = prepared(E, f, `full at ${cut}${eaten ? ", and the reserve is taken by another program" : ""}, `);
+    t.emu.room = t.emu.used() + cut;
+    if (eaten) t.emu.after = (ev) => { if (ev.op === "unlink" && ev.arg.startsWith("ROOM-")) { t.emu.room = t.emu.used(); t.emu.after = undefined; } };
+    t.crashes(bounds, 9);
+    const r = next(t);
+    if (eaten) {
+      f.ok(r.startsWith("throws ENOSPC") && t.e.failure !== null && next(t).startsWith("throws the engine stopped"), `${t.name}no room for the next file either: ${r}`);
+      t.emu.room = Infinity; t.open(); goes(t);
+      continue;
+    }
+    f.ok(r === "full" && t.e.failure === null, `${t.name}it is ${r}`);
+    const was = sizes(t.f);
+    // (but for what is tried, and is not there afterwards)
+    f.ok([next(t), t.step("B", "y", {}), t.change("L", [app(K1, null, t.now)])].join() === "full,full,full" && sizes(t.f) === was, `${t.name}while it is, nothing is written: ${was}; ${sizes(t.f)}`);
+    f.ok(leave(t, 0) === "ok" && t.step("B", "x", { L: [{ do: "row", group: "g1", key: K2, row: { c: at(1) } }, { do: "leave", at: at(1), why: "room" }] }) === "ok" && next(t) === "full", `${t.name}what makes room is done`);
+    f.ok(["ok", "later"].includes(said(() => t.e.compact())), `${t.name}a compaction`);
+    t.same("while it is full"); goes(t, !quick || cut === 99);
+  }
+  // each operation after the append that found no room fails in its turn
+  for (const code of ["ENOSPC", "EIO"]) for (let k = 0, all = false; !all && !f.list.length; k++) {
+    if (!mine(k)) continue;
+    const t = prepared(E, f, `full, and then ${code} at operation ${k}, `);
+    let n = -1;
+    t.emu.room = t.emu.used() + 333;
+    t.emu.after = undefined;
+    const append = t.emu.append.bind(t.emu);
+    t.emu.append = (fd, data) => { try { append(fd, data); } catch (e) { n = 0; throw e; } };
+    t.crashes(bounds, 9, () => (n >= 0 && n++ === k ? code : undefined));
+    const r = next(t);
+    all = n <= k;
+    f.ok(all ? r === "full" : r === "full" || (r.startsWith(`throws ${code}`) && next(t).startsWith("throws the engine stopped")), `${t.name}it is ${r}`);
+    n = -1;
+    t.emu.room = Infinity;
+    if (r !== "full") t.open();
+    goes(t);
+    if (all) f.ok(k > 8, `${code}: ${k} operations follow`);
+  }
+  // no room for the second name: nothing was written, and the segment stays
+  if (spread && spread[0] !== 1) { f.notes.push(`${points} crash points, ${images} images recovered`); return; }
+  for (const code of ["ENOSPC", "EMFILE"]) {
+    const t = prepared(E, f, `no second name, ${code}, `);
+    t.open();
+    const was = sizes(t.f);
+    let once = true;
+    t.crashes(bounds, 9, (ev) => (once && ev.op === "link" && ev.arg.includes("body-") ? (once = false, code) : undefined));
+    f.ok(next(t) === "full" && !once && sizes(t.f) === was, `${t.name}it is not full, or ${was} are ${sizes(t.f)}`);
+    goes(t);
+  }
+  // a start on a disk that has room for its own file, and not for the reserve
+  const t = prepared(E, f, "a start on a full disk, ");
+  t.e.close(); t.open(); t.e.close(); // (a reserve that a run left would be room)
+  t.emu.room = t.emu.used() + 1500;
+  t.crashes(bounds, 9);
+  t.open();
+  { const got = [next(t), leave(t, 0)]; f.ok(!t.f.list().includes(`ROOM-${t.g}`) && got.join() === "full,ok", `${t.name}it serves what makes room alone: ${got.join()}, ${sizes(t.f)}`); }
+  goes(t);
+  // what the sync of a frame says is another matter: whether it is on the disk is not known, and the run ends
+  const s = prepared(E, f, "a sync that fails, ");
+  let armed = true;
+  s.crashes(bounds, 9, (ev) => (armed && ev.op === "fdatasync" ? (armed = false, "ENOSPC") : undefined));
+  f.ok(next(s).startsWith("throws the process died") && s.e.failure !== null, `${s.name}the run goes on`);
+  s.open(); goes(s);
+  // And a store without a log is as it was, also for a component that is not the first: the run ends, and nothing else is tried, not even where there is room again a moment later
+  for (const c of ["A", "B"]) {
+    const emu = new Emu(), e = new E.Engine(emu, optionsOf("p")), v = e.view(c);
+    for (const s of [e, e.view("B")]) s.fence(1);
+    const T = R.prepare(specOf(v.read("x"), "p.1", 1, {}));
+    emu.append = () => { throw Object.assign(new Error("ENOSPC: the log"), { code: "ENOSPC" }); };
+    const r = said(() => v.commit("x", 0, 1, T));
+    f.ok(r.startsWith("throws ENOSPC") && e.failure !== null && emu.list().join() === "log-000001.viz", `a store without a log, ${c}: a full disk ends the run: ${r}, ${sizes(emu)}`);
+  }
+  f.notes.push(`${points} crash points, ${images} images recovered; a frame of ${long} bytes`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate fence
+
+/** a run without the model, for one that is replayed: each operation reads what the engine has */
+class Hand {
+  n = 0;
+  now = 5000;
+  readonly s: Full;
+  constructor(readonly e: Real.Engine, readonly name: string) { this.s = e as unknown as Full; this.now = Math.max(this.now, this.s.times().least); }
+  private c(): string { return R.commitId(this.name, ++this.n); }
+  commit(x: string, lists: Lists): string {
+    const D = this.s.read(x), v = D.state?.v ?? 0, c = this.c(), g = this.e.generation(), now = this.now += 7;
+    return this.s.commit(x, v, g, R.prepare(specOf(D, c, g, { clock: { now, next: now }, logs: Object.entries(lists).map(([name, l]) => R.partOf(name, this.s.log(name), l, { gen: g, c, by: { x, v: v + 1 } })) })));
+  }
+  change(log: string, list: Change[]): string {
+    const c = this.c(), g = this.e.generation(), now = this.now += 7;
+    return this.s.change(g, { c, clock: { now, next: now }, log: R.partOf(log, this.s.log(log), list, { gen: g, c }).part });
+  }
+  app(key: string, n: number): Change { return app(key, text(n), this.now + 7); }
+  compact(): string { const r = this.e.compact(); if (r !== "ok") return r; let w = this.e.tend(); while (w === "more") w = this.e.tend(); return w === "done" ? "ok" : w; }
+}
+interface Done { what: string; ans: string; from: number }
+function gateFence(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 1000, room: 512 });
+  let setup = 0;
+  const older = (fsys: ActorFS): Done[] => {
+    const out: Done[] = [], h = new Hand(opened(E, fsys, "w"), "w"), run = (what: string, go: () => string) => { const from = fsys.k; out.push({ what, from, ans: go() }); };
+    run("make", () => h.change("L", [make("i")]));
+    run("step", () => h.commit("x", { L: [h.app(K1, 300)] }));
+    setup = fsys.k;
+    run("step", () => h.commit("x", { L: [h.app(K2, 500)] }));
+    run("compact", () => h.compact());
+    run("step", () => h.commit("x", { L: [{ do: "leave", at: at(0), why: "room" }, h.app(K1, 400)] }));
+    run("leave", () => h.change("L", [{ do: "leave", at: h.s.log("L")!.pieces[0]!.records.from(0)[Symbol.iterator]().next().value!.at, why: "room" }]));
+    run("step", () => h.commit("x", { L: [h.app(K2, 20)] }));
+    run("compact", () => h.compact());
+    run("step", () => h.commit("x", {}));
+    return out;
+  };
+  const later = (fsys: ActorFS): { last: string } => {
+    const e = new E.Engine(fsys, { ...optionsOf("n") });
+    for (const s of [e, e.view("B")]) if (s.fence(2) !== "ok") throw new Error("the later run is fenced");
+    const h = new Hand(e, "n"), end = h.s.log("L")!.pieces[0]!.end, must = (r: string) => { if (r !== "ok") throw new Error(`the later run: ${r}`); };
+    must(h.commit("y", { L: [h.app(K1, 200)] }));
+    must(h.compact());
+    must(h.change("L", [{ do: "leave", at: at(end), why: "room" }, h.app(K2, 350)]));
+    must(h.compact());
+    must(h.commit("y", { L: [h.app(K2, 30)] }));
+    return { last: stateOf(h.s) };
+  };
+  const ops = (() => { const h: Rec[] = []; const r = step(new Emu(), "W", older, h, Infinity, []); f.ok(r.status === "done" && r.value.every((d) => d.ans === "ok"), `the older run alone: ${plain(r.status === "done" ? r.value : String((r as { error?: unknown }).error))}`); return h.length; })();
+  let schedules = 0, fenced = 0;
+  /** the older run stopped at its operation `i`, the later one at its `j`, the older one then to its end, and the later one */
+  const one = (i: number, j: number): boolean => {
+    schedules++;
+    const emu = new Emu(), hw: Rec[] = [], hn: Rec[] = [], log: Entry[] = [], where = `the older run stopped at operation ${i}, the later one at ${j}`;
+    step(emu, "W", older, hw, i, log);
+    step(emu, "N", later, hn, j, log);
+    const w = step(emu, "W", older, hw, Infinity, log), n = step(emu, "N", later, hn, Infinity, log);
+    const wrong = (r: typeof w | typeof n) => (r.status === "error" ? (r.error as Error).message : r.status);
+    if (!f.ok(w.status === "done" && n.status === "done", `${where}: ${wrong(w)}, ${wrong(n)}`) || w.status !== "done" || n.status !== "done") return false;
+    const oks = w.value.filter((d) => d.what === "step" && d.ans === "ok").length;
+    fenced += w.value.filter((d) => d.ans === "fenced").length;
+    if (j === Infinity) f.ok(w.value.every((d) => d.from < i || d.ans === "fenced"), `${where}: an operation after the fence is not fenced: ${plain(w.value)}`);
+    try {
+      const copy = emu.clone(), r = opened(E, copy, "r"), v = r.version("x");
+      f.ok(stateOf(r as unknown as Full) === n.value.last && !checks(r as unknown as Full).length, `${where}: the run after both has ${differ(stateOf(r as unknown as Full), n.value.last)}`);
+      f.ok(v >= oks && v <= oks + 1, `${where}: ${oks} steps were answered, and the version is ${v}`);
+      f.ok(plain(bodyFiles(copy)) === plain([...places(r).keys()].sort((a, b) => a - b)), `${where}: the second names ${bodyFiles(copy).join()}, and bodies in ${[...places(r).keys()].join()}`);
+      // (what the older run made as it was fenced went with a compaction of the later one)
+      const stays = bodyFiles(emu).filter((k) => !places(r).has(k));
+      f.ok(!stays.length, `${where}: names that nobody reads stay: ${stays.join()}`);
+    } catch (e) { f.ok(false, `${where}: the run after both: ${(e as Error).message}`); }
+    return !f.list.length;
+  };
+  const turns = (() => { const emu = new Emu(), h: Rec[] = []; step(emu, "W", older, [], setup, []); step(emu, "N", later, h, Infinity, []); return h.length; })();
+  for (let i = setup; i <= ops; i++) if (!one(i, Infinity)) return;
+  // (and each place where the older one is about to make a second name, which the later one's start does not know of)
+  const links = (() => { const h: Rec[] = []; step(new Emu(), "W", older, h, Infinity, []); return h.flatMap((r, i) => (i >= setup && / body-/.test(r.desc) && r.desc.startsWith("link") ? [i] : [])); })();
+  f.ok(links.length > 1, `${links.length} second names of the older run`);
+  for (const i of links) for (let j = 0; j < turns; j += quick ? 4 : 1) if (!one(i, j)) return;
+  for (let i = setup; i <= ops; i += quick ? 9 : 2) for (let j = (i * 7) % (quick ? 11 : 3); j < turns; j += quick ? 23 : 5) if (!one(i, j)) return;
+  f.ok(fenced > 100, `only ${fenced} operations were fenced`);
+  f.notes.push(`${ops - setup} operations of the older run, ${turns} of the later one, ${schedules} schedules`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate parts
+
+function gateParts(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 800, room: 512 });
+  const json = (v: unknown) => JSON.stringify(v, (_, e: unknown) => (e === undefined ? "nothing" : e));
+  const program = (p: string) => ({ p }), is = (what: string, got: unknown, want: unknown) => { f.ok(json(got) === json(want), `${what}: ${json(got)}, and not ${json(want)}`); };
+  const engine = (fsys: Emu, nonce: string, o: Partial<Real.EngineOptions> = {}) => { const { first, parts, ...rest } = { ...optionsOf(nonce), ...o }; return new E.Engine(fsys, { ...rest, ...(first !== undefined && { first }), ...(parts && { parts }) }); };
+  const own = (s: Store, x: string, g: number, c: string) => { const D = s.read(x), v = D.state?.v ?? 0; return s.commit(x, v, g, R.prepare(specOf(D, c, g, {}))); };
+  // a folder of one component, as it always was, whose last run was killed
+  const emu = new Emu(), old = new E.Engine(emu, { nonce: "o", store: "S", program: program("a") });
+  old.fence(1); own(old, "x", 1, "o.1"); own(old, "y", 1, "o.2"); old.compact(); own(old, "x", 1, "o.3");
+  const was = new Map(emu.list().map((n) => [n, emu.bytes(n)])), its = old.look("nobody");
+  is("a folder of one has no components on record", [old.components(), old.recorded().parts, its.list()], [[], [], []]);
+  const e = engine(emu, "n");
+  is("before the first start with two", [e.look().list(), e.look("B").list(), e.components(), e.program()], [["x", "y"], [], [], program("a")]);
+  e.fence(2); const B = e.view("B"); is("the fence of the second one", [B.fence(2), B.fence(2), e.fence(2)], ["ok", "fenced", "fenced"]);
+  is("its instances are as they were", [e.version("x"), e.version("y"), B.list(), e.components(), e.recorded().parts], [2, 1, [], ["A", "B"], [{ name: "A", program: program("a") }, { name: "B", program: program("b") }]]);
+  for (const [n, b] of was) f.ok(emu.list().includes(n) && b.equals(emu.bytes(n)), `the file ${n} is another`);
+  f.ok(said(() => e.view("C")).startsWith("throws this run does not serve the component C") && e.view("A") === e, "a component that is not served");
+  is("one name, two instances", [own(B, "x", 2, "n.1"), own(e, "x", 2, "n.2"), B.read("x").state?.v, e.version("x"), B.list()], ["ok", "ok", 1, 3, ["x"]]);
+  // the programs on record, of each component that of its last commit
+  const programs = (s: Real.Engine) => [s.program(), s.program("B"), s.program("C")];
+  is("the program of each", programs(e), [program("a"), program("b"), undefined]);
+  e.compact(); e.close();
+  const e3 = engine(emu, "n3", { parts: [{ name: "B", program: program("b2") }, { name: "C", program: program("c") }] });
+  is("before another program has made a commit", [e3.look("B").list(), ...programs(e3)], [["x"], program("a"), program("b"), undefined]);
+  e3.fence(3); for (const c of ["B", "C"]) e3.view(c).fence(3);
+  is("after its start", programs(e3), [program("a"), program("b"), undefined]);
+  is("a step of it, and one of a third component", [own(e3.view("B"), "x", 3, "n3.1"), own(e3.view("C"), "x", 3, "n3.2"), ...programs(e3), e3.components()], ["ok", "ok", program("a"), program("b2"), program("c"), ["A", "B", "C"]]);
+  // a run that does not serve the first one leaves it as it is, and says so to the next
+  const e4 = engine(emu, "n4", { program: undefined, parts: [{ name: "C", program: program("c") }] });
+  e4.view("C").fence(4);
+  f.ok(said(() => e4.view("A")).startsWith("throws this run does not serve") && said(() => e4.view("B")).startsWith("throws this run does not serve"), "a component on record that the run does not serve");
+  is("without the first one", [own(e4.view("C"), "x", 4, "n4.1"), e4.compact(), own(e4.view("C"), "x", 4, "n4.2"), e4.recorded().parts], ["ok", "ok", "ok", [{ name: "A" }, { name: "B" }, { name: "C", program: program("c") }]]);
+  const e5 = engine(emu, "n5", { parts: [{ name: "C", program: program("c") }, { name: "B", program: program("b3") }] });
+  is("its instances, and the programs, are there", [e5.look().list(), ...programs(e5), e5.components()], [["x", "y"], program("a"), program("b2"), program("c"), ["A", "B", "C"]]);
+  e5.fence(5); e5.view("C").fence(5);
+  is("each has its own", [e5.version("x"), e5.version("x", "B"), e5.version("x", "C")], [3, 2, 3]);
+  // the stop record of a run, and a component that comes when it is written
+  e5.stop(5, { reason: "a" }); is("one has stopped", [e5.stops().stopped, e5.serving()], [[], ["C"]]);
+  e5.stop(5, { reason: "again" }); e5.view("C").stop(5, { reason: "c" });
+  is("both have", [e5.stops().stopped, e5.stopRecord(5), e5.view("C").stopRecord(5), e5.view("B").stopRecord(5), e5.view("B").fence(5), e5.serving()], [[5], { reason: "a" }, { reason: "c" }, { reason: "a stop of a run that did not serve this component" }, "fenced", []]);
+  const m = new R.MemoryStore(); m.fence(1); m.stop(1, {});
+  is("the same of the model", m.view("B").fence(1), "fenced");
+  e5.close();
+
+  // A last frame that may have been answered, damaged on the disk: each kind of it stops what it is of, and nothing else. Without the side file it counts as not made, and every body that it took away is there again
+  const many = Array.from({ length: 40 }, (_, i) => `n${i}`), all = ["L", "M", ...many];
+  const kinds: [string, (t: Two) => string, [a: string[], b: string[], logs: string[]]][] = [
+    ["a step of the first component on one log", (t) => t.step("A", "x", { L: [app(K1, text(200), t.now)] }), [["x"], [], ["L"]]],
+    ["a step of the other one on two", (t) => t.step("B", "x", { M: [app(K1, text(200), t.now)], L: [app(K1, 1, t.now)] }), [[], ["x"], ["L", "M"]]],
+    ["a step of the other one on none", (t) => t.step("B", "y", {}), [[], ["y"], []]],
+    ["a change of a log, by which a body goes, the last one in its file", (t) => t.change("L", [{ do: "leave", at: at(0), why: "age" }, { do: "leave", at: at(1), why: "age" }]), [[], [], ["L"]]],
+    ["a step on more logs than the head of a frame can name", (t) => t.step("A", "y", Object.fromEntries(many.map((n) => [n, [app(K1, 1, t.now)]]))), [["y"], [], all]],
+    ["the bodies written again", (t) => { const r = said(() => t.e.tend()); return r === "more" ? "ok" : r; }, [[], [], []]],
+  ];
+  for (const [what, go, [a, b, logs]] of kinds) {
+    const t = prepared(E, f, `${what}, `), must = (r: string) => { f.ok(r === "ok", `${t.name}${r}`); };
+    must(t.change("M", [make("i-M")]));
+    if (logs.length > 2) for (const n of many) must(t.change(n, [make(n)]));
+    must(t.step("B", "x", {})); must(t.step("A", "y", {}));
+    if (what.startsWith("the bodies")) t.compact();
+    const was = t.state, now = () => { const r = go(t); t.same(what); return r; };
+    must(now());
+    const name = t.f.list().filter((n) => /^log-/.test(n)).pop()!, file = t.emu.bytes(name);
+    file[file.length - 60]! ^= 1;
+    t.emu.damage(name, file);
+    const run = (nonce: string) => { const r = opened(E, t.f, nonce); return { r, says: [r.quarantined().map((q) => q.x), r.quarantined("B").map((q) => q.x), r.doubted().map((d) => d.log).sort()] }; };
+    for (const again of ["", ", after another start", ", after a compaction"]) {
+      const { r, says } = run("d");
+      is(`${t.name}what is stopped${again}`, says, [a, b, [...logs].sort()]);
+      f.ok(stateOf(r as unknown as Full) === was, `${t.name}it counts as not made${again}: ${differ(stateOf(r as unknown as Full), was)}`);
+      if (again === ", after another start") f.ok(r.compact() === "ok", `${t.name}a compaction`);
+    }
+    for (const n of t.f.list().filter((x) => x.startsWith("tail-"))) t.f.unlink(n);
+    const { r, says } = run("e");
+    is(`${t.name}without the side file`, says, [[], [], []]);
+    f.ok(stateOf(r as unknown as Full) === was && goesOn(E, r, was) === null, `${t.name}it goes on from there`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate edges
+
+function gateEdges(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 700, room: 300 });
+  const stops = (what: string, t: Two, why: string) => { const r = said(() => opened(E, t.f, "z")); f.ok(r.startsWith("throws") && r.includes(why), `${what}: ${r}`); };
+  // a second name that something else deleted: it is made again while the first one is there, and after that the bodies are gone
+  const t = prepared(E, f, "a name is deleted, "), own = (n: number) => E.bodyName(n), [covered, open] = bodyFiles(t.f);
+  f.ok(covered === 1 && open === 2, `${t.name}the names are ${bodyFiles(t.f).join()}`);
+  t.f.unlink(own(open!)); t.open(); f.ok(bodyFiles(t.f).join() === "1,2", `${t.name}the one of the open segment: ${bodyFiles(t.f).join()}`);
+  // (and a look, which changes nothing of the folder, reads the log as if it were there)
+  t.f.unlink(own(open!));
+  const look = t.e.look(); f.ok(look.log("L")!.pieces[0]!.records.count === 3 && bodyFiles(t.f).join() === "1", `${t.name}a look`);
+  t.open();
+  const lack = new Two(E, t.emu.clone(), f, "lack"); lack.f.unlink(own(covered!));
+  stops("the bodies of a snapshot are gone", lack, "body-000001.viz is gone: 2 records of the logs have their bodies there");
+  // every file of the log is gone but that one, and the newest of them alone
+  const rest = new Two(E, t.emu.clone(), f, "rest"); for (const n of rest.f.list()) if (!/^body-/.test(n)) rest.f.unlink(n);
+  const r = new E.Engine(rest.f, { nonce: "l" });
+  f.ok(r.lost() === "body-000002.viz, a second name of log-000002.viz, is there, and neither that one nor any after it is", `what tells that the log is gone: ${r.lost()}`);
+  // a body whose bytes are others: the one who asks is told, and everything else goes on
+  const b = t.emu.bytes(own(covered!)), i = b.indexOf("The t\u00e9xt"); b[i]! ^= 1; t.emu.damage(own(covered!), b);
+  f.ok(said(() => t.e.body("L", at(0))).includes("is not the one that was written") && t.e.failure === null, `a body with other bytes: ${said(() => t.e.body("L", at(0)))}`);
+  f.ok(t.e.body("L", [0, 0, 0, 77]) === undefined && t.e.body("nolog", at(0)) === undefined, "no record is there");
+  f.ok(said(() => t.e.compact()) === "ok" && said(() => { let w = t.e.tend(); for (let k = 0; w === "more" && k < 50; k++) w = t.e.tend(); return w; }) === "done", "the bodies are written again, but for that one");
+  f.ok(said(() => t.e.body("L", at(0))).includes("is not the one") && plain(t.e.body("L", at(1))) === plain(text(200)) && plain(t.e.body("L", at(2))) === plain(text(250)), "it stays as it is, and the others are read");
+  // what was still to be written again when the next compaction comes is not all that there is to do; and a file that the log needs all the same is left alone
+  const w = prepared(E, f, "written again, ");
+  f.ok(w.step("A", "x", { L: Array.from({ length: 6 }, () => app(K1, text(500), w.now)) }) === "ok", `${w.name}a step`);
+  w.compact(); f.ok(w.e.tend() === "more", `${w.name}one frame, and more to come`);
+  f.ok(w.step("A", "x", { L: [app(K2, text(900), w.now), app(K2, text(300), w.now)] }) === "ok" && w.change("L", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n): Change => ({ do: "leave", at: at(n), why: "age" }))) === "ok", `${w.name}the most of it leaves`);
+  w.compact(); w.tend(); w.dense();
+  w.emu.room = w.emu.used(); f.ok(w.step("A", "x", { L: [app(K1, 1, w.now)] }) === "full", `${w.name}the disk is full`); w.emu.room = Infinity;
+  f.ok(w.step("A", "x", {}) === "ok" && w.e.tend() === "done", `${w.name}a file above the snapshot is written again`);
+  // many starts, each with a file of its own that is short and of which the most is a body: they become one
+  Object.assign(E.SIZES, { portion: 6000 });
+  const s = prepared(E, f, "many starts, ");
+  for (let k = 0; k < 4; k++) { s.open(); f.ok(s.step("A", "x", { L: [app(K1, text(2000), s.now)] }) === "ok", `${s.name}a step`); }
+  const many = bodyFiles(s.f).length;
+  s.compact(); s.tend(); s.dense();
+  f.ok(s.step("A", "x", {}) === "ok" && many === 6 && bodyFiles(s.f).length === 1, `${s.name}${many} files of bodies, and ${bodyFiles(s.f).length} once they are written again`);
+  Object.assign(E.SIZES, { portion: 700 });
+  // the open segment of a run whose first name is gone: a later run took it away, and the second name says nothing
+  const u = prepared(E, f, "the first name goes, ");
+  u.f.unlink(E.segName(2));
+  f.ok(u.e.current() === false && u.step("A", "x", {}) === "fenced", `${u.name}the run is not fenced`);
+  // a log that no program of this version writes: a frame of a component that is not on record, and one that names another instance than its body
+  const say = (x: string, of: number[], body: Record<string, unknown>) => { const q = prepared(E, f, "q"), n = `log-${String(2).padStart(6, "0")}.viz`, was = q.emu.bytes(n); q.emu.damage(n, Buffer.concat([was, E.placed(was.length, E.wideFrame(7, x, of, [plain(body)], []).frame)])); return said(() => opened(E, q.f, "z")); };
+  const body = { c: "z", clock: { now: 9000, next: 9000 }, g: 1, logs: [], nonce: "q1", of: 0 };
+  for (const [what, x, of, more, why] of [["a whole one", "", [0], {}, ""], ["a component that is not on record", "", [5], { of: 5 }, "is of the component 5, and none has this number"], ["another instance", "x", [0], {}, 'is of "x" of the component 0 by its header, and of "" of 0 by its body'], ["another component", "", [1], {}, 'is of "" of the component 1 by its header'], ["another generation", "", [0], { g: 2 }, "a frame of generation 2 in a segment of generation 1"], ["another version", "x", [0], { x: "x", expect: 5, T: { state: { c: "z" } } }, "second-writer"], ["a log's count", "", [0, 0], { logs: [{ log: "L", seen: 1, sum: "0".repeat(64), changes: [] }] }, "second-writer"], ["a sum", "", [0, 0], { logs: [{ log: "L", seen: 3, sum: "0".repeat(64), changes: [] }] }, "the sum that a part names is not that of its changes"]] as [string, string, number[], Record<string, unknown>, string][]) {
+    const got = say(x, of, { ...body, ...more });
+    f.ok(why ? got.startsWith("throws") && got.includes(why) : !got.startsWith("throws"), `a log written by hand, ${what}: ${got.slice(0, 300)}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate form
+
+/** the hash of the files of the chain of gate `crash`, as the first version that had logs wrote them: one that writes others has another number of the format, and reads these (log-store.md 4) */
+const FORM = "93bf807a9213363995de447445834fcc894036aef374086419b2b4c9fbd44590";
+function gateForm(E: Eng, f: Fails): void {
+  Object.assign(E.SIZES, { portion: 1200, room: 2048 });
+  const t = new Two(E, new Emu(), f, "c"), files = new Map<string, Buffer>();
+  // (each file as it was last, also when it is gone; the reserve is of random bytes, and the temporary files have another name later)
+  t.emu.after = undefined;
+  const { emu } = t, unlink = emu.unlink.bind(emu);
+  emu.unlink = (name) => { files.set(name, emu.bytes(name)); unlink(name); };
+  story(t, dies(emu));
+  for (const n of emu.list()) files.set(n, emu.bytes(n));
+  const all = [...files].filter(([n]) => !/^(ROOM|tmp)-/.test(n)).sort(([a], [b]) => (a < b ? -1 : 1)), types = new Set<number>();
+  for (const [n, b] of all) if (/^(log|BASE)-/.test(n)) { f.ok(b.subarray(0, 4).toString("latin1") === "VIZ1", `${n} does not begin with the number of its format`); for (const fr of E.scan(b).frames) types.add(fr.type); }
+  f.ok(plain([...types].sort()) === plain([1, 2, 3, 4, 5, 6, 7, 8, 9]), `the kinds of frames in it: ${[...types].sort().join()}`);
+  const is = hashText(all.map(([n, b]) => `${n} ${b.toString("base64")}`).join("\n"));
+  f.ok(is === FORM, `the files of a store with logs are not those of the version that wrote them first: ${is}`);
+  // and a frame, byte by byte, by what log-store.md 4 says
+  const log = files.get("log-000001.viz")!, wide = E.scan(log).frames.find((x) => x.type === 7 && x.x === "y")!, head = log.subarray(wide.start, log.indexOf(".", wide.start) + 1), b = log.subarray(wide.start + head.length + 43, wide.end - 43);
+  const first = parseInt(b.subarray(0, 8).toString("latin1"), 16), texts = b.subarray(8 + first).toString("utf8");
+  f.ok(head.toString("latin1") === `VIZ1\u0007${b.length.toString(16).padStart(8, "0")}${Buffer.from("y").toString("base64url")},0,0,1.`, `the header of a step on two logs: ${JSON.stringify(head.toString("latin1"))}`);
+  f.ok(b.subarray(8, 8 + first).toString("utf8") === plain(wide.body) && texts === plain(text(900)) + plain(text(40)) + plain({ m: 1 }) && !plain(wide.body).includes("The t\u00e9xt"), "its body: the length of the first part, that part, and the texts of its records behind it");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+type Gate = (E: Eng, f: Fails) => void | Promise<void>;
+const GATES: [string, Gate][] = [["model", gateModel], ["crash", gateCrash], ["full", gateFull], ["fence", gateFence], ["parts", gateParts], ["edges", gateEdges], ["form", gateForm]];
+const REAL: [string, Gate][] = [["killed", gateKilled]];
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate killed
+
+/** the run that is killed: it appends, makes room, writes all anew and the bodies again, and prints each answer as it has it: the number of the step, and the version and the end of the log */
+function kid(E: Eng, dir: string, nonce: string): void {
+  Object.assign(E.SIZES, { portion: 1 << 14, room: 1 << 14 });
+  const e = opened(E, new E.RealFS(dir), nonce);
+  let now = e.times().least, n = 0;
+  const clock = (): R.Clock => ({ now: ++now, next: now + 1000 }), say = (what: string) => fs.writeSync(1, `${what}\n`);
+  const keeps = (r: CommitResult) => { if (r !== "ok") { say(`end ${r}`); process.exit(3); } };
+  if (!e.log("L")) keeps(e.change(e.last(), { c: `${nonce}.${++n}`, clock: clock(), log: R.partOf("L", undefined, [make("i")], { gen: e.last(), c: `${nonce}.${n}` }).part }));
+  say("ready");
+  for (let k = 0; ; k++) {
+    const D = e.read("x"), v = (D.state?.v ?? 0) + 1, log = e.log("L")!, p = log.pieces[0]!, c = `${nonce}.${++n}`, t = clock(), old = p.records.count > 40 ? [...p.records.from(0)].slice(0, 20) : [];
+    const made = R.partOf("L", log, [...old.map((r): Change => ({ do: "leave", at: r.at, why: "room" })), app(K1, { v, text: "t".repeat((v * 97) % 900) }, t.now)], { gen: e.last(), c, by: { x: "x", v } });
+    keeps(e.commit("x", v - 1, e.last(), R.prepare(specOf(D, c, e.last(), { payload: { v }, logs: [made], clock: t }))));
+    say(`ok ${v} ${p.end + 1}`);
+    if (k % 7 === 6) { keeps(e.compact() === "fenced" ? "fenced" : "ok"); while (e.tend() === "more") /* until none is half empty */; }
+  }
+}
+async function gateKilled(E: Eng, f: Fails): Promise<void> {
+  const dir = tmpDir("killed"), rnd = numbers(7), rounds = quick ? 6 : 40;
+  fs.mkdirSync(dir);
+  let last = 0, steps = 0;
+  for (let k = 1; k <= rounds; k++) {
+    const p = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), "--child", dir, `k${k}`], { stdio: ["ignore", "pipe", "inherit"] }), lines: string[] = [];
+    let rest = "";
+    const ready = new Promise<void>((go) => { p.stdout.on("data", (d: Buffer) => { const all = (rest + d.toString("latin1")).split("\n"); rest = all.pop()!; lines.push(...all); if (lines.includes("ready")) go(); }); p.on("exit", () => go()); });
+    const over = new Promise<void>((go) => p.on("close", () => go()));
+    await ready; await new Promise((r) => setTimeout(r, 5 + rnd(250)));
+    p.kill("SIGKILL"); await over;
+    const said = lines.filter((l) => l.startsWith("ok ")).map((l) => Number(l.split(" ")[1])), answered = said.at(-1) ?? last;
+    if (!f.ok(lines.includes("ready") && !lines.some((l) => l.startsWith("end")), `round ${k}: ${lines.slice(-2).join("; ")}`)) return;
+    const e = opened(E, new E.RealFS(dir), `r${k}`), v = e.version("x"), log = e.log("L")!, bad = checks(e as unknown as Full), piece = log.pieces[0]!;
+    f.ok(v >= answered && v <= answered + 1 && piece.end === v && !bad.length && !e.quarantined().length, `round ${k}: ${answered} steps were answered; the version is ${v}, and the log's end ${piece.end}; ${bad.join("; ")}`);
+    for (const r of piece.records.from(0)) { const b = e.body("L", r.at) as { v: number; text: string }; f.ok(b.v === r.at[3] + 1 && b.text === "t".repeat((b.v * 97) % 900), `round ${k}: the record ${r.at[3]} has another body: ${plain(b).slice(0, 80)}`); }
+    const own = bodyFiles(new E.RealFS(dir) as unknown as Emu), used = [...places(e).keys()].sort((a, b) => a - b);
+    f.ok(plain(own) === plain(used), `round ${k}: the second names ${own.join()}, and bodies in ${used.join()}`);
+    e.close();
+    steps += v - last; last = v;
+    if (f.list.length) return;
+  }
+  f.ok(steps > rounds * 5, `only ${steps} steps in ${rounds} rounds`);
+  f.notes.push(`${rounds} runs killed, ${steps} steps`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what an opening costs (log-store.md 3): a log of `n` records on a real folder
+
+function measure(E: Eng, n: number): void {
+  const dir = tmpDir("measure"), cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; }, mb = (b: number) => `${(b / 1024 / 1024).toFixed(0)} MiB`;
+  const clock = () => [performance.now(), cpu()] as const, ms = ([a, b]: readonly [number, number]) => `${(performance.now() - a).toFixed(0)} ms (${(cpu() - b).toFixed(0)} of the processor)`;
+  fs.mkdirSync(dir);
+  let e = opened(E, new E.RealFS(dir), "m"), t = clock(), now = 1;
+  const each = 1000, body = "b".repeat(200), put = (changes: (log: R.LogState | undefined) => Change[]) => {
+    const log = e.log("L"), c = `m.${++now}`, r = e.change(1, { c, clock: { now, next: now }, log: R.partOf("L", log, changes(log), { gen: 1, c }).part });
+    if (r !== "ok") throw new Error(r);
+  };
+  put(() => [{ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: { ...LIMITS, room: { bytes: 1e12, policy: "oldest" } } }]);
+  for (let k = 0; k < n; k += each) put(() => Array.from({ length: Math.min(each, n - k) }, (_, i) => app(`k${(k + i) % 1000}`, { n: k + i, body }, now)));
+  console.log(`${n} records of ${body.length} characters, ${each} in a frame: ${ms(t)}`);
+  const size = () => mb(fs.readdirSync(dir).filter((x) => !/^(body|tmp)-/.test(x)).reduce((s, x) => s + fs.statSync(path.join(dir, x)).size, 0));
+  const open = (what: string) => {
+    e.close(); e = undefined as never; (globalThis as { gc?: () => void }).gc?.();
+    const was = process.memoryUsage().heapUsed;
+    t = clock(); e = opened(E, new E.RealFS(dir), `o${now}`);
+    const all = ms(t), bad = R.checkLog("L", e.log("L")); if (bad.length) throw new Error(bad.join());
+    (globalThis as { gc?: () => void }).gc?.();
+    console.log(`${what} (${size()}): ${all}; ${mb(process.memoryUsage().heapUsed - was)} of memory`);
+    const things = [...e.log("L")!.pieces[0]!.records.from(0)];
+    t = clock(); for (const r of things) hashText(plain([["record", ...r.at], r]));
+    console.log(`  of it, the texts and hashes of ${things.length} records: about ${ms(t)}`);
+  };
+  open("an opening from the frames");
+  t = clock(); e.compact(); console.log(`a compaction: ${ms(t)}`);
+  t = clock(); let k = 0; while (e.tend() === "more") k++; console.log(`the bodies written again in ${k} frames: ${ms(t)}`);
+  open("an opening from the snapshot");
+  const all = e.log("L")!.pieces[0]!, ats = Array.from({ length: 2000 }, (_, i) => all.records.get((i * 7919) % n)!.at);
+  t = clock(); for (const at of ats) e.body("L", at); console.log(`${ats.length} bodies, each read by its position: ${ms(t)}`);
+  e.close();
+}
+
+async function main(): Promise<number> {
+  const every = [...GATES, ...REAL];
+  checkArgs(["quick", "no-mutants", "real"], { gate: every.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name), shard: /^[1-9]\d*\/[1-9]\d*$/, measure: /^[1-9]\d{0,6}$/ });
+  const only = argOf("gate"), one = argOf("mutant"), none = process.argv.includes("--no-mutants"), t0 = performance.now();
+  if (one && none) throw new Error("--mutant and --no-mutants exclude each other");
+  const shard = argOf("shard"), all = one || none ? [] : MUTATIONS.filter((m) => !only || m.gate === only), part = shard && all.length ? partOf(all, shard) : undefined, list = one ? MUTATIONS.filter((m) => m.name === one) : part?.list ?? all;
+  if (shard && one) throw new Error("--shard takes a part of the gates and of the mutations, and --mutant names one");
+  spread = shard ? shard.split("/").map(Number) : null;
+  // (the package as it is built, since tsx gives each small function its name again wherever it is made)
+  if (argOf("measure")) return measure(await import(pathToFileURL(path.join(here, "..", "dist", "runtime", "store", "engine", "index.js")).href) as Eng, Number(argOf("measure"))), 0;
+  let failed = 0;
+  const attempt = async (E: Eng, g: Gate) => { const f = new Fails(); try { await g(E, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack ?? String(e)}`); } return f; };
+  if (!one) {
+    console.log("the engine's code:");
+    for (const [n, g] of [...GATES, ...(process.argv.includes("--real") || only ? REAL : [])].filter(([n]) => (!only || n === only) && (!spread || spread[0] === 1 || n === "model" || n === "full"))) {
+      const t = performance.now(), f = await attempt(await load(), g);
+      console.log(`  ${f.list.length ? "FAIL" : "ok  "} ${n} (~${((performance.now() - t) / 1000).toFixed(1)} s)${(f.list.length ? f.list : f.notes).map((x) => `\n         ${x.slice(0, 1500)}`).join("")}`);
+      if (f.list.length) failed++;
+    }
+  }
+  spread = null;
+  if (list.length) console.log("the mutations; each must fail the gate it names:");
+  for (const mu of list) {
+    const { list: fails } = await attempt(await load(mu), GATES.find(([n]) => n === mu.gate)![1]), broken = fails.some((x) => /\b(ReferenceError|SyntaxError)\b/.test(x)), bad = broken || !fails.length;
+    console.log(`  ${bad ? "FAIL" : "ok  "} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : bad ? `survives gate ${mu.gate}` : `fails ${mu.gate}`}`);
+    if (fails.length) console.log(`         ${mu.gate}: ${fails[0]!.slice(0, 300).replace(/\n/g, " ")}`);
+    if (bad) failed++;
+  }
+  console.log(failed ? `log-engine: ${failed} FAILED` : `log-engine: ${passed({ gate: only, code: !one, mutants: list.length, one, ...(part && { part: { ...part, of: all.length } }) })}${shard ? ` (the part ${shard} of the cases)` : ""} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  return failed ? 1 : 0;
+}
+let code = 1;
+if (process.argv[2] === "--child") kid(await load(), process.argv[3]!, process.argv[4]!);
+try { code = await main(); } catch (e) { console.error(e); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+process.exit(code);

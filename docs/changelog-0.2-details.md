@@ -3,6 +3,22 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Added
 
+- **The store takes logs, and several components of one folder** (LG1 of docs/design/0.4-log.md; docs/design/log-store.md). One commit changes one instance, or none, and any number of logs, in one frame
+  and with one `fsync`. A log has records, groups and rows, and one sum over all that it has, which the check of each pass compares, so that a commit of which a store lost a part is found. The bodies of
+  the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
+  the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
+  folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
+  (`runtime.component_missing`). Nothing serves a log yet: this is the store under it. A program without a log writes the same bytes as before. Gates: `test/log-store.ts`, the reference model and its
+  check, on a store that breaks its promises; `test/log-engine.ts`, the engine beside that model, crashed before every operation, on a full disk and fenced; the gate `components` of
+  `test/store-folder.ts`.
+- **The rules of the native log, as functions of its state** (`src/runtime/log/rules.ts`; docs/design/0.4-log.md, and section 1 of
+  docs/design/log-proof.md). They say what a group is given next of each key, what of a log a step commits (cursors, floors, appends), what has
+  to leave for an append or by age and how a group that has not done it is told (`Truncated`), how a group is registered and removed, which
+  limits a log can have, and how long a wait goes on after the store was closed. Nothing serves a log yet, and nothing of it is exported: the
+  reader and the binding come after this. Each rule answers with changes for one frame, or with a refusal that names what is in the way.
+  Two instances that are given one message do not both end it: the second step is `stale`, and is not committed. `test/log-rules.ts` runs every
+  log of 3 operations (with `--all`, 4) in 26 settings, and long runs by chance, some of them on the reference store too. In each state it
+  compares the rules with a book that is written from the statements of the proof, and 170 broken rules are each found.
 - **A trace of the run** (docs/design/item2-proof.md, milestone M6b; docs/spec.md, "The trace of a run"). With the option `trace` a runtime writes down each step that it made, with what it read (the message, the
   instant, the counters, the answers of the externals) and what came of it (the outcome, the events, the messages sent, the state of the component after it), each step that it refused, with the violation, and each settlement. In process
   (`Runtime`, `serveHttp`) it is a function that is given each line before the step has any effect, and `traceFile(path)` makes one. Of a service that is kept in a store

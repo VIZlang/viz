@@ -1066,6 +1066,8 @@ export class Runtime {
     if (copy) copyOf.set(this.opts, copy);
     this.native = nativeOf.has(opts);
     const tap = tapOf.get(opts);
+    // (the entry of such a step says where the log has its message, and only the commit knows that)
+    if (this.native && !tap && this.opts.trace) throw new Error("internal error: the trace of a port that reads a log of the store is the durable runtime's");
     if (!tap && this.opts.trace) this.lines = new TraceLines((text) => { saidDone(this.opts.trace?.(text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
@@ -1265,11 +1267,14 @@ export class Runtime {
   }
   /** whether port `i` reads a log of the store that has the instances */
   private fromLog(i: number): boolean { return this.native && !!this.brokerOf(i)?.log; }
-  /** RD2: the broker of the model sends `m`, or the message that it keeps. Its step throws where it cannot */
-  private logSends(s: State, i: number, key: Value | undefined, m: Msg, held: boolean): State {
+  /** RD2: the broker of the model sends `m`, or the message that it keeps, at `now`. Its step throws where it cannot. (The time of the instance goes on in `apply`, as before every step) */
+  private logSends(s: State, i: number, key: Value | undefined, m: Msg, held: boolean, now: number): State {
+    const { now: was, dk } = s;
+    if (this.sem.timed) s = { ...s, now, ...(dk && { dk: { ...dk, t: [...dk.t], h: [...dk.h] } }) };
+    if (this.sem.clocks) this.sem.syncDates(s);
     const to = { port: this.sem.ports[i].name, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, r = this.sem.step(s, held ? { type: "redeliver", ...to } : { type: "env_send", ...to, msg: m.m, values: m.a }), c = r.k === "ok" && this.convOn(r.state, i, key);
     if (!c || JSON.stringify([c.rd!.m, c.rd!.a]) !== JSON.stringify([m.m, m.a])) throw new Error(plain(`internal error: the log has another message in its hand on '${to.port}' than the instance`));
-    return r.state;
+    return this.sem.timed ? { ...r.state, now: was, ...(dk && { dk }) } : r.state;
   }
   /** RD3: each answer to a log is taken where the step that sent it ends, in order, so nothing is on its way to one in any state that is kept */
   private logTakes(s: State): State {
@@ -1902,14 +1907,14 @@ export class Runtime {
     // the message arrives: in its conversation's queue, which it opens if there is none
     let s: State = JSON.parse(JSON.stringify(inst.state));
     if (had && s.dd) { const { n } = had; s.dd = s.dd.filter((r) => r.p !== i || r.id !== n); }
-    if (log) s = this.logSends(s, i, key, m, !!log.held);
+    if (log) { if (!this.outsideDates(s, now)) s = this.logSends(s, i, key, m, !!log.held, now); } // (else `apply` refuses the step)
     else if (kind === "plain") s.ci[i].push(m);
     else {
       let c: Conv | undefined = s.cv![i][this.sem.convIndex(s, i, key)];
       if (!c) { c = { k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null }; s.cv![i].push(c); }
       c.ci.push(m);
     }
-    const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
+    const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)]?.mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
     const d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
     // (its answer says so, and is not on record: one that is lost is given by no retry)

@@ -1,7 +1,8 @@
 // A store in a folder, for a host of the package (docs/design/durable-folder.md): all that a run on VIZ's engine owes its files, in one
 // place, so that no host does a part of it: the lock before the engine, the generation from the lock, a nonce of its own, the program
 // that the folder is of, compaction, and the end in its order (the stop record, the engine, the lock). `serveDurable({ folder })` of
-// ../http.ts is its one user; the package exports nothing of this module.
+// ../http.ts is the user of `openFolder`, for a service of one component. `openComponents` is the same for several components that are served
+// by one process, with the logs that they share (docs/design/log-store.md, section 7). The package exports nothing of this module.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -12,8 +13,8 @@ import type { Generated } from "../index.js";
 import { ownError, say } from "../hooks.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
-import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, FORMAT, RealFS, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type Owner } from "./engine/index.js";
+import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
+import { Engine, EngineError, FORMAT, RealFS, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
  *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). A test sets it */
@@ -39,6 +40,15 @@ export interface OpenFolder {
   /** the error of a start that failed, by its code, when it is one of the folder */
   refusal(e: unknown): unknown;
 }
+/** The same of a folder that is served for several components. Each has its own instances, program and stop; the generation, the logs, the clock and the end of the run are of all */
+export interface OpenComponents extends Omit<OpenFolder, "store"> {
+  /** the store as one of the components that were given has it */
+  view(component: string): Store;
+  /** the components that the folder has, the first one first, also those that were not given */
+  readonly components: readonly string[];
+  /** what this start made, by the word of its host (`create`): the store itself, and the components that it did not have */
+  readonly made: { readonly folder: boolean; readonly components: readonly string[] };
+}
 
 const refused = (code: RuntimeCode, folder: string, text: string, values: Record<string, unknown> = {}): RuntimeError =>
   new RuntimeError(plain(`the folder ${JSON.stringify(folder)} ${text}`), undefined, { code, values: { folder, ...values } });
@@ -57,6 +67,11 @@ const missing = (folder: string, files?: EngineFS): RuntimeError => {
 /** another version of vizlang wrote it, in a form that this one does not know: no damage, and nothing for this version to write to */
 const ofFormat = (folder: string, stored: string, known: string): RuntimeError =>
   refused("runtime.store_format", folder, `holds a store that a later version of vizlang wrote: its files are of the format ${stored}, and this version knows ${known}. Nothing is run, and no file of it was changed: run it with that version. An older copy of the folder lacks each step that was answered after it was made`, { stored, known });
+/** the folder has logs, or several components, and their first one cannot be served as if it were alone */
+const shared = (folder: string, has: readonly string[]): RuntimeError =>
+  refused("runtime.store_shared", folder, `is of ${has.length > 1 ? `several components (${has.join(", ")})` : `the component ${has[0]} and its logs`}, since serveFolder has opened it, and serveDurable serves a folder of one component alone. Nothing is run, and no file of it was changed: serve it with serveFolder`, { components: has.join(", ") });
+const lacks = (folder: string, component: string, has: readonly string[]): RuntimeError =>
+  refused("runtime.component_missing", folder, `has no component ${component}; it has ${has.join(", ")}. If it is new, give create: true, for this start alone`, { component });
 /** what the engine refuses a store for */
 const broken = (folder: string, e: EngineError): RuntimeError => (e.kind === "format" ? ofFormat(folder, e.format!, FORMAT) : damaged(folder, e.message));
 /** a lock file is of no step: the store without it is whole, and its log has the generation */
@@ -179,7 +194,7 @@ export async function lives(o: Owner, known = false): Promise<boolean> {
 // The folder
 
 /** the names that VIZ gives; `made`: those a folder has only once a run has fenced it */
-const OURS = /^(LOCK-|tmp-)/, MADE = /^(log-\d+\.viz|BASE-\d+|STOP-\d+|RUN-\d+|tail-\d+-\d+\.viz)$/;
+const OURS = /^(LOCK-|tmp-)/, MADE = /^(log-\d+\.viz|BASE-\d+|STOP-\d+|RUN-\d+|tail-\d+-\d+\.viz|body-\d+\.viz|ROOM-\d+)$/;
 /** the file systems of a network, by the number that Linux gives: NFS, SMB, SMB2, CIFS, AFS, Ceph (4.6: FS1 and FS2 do not hold there) */
 const REMOTE = new Set([0x6969, 0x517b, 0xfe534d42, 0xff534d42, 0x5346414f, 0x00c36400]);
 
@@ -232,25 +247,26 @@ async function holder(files: EngineFS, names: string[], alive: (o: Owner) => Pro
 /** whether there is a file of a log: a store is there from its first one on, which is made whole, and before anything is answered */
 const hasLog = (files: EngineFS): boolean => files.list().some((x) => /^(log-\d+\.viz|BASE-\d+)$/.test(x));
 
-/** The temporary files of runs that have ended: they may hold the room that this start needs, so they go before anything is written. The
+/** The temporary files of runs that have ended, and the room that they kept for a full disk: they may hold the room that this start needs, so they go before anything is written. The
  *  run that holds the lock has ended, or so it is judged: a wrong judgment is a delay (its link of a file that is gone fails, and it is fenced) */
 async function sweep(files: EngineFS, alive: (o: Owner) => Promise<boolean>): Promise<void> {
   const names = files.list(), { top, owner } = await holder(files, names, alive);
   if (!top || owner) return;
-  for (const n of names) { const g = Number(/^tmp-(\d+)-/.exec(n)?.[1] ?? 0); if (g > 0 && g <= top) unlinkQuiet(files, n); }
+  for (const n of names) { const g = Number(/^(?:tmp-(?=\d+-)|ROOM-(?=\d+$))(\d+)/.exec(n)?.[1] ?? 0); if (g > 0 && g <= top) unlinkQuiet(files, n); }
 }
 
 const NO_LINK = "its file system makes no hard link";
-/** what the store asks of the file system (FS2 of durable-op6.md 4.6, and an exclusive link): tried in names that go. Exported for a test */
-export function probe(files: EngineFS, nonce: string): string | null {
+/** What the store asks of the file system (FS2 of durable-op6.md 4.6, and an exclusive link): tried in names that go. `second`: the store may have logs, whose bodies are read by the second name of a file of which the first one
+ *  is gone. Exported for a test */
+export function probe(files: EngineFS, nonce: string, second = false): string | null {
   // (a run that fences meanwhile deletes the temporary files of those before it, and these are such: on Windows such a name gives EPERM until it is gone)
   for (let k = 0; ; k++) try {
-    const why = probed(files, `tmp-0-${nonce}-${k}`);
+    const why = probed(files, `tmp-0-${nonce}-${k}`, second);
     if (k < 2 && why?.includes(NO_LINK)) continue;
     return why;
   } catch (e) { if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8) throw e; }
 }
-function probed(files: EngineFS, name: string): string | null {
+function probed(files: EngineFS, name: string, second: boolean): string | null {
   const a = `${name}-a`, b = `${name}-b`;
   files.create(a, Buffer.from("viz"));
   const fd = files.openAppend(a);
@@ -260,7 +276,11 @@ function probed(files: EngineFS, name: string): string | null {
     try { files.link(a, b); } catch (e) { twice = codeOf(e) !== "EEXIST"; }
     // (one that another program holds up is left, and says nothing of the file system)
     let held = false;
-    for (const n of [a, b]) try { files.unlink(n); } catch (e) { if (!heldUp(e)) throw e; held = true; }
+    const names = second && files.fstat(fd).nlink;
+    for (const n of [a, b]) {
+      if (second && n === b && !held && (names !== 2 || files.fstat(fd).nlink !== 1 || Buffer.from(files.readAt(b, 0, 3)).toString() !== "viz")) return files.release(), files.unlink(b), "a file of its file system that has two names cannot be read by the second one once the first is gone";
+      try { files.unlink(n); } catch (e) { if (!heldUp(e)) throw e; held = true; }
+    }
     files.syncDir();
     if (held) return null;
     if (twice) return "its file system makes a hard link to a name that is taken";
@@ -301,14 +321,14 @@ function readable(folder: string, was: Json): Program {
 }
 
 /** refuses a store of another program (D-EVO-1 of roadmap-1.0.md); `replaces` names the one that this program goes on from */
-function matches(folder: string, was: Program, is: Program, replaces: string | undefined): void {
+function matches(folder: string, was: Program, is: Program, replaces: string | undefined, give: (id: string) => string): void {
   if (was.id === is.id) return;
   // (another version of vizlang may write the same contracts in another form, so then the shape says nothing)
   const other = was.shape !== is.shape && was.vizlang === is.vizlang, values = { stored: was.id, given: is.id, component: was.component };
   if (!other && replaces === was.id) return;
   const text = `holds the state of the component ${was.component} (program ${was.id}), and this is ${is.component === was.component ? "another version of it" : `the component ${is.component}`} (program ${is.id})`;
   throw refused("runtime.store_other_program", folder, `${text}. ${other ? "Its contracts, its properties or its variables are not the same, so that state is none of this program's: give this program a folder of its own"
-    : `What is proved of this program holds of a state that it reaches itself. If every state of the other is one that this one may start from, give replaces: ${JSON.stringify(was.id)}`}`, values);
+    : `What is proved of this program holds of a state that it reaches itself. If every state of the other is one that this one may start from, give replaces: ${give(was.id)}`}`, values);
 }
 
 /** what the writer's check finds, when no later run did it */
@@ -317,6 +337,8 @@ const CHANGED = "the newest file of the log was deleted or changed while the ser
 const failedBy = (e: unknown): string => (ownError(e) ? "an error of the runtime's own stopped the store" : "the files of the store failed");
 /** what stopped a run (see `stopped`) */
 interface Question { readonly what: string; readonly cause: unknown; more: string; peer: boolean }
+/** of each component that is served: throws when its state is of a program that the given one does not go on from, else what to tell once that one has changed it. By its name, which the first one has none of */
+type Checks = ReadonlyMap<string | undefined, (of: Json | undefined) => string | null>;
 /** the waits, in ms, before it is asked again who has the folder, when its files could not be read whole: about a second and a half in all */
 const AGAIN = [0, 50, 100, 200, 400, 800];
 /** the error of an end that a host may have to tell from others: its code says who has the folder */
@@ -324,7 +346,7 @@ const coded = (code: RuntimeCode, text: string, values: Record<string, unknown>,
   const e = new RuntimeError(plain(text), undefined, { code, values });
   return cause === undefined ? e : Object.defineProperty(e, "cause", { value: cause, configurable: true, writable: true });
 };
-/** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries */
+/** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries. Of several components it is the first one's, if that is served, and each of the others has a `View` of it (`of`) */
 class Watched implements Store {
   ended = false;
   /** the files are given back */
@@ -341,8 +363,10 @@ class Watched implements Store {
   private readonly named = new Set<string>();
   /** the count of the segments kept by one that is held up, at which the host is told again */
   private grown = 1;
-  /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host; `alive`: whether the owner of a lock is known to live */
-  constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string, private readonly alive: (lock: number) => Promise<boolean>) {}
+  /** the disk was full at the last commit, and the host knows */
+  private full = false;
+  /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `checks`: see there; `tell`: a notice for the host; `alive`: whether the owner of a lock is known to live */
+  constructor(private readonly engine: Engine, private readonly g: number, private readonly checks: Checks, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined, private readonly folder: string, private readonly alive: (lock: number) => Promise<boolean>, private readonly first?: string) {}
   /** (`ended` once the host has it: an error in that call leaves the end to the next operation.) The one place that gives an end by itself, so a folder that was seen to be another is asked for here, whichever call saw it and whoever caught its
    *  error: on Linux what is read afterwards, in the folder that was opened, is read without one */
   private over(why: Ending["why"], error: Error): void {
@@ -449,55 +473,103 @@ class Watched implements Store {
     if (r === "later") {
       this.wait = log + Math.max(COMPACT.floor, base) / 4;
       if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
-    } else if (r === "ok") { this.wait = 0; if (again) this.tell("the files of the store were written anew: there is room again"); }
+    } else if (r === "ok") { this.wait = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
     if (r === "fenced") this.beaten();
     this.leftovers();
+    if (r === "ok") this.tend();
+  }
+  /** after a compaction: the bodies of records that stand alone in large files are written again, one frame in each turn. An error ends the run, and its host is told */
+  private tend(): void {
+    if (!this.engine.logs().length) return;
+    this.due = setImmediate(() => {
+      this.due = undefined;
+      try {
+        const r = this.on(() => this.engine.tend());
+        if (r === "more") this.tend();
+        else if (r !== "done") this.beaten();
+        this.leftovers();
+      } catch { /* see above */ }
+    });
   }
   /** the damage that the looks before the fence met: such a store is refused before this run writes a segment of its own */
   met: Error | undefined;
-  private goesOn: string | null = null;
-  /** (asked again after the fence: another program may have changed the state since the look, and none can after it) */
-  private known(): void { try { this.goesOn = this.check(this.engine.program()); } catch (e) { this.met = e as Error; throw e; } }
-  look() {
-    this.met = undefined;
-    let at;
-    try { at = this.on(() => this.engine.look()); } catch (e) { if (e instanceof EngineError) this.met = e; throw e; }
-    this.known();
-    return at;
+  /** of each component what to tell once its program has made a commit */
+  private readonly goesOn = new Map<string | undefined, string>();
+  /** the last look before the fence, and the components that have asked for it */
+  private looked: { at: ReturnType<Engine["look"]>; by: Set<string | undefined> } | undefined;
+  /** this run has fenced the store: another component of it only joins */
+  private begun = false;
+  /** (asked again after the fence: another program may have changed the state since the look, and none can after it. Of every component: a start that one of them refuses leaves the folder as it was) */
+  private known(): void {
+    this.goesOn.clear();
+    try { for (const [name, check] of this.checks) { const text = check(this.engine.program(name)); if (text) this.goesOn.set(name, text); } } catch (e) { this.met = e as Error; throw e; }
   }
-  fence(h: number) {
+  look(of?: string): Look {
+    // (what a component of a run that serves already begins with: nobody else has written since the fence)
+    if (this.begun && this.checks.size > 1) return { list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs() };
+    this.met = undefined;
+    if (!this.looked || this.looked.by.has(of)) {
+      this.looked = undefined;
+      let at;
+      try { at = this.on(() => this.engine.look()); } catch (e) { if (e instanceof EngineError) this.met = e; throw e; }
+      this.known();
+      this.looked = { at, by: new Set() };
+    }
+    this.looked.by.add(of);
+    return of === undefined ? this.looked.at : this.looked.at.view(of);
+  }
+  fence(h: number, of?: string) {
     if (this.met) throw this.met;
+    if (this.begun) return this.on(() => this.engine.fence(h, of));
+    this.looked = undefined;
     // (its files deleted since the start looked: a fence would begin a second store in the place of the first)
     const gone = this.fresh ? null : this.on(this.gone);
     if (gone) throw (this.met = gone);
-    const r = this.on(() => this.engine.fence(h));
+    const r = this.on(() => this.engine.fence(h, of));
     if (r === "ok") this.on(() => { this.engine.mark(); });
     this.leftovers();
     if (r === "ok") for (const { file, bytes } of this.engine.report.torn)
       this.tell(`the file ${file} of the store ends within a record: its last ${bytes} bytes are not read, and the run that wrote it left no word of where its log ended. A process or a machine that ended while it wrote leaves that, or a disk that was full or failed: then no step in those bytes was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can steps that were answered be missing. Do not go back to an older copy of the folder for this: it lacks each step that was answered after it was made`);
-    if (r === "ok") this.known();
+    if (r === "ok") { this.known(); this.begun = true; }
+    try { this.room(); } catch { /* the next commit tells it */ }
     return r;
   }
-  read(x: string) {
-    const D = this.on(() => this.engine.read(x));
+  read(x: string, of?: string) {
+    const D = this.on(() => this.engine.read(x, of));
     if (this.engine.beaten && !this.ended) setImmediate(() => { this.beaten(); }); // (as at a commit)
     return D;
   }
-  commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    const r = this.on(() => this.engine.commit(x, expect, g, T));
-    if (r === "ok") try { this.after(); } catch { /* the next commit asks again */ }
+  commit(x: string, expect: number, g: number, T: Txn, of?: string): CommitResult {
+    const r = this.on(() => this.engine.commit(x, expect, g, T, of));
+    if (r === "ok" || r === "full") try { this.after(r, of); } catch { /* the next commit asks again */ }
     // (the runtime stops now, and its stop record comes first; should an error cut that, the run ends all the same)
     if (r === "fenced") setImmediate(() => { this.beaten(); });
     return r;
   }
-  /** what a commit that stands gives rise to */
-  private after(): void {
+  /** a commit of no instance, and so of no component */
+  change(g: number, T: LogTxn): CommitResult {
+    const r = this.on(() => this.engine.change(g, T));
+    if (r === "ok" || r === "full") try { this.after(r, null); } catch { /* as above */ }
+    if (r === "fenced") setImmediate(() => { this.beaten(); });
+    return r;
+  }
+  /** tells the host once that the disk is full, and once that it is not */
+  private room(): void {
+    const now = this.engine.full;
+    if (now === this.full) return;
+    this.tell(now ? "the disk of the store is full: no step is taken, and nothing that is sent is kept, until there is room. What is in the logs stays there, and a record that leaves by their limits leaves. The service goes on, and asks for room again at each step. Delete nothing in the folder to make room"
+      : "there is room again on the disk of the store: every step is taken as before");
+    this.full = now;
+  }
+  /** What a commit gives rise to, one that stands, or one that found the disk full. `of`: the component whose program has changed its state; null: none has */
+  private after(r: "ok" | "full", of: string | undefined | null): void {
+    this.room();
+    if (r === "full") return;
     // (the host may take a step as it is told)
-    const { goesOn } = this;
-    this.goesOn = null;
+    const goesOn = of === null ? undefined : this.goesOn.get(of);
     // (a full stack that cuts the call itself: the next commit tells it)
-    if (goesOn) try { this.tell(goesOn); } catch (e) { this.goesOn = goesOn; throw e; }
+    if (goesOn) { this.goesOn.delete(of!); try { this.tell(goesOn); } catch (e) { this.goesOn.set(of!, goesOn); throw e; } }
     const { base, log } = this.engine.sizes();
     // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
     if (this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
@@ -505,22 +577,32 @@ class Watched implements Store {
       try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
     });
   }
-  // (these four are of the memory)
-  list() { return this.engine.list(); }
+  // (these are of the memory)
+  list(of?: string) { return this.engine.list(of); }
   outbox(x: string) { return this.engine.outbox(x); }
-  quarantined() { return this.engine.quarantined(); }
+  quarantined(of?: string) { return this.engine.quarantined(of); }
+  doubted() { return this.engine.doubted(); }
   id() { return this.engine.id(); }
+  log(name: string) { return this.engine.log(name); }
+  logs() { return this.engine.logs(); }
+  times() { return this.engine.times(); }
+  identity() { return this.engine.identity(); }
+  /** (an error here is of this one body: the run goes on) */
+  body(log: string, at: Position) { return this.on(() => this.engine.body(log, at)); }
+  view(component: string): Store { const of = this.first === component ? undefined : component; if (!this.checks.has(of)) this.engine.view(component); return of === undefined ? this : new View(this, component); }
   stops() { return this.on(() => this.engine.stops()); }
-  stopRecord(g: number) { return this.on(() => this.engine.stopRecord(g)); }
+  stopRecord(g: number, of?: string) { return this.on(() => this.engine.stopRecord(g, of)); }
   /** the runtime writes its own stop record as it stops, whatever stopped it */
-  stop(g: number, notice: Json) {
+  stop(g: number, notice: Json, of?: string) {
     // (that of another run, by the operator's word, is an operation as any; the run's own is its last, and is tried whatever ended it)
-    if (g !== this.g) { this.on(() => { this.engine.stop(g, notice); }); return; }
+    if (g !== this.g) { this.on(() => { this.engine.stop(g, notice, of); }); return; }
     if (this.closed) throw ended(this.folder);
-    this.last = true;
     const reason = String((notice as { reason?: unknown }).reason);
+    // (one component of several, by itself: the others go on, and the record is written when the last one stops. But that a later run is there is an end of the whole run)
+    if (this.engine.serving().some((c) => c !== of) && !reason.endsWith(REFUSED)) { this.engine.stop(g, notice, of); return; }
+    this.last = true;
     let e: unknown, wrote = false;
-    try { this.engine.stop(g, notice); wrote = true; } catch (x) { e = x; throw x; } finally {
+    try { this.engine.stop(g, notice, of); wrote = true; } catch (x) { e = x; throw x; } finally {
       // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
       const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written", peer = reason.endsWith(REFUSED), why = `the run stopped: ${reason}`;
       if (lost) this.over("failed", lost);
@@ -556,8 +638,43 @@ async function take(files: EngineFS, o: { nonce: string; proc?: string; pipe?: t
 /** Opens the store of `folder` for one run of `generated`: everything before the runtime's fence. Where there is none it is refused, unless
  *  `create`. A folder that is refused is as it was (with `create`, a new one may have been made). `alive`: for a test */
 export async function openFolder(given: string, generated: Generated, { replaces, create = false }: { replaces?: string; create?: boolean } = {}, alive = lives, tell: (text: string) => void = () => { /* no host */ }): Promise<OpenFolder> {
+  const mine = programOf(generated);
+  const { store, run } = await open(given, create, alive, tell, (folder, recorded) => {
+    if (recorded.length) throw shared(folder, recorded.map((p) => p.name));
+    return { served: [{ name: undefined, program: mine, replaces, give: (id) => JSON.stringify(id) }], options: { program: mine as unknown as Json }, components: [], made: [] };
+  });
+  return { store, ...run };
+}
+/** The same of a folder with the components of a system, for one run of those that are given, by their names in it. Each one goes on from its own state; one that the folder does not have is begun
+ *  by the host's word alone (`create`). A folder that `openFolder` made is opened with its component as the first one, and nothing of it is written anew. `replaces`: by the name of a component, as there */
+export async function openComponents(given: string, programs: Readonly<Record<string, Generated>>, { replaces = {}, create = false }: { replaces?: Readonly<Record<string, string>>; create?: boolean } = {}, alive = lives, tell: (text: string) => void = () => { /* no host */ }): Promise<OpenComponents> {
+  const all = new Map(Object.entries(programs).map(([name, g]) => [name, programOf(g)]));
+  if (!all.size) throw new TypeError("openComponents: no component is given");
+  const { store, run, components, made } = await open(given, create, alive, tell, (folder, recorded, stamp) => {
+    let has = recorded.map((p) => p.name);
+
+    // (one that was served alone: its first component is the one of that name, among those given; the program itself, where two have the name)
+    if (!has.length && stamp !== undefined) {
+      const was = readable(folder, stamp), its = [...all].filter(([, p]) => p.component === was.component), one = its.find(([, p]) => p.id === was.id) ?? (its.length === 1 ? its[0] : undefined);
+      if (!one) throw refused("runtime.store_other_program", folder, `holds the state of the component ${was.component} (program ${was.id}), and ${its.length ? "more than one of those that are given is of this name, none of them with this program: give this one alone at the first start" : "none of those that are given is this one"}`, { stored: was.id, given: [...all.values()].map((p) => p.id).join(", "), component: was.component });
+      has = [one[0]];
+    }
+    const first = has[0] ?? [...all.keys()][0]!, more = [...all.keys()].filter((name) => !has.includes(name));
+    if (has.length && more.length && !create) throw lacks(folder, more[0]!, has);
+    return {
+      served: [...all].map(([name, program]) => ({ name: name === first ? undefined : name, program, replaces: Object.hasOwn(replaces, name) ? replaces[name] : undefined, give: (id) => `{ ${JSON.stringify(name)}: ${JSON.stringify(id)} }` })),
+      options: { first, ...(all.has(first) && { program: all.get(first) as unknown as Json }), parts: [...all].filter(([name]) => name !== first).map(([name, program]) => ({ name, program: program as unknown as Json })) },
+      components: [...has, ...more.filter((name) => name === first), ...more.filter((name) => name !== first)], made: more,
+    };
+  }, true);
+  return { view: (component) => store.view(component), components, made: { folder: made.length === components.length, components: made }, ...run };
+}
+/** what a run serves of a folder: each component with its program (`name`: none of the first one; `give`: how its `replaces` is written), what the engine is given for it, the names that the folder has then, and those of them that it did not have */
+interface Chosen { served: { name: string | undefined; program: Program; replaces: string | undefined; give: (id: string) => string }[]; options: Omit<EngineOptions, "nonce">; components: string[]; made: string[] }
+/** `choose`: what is served of a folder that has these components on record, and that `stamp` served last (undefined: there is no store), or the refusal; asked before anything is written, and again under the lock. `second`: see `probe` */
+async function open(given: string, create: boolean, alive: typeof lives, tell: (text: string) => void, choose: (folder: string, recorded: ReturnType<Engine["recorded"]>["parts"], stamp: Json | undefined) => Chosen, second = false): Promise<{ store: Watched; run: Omit<OpenFolder, "store">; components: string[]; made: string[] }> {
   // (at once: a host that changes its working folder later has the same store)
-  const folder = path.resolve(given), nonce = newNonce(), mine = programOf(generated), notices: string[] = [];
+  const folder = path.resolve(given), nonce = newNonce(), notices: string[] = [];
   let pipe: net.Server | undefined, g = 0, held: HeldFolder | undefined;
   const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g, nonce); }];
   const end = (): unknown[] => { const errors: unknown[] = []; while (closing.length) try { closing.pop()!(); } catch (e) { errors.push(e); } return errors; };
@@ -572,10 +689,15 @@ export async function openFolder(given: string, generated: Generated, { replaces
       throw missing(folder, files);
     }
     if (!had) { const told = rooted(folder, files, real, made); if (told) notices.push(told); }
-    const engine = new Engine(files, { nonce, program: mine as unknown as Json }), newest = had ? engine.newest() : undefined;
-    if (newest !== undefined) readable(folder, newest);
+    const reader = new Engine(files, { nonce }), ask = (): Chosen & { file: string } => {
+      const { file, program, parts } = reader.recorded();
+      // (a run that did not serve the first component names no program for it)
+      if (parts.length) { for (const p of parts) if (p.program !== undefined) readable(folder, p.program); } else if (program !== undefined) readable(folder, program);
+      return { file, ...choose(folder, parts, program) };
+    };
+    let chosen = ask();
     await sweep(files, alive);
-    const why = probe(files, nonce);
+    const why = probe(files, nonce, second);
     if (why) throw unusable(folder, why);
     if (process.platform === "win32") {
       pipe = net.createServer((s) => { s.on("error", () => { /* gone */ }); s.destroy(); });
@@ -583,9 +705,12 @@ export async function openFolder(given: string, generated: Generated, { replaces
       if (held) pipe.on("error", () => { /* it holds a name, and serves nothing */ }).unref(); else pipe = undefined;
     }
     const proc = procOf(process.pid)?.id;
-    const got = await take(files, { nonce, ...(proc !== undefined ? { proc } : {}), ...(pipe ? { pipe: true } : {}), above: engine.last() }, alive);
+    const got = await take(files, { nonce, ...(proc !== undefined ? { proc } : {}), ...(pipe ? { pipe: true } : {}), above: reader.last() }, alive);
     if (!got.ok) throw inUse(folder, got.owner ? `the process ${got.owner.pid} serves it` : got.why, got.owner ? { pid: got.owner.pid, generation: got.g } : {});
     g = got.g;
+    // (another run may have had the folder since)
+    if (reader.newestFile() !== chosen.file) chosen = ask();
+    const { served, options, components, made: begun } = chosen, engine = new Engine(files, { nonce, ...options });
     const lost = engine.lost();
     if (lost) throw damaged(folder, `a file of its log is gone: ${lost}`);
     // (asked again under the lock: a store that was there, and whose files are gone, is not begun anew either)
@@ -593,18 +718,18 @@ export async function openFolder(given: string, generated: Generated, { replaces
     const fresh = !hasLog(files);
     if (fresh) notices.push(`a new store is made in ${JSON.stringify(folder)}, as create says: if it was to hold one, stop, and find where that is: this one knows nothing of what it answered. Leave create out from the next start on`);
     /** D-EVO-1: the state is of the program that made the last commit. A start that commits nothing leaves it to that one */
-    const check = (of: Json | undefined): string | null => {
+    const checks: Checks = new Map(served.map(({ name, program: mine, replaces, give }) => [name, (of) => {
       if (of === undefined) return null;
       const was = readable(folder, of);
-      matches(folder, was, mine, replaces);
-      return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${JSON.stringify(mine.id)}`;
-    };
+      matches(folder, was, mine, replaces, give);
+      return was.id === mine.id ? null : `the program ${mine.id} of ${mine.component} goes on from the state of the program ${was.id}, as the host says (replaces). To go back to that one, give it replaces: ${give(mine.id)}`;
+    }]));
     let ends: (e: Ending | Stopped) => void, how: Ending | Stopped | undefined;
-    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, check, tell, (e) => { how ??= e; ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder, async (n) => lives(ownerOf(files.read(`LOCK-${n}`)), true));
+    const over = new Promise<Ending | Stopped>((ok) => { ends = ok; }), store = new Watched(engine, g, checks, tell, (e) => { how ??= e; ends(e); }, fresh, () => (hasLog(files) ? null : missing(folder, files)), () => files.lost, folder, async (n) => lives(ownerOf(files.read(`LOCK-${n}`)), true), options.first);
     closing.push(() => { store.close(); });
-    return { store, generation: g, notices, over, ending: () => { store.settle(); return how; }, close: end,
+    return { store, components, made: begun, run: { generation: g, notices, over, ending: () => { store.settle(); return how; }, close: end,
       abandon: (reason) => {
-        if (engine.generation() === g) closing.push(() => { store.stop(g, { reason }); });
+        if (engine.generation() === g) closing.push(...engine.serving().map((of) => () => { store.stop(g, { reason }, of); }));
         end();
       },
       refusal: (e) => {
@@ -614,7 +739,7 @@ export async function openFolder(given: string, generated: Generated, { replaces
         const of = files.mine(its) ?? files.mine(e);
         if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of);
         return e instanceof Error && e.name === "RunStopped" ? inUse(folder, "another run took it at the same time") : e;
-      } };
+      } } };
   } catch (e) {
     const locks = e instanceof SyntaxError ? held!.list().map((n) => Number(/^LOCK-(\d+)$/.exec(n)?.[1] ?? 0)) : [];
     end();
