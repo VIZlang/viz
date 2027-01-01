@@ -65,7 +65,7 @@ VIZ makes correctness something a machine decides, not something a reviewer hope
    or in a folder.
 
 Every state space is finite, or reduces exactly to a finite one: ranges and capacities are declared, keys are covered by
-a cutoff theorem, and time by clock zones.
+a [cutoff theorem](docs/design/cutoff-proof.md), and time by clock zones.
 
 ## A first look
 
@@ -188,6 +188,8 @@ await service.ended;
 - **After a crash** the next start goes on from the folder: a repeated request gets its answer, and what was owed is sent.
   One process at a time serves a folder. See
   [a service that keeps its state in a folder](docs/spec.md#a-service-that-keeps-its-state-in-a-folder).
+- **A trace of the run**, if you ask for one (`trace`): each step with what it read and what came of it, so that the run can be
+  held against the component afterwards. See [the trace of a run](docs/spec.md#the-trace-of-a-run).
 - **With a broker** (`redeliver`, `dead_letter`), the runtime counts the deliveries and reports a dead letter to the
   properties. The adapter to your broker is yours to write. The result of `viz check` lists what it must do
   (`assumes`), and the runtime reports what it sees done otherwise. See [brokers](docs/spec.md#brokers-01).

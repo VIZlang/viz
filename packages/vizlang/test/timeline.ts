@@ -6,8 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { check, generate, runComponent } from "../src/check/oracle.js";
+import { DslComponent } from "../src/check/impl.js";
+import { Semantics } from "../src/run/step.js";
 import { BadMessage, Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { rng } from "./differential/generate-timed.js";
 import { eachMutant, type Mutation } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -233,6 +236,59 @@ console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]")
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/** The readings of a counter against the model's moves. For each budget, random readings, one at each step, some of them after
+ *  the instance went to another runtime (`exportInstance`). Beside it every state that the model's own `move` reaches, as its counter
+ *  and the moves back left: those at the reading go on. The runtime has to tell a breach at a fall if and only if none is left,
+ *  and to have the most moves back that one of them has. */
+async function readings(R: { Runtime: typeof Runtime }, dir: string, count: number): Promise<{ why: string | null; runs: number; long: number; told: number }> {
+  const t = { why: null as string | null, runs: 0, long: 0, told: 0 }, rnd = rng(7), LO = -9, HI = 9;
+  for (const [r, n] of [[0, 0], [1, 1], [1, 3], [2, 2], [3, 1], [3, 2], [3, 4], [6, 2]]) {
+    const pair = load(`type H = timeline${n ? ` back ${r} max ${n}` : ""}\ncontract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: C }\n`, "component X for S { var h: H  on cli?Go { h = now(H) } }\n");
+    const gen = await loadGenerated(pair, dir, `readings_${r}_${n}`), sem = new Semantics(pair.service, new DslComponent(pair.component!, pair.service)), start = sem.initial();
+    if (start.k !== "ok") throw new Error("the program has no first state");
+    /** every state after some moves, from the states `from` */
+    const moved = (from: { h: number; r: number }[]) => {
+      const seen = new Map(from.map((x) => [`${x.h} ${x.r}`, x]));
+      for (const x of seen.values()) for (let delta = LO - HI; delta <= HI - LO; delta++) {
+        const s = sem.step({ ...start.state, tl: { h: [x.h], r: [x.r] } }, { type: "move", line: "H", delta });
+        if (s.k !== "ok") continue;
+        const y = { h: s.state.tl!.h[0], r: s.state.tl!.r[0] };
+        if (y.h >= LO && y.h <= HI) seen.set(`${y.h} ${y.r}`, y);
+      }
+      return [...seen.values()];
+    };
+    const steps = new Map<string, { h: number; r: number }[]>();
+    for (let k = 0; k < count; k++) {
+      let at = 0, breach: string[] | undefined, model = [{ h: 0, r: n }];
+      const first = 100 + Math.floor(rnd() * 9), host = () => new R.Runtime(gen, { counters: { H: () => first + at }, onBreach: (_e, b) => { breach = b; } }), said = [first];
+      let rt = host();
+      rt.receive("e", "cli", "Go", []);
+      t.runs++;
+      for (let i = 0; i < 7; i++) {
+        const was = at;
+        at = rnd() < 0.35 ? Math.min(HI - r, at + Math.floor(rnd() * 6)) : Math.max(LO, at - Math.floor(rnd() * (2 * r + 2)));
+        said.push(first + at);
+        if (rnd() < 0.3) { const d = rt.exportInstance("e"); rt = host(); rt.importInstance("e", JSON.parse(JSON.stringify(d))); }
+        breach = undefined;
+        rt.receive("e", "cli", "Go", []);
+        const key = JSON.stringify(model);
+        if (!steps.has(key)) steps.set(key, moved(model));
+        model = steps.get(key)!.filter((x) => x.h === at);
+        const none = !model.length, left = rt.exportInstance("e")!.state.tl!.r[0], most = Math.max(0, ...model.map((x) => x.r));
+        if (breach) t.told++; else if (was - at > r) t.long++;
+        if (!!breach !== (none && at < was)) return { ...t, why: `'back ${r} max ${n}', read ${said.join(", ")}: ${breach ? `told "${(breach as string[]).join()}", and a run of the model has these readings` : "no breach told, and no run of the model has these readings"}` };
+        if (left !== most) return { ...t, why: `'back ${r} max ${n}', read ${said.join(", ")}: ${left} moves back left, and the model has ${most}` };
+      }
+    }
+  }
+  return t;
+}
+const READING_MUTATIONS: Mutation[] = [
+  { name: "a fall of more than R is a breach, whatever is left", file: "runtime/index.ts", from: "else if (need > left) ", to: "else if (back > R || left === 0n) " },
+  { name: "a fall takes one move back from what is left, whatever it needs", file: "runtime/index.ts", from: "need < left ? Number(left - need) : 0", to: "left > 0n ? Number(left - 1n) : 0" },
+  { name: "a fall takes no move back from what is left", file: "runtime/index.ts", from: "need < left ? Number(left - need) : 0", to: "Number(left)" },
+];
+
 console.log("[the runtime: the counter adapter and the generated code (12c)]");
 {
   const g = generate(svc(), htlc());
@@ -256,15 +312,23 @@ console.log("[the runtime: the counter adapter and the generated code (12c)]");
   h = 1020;
   const at = rt.receive("e", "cli", "Beat", []);
   line(before.sent.length === 0 && at.sent.map((o) => o.msg).join() === "Close", `no Close at 1019, Close at 1020 = expiry - delta (${before.sent.length}, ${at.sent.map((o) => o.msg).join()})`);
-  // moves back: within 'back 6 max 2', by more than R, and more than N times
+  // moves back: within 'back 6 max 2', by more than one move that is left, and more than N times
   const b = new Runtime(gen, { counters: { Height: () => h } });
   h = 100; b.receive("x", "cli", "Beat", []);
   h = 95; const ok = b.receive("x", "cli", "Beat", []);
   h = 88; const far = b.receive("x", "cli", "Beat", []);
   h = 87; const third = b.receive("x", "cli", "Beat", []);
   line(!ok.breach, "a move back by 5 is within 'back 6 max 2': no breach");
-  line(far.outcome === "received" && /moved back by 7, from 95 to 88, more than the 6/.test(far.breach?.join() ?? ""), `by 7: ${far.breach?.join() ?? "no breach"} (the step still runs: ${far.outcome})`);
+  line(far.outcome === "received" && /moved back by 7, from 95 to 88: at least 2 moves back, and 'back 6 max 2' has 1 left/.test(far.breach?.join() ?? ""), `then by 7: ${far.breach?.join() ?? "no breach"} (the step still runs: ${far.outcome})`);
   line(/moved back from 88 to 87, more than the 2 time\(s\)/.test(third.breach?.join() ?? ""), `a third move back: ${third.breach?.join() ?? "no breach"}`);
+  // what the runtime tells of the readings is what the model says of them (f6b-proof.md, Lemma 5)
+  const t0 = Date.now(), sound = await readings({ Runtime }, dir, 60);
+  line(!sound.why, `a fall between two steps is a breach if and only if no run of the model has it, and the moves back left are the most that one has left: ${sound.why ?? `${sound.runs} runs of readings, ${sound.long} falls of more than R with no breach, ${sound.told} breaches`} (${Date.now() - t0} ms)`);
+  line(sound.long >= 50 && sound.told >= 50, `enough of both (${sound.long}, ${sound.told})`);
+  await eachMutant(READING_MUTATIONS, async (m, _check, load_) => {
+    const r = await readings((await load_("runtime/index.ts")) as { Runtime: typeof Runtime }, dir, 60);
+    line(!!r.why, `mutation ${m.name}: ${r.why ?? "NOT FOUND"}`);
+  }, false, false);
   // a refused step keeps the counter's reading: with 'back 2 max 1', a move back during a step the runtime refuses
   // (the client's queue of 2 is full), then a second one after the queue drains, exhausts the budget
   const gb = await loadGenerated(load(svc("back 2 max 1"), htlc()), dir, "once");
