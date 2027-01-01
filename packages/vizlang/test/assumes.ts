@@ -53,6 +53,8 @@ const ROWS: [what: string, svc: string, comp: string, want: [string, string[], s
   ["a port with a key", peers("requires up: Keyed max 1"), IDLE, [["instances_apart_at_peer", ["up"], `the peer of up${APART}`]]],
   ["a port with a hidden key", peers("requires up: Hidden"), IDLE, [["instances_apart_at_peer", ["up"], `the peer of up${APART}`]]],
   ["three ports", peers("requires a: Bare  requires b: Keyed max 1  requires c: Hidden"), IDLE, [["instances_apart_at_peer", ["a", "b", "c"], `the peer of a, b, c${APART}`]]],
+  // (a log gives nothing back to who appends to it)
+  ["a log that it appends to, and a port that it requires", peers("requires out: Keyed max 1  requires up: Bare  faults { log on out }"), IDLE, [["instances_apart_at_peer", ["up"], `the peer of up${APART}`]]],
   ["the same component without per", peers("requires up: Bare").replace("cli: Cli", "cli: Cli max 1"), "component X for S { on cli[o]?Go { } }", []],
   ["per, and nothing required", peers(""), IDLE, []],
 ];
@@ -242,9 +244,10 @@ try {
     { name: "the last delivery is told of a port with no dead_letter", file: E, from: ": dead.length ? `, or on", to: ": true ? `, or on" },
     { name: "a count of deliveries is no removal", file: E, from: "dead.length < ports.length ? \" or after", to: "false ? \" or after" },
     { name: "a row for the peer of a component without per", file: E, from: "impl.declaration().per ? service.ports.filter", to: "true ? service.ports.filter" },
-    { name: "a row for the clients too", file: E, from: "service.ports.filter((p) => !p.provided)", to: "service.ports.filter(() => true)" },
-    { name: "only a port with a key", file: E, from: "service.ports.filter((p) => !p.provided)", to: "service.ports.filter((p) => !p.provided && p.contract.key)" },
-    { name: "not a port with a hidden key", file: E, from: "service.ports.filter((p) => !p.provided)", to: "service.ports.filter((p) => !p.provided && !p.contract.exchange)" },
+    { name: "a row for the clients too", file: E, from: "service.ports.filter((p) => !p.provided && !p.append)", to: "service.ports.filter(() => true)" },
+    { name: "only a port with a key", file: E, from: "service.ports.filter((p) => !p.provided && !p.append)", to: "service.ports.filter((p) => !p.provided && p.contract.key)" },
+    { name: "a log that the component appends to is a peer", file: E, from: "!p.provided && !p.append).map(", to: "!p.provided).map(" },
+    { name: "not a port with a hidden key", file: E, from: "service.ports.filter((p) => !p.provided && !p.append)", to: "service.ports.filter((p) => !p.provided && !p.contract.exchange)" },
     { name: "the peers only beside a broker", file: E, from: "...(required.length ? [", to: "...(required.length && ports.length ? [" },
     { name: "the rows with each result", file: E, from: "r.result === \"proved\" ? { ...r, ...(budgets", to: "r.result !== \"inconclusive\" ? { ...r, ...(budgets" },
     { name: "a scope that opens and closes is always open", file: I, from: "case \"never\": return !p.scope || p.scope.k === \"per\";", to: "case \"never\": return true;" },
