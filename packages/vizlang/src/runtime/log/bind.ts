@@ -275,8 +275,8 @@ export function bind(asks: Asks, has: Has, draw: () => Id = newNonce): Plan {
   for (const n of names) named("the component", n);
   const reads: Use[] = [], appends: Use[] = [];
   for (const [component, c] of Object.entries(components)) uses(component, c, reads, appends);
+  // (that one may be new is asked where the folder is opened: `openComponents` of ../store/folder.ts)
   const notThere = names.filter((n) => !has.components.includes(n));
-  if (notThere.length && !create) throw refused("runtime.component_missing", `the folder ${JSON.stringify(has.folder)} has no component ${notThere[0]}${has.components.length ? `; it has ${list(has.components)}` : ""}. Nothing is run. If it is new, give create: true, for this start alone; if not, its state is under another name, or in another folder`, { folder: has.folder, component: notThere[0] });
   for (const n of new Set([...Object.keys(options), ...[...reads, ...appends].map((u) => u.log)])) {
     if (!of.has(n) && !create) throw refused("runtime.log_missing", `the folder ${JSON.stringify(has.folder)} has no log ${n}${of.size ? `; it has ${list([...of.keys()])}` : ""}. Nothing is run. If it is new, give create: true, for this start alone`, { folder: has.folder, log: n });
   }

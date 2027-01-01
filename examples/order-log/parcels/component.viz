@@ -1,0 +1,15 @@
+// One instance for each customer. An order that is not in stock goes back: the log hands it over again later, and the later orders of this customer wait behind it. Those
+// of the other customers do not. `n` counts the parcels of this customer, from 1, and after 1000 from 1 again: a parcel that was packed twice, or one that is missing, would show in it.
+component Packer for Parcels per customer: Customer {
+  var n: int[0..1000] = 0
+
+  on orders?Ordered(goods) {
+    if not in_stock(goods) {
+      send orders!Nack
+    } else {
+      if n == 1000 { n = 1 } else { n = n + 1 }
+      send out[customer]!Packed(goods, n)
+      send orders!Ack
+    }
+  }
+}

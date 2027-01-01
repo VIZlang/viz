@@ -1,5 +1,5 @@
-// The host side of the logs of a folder (src/runtime/log/host.ts; docs/design/0.4-log.md 2.2, 4.4, 6.1 and 9.1), on the reference store and with the run of the package
-// (src/runtime/log/reader.ts). The components are small ones of this file, which make their steps as the durable runtime does.
+// The host side of the logs of a folder (src/runtime/log/host.ts; docs/design/0.4-log.md 2.2, 4.4, 6.1 and 9.1), with the run of the package (src/runtime/log/reader.ts). Each gate
+// runs twice: on the reference store, and on the engine, where each start has the files of the one before it and nothing else of it. The components are small ones of this file, which make their steps as the durable runtime does.
 //   start     what a start makes and says; a start that is refused leaves the folder as it was, its clock too; one that is killed before each of its frames is brought to its end by the
 //             next one; and the time in which the store was closed counts before any age is looked at;
 //   outside   appends and reads by chance: page by page a reader gets each message once, in its order, and is told where some have left; what is no message and what is no place;
@@ -9,8 +9,8 @@
 //   remove    a group ends in every log, also when that is cut in the middle;
 //   turns     the host makes the turns by itself: messages that are refused come again, an error and a later run end it, and it is killed at a commit by chance: nothing is lost or doubled;
 //   clock     a clock that is behind, that goes ahead, and a process that stood still; and what helps against a wrong one.
-// Each check of the host is taken out by a mutation, which the gate that its row names has to find.
-//   npx tsx test/log-host.ts [--gate NAME] [--find]
+// Each check of the host is taken out by a mutation, which the gate that its row names has to find (on the reference store; with `--engine`, on the engine).
+//   npx tsx test/log-host.ts [--gate NAME] [--find] [--engine]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,12 +23,12 @@ import type { Asks } from "../src/runtime/log/bind.js";
 import { prepare } from "../src/runtime/store/rule.js";
 import { canonical, newNonce, sizeOf, type Json, type Log, type MemoryStore, type Store } from "../src/runtime/store/index.js";
 import { checkNames } from "./names.js";
-import { Folder, mail, pass, REFUSALS, service, shop, told } from "./log-services.js";
+import { Folder, mail, onDisk, pass, REFUSALS, service, shop, told } from "./log-services.js";
 
 type Hosting = typeof real;
 type Host = InstanceType<Hosting["Host"]>;
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
-const only = argOf("gate"), FIND = process.argv.includes("--find");
+const only = argOf("gate"), FIND = process.argv.includes("--find"), ENGINE = process.argv.includes("--engine");
 let failures = 0;
 const say = (ok: boolean, text: string): void => { if (!ok) failures++; console.log(`${ok ? "ok  " : "FAIL"} ${text}`); };
 const J = (v: unknown): string => JSON.stringify(v);
@@ -41,18 +41,16 @@ const codeOf = (e: Coded | null): string => (e === null ? "no error" : e.coded?.
 // ---------------------------------------------------------------- a run of a host
 
 class Killed extends Error {}
-/** the store of a process that is killed before its commit number `n` */
-function killedAt(store: MemoryStore, n: number): MemoryStore {
-  let k = 0;
-  const own: Partial<Store> = {};
-  for (const name of ["commit", "change"] as const) own[name] = ((...a: unknown[]) => { if (++k > n) throw new Killed(`before commit ${n + 1}`); return (store[name] as (...b: unknown[]) => unknown)(...a); }) as never;
+/** the store of a process that is killed before its commit number `n`, whichever component makes it */
+function killedAt(store: MemoryStore, n: number, count = { k: 0 }): MemoryStore {
+  const own: Partial<Store> = { view: (name) => killedAt(store.view(name) as MemoryStore, n, count) };
+  for (const name of ["commit", "change"] as const) own[name] = ((...a: unknown[]) => { if (++count.k > n) throw new Killed(`before commit ${n + 1}`); return (store[name] as (...b: unknown[]) => unknown)(...a); }) as never;
   return new Proxy(store, { get: (_, p) => (Object.hasOwn(own, p) ? own[p as "commit"] : typeof store[p as "id"] === "function" ? (store[p as "id"] as () => unknown).bind(store) : store[p as "id"]) });
 }
 interface Run { h: Host; notices: string[]; over: { why: string; error?: unknown }[]; store: MemoryStore }
 /** a start on the folder. `kill`: before which commit; `own`: the clocks of the machine, and not that of the folder */
 function start(H: Hosting, f: Folder, asks: Asks, { kill = Infinity, own = false }: { kill?: number; own?: boolean } = {}): Run {
-  const notices: string[] = [], over: Run["over"] = [], store = kill === Infinity ? f.store : killedAt(f.store, kill);
-  f.store.fence(++f.gen);
+  const notices: string[] = [], over: Run["over"] = [], its = f.begin(Object.keys(asks.components)), store = kill === Infinity ? its : killedAt(its, kill);
   const h = new H.Host({ folder: "data", store, generation: f.gen, had: [...f.components], asks, onNotice: (n) => notices.push(n), over: (e) => over.push(e), ...(!own && { now: () => f.now }) });
   for (const c of Object.keys(asks.components)) if (!f.components.includes(c)) f.components.push(c);
   return { h, notices, over, store };
@@ -75,7 +73,7 @@ class Worker {
   private readonly nonce = newNonce();
   private readonly met = new Set<string>();
   constructor(readonly h: Host, readonly name: string, readonly gen: number, readonly act: (m: Hand) => Act) {
-    this.reader = h.run.serve({ ...h.served(name), instance: (_port, key) => String(key).slice(1), step: (x, port, key) => this.step(x, port, key) as never });
+    this.reader = h.run.serve({ ...h.served(name), of: h.store.view!(name).component, instance: (_port, key) => String(key).slice(1), step: (x, port, key) => this.step(x, port, key) as never });
   }
   private step(x: string, port: string, key: unknown): unknown {
     const { h, reader } = this, hand = reader.hand(port, key as never);
@@ -426,7 +424,7 @@ async function turns(H: Hosting): Promise<string | null> {
     new Worker(next.h, "pass", f.gen, (m) => ({ sends: [["out", m.values[0] as string]] }));
     await until("the message after the error", () => sent(f).length === 1);
     // a later run has the folder
-    f.store.fence(++f.gen);
+    f.begin([]);
     const lost = await caught(() => next.h.logs.orders!.append("Entry", "#k", { b: "#1" })), then = await caught(() => next.h.logs.orders!.append("Entry", "#k", { b: "#1" }));
     if (!/whether the message is there is not known: another run has the folder now/.test(lost?.message ?? "") || !/not served any more: another run has the folder now/.test(then?.message ?? "") || J(next.over) !== J([{ why: "fenced" }])) return `a later run has the folder: ${codeOf(lost)}; ${codeOf(then)}; ${J(next.over)}`;
     next.h.close();
@@ -443,7 +441,8 @@ async function turns(H: Hosting): Promise<string | null> {
         try {
           new Worker(h, "pass", f.gen, (m) => (nack(5) ? { sends: [["out", m.values[0] as string]] } : "nack"));
           const end = (): void => { if (over.length) throw (over[0] as { error: unknown }).error; };
-          for (; n < 12; n++) { await h.logs.orders!.append("Entry", `#k${n % 3}`, { b: `#${n}` }); end(); if (pick(2)) { await new Promise((ok) => setImmediate(ok)); end(); } }
+          // (an append that was answered is counted at once: a run that is killed in a later turn has it)
+          while (n < 12) { await h.logs.orders!.append("Entry", `#k${n % 3}`, { b: `#${n}` }); n++; end(); if (pick(2)) { await new Promise((ok) => setImmediate(ok)); end(); } }
           for (let i = 0; i < 200 && sent(f).length < 12; i++) { f.now += 20; drain(h); end(); }
           h.close();
           going = false;
@@ -576,8 +575,10 @@ async function mutated(dir: string, name: string, its: string): Promise<Hosting>
 const t0 = Date.now();
 for (const [name, gate] of Object.entries(GATES)) {
   if (only && name !== only) continue;
-  const t = Date.now(), bad = await gate(real);
-  say(!bad, `${name}${bad ? `: ${bad}` : ""} (${Date.now() - t} ms)`);
+  for (const engine of [false, true]) {
+    const t = Date.now(), bad = await (engine ? onDisk(() => gate(real)) : gate(real));
+    say(!bad, `${name}${engine ? ", on the engine" : ""}${bad ? `: ${bad}` : ""} (${Date.now() - t} ms)`);
+  }
 }
 if (!failures) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-host-")), t = Date.now(), mine = MUTATIONS.filter((m) => !only || m.gate === only);
@@ -589,7 +590,7 @@ if (!failures) {
       const its = text.replace(m.from, () => m.to);
       checkNames(m.name, "host.ts", text, its);
       const H = await mutated(dir, m.name, its), by: [string, string][] = [];
-      for (const g of FIND ? Object.keys(GATES) : [m.gate]) { try { const bad = await GATES[g]!(H); if (bad) by.push([g, bad]); } catch (e) { by.push([g, `it throws: ${String(e)}`]); } }
+      for (const g of FIND ? Object.keys(GATES) : [m.gate]) { try { const bad = await (ENGINE ? onDisk(() => GATES[g]!(H)) : GATES[g]!(H)); if (bad) by.push([g, bad]); } catch (e) { by.push([g, `it throws: ${String(e)}`]); } }
       if (FIND) console.log(`${m.name}: ${by.map(([g, bad]) => `${g} (${bad.slice(0, 140)})`).join("; ") || "NOT FOUND"}`);
       if (by.some(([g]) => g === m.gate)) found++; else say(false, `mutation ${m.name}: the gate ${m.gate} does not find it`);
     }

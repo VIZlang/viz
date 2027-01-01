@@ -109,6 +109,9 @@ import { ends } from "./ends.js";
 import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
+export { serveFolder, type ComponentOptions, type FolderOptions, type FolderService } from "./log/serve.js";
+export type { LogOptions, PortBinding } from "./log/bind.js";
+export type { Appended, GroupReport, LogHandle, LogReport, Message, NoRoom, PlaceOf, Read } from "./log/host.js";
 
 export interface HttpOptions extends FrontendOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */

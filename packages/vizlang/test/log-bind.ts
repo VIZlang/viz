@@ -61,7 +61,8 @@ function refusals(B: Binding): string | null {
     if (no) return `${r.what}: and the one that is to be bound is refused: ${no.message}`;
     seen.add(r.code);
   }
-  const all = Object.entries(CODES as Record<string, CodeInfo>).filter(([c, { rule }]) => rule === "spec.md#components-and-logs-in-one-folder" && !/log_(record|place)$/.test(c)).map(([c]) => c), none = all.find((c) => !seen.has(c));
+  // (of the others an append and a read are refused, by the host; and a component that is not there, by the one who opens the folder: log-serve.ts)
+  const all = Object.entries(CODES as Record<string, CodeInfo>).filter(([c, { rule }]) => rule === "spec.md#components-and-logs-in-one-folder" && !/log_(record|place)$|component_missing$/.test(c)).map(([c]) => c), none = all.find((c) => !seen.has(c));
   return none ? `no host gets ${none}` : wrong(B);
 }
 /** what is no host's configuration at all: a TypeError that names the option */
@@ -425,7 +426,6 @@ const GATES: Record<string, (B: Binding) => string | null> = { refusals, closed,
 /** `what`: what is wrong with it */
 interface Mutation { name: string; gate: string; what: string; from: string; to: string }
 const MUTATIONS: Mutation[] = [
-  { name: "component-unasked", gate: "refusals", what: "a component that the folder has not is taken for a new one", from: "if (notThere.length && !create) throw", to: "if (false) throw" },
   { name: "log-unasked", gate: "refusals", what: "a log that the folder has not is made", from: "if (!of.has(n) && !create) throw", to: "if (false) throw" },
   { name: "unbound", gate: "refusals", what: "a port at a log without a log is let pass", from: "if (r || a) throw", to: "if (false) throw" },
   { name: "bound-for-nothing", gate: "refusals", what: "a log for a port that is at none", from: "if (!r && !a) throw", to: "if (false) throw" },

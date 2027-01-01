@@ -1,0 +1,199 @@
+# Logs: messages that stay
+
+A **log** is a list to which messages are only added, at the end. Who reads it keeps a place in it, and takes nothing
+away: another reader can come later and read the same messages from the start. Each message has a **key**, such as the
+number of an order or a customer, and the messages of one key are always read in the order in which they were written.
+
+Use one when something happened, and more than one part of a program has to act on it, each at its own speed. A shop
+writes down each order. One component sends the mails, another keeps the stock. If the mails stand still for an hour,
+the shop goes on, and no mail is missing afterwards.
+
+## When a log is the wrong choice
+
+- **You need an answer now.** What is written to a log says nothing back. Ask with a request.
+- **One message has to overtake another of its key,** or a message has to be given up after some tries. A log keeps
+  the order, and hands over a message until it is done. A queue does what you want: see [Brokers](../spec.md#brokers-01).
+- **You need tens of thousands of messages a second.** Each step here is written to the disk before it counts. That is
+  some hundreds a second.
+- **You want to keep millions of messages.** A log here is for about 100,000 that are still there, in all logs of a folder
+  together. A start reads them twice, some 3 seconds each time, and now and then the files are written anew, which stops
+  every step for about a second. With a million it is half a minute for each reading, and 20 seconds without a step. See
+  "How much to keep" below.
+- **It has to go on when the machine is gone.** This version keeps a log in one folder of one machine, with no copy
+  anywhere else.
+- **Programs that speak Kafka's protocol have to connect to it.** None can.
+
+## The smallest program
+
+A component that reads one log and writes another. The contracts come from `std/log.viz`; copy them into your file.
+
+```
+service Copy {
+  provides jobs: Entries
+  requires out: Append
+  faults { log on jobs, log on out }
+  property once: jobs?Entry(_) precedes each out!Entry(_)
+}
+```
+
+`log on` says that what is at the other side of a port is a log. A port that the component *provides* reads it. One
+that it *requires* writes to it.
+
+```
+component Map for Copy per m: MsgKey {
+  on jobs?Entry(b)   { send out[m]!Entry(b)  send jobs!Ack }
+  on jobs?Truncated  { send jobs!Ack }
+}
+```
+
+`per m` makes one instance for each key. `Ack` says that the message is done, and the next one of the key comes. Without
+an `Ack` the same message comes again, also after a crash. `Nack` asks for that: try again later.
+
+`Truncated` stands for messages that are gone. A log with a limit removes the oldest ones, and a reader that was away
+for too long is told so, in their place. What to do then is for you to say. Here it is nothing.
+
+What the component writes, its `Ack` and its own state are one step: all of it is on the disk, or none of it. So a
+message that is read once is written once, wherever the process is killed.
+
+## Two components and a log between them
+
+[examples/order-log](../../examples/order-log) has a shop and a packer. The shop writes each order to the log `orders`,
+and answers the customer. The packer reads that log, and writes each parcel to a log of its own. Each customer is a key.
+
+The shop sends both messages in one step. So no customer hears that an order is placed when it is not in the log:
+
+<!-- of examples/order-log -->
+```
+component Counter for Orders per customer: Customer {
+  on cli?Place(goods) {
+    send out[customer]!Ordered(goods)
+    send cli!Placed
+  }
+}
+```
+
+The packer may have to wait. What is not in stock goes back with a `Nack`, and comes again. The later orders of this
+customer wait behind it, and those of the others do not:
+
+<!-- of examples/order-log -->
+```
+component Packer for Parcels per customer: Customer {
+  var n: int[0..1000] = 0
+
+  on orders?Ordered(goods) {
+    if not in_stock(goods) {
+      send orders!Nack
+    } else {
+      if n == 1000 { n = 1 } else { n = n + 1 }
+      send out[customer]!Packed(goods, n)
+      send orders!Ack
+    }
+  }
+}
+```
+
+One property of its service says that no order is done before its parcel is packed:
+
+<!-- of examples/order-log -->
+```
+  property packed_first: out!Packed(_, _) precedes each orders!Ack
+```
+
+A packer that sends the `Ack` also for what is not in stock loses that order for good. It is there as
+[component-ack-anyway.viz](../../examples/order-log/parcels/component-ack-anyway.viz), and `viz check` rejects it in two
+steps:
+
+```
+$ viz check examples/order-log/parcels/service.viz examples/order-log/parcels/component-ack-anyway.viz
+```
+
+If it runs all the same, the order is still not lost. The runtime asks the properties at each step too: it refuses that
+one, keeps nothing of it, and tells you. Then the log hands the order over again.
+
+Both components run in one process, with one folder for their state and for the logs. `serveFolder` starts them. This is
+the call in [service.ts](../../examples/order-log/service.ts):
+
+<!-- of examples/order-log -->
+```ts
+  const service = await serveFolder({
+    folder: o.folder,
+    create: o.create,
+    logs: { orders: {}, parcels: {} }, // no limit: each log keeps everything
+    components: {
+      shop: {
+        generated: shop,
+        logs: { out: "orders" },
+        peers: { cli: o.client },
+        copies: () => false, // a client that hears twice that its order is placed does nothing about it
+        trace: traceFiles(o.traces),
+      },
+      parcels: {
+        generated: parcels,
+        // what is not in stock comes again after 100 ms, and after ten times the host is told
+        logs: { orders: { log: "orders", retryDelay: 100, stalledAfter: 10 }, out: "parcels" },
+        externals: { in_stock: (goods) => o.inStock(String(goods)) },
+        trace: traceFiles(o.traces),
+      },
+    },
+    onNotice: (text) => { console.error(text); },
+  });
+```
+
+- `logs` names the logs. Each port with `log on` has the name of its own one in the `logs` of its component.
+- `create: true` is for the first start. A later one without it is refused when the folder is not there, or has not that
+  log. So a path with a mistake in it does not begin an empty shop.
+- Before anything runs, `serveFolder` asks whether the contracts fit what the log takes, whether a reader can miss a
+  message without being told, and whether two components could wait for each other for ever. Each of these is an error
+  with a code, and the folder is as it was.
+
+Now run it, and have it killed in the middle:
+
+```sh
+npm install && npm run build
+npx tsx examples/order-log/try.ts
+```
+
+It kills the process three times while the orders come in, and starts it again. At the end it looks into both logs:
+
+```
+killed after 11 orders that had an answer
+killed after 22 orders that had an answer
+killed after 33 orders that had an answer
+c1: 15 orders had an answer; 15 are in the log "orders", 15 parcels in the log "parcels", each once and in its order
+```
+
+A customer whose order got no answer sends it again *with the same id*. That is the customer's part of it: the id is how
+the shop knows that it has this order already.
+
+## How much to keep
+
+A log without a limit keeps everything. Two limits are there, and a log can have both:
+
+- `age`: how long a message stays.
+- `room`: how many bytes all of them may take, and what happens when one more does not fit. With `"refuse"` the
+  component that writes waits until the readers have gone on, and no message is lost. With `"oldest"` the first ones
+  leave, read or not, and a reader that has not had them is told `Truncated`.
+
+Choose them so that no more than about 100,000 messages are there at a time. With 200 messages a minute and an `age` of
+seven days there are two million: too many. With an `age` of eight hours there are 96,000. What has to be known for
+longer belongs in the state of a component that reads the log, where it takes the room of what is known, and not of
+everything that happened.
+
+## What is proved, and what is not
+
+`viz check` proves each component for every content of its log. Beside that:
+
+- It says nothing of two components together. That the second one gets what the first one wrote is an argument on
+  paper, and tests.
+- The code of the runtime is tested against its rules. It is not itself proved.
+- `after jobs?Entry respond jobs!Ack` is judged where the component comes to rest. One that never does, since it asks
+  again at each answer, is `proved` and never sends its `Ack`. Give the property a time: `within D`.
+- A program outside the components that appends, gets no answer and appends again can have its message in the log twice.
+  What has to be there once comes in by a port of a component, whose request has an id.
+- After a folder was copied back, say so at the next start: `restored: true`. Nobody can find it out by itself.
+- The loss of power was tested with an emulated disk, and never by cutting the power.
+
+## Next
+
+- [Logs](../spec.md#logs-02) in the language reference: every rule of `log on`, and how to connect a log of somebody else.
+- [Components and logs in one folder](../spec.md#components-and-logs-in-one-folder): limits, groups, what the host is told, and every error.

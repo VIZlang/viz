@@ -14,7 +14,7 @@ import { sayNotice } from "../hooks.js";
 import { partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import { commitId, newNonce, type Change, type CommitId, type Entry, type Group, type GroupRecord, type Json, type Log, type LogPart, type Position, type Store } from "../store/types.js";
-import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType } from "./bind.js";
+import { bind, bodyOf, fieldsOf, groupName, lagOf, recordFrom, setOf, type Asks, type Bound, type LogOptions, type LogType, type Plan } from "./bind.js";
 import { Logs, type LogStore, type Served, type Shut, type Stalled } from "./reader.js";
 import { beat, before, done, opened, read, remove, report, step, type Count, type Full } from "./rules.js";
 
@@ -95,17 +95,9 @@ function doneBy(log: Log, changes: readonly Change[]): Done {
   }) : [];
   return { log: log.name, appended: changes.some((c) => c.do === "append"), lost };
 }
-/** The same store, and what each of its frames did to the logs is heard once it is on record. (The rules say what leaves. Whether a group had done it is known by the log as it was before the frame, and for what this very frame ends, by its cursor) */
-function heard<S extends Store>(store: S, hear: (d: Done) => void): S {
-  const own = new Map<PropertyKey, unknown>();
-  const through = <R>(parts: readonly LogPart[], commit: () => R): R => {
-    const all = parts.flatMap((p) => { const log = store.log!(p.log); return log ? [doneBy(log, p.changes)] : []; }), r = commit();
-    if (r === "ok") all.forEach(hear);
-    return r;
-  };
-  own.set("commit", ((x, expect, g, T) => through(T.logs ?? [], () => store.commit(x, expect, g, T))) satisfies Store["commit"]);
-  own.set("change", ((g, T) => through(T.log ? [T.log] : [], () => store.change!(g, T))) satisfies Store["change"]);
-  if (store.view) own.set("view", (component: string) => heard(store.view!(component), hear));
+/** The same store, but for what is its `own` */
+export function storeOver<S extends Store>(store: S, its: Partial<Store>): S {
+  const own = new Map<PropertyKey, unknown>(Object.entries(its));
   return new Proxy(store, {
     get: (_, k) => {
       const v: unknown = own.has(k) ? own.get(k) : Reflect.get(store, k, store);
@@ -114,6 +106,19 @@ function heard<S extends Store>(store: S, hear: (d: Done) => void): S {
       own.set(k, f);
       return f;
     },
+  });
+}
+/** The same store, and what each of its frames did to the logs is heard once it is on record. (The rules say what leaves. Whether a group had done it is known by the log as it was before the frame, and for what this very frame ends, by its cursor) */
+function heard<S extends Store>(store: S, hear: (d: Done) => void): S {
+  const through = <R>(parts: readonly LogPart[], commit: () => R): R => {
+    const all = parts.flatMap((p) => { const log = store.log!(p.log); return log ? [doneBy(log, p.changes)] : []; }), r = commit();
+    if (r === "ok") all.forEach(hear);
+    return r;
+  };
+  return storeOver(store, {
+    commit: (x, expect, g, T) => through(T.logs ?? [], () => store.commit(x, expect, g, T)),
+    change: (g, T) => through(T.log ? [T.log] : [], () => store.change!(g, T)),
+    ...(store.view && { view: (component: string) => heard(store.view!(component), hear) }),
   });
 }
 
@@ -133,6 +138,13 @@ export interface HostOptions {
   now?: () => number;
   /** the run is over, and nothing more of it is done: another one has the store; or a turn threw `error`, which is one of VIZ or of the store */
   over?: (e: { why: "fenced" } | { why: "failed"; error: unknown }) => void;
+}
+
+/** What a start at the time `own` has to do for the logs of a store as it is, or its refusal (`bind`). It changes nothing: it is asked of a look before the fence, so that a start that is refused leaves the folder as it was, and again once nobody else
+ *  can write there */
+export function planOf({ folder, had, asks }: Pick<HostOptions, "folder" | "had" | "asks">, store: Pick<LogStore, "id" | "log" | "logs" | "times">, own: number): Plan {
+  const { clock, closings, least } = store.times(), now = Math.max(Math.floor(own), least);
+  return bind(asks, { folder, store: store.id(), components: had, logs: store.logs().map((name) => store.log(name)!), now, closings: clock ? opened(closings, clock, now) : [] });
 }
 
 /** The logs of a folder, while a run has it */
@@ -156,13 +168,12 @@ export class Host {
 
   /** Throws what the binding refuses, and then nothing is changed */
   constructor(private readonly o: HostOptions) {
-    const { store, asks } = o, nonce = newNonce(), host = o.now ?? Date.now;
+    const { store } = o, nonce = newNonce(), host = o.now ?? Date.now;
     if (!store.log || !store.logs || !store.body || !store.change || !store.times) throw new Error("the store has no logs");
     let n = 0;
     this.id = () => commitId(nonce, ++n);
     this.store = heard(store as LogStore, (d) => { this.hear(d); });
-    const names = (): string[] => this.store.logs(), { clock, closings, least } = this.store.times(), own = Math.floor(host()), now = Math.max(own, least);
-    const plan = bind(asks, { folder: o.folder, store: store.id(), components: o.had, logs: names().map((name) => this.store.log(name)!), now, closings: clock ? opened(closings, clock, now) : [] });
+    const names = (): string[] => this.store.logs(), { least } = this.store.times(), own = Math.floor(host()), now = Math.max(own, least), plan = planOf(o, this.store, own);
     this.bound = plan.bound;
     for (const f of plan.frames) this.frame(now, f.log, f.changes);
     if (!plan.frames.length && names().length) this.frame(now);
@@ -211,10 +222,10 @@ export class Host {
     clearInterval(this.watch);
     this.flush(true);
   }
-  /** The host ends the run. The clock is put on record: from then on the store counts as closed. Nothing is appended, read or removed any more */
-  close(): void {
+  /** The host ends the run. The clock is put on record: from then on the store counts as closed. Nothing is appended, read or removed any more. `stop: false`: as a crash, so nothing is put on record */
+  close({ stop = true }: { stop?: boolean } = {}): void {
     if (this.ended !== undefined) return;
-    try { this.run.stop(); } finally { this.end("the service was closed"); }
+    try { if (stop) this.run.stop(); } finally { this.end("the service was closed"); }
   }
   private live(): void { if (this.ended !== undefined) throw new Error(plain(`the logs of the folder ${JSON.stringify(this.o.folder)} are not served any more: ${this.ended}`)); }
 
@@ -225,7 +236,7 @@ export class Host {
     const b = this.bound.get(component)!, { service } = this.o.asks.components[component]!, type = (log: string): LogType => typeOf(this.store.log(log)!);
     const fields = (port: string, msg: string): string[] => service.portByName.get(port)!.contract.messages.get(msg)!.fields.map((f) => f.name);
     return {
-      component, set: b.set, service, reads: b.reads, appends: b.appends,
+      component, set: b.set, service, reads: b.reads, appends: b.appends, texts: b.texts,
       given: (port, body) => { const m = fieldsOf(type(b.reads.get(port)!.log), body); return { msg: m.message, values: fields(port, m.message).map((f) => m.fields[f]) }; },
       body: (port, msg, values) => bodyOf(type(b.appends.get(port)!), msg, fields(port, msg), values as readonly Json[]),
     };

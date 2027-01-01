@@ -3,8 +3,10 @@
 import { parse } from "../src/lang/parser.js";
 import { buildModel, type RService } from "../src/lang/typecheck.js";
 import { serviceFromData, serviceToData } from "../src/gen/model.js";
-import { MemoryStore, partOf, sizeOf, type Change, type Log } from "../src/runtime/store/index.js";
+import { Engine } from "../src/runtime/store/engine/index.js";
+import { MemoryStore, newNonce, partOf, sizeOf, type Change, type Json, type Log, type LogTxn, type Position } from "../src/runtime/store/index.js";
 import type { Asks, Bindable, Has, Plan } from "../src/runtime/log/bind.js";
+import { Emu } from "./durable-engine-fs.js";
 
 export type Binding = typeof import("../src/runtime/log/bind.js");
 
@@ -29,20 +31,59 @@ ${Object.keys(reads).map((p) => `  provides ${p}: At_${p}\n`).join("")}${Object.
 
 // ---------------------------------------------------------------- a folder
 
+const sorted = (v: unknown): string => JSON.stringify(v, (_, x: unknown) => (typeof x === "object" && x && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 const copy = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
-/** A folder with the reference store. `start` binds on what is there and commits the frames, as a host does; `frames`: no more than so many of them, and then the process is killed */
+const ID = "5".repeat(32);
+/** The engine of VIZ on an emulated folder, in the place of the reference store: one object for all runs of a test, which is as the newest of them has it. Each run has an engine of its own, which knows what the files have, and is told by them alone
+ *  that a later one has the folder. After every fifth frame the files are written anew */
+class Disk {
+  private readonly emu = new Emu();
+  private at!: Engine;
+  /** a run that serves these components, as `openComponents` begins one */
+  run(gen: number, names: readonly string[]): Engine {
+    const first = new Engine(this.emu, { nonce: newNonce() }).recorded().parts[0]?.name ?? names[0], program = (name: string): Json => ({ component: name });
+    const e = new Engine(this.emu, { nonce: newNonce(), store: ID, ...(first !== undefined && { first, ...(names.includes(first) && { program: program(first) }), parts: names.filter((n) => n !== first).map((name) => ({ name, program: program(name) })) }) });
+    for (const s of names.length ? names.map((n) => e.view(n)) : [e]) if (s.fence(gen) !== "ok") throw new Error(`the fence ${gen} is refused`);
+    let frames = 0;
+    for (const name of ["commit", "change"] as const) {
+      const was = (e[name] as (...a: unknown[]) => unknown).bind(e);
+      e[name] = ((...a: unknown[]) => { const is = was(...a); if (is === "ok" && ++frames % 5 === 0 && e.compact() !== "ok") throw new Error("the files are not written anew"); return is; }) as never;
+    }
+    return (this.at = e);
+  }
+  fence(gen: number) { this.run(gen, []); return "ok"; }
+  id() { return this.at.id(); }
+  log(name: string) { return this.at.log(name); }
+  logs() { return this.at.logs(); }
+  times() { return this.at.times(); }
+  identity() { return this.at.identity(); }
+  body(log: string, at: Position) { return this.at.body(log, at); }
+  change(g: number, T: LogTxn) { return this.at.change(g, T); }
+  view(component: string) { return this.at.view(component); }
+}
+let disk = false;
+/** the folders that `f` makes are on the engine */
+export async function onDisk<T>(f: () => T | Promise<T>): Promise<T> { disk = true; try { return await f(); } finally { disk = false; } }
+/** A folder with the reference store, or with the engine (`onDisk`). `start` binds on what is there and commits the frames, as a host does; `frames`: no more than so many of them, and then the process is killed */
 export class Folder {
-  store = new MemoryStore({ id: "5".repeat(32) });
+  store = disk ? new Disk() as unknown as MemoryStore : new MemoryStore({ id: ID });
   components: string[] = [];
   now = 1_000_000;
   gen = 0;
   private drawn = 0;
-  constructor(readonly B: Binding) { this.store.fence(++this.gen); }
+  constructor(readonly B: Binding) { this.begin([]); }
+  /** a run that serves these components, and the store as it has it */
+  begin(names: readonly string[]): MemoryStore {
+    const g = ++this.gen, its: unknown = this.store;
+    if (its instanceof Disk) return its.run(g, names) as unknown as MemoryStore;
+    this.store.fence(g);
+    return this.store;
+  }
   draw = (): string => (++this.drawn).toString(16).padStart(32, "0");
   has(): Has { return { folder: "data", store: this.store.id(), components: [...this.components], logs: this.store.logs().map((n) => this.store.log(n)!), now: this.now, closings: [...this.store.times().closings] }; }
   log(name: string): Log { return this.store.log(name)!; }
-  /** all that the logs have, as a text */
-  text(): string { return JSON.stringify(this.has().logs.map((l) => [l.name, l.id, l.layouts, l.limits, l.past, l.seen, l.rest, l.pieces.map((p) => [p.start, p.end, [...p.records]]), l.groups.map((g) => ({ ...g, rows: [...g.rows] }))])); }
+  /** all that the logs have, as a text, whatever the order of the fields: the engine has them as its files do */
+  text(): string { return sorted(this.has().logs.map((l) => [l.name, l.id, l.layouts, l.limits, l.past, l.seen, l.rest, l.pieces.map((p) => [p.start, p.end, [...p.records]]), l.groups.map((g) => ({ ...g, rows: [...g.rows] }))])); }
   frame(log: string, changes: Change[]): void {
     const c = `c${this.gen}-${++this.drawn}`, { part } = partOf(log, this.store.log(log), changes, { gen: this.gen, c }), r = this.store.change(this.gen, { c, clock: { now: this.now, next: this.now + 60_000 }, log: part });
     if (r !== "ok") throw new Error(`a frame of the binding was answered ${r}`);
@@ -89,7 +130,6 @@ const removed = (f: Folder): void => { began(f); f.frame("orders", [{ do: "remov
 const small = { largest: 1000 }, v = (component: string | null, port: string | null, log: string, more: Record<string, unknown>) => ({ component, port, log, ...more });
 
 export const REFUSALS: Refusal[] = [
-  { what: "a component that the folder has not", code: "runtime.component_missing", values: { folder: "data", component: "post" }, before: began, bad: { components: { ...pair, post: at(shop, { out: "orders" }) } }, good: { create, components: { ...pair, post: at(shop, { out: "orders" }) } }, needs: /it has shop and mail/ },
   { what: "a log that the folder has not", code: "runtime.log_missing", values: { folder: "data", log: "orderz" }, before: began, bad: { components: { shop: at(shop, { out: "orderz" }), mail: pair.mail } }, good: { components: pair }, needs: /it has orders/ },
   { what: "limits for a log that the folder has not", code: "runtime.log_missing", values: { folder: "data", log: "orderz" }, before: began, bad: { components: pair, logs: { orderz: {} } }, good: { components: pair, logs: { orders: {} } } },
   { what: "a port that reads a log, and none is named", code: "runtime.log_unbound", values: { component: "mail", port: "jobs" }, bad: { create, components: { shop: pair.shop, mail: at(mail, undefined) } }, good: { create, components: pair } },
