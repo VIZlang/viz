@@ -18,8 +18,8 @@ import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type FenceResult, typ
 import { Engine, EngineError, FORMAT, RealFS, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
- *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). A test sets it */
-export const COMPACT = { floor: 16 * 2 ** 20 };
+ *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). `full`: the same while the disk is full, when what has left the logs is the room that there can be. A test sets it */
+export const COMPACT = { floor: 16 * 2 ** 20, full: 4096 };
 /** In ms: a reading of all the files, or a writing of them anew, that takes longer is told to the host of a store with logs, with how many records these have (log-store.md, section 9). A test sets it */
 export const PAUSE = { ms: 1000 };
 
@@ -87,7 +87,10 @@ const unlocked = (folder: string, name: string): RuntimeError => {
   return refused("runtime.store_damaged", folder, `is not served: ${why}`, { why });
 };
 /** an error of the disk is no reason to make room among these files */
-const ofDisk = (folder: string, e: unknown): RuntimeError => unusable(folder, `${say(e)}. If it holds one, that is as it was: delete nothing in it`);
+/** `kb`: the room that a start needs at the most, whatever the disk has (`LEAST`) */
+const ofDisk = (folder: string, e: unknown, kb: number): RuntimeError => unusable(folder, `${say(e)}. ${["ENOSPC", "EDQUOT"].includes(codeOf(e) ?? "") ? `A start needs about ${kb} KB of room on the disk. ` : ""}If it holds one, that is as it was: delete nothing in it`);
+/** in KB: what a start writes beside the records of its programs, which are in it twice at the most: its lock, its first file, its marks and the time, each in blocks of a file system */
+const LEAST = 64;
 const inUse = (folder: string, why: string, values: Record<string, unknown> = {}): RuntimeError =>
   refused("runtime.store_in_use", folder, `is in use: ${why}. One process serves a folder at a time`, values);
 const moved = (folder: string): RuntimeError =>
@@ -371,7 +374,7 @@ class Watched implements Store {
   private wait = 0;
   private readonly named = new Set<string>();
   /** the count of the segments kept by one that is held up, at which the host is told again */
-  private grown = 1;
+  private more = 1;
   /** the disk was full at the last commit, and the host knows */
   private full = false;
   /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `checks`: see there; `tell`: a notice for the host; `alive`: whether the owner of a lock is known to live */
@@ -466,22 +469,24 @@ class Watched implements Store {
    *  keeps those after it, how many there are, each time that they are twice as many */
   private leftovers(): void {
     const { kept } = this.engine;
-    if (!kept) this.grown = 1;
+    if (!kept) this.more = 1;
     for (const [name, e] of this.engine.left) {
       const first = !this.named.has(name), what = `the file ${name} of the store is of no more use, and could not be deleted (${(e as Error).message}): another program has it open`;
       this.named.add(name);
-      if (!name.startsWith("log-")) { if (first) this.tell(`${what}. It is tried again; it takes room, and does no harm`); }
-      else if (first || kept >= this.grown) {
-        this.grown = 2 * kept;
+      if (!name.startsWith("log-")) { if (first) this.tell(`${what}. It is tried again when the files of the store are written anew, and at the next start; it takes room, and does no harm`); }
+      else if (first || kept >= this.more) {
+        this.more = 2 * kept;
         this.tell(`${what}. The files of the log are deleted in their order, so those after it stay too: ${kept} in all now, and one more each time that the files are written anew, until that program lets go of it. They take room, and do no harm`);
       }
     }
   }
+  /** how long the log is before it is compacted, at the least */
+  private get floor(): number { return this.engine.full ? COMPACT.full : COMPACT.floor; }
   private compact(): void {
     const again = this.engine.hindered !== undefined, from = performance.now(), r = this.on(() => this.engine.compact()), { base, log } = this.engine.sizes();
     if (r === "ok") this.paused(this.engine, from, "writing the files of the store anew");
     if (r === "later") {
-      this.wait = log + Math.max(COMPACT.floor, base) / 4;
+      this.wait = log + Math.max(this.floor, base) / 4;
       if (!again) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
     } else if (r === "ok") { this.wait = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
@@ -508,6 +513,8 @@ class Watched implements Store {
         if (r === "more") this.tend();
         else if (r !== "done") this.beaten();
         this.leftovers();
+        // (a commit that came meanwhile asked for nothing, and while the disk is full there may be none after it)
+        this.grown();
       } catch { /* see above */ }
     });
   }
@@ -555,6 +562,8 @@ class Watched implements Store {
     this.leftovers();
     if (r === "ok") for (const { file, bytes } of this.engine.report.torn)
       this.tell(`the file ${file} of the store ends within a record: its last ${bytes} bytes are not read, and the run that wrote it left no word of where its log ended. A process or a machine that ended while it wrote leaves that, or a disk that was full or failed: then no step in those bytes was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can steps that were answered be missing. Do not go back to an older copy of the folder for this: it lacks each step that was answered after it was made`);
+    if (r === "ok") for (const { file, bytes } of this.engine.report.empty)
+      this.tell(`the last record of the file ${file} of the store is damaged (${bytes} bytes). By its first part, which is whole, it changed no instance, and no log that was there before it: it made a log, or it put the time on record. It counts as not made, and nothing is stopped for it. A machine that lost its power while it wrote leaves that, and then nothing is to be done. If a start had told before that it made a log, and the log is not there now: no message was in it, so let the start make it again (create)`);
     if (r === "ok") { this.known(); this.begun = true; this.hosted = !!all; }
     try { this.room(); } catch { /* the next commit tells it */ }
     return r;
@@ -594,9 +603,12 @@ class Watched implements Store {
     const goesOn = of === null ? undefined : this.goesOn.get(of);
     // (a full stack that cuts the call itself: the next commit tells it)
     if (goesOn) { this.goesOn.delete(of!); try { this.tell(goesOn); } catch (e) { this.goesOn.set(of!, goesOn); throw e; } }
+    this.grown();
+  }
+  /** writes the files anew once the log is long enough, in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot */
+  private grown(): void {
     const { base, log } = this.engine.sizes();
-    // (in a turn of its own: an entry reads and commits in one turn, and what is answered waits for no snapshot)
-    if (this.due === undefined && log > Math.max(COMPACT.floor, base, this.wait)) this.due = setImmediate(() => {
+    if (this.due === undefined && log > Math.max(this.floor, base, this.wait)) this.due = setImmediate(() => {
       this.due = undefined;
       try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
     });
@@ -702,6 +714,7 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
   // (at once: a host that changes its working folder later has the same store)
   const folder = path.resolve(given), nonce = newNonce(), notices: string[] = [];
   let pipe: net.Server | undefined, g = 0, held: HeldFolder | undefined;
+  let kb = LEAST;
   const closing: (() => void)[] = [() => { held?.shut(); }, () => { pipe?.close(); }, () => { if (g) release(held!, g, nonce); }];
   const end = (): unknown[] => { const errors: unknown[] = []; while (closing.length) try { closing.pop()!(); } catch (e) { errors.push(e); } return errors; };
   try {
@@ -736,6 +749,7 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
     g = got.g;
     // (another run may have had the folder since)
     if (reader.newestFile() !== chosen.file) chosen = ask();
+    kb = LEAST + Math.ceil((2 * Buffer.byteLength(JSON.stringify(chosen.served.map(({ program }) => program)), "utf8")) / 1024);
     const { served, options, components, made: begun } = chosen, engine = new Engine(files, { nonce, ...options });
     const lost = engine.lost();
     if (lost) throw damaged(folder, `a file of its log is gone: ${lost}`);
@@ -764,7 +778,7 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
         const its = engine.failure ?? e;
         if (its instanceof EngineError) return broken(folder, its);
         const of = files.mine(its) ?? files.mine(e);
-        if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of);
+        if (of) return of instanceof RuntimeError ? of : ofDisk(folder, of, kb);
         return e instanceof Error && e.name === "RunStopped" ? inUse(folder, "another run took it at the same time") : e;
       } } };
   } catch (e) {
@@ -773,6 +787,6 @@ async function open(given: string, create: boolean, alive: typeof lives, tell: (
     if (e instanceof SyntaxError) throw unlocked(folder, `LOCK-${Math.max(...locks)}`);
     if (e instanceof EngineError) throw broken(folder, e);
     // (an error of the file system, of these files or of the folder's path)
-    throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? ofDisk(folder, e) : e;
+    throw !(e instanceof RuntimeError) && (held?.mine(e) || (typeof codeOf(e) === "string" && "syscall" in (e as object))) ? ofDisk(folder, e, kb) : e;
   }
 }

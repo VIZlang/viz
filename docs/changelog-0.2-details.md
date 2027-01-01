@@ -18,7 +18,7 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 - **The store takes logs, and several components of one folder** (LG1 of docs/design/0.4-log.md; docs/design/log-store.md). One commit changes one instance, or none, and any number of logs, in one frame
   and with one `fsync`. A log has records, groups and rows, and one sum over all that it has, which the check of each pass compares, so that a commit of which a store lost a part is found. The bodies of
   the records are not kept in memory: each is read by its position, from a second name of the file that it was written to, and is compared with its hash. On a store that has a log a full disk does not end
-  the run: the commit is answered `full`, and what makes room is still done. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
+  the run: the commit is answered `full`, and what makes room is still done, after a restart too. `openComponents` of `store/folder.ts` opens a folder for several components, each with its own instances, program and stop; a
   folder that `serveDurable` made is taken as it is, and `serveDurable` refuses one that has several (`runtime.store_shared`); a component that the folder does not have is begun only with `create`
   (`runtime.component_missing`). A start reads every record that is still in the logs, and no step is taken while the files are written anew: where one of them takes more than a second, the host is told,
   with the number of the records. **`replaces` stands for the handlers alone**, after an upgrade of vizlang as on one version: the folder has on record by what a state is read (the ports, the timers, the properties, the variables
@@ -100,6 +100,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **The store under the log, in four places** (docs/design/log-store.md; no released version has it). (1) A damaged last record that *made* a log named that log by the number that it was to get, and a later start stopped whatever
+  log got that number, while the one that found the damage said nothing. The header of a record names the logs alone that were there before it now; a damaged one that is of nothing that was there is told once, and stops nothing. A damaged
+  record of a build from before this is refused with words. (2) After a kill on a full disk the folder was not served before the disk had 1 MB. A start goes on with the little that it takes, which the error says where there is less; what is over
+  by age leaves and makes room, as before the restart; and while the disk is full the files are written anew as soon as 4 KB can go. Where the next file finds no room either, a commit is answered `full` and the run goes on. (3) On Windows a
+  program that had the reserve of the disk open ended the run when the disk filled (`EPERM`). It is `full`. (4) An opening asks every log for its check, and a run asks it of a log before each change, also an append from outside: a log of which
+  the store lost a part is told and stopped there (`log_damaged`). It costs 4 µs a log, with 100,000 records as with 1,000. And a commit whose record says another generation than it is refused before it is written: on a store with a log no
+  start could read the folder after it. Gates `parts`, `edges`, `crash` and `full` of `test/log-engine.ts`, `components` of `test/store-folder.ts`, and `start` of `test/log-host.ts`, each with its mutations.
 - **`viz check` could say `proved` of a program with a violation, with durations of thousands of years.** A bound between two instants is a sum of
   durations. With durations near the largest that the language takes, 2^47 ms, and a few instants and timers at once, it could be at or beyond 2^53, where a double
   loses the bit that says whether the bound is strict: a zone could then come out empty, and a step that the program can take was not explored. With 11 instants of

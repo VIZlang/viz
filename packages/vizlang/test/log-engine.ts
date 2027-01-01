@@ -22,6 +22,7 @@
 // With --real also `killed`: a process that appends, killed at random moments (SIGKILL; TerminateProcess on Windows). The exit code is 1 when a gate fails on the code, or a mutation
 // passes the gate that its row names, or cannot run.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -48,8 +49,15 @@ const E = "engine/engine.ts", F = "engine/frame.ts";
 const MUTATIONS: Mutation[] = [
   // the form
   { name: "head-names-no-log", gate: "parts", what: "the head of a frame does not name its logs", file: F, from: "const all = `,${of.join(\",\")}`", to: "const all = `,${of[0] ?? 0}`" },
-  { name: "head-too-long", gate: "parts", what: "the head of a frame names more logs than a reader takes", file: F, from: "its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*`", to: "its = all" },
-  { name: "head-many-none", gate: "parts", what: "a frame on too many logs to name them says that it is of none", file: F, from: "logs: m[2] === \",*\" ? null : ", to: "logs: m[2] === \",*\" ? [] : " },
+  { name: "head-too-long", gate: "parts", what: "the head of a frame names more logs than a reader takes", file: F, from: "its = all.length <= WIDTH ? all : `,${of[0] ?? 0},*${had}`", to: "its = all" },
+  { name: "head-many-none", gate: "parts", what: "a frame on too many logs to name them says that it is of none", file: F, from: "Array.from({ length: Number(m[3]) }, (_, i) => i)", to: "[]" },
+  { name: "head-many-unsaid", gate: "parts", what: "such a frame does not say how many logs there were", file: F, from: "`,${of[0] ?? 0},*${had}`", to: "`,${of[0] ?? 0},*`" },
+  { name: "head-names-made", gate: "parts", what: "the head of a frame names the log that it makes, by a number that is of another one if it does not stand", file: E, from: ".filter((n) => n >= 0);\n    const { frame, texts }", to: ".map((n) => (n < 0 ? all.length : n));\n    const { frame, texts }" },
+  { name: "numbers-of-logs-anew", gate: "model", what: "a snapshot has the logs in another order than that in which they were made", file: E, from: "const frames: Buffer[] = [], logs = this.idx.inOrder(),", to: "const frames: Buffer[] = [], logs = this.idx.inOrder().sort((a, b) => (a.name < b.name ? -1 : 1))," },
+  { name: "older-head-taken", gate: "edges", what: "a damaged frame of an older build is read as if its head named what was there", file: E, from: "if (of && (!of.logs || Math.max(-1, ...of.logs) >= had(k))) throw", to: "if (of && k < 0) throw" },
+  { name: "older-star-taken", gate: "edges", what: "the same of \"*\" alone", file: E, from: "(!of.logs || Math.max(-1, ...of.logs) >= had(k))", to: "of.logs && Math.max(-1, ...of.logs) >= had(k)" },
+  { name: "nothing-has-a-side-file", gate: "parts", what: "a damaged last frame of nothing that was there has a side file, which nobody is told of", file: E, from: "t.x !== \"\" || t.of?.logs?.length) this.sideFile(", to: "true) this.sideFile(" },
+  { name: "nothing-unsaid", gate: "crash", what: "nobody is told of a damaged last frame that was of nothing that was there", file: E, from: "      else empty.push({ file: segName(s.n), bytes: tail.length });\n", to: "" },
   { name: "texts-written", gate: "model", what: "the place of the first text is taken from the wrong end of a length", file: F, from: "texts: h.length + HASH + 8 + n }", to: "texts: h.length + HASH + n }" },
   { name: "texts-read", gate: "model", what: "the same as a recovery finds it", file: F, from: "texts: bodyAt + 8 + first }", to: "texts: bodyAt + first }" },
   // the second names
@@ -57,7 +65,8 @@ const MUTATIONS: Mutation[] = [
   { name: "name-not-counted", gate: "edges", what: "a segment that lost its first name is the run's own, since it has the second", file: E, from: "own.named = true; this.links++;", to: "own.named = true;" },
   { name: "name-goes-at-once", gate: "parts", what: "the file of the last reader goes with the frame that ends it, which may yet be damaged", file: E, from: "      this.freed();\n      apply(placesOf(t?.parts ?? [], this.n, r + texts));", to: "      apply(placesOf(t?.parts ?? [], this.n, r + texts));\n      this.freed();" },
   { name: "name-goes-at-once-moved", gate: "parts", what: "the same of bodies that are written again", file: E, from: "      this.freed();\n      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }", to: "      let off = r + first;\n      for (const [log, at, len] of moves) { this.idx.made(log).move(at, { n: this.n, off, len }); off += len; }\n      this.freed();" },
-  { name: "name-goes-early", gate: "crash", what: "a file goes before the frame that takes its last body away", file: E, from: "    const { frame, texts } = wideFrame(FT.WIDE, x, of, head,", to: "    for (const [n] of this.files) if (n !== this.n && t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\" && c.why === \"age\"))) this.drop(bodyName(n));\n    const { frame, texts } = wideFrame(FT.WIDE, x, of, head," },
+  { name: "name-goes-early", gate: "crash", what: "a file goes before the frame that takes its last body away", file: E, from: "    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head,", to: "    for (const [n] of this.files) if (n !== this.n && t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\" && c.why === \"age\"))) this.drop(bodyName(n));\n    const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head," },
+  { name: "name-again-not-on-record", gate: "crash", what: "a second name that a start makes again is not on the disk before the first one goes", file: E, from: "    if (linked) this.fs.syncDir();\n", to: "" },
   { name: "name-stays", gate: "crash", what: "a file that no body is in stays while the run goes on", file: E, from: "if (b.count === 0 && n !== this.n) { this.files.delete(n); if (b.named) this.drop(bodyName(n)); }", to: "if (b.count === 0 && n !== this.n) this.files.delete(n);" },
   { name: "name-stays-start", gate: "crash", what: "a start leaves the names that no body is read by", file: E, from: "    for (const n of nums(names, BODY_RE)) if (!files.has(n) || n === open) this.drop(bodyName(n));\n", to: "" },
   { name: "name-stays-fenced", gate: "fence", what: "a compaction leaves the name that a run made as it was fenced", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "void k;" },
@@ -74,14 +83,24 @@ const MUTATIONS: Mutation[] = [
   { name: "sparse-any", gate: "edges", what: "the bodies of a file are written again that the log needs all the same", file: E, from: "n <= this.covered && b.count > 0", to: "n !== this.n && b.count > 0" },
   { name: "moving-stays", gate: "edges", what: "what was to be written again before a compaction is all that is after it", file: E, from: "this.covered = n; this.moving = [];", to: "this.covered = n;" },
   // a full disk
-  { name: "full-ends", gate: "full", what: "a full disk ends the run", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed();", to: "throw e;" },
-  { name: "full-of-no-log", gate: "full", what: "a full disk does not end the run on a store without a log", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed();", to: "if (!noRoom(e)) throw e; return this.sealed();" },
-  { name: "full-goes-on-behind", gate: "full", what: "the run goes on behind what is there of the frame", file: E, from: "return this.sealed(); }", to: "return this.cramped = true, \"full\"; }" },
-  { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() };\n    return this.making", to: "seal: this.fs.fstat(this.fd).size, ...this.named() };\n    return this.making" },
-  { name: "reserve-kept", gate: "full", what: "the reserve does not give way", file: E, from: "if (this.room) { this.room = false; this.drop(`ROOM-${this.g}`); }\n    const head", to: "const head" },
+  { name: "full-ends", gate: "full", what: "a full disk ends the run", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed(at.length, e);", to: "throw e;" },
+  { name: "full-of-no-log", gate: "full", what: "a full disk does not end the run on a store without a log", file: E, from: "if (!logs || !noRoom(e)) throw e; return this.sealed(at.length, e);", to: "if (!noRoom(e)) throw e; return this.sealed(at.length, e);" },
+  { name: "full-goes-on-behind", gate: "full", what: "the run goes on behind what is there of the frame", file: E, from: "return this.sealed(at.length, e); }", to: "return this.cramped = true, \"full\"; }" },
+  { name: "full-no-next-ends", gate: "full", what: "the run ends where there is no room for the next segment either", file: E, from: "      if (this.linked || !noRoom(e)) throw e;\n      this.tries++; // (its", to: "      if (e) throw e;\n      this.tries++; // (its" },
+  { name: "full-next-forgotten", gate: "full", what: "the next frame goes behind a part of one, where there was no room for the next segment", file: E, from: "    if (this.scrap) { const r = this.guard(() => this.rolled()); if (r !== \"ok\") return r; }\n", to: "" },
+  { name: "full-close-behind", gate: "full", what: "a run that stops by itself writes its last frame behind such a part", file: E, from: "if (!this.broken && this.F === this.g && !this.scrap) { this.fs", to: "if (!this.broken && this.F === this.g) { this.fs" },
+  { name: "full-part-strange", gate: "full", what: "the bytes of such a part are taken for those of another run", file: E, from: "if (st.nlink < this.links || st.size !== this.size + this.scrap) return this.fenced();", to: "if (st.nlink < this.links || st.size !== this.size) return this.fenced();" },
+  { name: "full-whole-unsaid", gate: "full", what: "a frame that is whole on the disk, with no seal before it, is answered as not written", file: E, from: "    if (r === \"full\" && this.scrap >= len) throw why;\n", to: "" },
+  { name: "full-not-on-record", gate: "full", what: "the segment after a full disk is not on the disk before a frame in it is answered", file: E, from: "        this.syncNewSegment();\n        this.goesOn(", to: "        this.goesOn(" },
+  { name: "reserve-held-ends", gate: "full", what: "a reserve that another program has open ends the run", file: E, from: "if (held || !(heldUp(e) || codeOf(e) === \"EPERM\" || codeOf(e) === \"EEXIST\")) throw e;", to: "throw e;" },
+  { name: "reserve-held-stays", gate: "full", what: "such a reserve is not deleted before the next start", file: E, from: "(TMP_RE.test(name) || ROOM_RE.test(name) || RUN_RE.test(name))", to: "(TMP_RE.test(name) || RUN_RE.test(name))" },
+  { name: "full-seal-behind", gate: "full", what: "the seal takes in what is there of the frame", file: E, from: "seal: this.size, ...this.named() };\n    this.linked", to: "seal: this.fs.fstat(this.fd).size, ...this.named() };\n    this.linked" },
+  { name: "reserve-kept", gate: "full", what: "the reserve does not give way", file: E, from: "if (this.room) { const its = this.room; this.room = \"\"; this.drop(its); }\n    const r", to: "const r" },
   { name: "reserve-for-ever-gone", gate: "full", what: "there is no reserve again once there is room", file: E, from: " && !this.guard(() => this.reserve())) return \"full\";", to: ") return \"full\";" },
-  { name: "cramped-writes", gate: "full", what: "what is left of the reserve is for any frame", file: E, from: "if (this.cramped && !t?.parts", to: "if (this.cramped && false && !t?.parts" },
-  { name: "cramped-nothing-leaves", gate: "full", what: "nothing leaves while the disk is full", file: E, from: "!t?.parts.some((p) => p.changes.some((c) => c.do === \"leave\") && !lengthsOf([p]).length)", to: "t !== null" },
+  { name: "cramped-writes", gate: "full", what: "what is left of the reserve is for any frame", file: E, from: "if (this.cramped && !this.small(x, t) &&", to: "if (this.cramped && false &&" },
+  { name: "cramped-nothing-leaves", gate: "full", what: "nothing leaves while the disk is full", file: E, from: "if (this.cramped && !this.small(x, t) &&", to: "if (this.cramped &&" },
+  { name: "cramped-no-step-leaves", gate: "full", what: "nothing leaves by a step while the disk is full", file: E, from: "(x === \"\" || t.parts.some((p) => p.changes.some((c) => c.do === \"leave\")))", to: "x === \"\"" },
+  { name: "cramped-no-clock", gate: "full", what: "the time stands still while the disk is full", file: E, from: "(x === \"\" || t.parts.some(", to: "(t.parts.some(" },
   { name: "start-without-reserve", gate: "full", what: "a start that finds no room for the reserve takes what it has for enough", file: E, from: "    this.cramped = !this.room;\n", to: "    if (this.room) this.cramped = false;\n" },
   { name: "name-full-ends", gate: "full", what: "no room for the second name ends the run", file: E, from: "        if (logs && noRoom(e)) { this.cramped = true; return \"full\"; }\n", to: "" },
   { name: "reserve-of-older-run", gate: "model", what: "the reserve of each run stays", file: E, from: "if (k < h) this.drop(`ROOM-${k}`);", to: "if (k < 0) this.drop(`ROOM-${k}`);" },
@@ -92,13 +111,16 @@ const MUTATIONS: Mutation[] = [
   { name: "seg-no-programs", gate: "parts", what: "a segment does not say which program of another component its run served", file: E, from: "...(n > 0 && this.its(name) && { program: this.its(name)! })", to: "" },
   { name: "damaged-wide-nobody", gate: "parts", what: "a damaged last frame of a log is of nobody", file: E, from: "else if (t.type !== FT.COMMIT && t.type !== FT.WIDE) notices.push(", to: "else if (t.type !== FT.COMMIT) notices.push(" },
   { name: "damaged-every-component", gate: "parts", what: "a damaged last frame stops the instance of its name in each component", file: E, from: "q.x !== \"\" && (q.of?.component ?? 0) === this.number(of)", to: "q.x !== \"\"" },
-  { name: "damaged-log-unsaid", gate: "parts", what: "a damaged last frame says nothing of its logs", file: E, from: "for (const l of of ? of.logs?.flatMap((n) => logs[n] ?? []) ?? logs : []) out.set(l.name, file);", to: "if (!of) out.set(\"\", file);" },
+  { name: "damaged-log-unsaid", gate: "parts", what: "a damaged last frame says nothing of its logs", file: E, from: "logs: (t.of?.logs ?? []).map((i) => logs[i]!.name) });", to: "logs: [] });" },
   { name: "stop-of-one", gate: "parts", what: "the first component that stops writes the stop record", file: E, from: "      if ([...this.served.values()].includes(null)) return;\n", to: "" },
   { name: "joins-after-stop", gate: "parts", what: "a component begins in a run that has its stop record", file: E, from: "this.F === h && !this.over && (this.early", to: "this.F === h && (this.early" },
   // what a recovery holds a frame against
   { name: "replay-any-version", gate: "edges", what: "a recovery takes a frame on another version", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (idx.moved(on)) throw" },
   { name: "replay-any-count", gate: "edges", what: "a recovery takes a frame on another count of its log", file: E, from: "if ((b.x !== undefined && to.version(b.x) !== b.expect) || idx.moved(on)) throw", to: "if (b.x !== undefined && to.version(b.x) !== b.expect) throw" },
   { name: "replay-head", gate: "edges", what: "a frame whose head and body are of two instances", file: E, from: "if ((b.x ?? \"\") !== f.x || b.of !== f.of!.component) throw", to: "if (b.of !== f.of!.component) throw" },
+  { name: "seal-not-on-record", gate: "crash", what: "a segment is sealed whose end is not on the disk", file: E, from: "try { this.fs.fdatasync(sfd); } finally { this.fs.close(sfd); }", to: "this.fs.close(sfd);" },
+  { name: "sum-unchecked", gate: "edges", what: "a part whose sum is not that of its changes is taken", file: "memory.ts", from: "if (made.sum !== p.sum) throw", to: "if (!made) throw" },
+  { name: "commit-of-another-generation", gate: "edges", what: "a commit whose records say another generation than it is answered ok, and no start reads the folder again", file: "memory.ts", from: "if (gen !== g) throw", to: "if (!gen) throw" },
   { name: "replay-generation", gate: "edges", what: "a frame of another generation than its segment", file: E, from: "if (b.g !== sg) throw damage(`${where}: a frame of generation", to: "if (b.g < 0) throw damage(`${where}: a frame of generation" },
   { name: "closing-each-segment", gate: "model", what: "a run that goes on in another segment tells of a closing", file: E, from: "if (b.nonce !== nonce) idx.clock.opens();", to: "idx.clock.opens();" },
   { name: "closing-lost-in-base", gate: "model", what: "a run that writes all anew before its first frame has no closing before it", file: E, from: "...(!this.idx.clock.fresh && { nonce: this.o.nonce }), clock,", to: "nonce: this.o.nonce, clock," },
@@ -157,8 +179,9 @@ function opened(E: Eng, f: Real.EngineFS, nonce: string): Real.Engine {
   return e;
 }
 
-/** An image that a crash left, as a recovery has it: its state; whether a file kept a part of its bytes; what the recovery says of a last frame that may have been answered */
-interface Left { where: string; state: string; torn: boolean; quarantined: string[] }
+/** An image that a crash left, as a recovery has it: its state; whether a file kept a part of its bytes; of how many damaged last frames the recovery says that they may have been answered, and what these are of; and how many it says were of nothing that
+ *  was there */
+interface Left { where: string; state: string; torn: boolean; damaged: number; of: string[]; empty: number }
 type Lists = Record<string, Change[]>;
 class Two {
   readonly ref = new R.MemoryStore({ id: "S" });
@@ -168,7 +191,11 @@ class Two {
   state: string;
   left = new Map<string, Left>();
   images = 0; points = 0;
-  /** what the operation under way is of, when it is one that commits; and the state before the one that a run died in */
+  /** the second name that something else has deleted */
+  taken = 0;
+  /** in how many of the images a damaged last frame was of nothing that was there before it */
+  nothing = 0;
+  /** what the operation under way is of, when it is one that commits (its logs: those that were there before it); and the state before the one that a run died in */
   private of: { x: string; of?: string; logs: string[] } | null = null;
   private lost: string | null = null;
   private readonly all: Real.Engine[] = [];
@@ -191,22 +218,27 @@ class Two {
   shown(e = this.e): string { const { before } = this.emu; this.emu.before = undefined; try { return said(() => stateOf(e as unknown as Full)); } finally { this.emu.before = before; } }
   same(what: string): boolean {
     const is = this.shown();
+    // (the number of a log is its place in the order in which they were made: the same after every frame, compaction and start, and of none that came later)
+    const order = (s: unknown) => (s as { inOrder(): { name: string }[] }).inOrder().map((l) => l.name).join(), own = order((this.e as unknown as { idx: unknown }).idx);
+    this.fails.ok(own === order(this.ref), `${this.name}, ${what}: the logs are ${own} in their order, and were made as ${order(this.ref)}`);
     return this.fails.ok(is === this.state, `${this.name}, ${what}: the engine has ${differ(is, this.state)}`) && this.fails.ok(!checks(this.e as unknown as Full).length, `${this.name}, ${what}: a check says ${checks(this.e as unknown as Full).join("; ").slice(0, 300)}`);
   }
   private do(of: NonNullable<Two["of"]>, go: (s: Full) => string): string {
-    this.of = of;
+    this.of = { ...of, logs: of.logs.filter((name) => this.ref.log(name)) };
     const r = said(() => go(this.e as unknown as Full)), was = this.state, died = r.startsWith("throws the process died");
     if (r === "ok" || died) { const own = said(() => go(this.ref as Full)); this.fails.ok(own === "ok", `${this.name}: the model says ${own}`); this.state = stateOf(this.ref as Full); }
     this.settle(r === "ok" || died, was);
     if (died) this.lost = was; else this.of = null;
     return r;
   }
-  /** what the crashes left since the last answer is what was answered, or that and the frame under way, whole */
+  /** What the crashes left since the last answer is what was answered, or that and the frame under way, whole. Where that frame is damaged, the recovery names what it is of, of all that was there before it; and where that is nothing, as of one that makes
+   *  a log, it says so, and stops nothing */
   private settle(ok: boolean, was = this.state): void {
-    for (const { where, state, torn, quarantined } of this.left.values()) {
+    for (const { where, state, torn, damaged, of: its, empty } of this.left.values()) {
       this.fails.ok(state === was || (ok && state === this.state), `${this.name}, a crash ${where}: a recovery has ${differ(state, was)}`);
-      const { of } = this, may = of && plain(of.x ? [`${of.of ?? "A"} ${of.x}`, ...of.logs] : of.logs);
-      this.fails.ok(!quarantined.length || (torn && state === was && plain(quarantined) === may), `${this.name}, a crash ${where}: a recovery quarantines ${quarantined.join()}, and the frame under way is of ${may}`);
+      const { of } = this, may = of && (of.x ? [`${of.of ?? "A"} ${of.x}`, ...of.logs] : of.logs);
+      this.fails.ok(damaged + empty === 0 || (damaged + empty === 1 && torn && state === was && plain(its) === plain(may) && empty === (may?.length ? 0 : 1)), `${this.name}, a crash ${where}: a recovery finds ${damaged} damaged frames, of ${its.join()}, and ${empty} of nothing that was there, and the frame under way is of ${may?.join()}`);
+      this.nothing += empty;
     }
     this.left.clear();
   }
@@ -224,19 +256,21 @@ class Two {
     this.points++;
     for (const { fs: img, torn } of this.emu.images(o)) {
       img.room = Infinity;
-      const where = `${when} (image ${++this.images})`, its: Left = { where, torn, state: "", quarantined: [] }, named = bodyFiles(img);
+      const where = `${when} (image ${++this.images})`, its: Left = { where, torn, state: "", damaged: 0, of: [], empty: 0 }, named = bodyFiles(img);
       try {
         const e = opened(this.E, img, "img");
         its.state = stateOf(e as unknown as Full);
         const q = [e, e.view("B")].flatMap((s, i) => s.quarantined!().map(({ x }) => `${"AB"[i]} ${x}`));
-        if (e.report.quarantined.length) its.quarantined = [...q, ...e.doubted().map((d) => d.log)];
+        its.damaged = e.report.quarantined.length; its.empty = e.report.empty.length;
+        its.of = [...q, ...e.doubted().map((d) => d.log)];
         const bad = checks(e as unknown as Full), used = [...places(e).keys()].sort((a, b) => a - b), there = bodyFiles(img);
         if (bad.length) its.state = `a check that says ${bad.join("; ")}`;
-        if (used.some((n) => !named.includes(n))) its.state = `bodies in ${used.join()}, and the disk had the second names ${named.join()} alone`;
+        if (used.some((n) => !named.includes(n) && n !== this.taken)) its.state = `bodies in ${used.join()}, and the disk had the second names ${named.join()} alone`;
         if (plain(there) !== plain(used)) its.state = `the second names ${there.join()}, and bodies in ${used.join()}`;
         if (this.images % goOn === 0) { const went = goesOn(this.E, e, its.state); if (went) its.state = went; }
       } catch (e) { its.state = `nothing: ${(e as Error).message}`; }
-      if (!this.left.has(its.state) || its.quarantined.length) this.left.set(its.quarantined.length ? where : its.state, its);
+      const says = its.damaged + its.empty + its.of.length > 0;
+      if (!this.left.has(its.state) || says) this.left.set(says ? where : its.state, its);
     }
   }
   calm(): void { this.emu.before = undefined; }
@@ -246,10 +280,11 @@ class Two {
   jump(ms: number): void { this.shut = this.now + Math.min(ms, 60_000); this.now += ms; }
   private shut: number | undefined;
   /** a step of the instance `x` of a component, which does this to the logs. `wrong`: on another version, or by another generation */
-  step(of: "A" | "B", x: string, lists: Lists, o: { wrong?: { v?: number; g?: number; seen?: number }; del?: boolean } = {}): string {
-    const c = R.commitId(`${this.name}${this.g}`, ++this.n), at = (s: Full) => (of === "A" ? s : s.view("B")), D = at(this.ref as Full).read(x), v = D.state?.v ?? 0, g = this.g + (o.wrong?.g ?? 0);
-    const logs = Object.entries(lists).filter(([, l]) => l.length).map(([name, list]) => R.partOf(name, this.ref.log(name), list, { gen: g, c, by: { ...(of === "B" && { of: "B" }), x, v: v + 1 } }));
-    const clock = this.ref.logs().length || logs.length ? { clock: this.clock() } : {}, T = R.prepare(specOf(D, c, g, { logs, ...clock, payload: { c, text: "p".repeat(this.n % 5 * 90) } }));
+  step(of: "A" | "B", x: string, lists: Lists, o: { wrong?: { v?: number; g?: number; seen?: number; its?: number }; del?: boolean } = {}): string {
+    // (`its`: the generation in its records, when they say another one than the commit)
+    const c = R.commitId(`${this.name}${this.g}`, ++this.n), at = (s: Full) => (of === "A" ? s : s.view("B")), D = at(this.ref as Full).read(x), v = D.state?.v ?? 0, g = this.g + (o.wrong?.g ?? 0), its = g + (o.wrong?.its ?? 0);
+    const logs = Object.entries(lists).filter(([, l]) => l.length).map(([name, list]) => R.partOf(name, this.ref.log(name), list, { gen: its, c, by: { ...(of === "B" && { of: "B" }), x, v: v + 1 } }));
+    const clock = this.ref.logs().length || logs.length ? { clock: this.clock() } : {}, T = R.prepare(specOf(D, c, its, { logs, ...clock, payload: { c, text: "p".repeat(this.n % 5 * 90) } }));
     if (o.wrong?.seen && T.logs) T.logs[0]!.seen += o.wrong.seen;
     return this.do({ x, ...(of === "B" && { of: "B" }), logs: logs.map((l) => l.part.log) }, (s) => at(s).commit(x, v + (o.wrong?.v ?? 0), g, T));
   }
@@ -258,6 +293,8 @@ class Two {
     if (o.seen) part.seen += o.seen;
     return this.do({ x: "", logs: [log] }, (s) => s.change(g, { c, clock, log: part }) as CommitResult);
   }
+  /** the clock alone is put on record */
+  tick(): string { const c = R.commitId(`${this.name}${this.g}`, ++this.n), clock = this.clock(); return this.do({ x: "", logs: [] }, (s) => s.change(this.g, { c, clock }) as CommitResult); }
   /** an operation that is no commit: it changes nothing of the state */
   other(what: string, go: (e: Real.Engine) => string, want = "ok"): void {
     const r = said(() => go(this.e));
@@ -402,8 +439,15 @@ function gateCrash(E: Eng, f: Fails): void {
   const t = new Two(E, new Emu(), f, "c");
   t.crashes(quick ? { dirBound: 3, sectorBound: 2, max: 7 } : { dirBound: 5, sectorBound: 4, max: 60 }, quick ? 7 : 3);
   story(t, dies(t.emu));
-  f.ok(t.points > 250 || f.list.length > 0, `${t.points} crash points`);
-  f.notes.push(`${t.points} crash points, ${t.images} images recovered`);
+  f.ok((t.points > 250 && t.nothing > 1) || f.list.length > 0, `${t.points} crash points, and ${t.nothing} damaged frames that were of nothing that was there`);
+  // a compaction is killed before it deletes the first name of the segment that it covers, and something else deletes the second one: the start makes it again, and has to have it on the disk before the first one goes
+  const u = prepared(E, f, "a second name is made again, "), gone = E.bodyName(2);
+  u.emu.before = (ev) => { if (ev.op === "unlink" && ev.arg === E.segName(2)) throw new Error("killed"); };
+  f.ok(said(() => u.e.compact()) === "throws killed", `${u.name}the compaction is not killed`);
+  u.calm(); u.emu.syncDir(); u.emu.unlink(gone); u.emu.syncDir(); u.taken = 2;
+  u.crashes({ dirBound: 5, sectorBound: 2, max: 60 }, 7); u.open(); u.calm();
+  f.ok(u.emu.list().includes(gone) && !u.emu.list().includes(E.segName(2)), `${u.name}the files are ${u.emu.list().join()}`);
+  f.notes.push(`${t.points + u.points} crash points, ${t.images + u.images} images recovered; in ${t.nothing} of them a damaged frame was of nothing that was there`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -432,7 +476,7 @@ function gateFull(E: Eng, f: Fails): void {
     if (!every) t.calm();
     t.emu.room = Infinity;
     f.ok(next(t) === "ok", `${t.name}: there is room again`);
-    f.ok(t.f.list().some((n) => n === `ROOM-${t.g}`), `${t.name}: and a reserve`);
+    f.ok(t.f.list().some((n) => n === `ROOM-${t.g}` || /^tmp-.*-ROOM/.test(n)), `${t.name}: and a reserve`);
     t.compact(); t.tend(); t.open();
     f.ok(next(t) === "ok", `${t.name}: and the next run goes on`);
     t.calm(); t.same("at the end");
@@ -447,14 +491,20 @@ function gateFull(E: Eng, f: Fails): void {
     t.crashes(bounds, 9);
     const r = next(t);
     if (eaten) {
-      f.ok(r.startsWith("throws ENOSPC") && t.e.failure !== null && next(t).startsWith("throws the engine stopped"), `${t.name}no room for the next file either: ${r}`);
-      t.emu.room = Infinity; t.open(); goes(t);
+      // (no room for the next file either: nothing is written, not even what makes room, and nothing that was answered is changed, until there is some; or until the run is killed so)
+      const was = sizes(t.f), got = [next(t), leave(t, 0), t.tick(), t.step("B", "y", {}), said(() => t.e.compact()), said(() => t.e.current())].join();
+      f.ok(r === "full" && t.e.failure === null && got === "full,full,full,full,later,true" && sizes(t.f) === was, `${t.name}no room for the next file either: ${r}, then ${got}; ${was}; ${sizes(t.f)}`);
+      t.same("with no room at all");
+      // (there is room again before any commit comes: the run stops by itself, and its word of where the log ended is right, or it is killed)
+      if (cut % 3 === 1) { t.emu.room = Infinity; if (cut % 2) { t.e.stop(t.g, "over"); t.e.stop(t.g, "over", "B"); t.e.close(); } t.open(); } else if (cut % 3 === 2) { t.emu.room = t.emu.used() + 1500; f.ok(leave(t, 0) === "ok", `${t.name}with a little room what makes more is done`); }
+      goes(t);
       continue;
     }
     f.ok(r === "full" && t.e.failure === null, `${t.name}it is ${r}`);
     const was = sizes(t.f);
     // (but for what is tried, and is not there afterwards)
     f.ok([next(t), t.step("B", "y", {}), t.change("L", [app(K1, null, t.now)])].join() === "full,full,full" && sizes(t.f) === was, `${t.name}while it is, nothing is written: ${was}; ${sizes(t.f)}`);
+    f.ok(t.tick() === "ok" && t.change("M", [make("i-M"), { do: "register", group: group("g2") }]) === "ok" && t.change("M", [{ do: "remove", group: "g2" }]) === "ok", `${t.name}the time goes on, and what is no step and brings no body is done`);
     f.ok(leave(t, 0) === "ok" && t.step("B", "x", { L: [{ do: "row", group: "g1", key: K2, row: { c: at(1) } }, { do: "leave", at: at(1), why: "room" }] }) === "ok" && next(t) === "full", `${t.name}what makes room is done`);
     f.ok(["ok", "later"].includes(said(() => t.e.compact())), `${t.name}a compaction`);
     t.same("while it is full"); goes(t, !quick || cut === 99);
@@ -478,6 +528,33 @@ function gateFull(E: Eng, f: Fails): void {
     goes(t);
     if (all) f.ok(k > 8, `${code}: ${k} operations follow`);
   }
+  // All of the frame is there, and the disk says that it had no room. With the next file it is void, as a part of it is. Without one nobody knows what a start would find, so the run ends
+  for (const room of [true, false]) {
+    const t = prepared(E, f, `the whole frame, and then no room${room ? "" : ", for the next file either"}, `), append = t.emu.append.bind(t.emu);
+    t.emu.append = (fd, data) => { append(fd, data); t.emu.append = append; if (!room) t.emu.after = (ev) => { if (ev.op === "unlink" && ev.arg.startsWith("ROOM-")) { t.emu.room = t.emu.used(); t.emu.after = undefined; } }; throw err("ENOSPC"); };
+    const r = next(t);
+    f.ok(room ? r === "full" && t.e.failure === null : r.startsWith("throws ENOSPC") && t.e.failure !== null, `${t.name}it is ${r}`);
+    t.emu.room = Infinity;
+    // (then the next start has the frame: the one who sent it was told nothing)
+    if (!room) { const e = opened(E, t.f, "w"); f.ok(e.log("L")!.pieces[0]!.records.count === 4, `${t.name}the frame is not there`); continue; }
+    goes(t);
+  }
+  // Another program has the reserve open: its name stays, or it is not deleted at all, and its room is not free. That is no reason to end, and no reason to be full once there is room
+  for (const held of ["EBUSY", "EPERM"]) {
+    const t = prepared(E, f, `the reserve is open in another program, ${held}, `), name = `ROOM-${t.g}`, { emu } = t, unlink = emu.unlink.bind(emu), create = emu.create.bind(emu);
+    emu.unlink = (n) => { if (n !== name) unlink(n); else if (held === "EBUSY") throw err(held); };
+    emu.create = (n, b) => { if (n === name && emu.list().includes(n)) throw err(held === "EBUSY" ? "EEXIST" : held); create(n, b); };
+    emu.room = emu.used() + 333;
+    const got = [next(t), leave(t, 0), next(t)].join();
+    f.ok(got === "full,full,full" && t.e.failure === null && emu.list().includes(name), `${t.name}it is ${got}: ${sizes(t.f)}`);
+    emu.room = Infinity;
+    f.ok(next(t) === "ok" && !t.e.full && emu.list().some((n) => /^tmp-.*-ROOM/.test(n)), `${t.name}there is room again, and the reserve has another name: ${sizes(t.f)}`);
+    emu.unlink = unlink; emu.create = create;
+    if (held === "EPERM") unlink(name);
+    t.compact(); f.ok(!emu.list().includes(name), `${t.name}it is deleted once nobody has it open: ${sizes(t.f)}`);
+    goes(t);
+    f.ok(!t.f.list().some((n) => /^tmp-.*-ROOM/.test(n)), `${t.name}and the other one at the next start: ${sizes(t.f)}`);
+  }
   // no room for the second name: nothing was written, and the segment stays
   if (spread && spread[0] !== 1) { f.notes.push(`${points} crash points, ${images} images recovered`); return; }
   for (const code of ["ENOSPC", "EMFILE"]) {
@@ -495,8 +572,14 @@ function gateFull(E: Eng, f: Fails): void {
   t.emu.room = t.emu.used() + 1500;
   t.crashes(bounds, 9);
   t.open();
-  { const got = [next(t), leave(t, 0)]; f.ok(!t.f.list().includes(`ROOM-${t.g}`) && got.join() === "full,ok", `${t.name}it serves what makes room alone: ${got.join()}, ${sizes(t.f)}`); }
+  // (and the first thing that a run writes is the time: without it nothing leaves by age)
+  { const got = [t.tick(), next(t), t.tick(), leave(t, 0)]; f.ok(!t.f.list().includes(`ROOM-${t.g}`) && got.join() === "ok,full,ok,ok", `${t.name}it serves what makes room alone: ${got.join()}, ${sizes(t.f)}`); }
   goes(t);
+  // and one that has not even room for that: it is full, and then it is not
+  const z = prepared(E, f, "a start on a disk with no room at all, ");
+  z.e.close(); z.emu.after = (ev) => { if (ev.op === "create" && ev.arg.includes("log-")) z.emu.room = z.emu.used() + 200; }; z.open(); z.emu.after = undefined;
+  { const got = [z.tick(), leave(z, 0), next(z)].join(); f.ok(got === "full,full,full" && z.e.failure === null, `${z.name}it is ${got}, ${sizes(z.f)}`); }
+  goes(z);
   // what the sync of a frame says is another matter: whether it is on the disk is not known, and the run ends
   const s = prepared(E, f, "a sync that fails, ");
   let armed = true;
@@ -649,8 +732,13 @@ function gateParts(E: Eng, f: Fails): void {
   e5.close();
 
   // A last frame that may have been answered, damaged on the disk: each kind of it stops what it is of, and nothing else. Without the side file it counts as not made, and every body that it took away is there again
-  const many = Array.from({ length: 40 }, (_, i) => `n${i}`), all = ["L", "M", ...many];
-  const kinds: [string, (t: Two) => string, [a: string[], b: string[], logs: string[]]][] = [
+  // (of what was there before it. `at`: where in the frame the damage is, by a text behind it; else near its end)
+  const many = Array.from({ length: 40 }, (_, i) => `n${i}`), all = ["L", "M", ...many], both = (t: Two) => t.step("A", "x", { N: [make("i-N"), app(K1, text(200), t.now)], L: [app(K1, text(200), t.now), { do: "leave", at: at(0), why: "room" }] });
+  const kinds: [what: string, go: (t: Two) => string, of: [a: string[], b: string[], logs: string[]], at?: string][] = [
+    ["a step that makes a log and changes another one, damaged in the part of the new one", both, [["x"], [], ["L"]], '"log":"N"'],
+    ["a step that makes a log and changes another one, damaged in the part of the old one", both, [["x"], [], ["L"]], '"log":"L"'],
+    ["the making of a log", (t) => t.change("N", [make("i-N"), { do: "register", group: group("g9") }]), [[], [], []]],
+    ["the clock alone", (t) => t.tick(), [[], [], []]],
     ["a step of the first component on one log", (t) => t.step("A", "x", { L: [app(K1, text(200), t.now)] }), [["x"], [], ["L"]]],
     ["a step of the other one on two", (t) => t.step("B", "x", { M: [app(K1, text(200), t.now)], L: [app(K1, 1, t.now)] }), [[], ["x"], ["L", "M"]]],
     ["a step of the other one on none", (t) => t.step("B", "y", {}), [[], ["y"], []]],
@@ -658,7 +746,7 @@ function gateParts(E: Eng, f: Fails): void {
     ["a step on more logs than the head of a frame can name", (t) => t.step("A", "y", Object.fromEntries(many.map((n) => [n, [app(K1, 1, t.now)]]))), [["y"], [], all]],
     ["the bodies written again", (t) => { const r = said(() => t.e.tend()); return r === "more" ? "ok" : r; }, [[], [], []]],
   ];
-  for (const [what, go, [a, b, logs]] of kinds) {
+  for (const [what, go, [a, b, logs], where] of kinds) {
     const t = prepared(E, f, `${what}, `), must = (r: string) => { f.ok(r === "ok", `${t.name}${r}`); };
     must(t.change("M", [make("i-M")]));
     if (logs.length > 2) for (const n of many) must(t.change(n, [make(n)]));
@@ -666,16 +754,29 @@ function gateParts(E: Eng, f: Fails): void {
     if (what.startsWith("the bodies")) t.compact();
     const was = t.state, now = () => { const r = go(t); t.same(what); return r; };
     must(now());
-    const name = t.f.list().filter((n) => /^log-/.test(n)).pop()!, file = t.emu.bytes(name);
-    file[file.length - 60]! ^= 1;
+    const name = t.f.list().filter((n) => /^log-/.test(n)).pop()!, file = t.emu.bytes(name), last = E.scan(file).frames.at(-1)!, empty = !what.startsWith("the bodies") && !a.length && !b.length && !logs.length;
+    if (where) {
+      // (its header names one instance and these logs, and not the one that it makes; and where the header itself is damaged nobody knows what it is of)
+      f.ok(plain(last.of?.logs) === "[0]", `${t.name}the header names ${plain(last.of)}`);
+      const head = new Two(E, t.emu.clone(), f, "head"), b = Buffer.from(file); b[last.start + 15]! ^= 1; head.emu.damage(name, b);
+      f.ok(said(() => opened(E, head.f, "z")).startsWith("throws unreadable: "), `${t.name}a header that is damaged: ${said(() => opened(E, head.f, "z"))}`);
+    }
+    file[where ? file.indexOf(where, last.start) + 7 : file.length - 60]! ^= 1;
     t.emu.damage(name, file);
     const run = (nonce: string) => { const r = opened(E, t.f, nonce); return { r, says: [r.quarantined().map((q) => q.x), r.quarantined("B").map((q) => q.x), r.doubted().map((d) => d.log).sort()] }; };
     for (const again of ["", ", after another start", ", after a compaction"]) {
-      const { r, says } = run("d");
+      const { r, says } = run("d"), tails = t.f.list().filter((x) => x.startsWith("tail-")).length;
+      // (of nothing that was there: it is told once, by the start that finds it, and has no side file)
+      is(`${t.name}what is told of it${again}`, [tails, r.report.empty.map((e) => e.file)], [a.length + b.length + logs.length ? 1 : 0, empty && !again ? [name] : []]);
       is(`${t.name}what is stopped${again}`, says, [a, b, [...logs].sort()]);
       f.ok(stateOf(r as unknown as Full) === was, `${t.name}it counts as not made${again}: ${differ(stateOf(r as unknown as Full), was)}`);
       if (again === ", after another start") f.ok(r.compact() === "ok", `${t.name}a compaction`);
     }
+    // a log that is made later is not stopped for it, whatever its number, name and place, in this run and in the next ones
+    const later = new Two(E, t.emu.clone(), f, "later"), h = new Hand(opened(E, later.f, "l"), "l"), shut = (e: Real.Engine) => e.doubted().map((d) => d.log).sort(), before = shut(h.e);
+    for (const name of ["N", "Z"]) f.ok(h.change(name, [make(`later-${name}`)]) === "ok" && h.commit("z", { [name]: [h.app(K1, 9)] }) === "ok", `${t.name}a log that is made later`);
+    const seen = [before, shut(h.e), h.compact(), shut(opened(E, later.f, "l2")), shut(opened(E, later.f, "l3"))], want = [...logs].sort();
+    is(`${t.name}the logs that are stopped once others were made`, seen, [want, want, "ok", want, want]);
     for (const n of t.f.list().filter((x) => x.startsWith("tail-"))) t.f.unlink(n);
     const { r, says } = run("e");
     is(`${t.name}without the side file`, says, [[], [], []]);
@@ -729,12 +830,38 @@ function gateEdges(E: Eng, f: Fails): void {
   const u = prepared(E, f, "the first name goes, ");
   u.f.unlink(E.segName(2));
   f.ok(u.e.current() === false && u.step("A", "x", {}) === "fenced", `${u.name}the run is not fenced`);
+  // a commit whose records say another generation than it: refused before anything is written, since the next start reads the one of the frame
+  const other = prepared(E, f, "records of another generation, "), got = other.step("A", "x", { L: [app(K1, text(200), other.now)] }, { wrong: { its: 1 } });
+  f.ok(got === "throws a commit of the generation 1 on a store with a log, whose record says 2", `${other.name}it is ${got}`);
+  other.same("and nothing of it is there"); other.open(); other.end();
   // a log that no program of this version writes: a frame of a component that is not on record, and one that names another instance than its body
-  const say = (x: string, of: number[], body: Record<string, unknown>) => { const q = prepared(E, f, "q"), n = `log-${String(2).padStart(6, "0")}.viz`, was = q.emu.bytes(n); q.emu.damage(n, Buffer.concat([was, E.placed(was.length, E.wideFrame(7, x, of, [plain(body)], []).frame)])); return said(() => opened(E, q.f, "z")); };
+  const say = (x: string, of: number[], body: Record<string, unknown>) => { const q = prepared(E, f, "q"), n = `log-${String(2).padStart(6, "0")}.viz`, was = q.emu.bytes(n); q.emu.damage(n, Buffer.concat([was, E.placed(was.length, E.wideFrame(7, x, of, 1, [plain(body)], []).frame)])); return said(() => opened(E, q.f, "z")); };
   const body = { c: "z", clock: { now: 9000, next: 9000 }, g: 1, logs: [], nonce: "q1", of: 0 };
   for (const [what, x, of, more, why] of [["a whole one", "", [0], {}, ""], ["a component that is not on record", "", [5], { of: 5 }, "is of the component 5, and none has this number"], ["another instance", "x", [0], {}, 'is of "x" of the component 0 by its header, and of "" of 0 by its body'], ["another component", "", [1], {}, 'is of "" of the component 1 by its header'], ["another generation", "", [0], { g: 2 }, "a frame of generation 2 in a segment of generation 1"], ["another version", "x", [0], { x: "x", expect: 5, T: { state: { c: "z" } } }, "second-writer"], ["a log's count", "", [0, 0], { logs: [{ log: "L", seen: 1, sum: "0".repeat(64), changes: [] }] }, "second-writer"], ["a sum", "", [0, 0], { logs: [{ log: "L", seen: 3, sum: "0".repeat(64), changes: [] }] }, "the sum that a part names is not that of its changes"]] as [string, string, number[], Record<string, unknown>, string][]) {
     const got = say(x, of, { ...body, ...more });
     f.ok(why ? got.startsWith("throws") && got.includes(why) : !got.startsWith("throws"), `a log written by hand, ${what}: ${got.slice(0, 300)}`);
+  }
+  // A build from before the release of 0.2.0 named the log in the header too that the frame made, by the number that it was to get, and had "*" alone for too many. Such a frame is read, since its body says what it did. Damaged it is refused, with words: which
+  // logs were there before it is not in it. The same of a side file that such a build made
+  const n = E.segName(2), made = R.partOf("N", undefined, [make("i-N")], { gen: 1, c: "z" }).part, star = (b: Buffer): Buffer => {
+    const end = b.indexOf(0x2e, 13), head = Buffer.from(b.subarray(0, end + 1).toString("latin1").replace(/,0,[\d,*]+\.$/, ",0,*."), "latin1"), text = b.subarray(end + 44, -43), sha = (...p: Buffer[]) => Buffer.from(createHash("sha256").update(Buffer.concat(p)).digest("base64url"), "latin1");
+    return Buffer.concat([head, sha(head), text, sha(head, text)]);
+  };
+  for (const any of [false, true]) {
+    const { frame } = E.wideFrame(7, "", [0, 1], 1, [plain({ ...body, logs: [made] })], []), its = any ? star(frame) : frame, form = any ? "\"*\" alone" : "the number of the log that it makes", said1 = (g: Two) => said(() => { const e = opened(E, g.f, "z"); return [e.logs().join(), e.doubted().length]; });
+    const g = prepared(E, f, "g"), was = g.emu.bytes(n), at = Buffer.concat([was, E.placed(was.length, its)]), bad = Buffer.from(at); bad[bad.length - 60]! ^= 1;
+    const whole = new Two(E, g.emu.clone(), f, "whole"); whole.emu.damage(n, at);
+    f.ok(said1(whole) === "L,N,0", `an older header, ${form}: ${said1(whole)}`);
+    const last = new Two(E, g.emu.clone(), f, "last"); last.emu.damage(n, bad);
+    f.ok(said1(last).includes("from before the release of 0.2.0") && !last.f.list().some((x) => x.startsWith("tail-")), `an older header, ${form}, damaged: ${said1(last)}`);
+    // (its side file: while the segment is there, and once a compaction has taken it away and the log is there by another frame)
+    for (const later of [false, true]) {
+      g.emu.create(`tail-2-${was.length}.viz`, bad.subarray(was.length));
+      const r = said1(g);
+      f.ok(r.includes(`tail-2-${was.length}.viz`) && r.includes("from before the release of 0.2.0"), `the side file of an older header, ${form}${later ? ", later" : ""}: ${r}`);
+      g.f.unlink(`tail-2-${was.length}.viz`);
+      if (!later) { g.open(); g.compact(); g.open(); }
+    }
   }
 }
 
@@ -742,8 +869,9 @@ function gateEdges(E: Eng, f: Fails): void {
 // gate form
 
 /** the hash of the files of the chain of gate `crash`, as the first version that had logs wrote them: one that writes others has another number of the format, and reads these (log-store.md 4).
- *  (Set again once, before any version had logs: `hprev` is the `hstate` of the commit before, item2-proof.md I2-F5 (a). The frames, their places and lengths stayed the same, and four hashes in them changed) */
-const FORM = "622cafd016fb28021793ef4fe75e17dc9833f313f6bdfcc8fe11bbb8cbd90c6d";
+ *  (Set again once, before any version had logs: `hprev` is the `hstate` of the commit before, item2-proof.md I2-F5 (a). The frames, their places and lengths stayed the same, and four hashes in them changed. And a second time,
+ *  also before: the header of a frame names the logs alone that were there before it, so that a damaged one that makes a log stops nothing. With the number of the log that it makes put back into it the hash is the one before, 622cafd0...) */
+const FORM = "c0f7df5f1c1cf79ded6466614c650f265cd8f77e7a711972f9c49a1b8f481fc5";
 function gateForm(E: Eng, f: Fails): void {
   Object.assign(E.SIZES, { portion: 1200, room: 2048 });
   const t = new Two(E, new Emu(), f, "c"), files = new Map<string, Buffer>();
@@ -843,6 +971,8 @@ function measure(E: Eng, n: number): void {
     const things = [...e.log("L")!.pieces[0]!.records.from(0)];
     t = clock(); for (const r of things) hashText(plain([["record", ...r.at], r]));
     console.log(`  of it, the texts and hashes of ${things.length} records: about ${ms(t)}`);
+    t = clock(); for (let i = 0; i < 1000; i++) R.checkLog("L", e.log("L"));
+    console.log(`  the check of the log, which an opening and each append ask: ${((performance.now() - t[0]) / 1000).toFixed(4)} ms`);
   };
   open("an opening from the frames");
   t = clock(); e.compact(); console.log(`a compaction: ${ms(t)}`);
