@@ -17199,9 +17199,11 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const c = cause(), run = g;
       causes.set(k, c);
       const none = () => { if (causes.get(k) === c && g === run && s && !s.runtime.isStopped && !s.runtime.quarantined(e)) soon.push(`no wake in the ${3 * R} ms after a cause of one (${k})`); };
-      // (asked once every timer due has gone off: after a stall, the timers of one length go off together, before those of
-      // another that were due first)
-      setTimeout(() => setImmediate(none), 3 * R).unref();
+      // (three pauses, in twelve timers one after the other, and not in one: a stall of the machine takes one of them, and whatever was due
+      // in it goes off before the next. The last is asked once every timer due has gone off: after a stall, the timers of one length go off
+      // together, before those of another that were due first)
+      const quarter = (left: number): void => { setTimeout(() => { if (left > 1) quarter(left - 1); else setImmediate(none); }, R / 4).unref(); };
+      quarter(12);
     };
     let on = false, now = 1000, reads = 0, old: unknown, held: http.ServerResponse | null = null, g = 0;
     /** what is done, once, as the last attempt under way ends: the units are in their pause then */
