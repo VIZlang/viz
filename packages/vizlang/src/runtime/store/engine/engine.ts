@@ -163,6 +163,8 @@ export class Engine implements Store {
   private moving: { log: string; at: Position; n: number }[] = [];
   /** the components that this run serves, and of each that has stopped its notice; and whether the stop record of the run is written */
   private served = new Map<string | undefined, string | null>();
+  /** those of them that the host fenced the store for (`fenceFor`), and that have not begun yet */
+  private early = new Set<string | undefined>();
   private over = false;
   /** this run's generation (0: not open), and the store's as this run knows it */
   private g = 0;
@@ -352,10 +354,17 @@ export class Engine implements Store {
   fence(h: number, of?: string): FenceResult {
     if (this.broken || this.closed) this.usable();
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
-    if (h === this.g && this.F === h && !this.served.has(of) && !this.over) { this.served.set(of, null); return "ok"; }
+    if (h === this.g && this.F === h && !this.over && (this.early.delete(of) || !this.served.has(of))) { this.served.set(of, null); return "ok"; }
     if (h <= this.F) return "fenced";
     const r = this.guard(() => this.making(() => this.fenceAt(h)));
-    if (r === "ok") this.served = new Map([[of, null]]);
+    if (r === "ok") { this.served = new Map([[of, null]]); this.early.clear(); }
+    return r;
+  }
+  /** The same by the host, for all the components that it will serve: what it does to the logs and the clock comes before the first of them begins. Each begins with its own `fence(h)`
+   *  all the same, once, and not after its stop; and each has to stop before the run has its stop record, also one that never began */
+  fenceFor(h: number, all: readonly (string | undefined)[]): FenceResult {
+    const r = this.fence(h, all[0]);
+    if (r === "ok") for (const of of all) { this.served.set(of, null); this.early.add(of); }
     return r;
   }
   /** what makes a segment, and leaves no file open when it stops: on Windows its temporary name would stay until the process ends */
@@ -1028,6 +1037,7 @@ export class Engine implements Store {
     if (this.g === 0 && this.another(g)) return;
     if (g === this.g && this.served.size > 1 && this.served.has(of)) {
       this.served.set(of, this.served.get(of) ?? canonical(notice));
+      this.early.delete(of);
       if ([...this.served.values()].includes(null)) return;
       notice = { of: [...this.served].map(([name, n]) => ({ ...(name !== undefined && { component: name }), notice: JSON.parse(n!) as Json })) };
     }

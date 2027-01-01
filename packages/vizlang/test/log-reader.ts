@@ -1,9 +1,12 @@
 // The reader of a log in the runtime (src/runtime/log/reader.ts; docs/design/log-proof.md, RD1 to RD7), on the reference store.
 //   crash     two programs that read and append, and a third that reads what they append: a run without a fault, and the same one killed at each
 //             point where it can be, and with no room at each of its commits, comes to the same logs, the same states and the same answers
+//   trips     the same with one call that throws, of those that the reader makes to the store, to a clock and to its host: nothing is lost by it, and nothing stands still.
+//             --trips N: about so many runs of each (100), 0 for every call
 //   controls  the same with the log's part in a second commit, or before the step's: a run that is killed between the two shows it
 //   port      one port with the most general component, for every closed contract: each step of the reader and the runtime beside the model
 //   tsx test/log-reader.ts [section...]
+//   tsx test/log-reader.ts port --size RECORDS,KEYS,MAX [--part K/N]     a larger search, of each N-th contract: how long one takes is not known before
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +21,7 @@ import { type Port, ports, search, zero } from "./log-reader-port.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { back, forth } from "./log-reader-both.js";
 import { stories } from "./log-reader-turns.js";
-import { ALL, COPY, GOES_ON, type Kit, type Program, SINK, type Setting, type Source, TIMED, World, windowOf } from "./log-reader-world.js";
+import { ALL, COPY, GOES_ON, type Kit, type Program, SINK, type Setting, type Source, TIMED, World, script, windowOf } from "./log-reader-world.js";
 
 const KIT: Kit = { reader, rules, native, runtime, store };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-reader-"));
@@ -40,22 +43,23 @@ const goesOn = await program(GOES_ON, "open", { jobs: "in" }, {});
 const windowed = async (field: string, more = ""): Promise<Program["generated"]> => (await program(windowOf(field, more), undefined, {}, {}, field.replace(/\W/g, "_"))).generated;
 const windows = { instant: await windowed("time[0s..1h]", "  time { timer lag 1h }"), date: await windowed("Day[0..1]", "  time { timer lag 1h }"), timeline: await windowed("H[0..3]") };
 
-/** what goes in, and the clients */
-function script(w: World, n = 0): void {
-  const copyOf = w.served.find((s) => s.name === "copy"), allOf = w.served.find((s) => s.name === "all");
-  const put = (key: string, body: string, at: number): void => { if (w.ever.get("in")!.length > at) return; if (w.logs.append("in", [{ log: "in", key: JSON.stringify(key), body: ["Entry", body] }] as never) === "full") put(key, body, at); };
-  ["a:1", "a:n1", "b:1", "a:w1", "b:n2", "c:w2", "a:3", "b:w3"].forEach((t, i) => { const [k, b] = t.split(":"); put(`#${k}`, `#${b}.${n}`, i); });
-  const go = (): void => { if (allOf) for (let i = 0; i < 4; i++) { w.client(allOf, "one", "adm", "Go", []); w.quiet(); } };
-  w.quiet();
-  if (copyOf) { const r = w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); if (r === "room") w.client(copyOf, "a", "adm", "Put", ["#client"], { id: "client-1" }); }
-  w.quiet(); go(); w.end();
-}
 function run(programs: Program[], o: Setting = {}, kit = KIT): World { return new World(kit, programs, o).all((w) => script(w)); }
 
+/** the run whose call `k` throws comes to the same */
+function trip(programs: Program[], k: number, want: string, o: Setting = {}, kit = KIT): string | null {
+  const why = bad(() => { const w = new World(kit, programs, { ...o, tripAt: k }).trying(); w.open(); script(w); if (w.result() !== want) throw new Error(`it comes to\n${w.result()}\nand not to\n${want}`); });
+  return why && `the call ${k} throws${o.fullAt === undefined ? "" : `, and the commit ${o.fullAt} finds no room`}: ${why}`;
+}
 const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
 // ---------------------------------------------------------------- mutations
 const R = "runtime/log/reader.ts", I = "runtime/index.ts";
 const mutations: Mutation[] = [
+  { name: "R1: a start does not look for the keys of which the log has no record any more", file: R, from: "    for (const key of on.group.rows.keys()) l.place(this.store, key, now);\n", to: "" },
+  { name: "R1: the body that is kept is not looked at", file: R, from: "?.size ?? on.group.rows.get(k)?.kept?.size;", to: "?.size;" },
+  { name: "trips: a turn that was cut leaves its key in no place", file: R, from: "catch (e) { this.torn = true; throw e; } finally { this.busy = false; }", to: "finally { this.busy = false; }" },
+  { name: "trips: what a commit brought is cut, and nobody looks for the keys", file: R, from: "    const { torn } = this;\n    this.torn = true;\n", to: "    const { torn } = this;\n" },
+  { name: "trips: the frame is known only once the keys have their turns", file: R, from: "    for (const { part, frame } of logs ?? []) this.frames.set(part.log, frame);\n    if (who !== undefined) this.gone(who);\n    this.kept(clock);\n    for (const { part } of logs ?? []) this.learn(part.log, part.changes, clock.now);\n", to: "    if (who !== undefined) this.gone(who);\n    this.kept(clock);\n    for (const { part } of logs ?? []) this.learn(part.log, part.changes, clock.now);\n    for (const { part, frame } of logs ?? []) this.frames.set(part.log, frame);\n" },
+  { name: "trips: a step that waited for room and was cut is forgotten", file: R, from: "catch (e) { Object.assign(w, { still: true, from: now + PAUSE }); throw e; } finally { if (", to: "finally { if (" },
   { name: "RD1: a message is given where there is no place", file: I, from: ".length >= this.sem.max(i)) return { outcome: \"deferred\", reason: \"place\"", to: ".length < 0) return { outcome: \"deferred\", reason: \"place\"" },
   { name: "RD1: a value is given outside of its window", file: I, from: "    if (waits) return { outcome: \"deferred\", reason: \"window\"", to: "    if (waits && now < 0) return { outcome: \"deferred\", reason: \"window\"" },
   { name: "RD1: an instant is asked for a moment early", file: I, from: "later(v - t.hi!);", to: "later(v - t.hi! - 1);" },
@@ -101,6 +105,7 @@ function short(kit: Kit, some: Port[]): string | null {
     const why = bad(() => {
       const base = run(programs, {}, kit);
       for (let k = 3; k < base.points; k += 17) if (run(programs, { killAt: k }, kit).result() !== base.result()) throw new Error(`killed at ${k} it comes to something else`);
+      for (const k of [...Array.from({ length: Math.floor(base.calls / 31) }, (_, i) => 8 + 31 * i), ...base.apart.filter((_, i) => i > 110 && i % 6 === 3)]) { const why = trip(programs, k, base.result(), k % 2 ? { fullAt: Math.floor(k * base.commits / base.calls * 0.9) } : {}, kit); if (why) throw new Error(why); }
       for (let k = 1; k < base.commits; k += 9) if (run(programs, { fullAt: k }, kit).result() !== base.result()) throw new Error(`with no room at ${k} it comes to something else`);
     });
     if (why) return `crash: ${why}`;
@@ -124,7 +129,8 @@ try {
   }
   if (process.argv.includes("--mutations")) {
     const t0 = performance.now(), all = ports(1), some = ["Nack -> R", "Late -> E", "Truncated -> A"].flatMap((x) => { const p = all.find((q) => text(q.ts).includes(x)); return p ? [p] : []; }), names = process.argv.slice(2).filter((a) => a.includes(" "));
-    ok(some.length === 3 && short(KIT, some) === null, `the short gate without a mutation: ${short(KIT, some)}`);
+    const none = short(KIT, some);
+    ok(some.length === 3 && none === null, `the short gate without a mutation: ${none}`);
     await eachMutant(mutations.filter((m) => !names.length || names.some((n) => m.name.startsWith(n))), async (m, _c, load) => {
       const mutant: Kit = { reader: await load(R) as Kit["reader"], rules: await load("runtime/log/rules.ts") as Kit["rules"], native: await load("runtime/log/native.ts") as Kit["native"], runtime: await load(I) as Kit["runtime"], store: await load("runtime/store/index.ts") as Kit["store"] };
       const found = short(mutant, some);
@@ -133,8 +139,10 @@ try {
     }, false, false);
     console.log(`mutations: ${mutations.length}, ${took(t0)}`);
   }
-  if (only("port")) for (const size of process.argv.includes("--long") ? [{ records: 3, keys: 1, max: 1 }, { records: 2, keys: 2, max: 1 }, { records: 2, keys: 2, max: 2 }] : [{ records: 2, keys: 1, max: 1 }]) {
-    const t0 = performance.now(), all = ports(size.max), met = zero();
+  if (only("port")) {
+    const list = (name: string): number[] | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]!.split(/[,/]/).map(Number); };
+    const [records, keys, max] = list("--size") ?? [2, 1, 1], [k, of] = list("--part") ?? [1, 1], size = { records: records!, keys: keys!, max: max! };
+    const t0 = performance.now(), all = ports(size.max).filter((_, i) => i % of! === k! - 1), met = zero();
     for (const p of all) { const r = search(KIT, p, size, met); if (!ok(r === null, `port: ${r}`) && failed > 3) break; }
     console.log(`port, ${size.records} records, ${size.keys} keys, max ${size.max}: ${all.length} contracts, ${met.steps} steps (${met.again} given again, ${met.marks} markers, ${met.later} later answers, ${met.timeouts} timeouts, ${met.between} with a record between the read and the commit), ${took(t0)}`);
   }
@@ -149,6 +157,13 @@ try {
     for (let k = 0; k < base.points; k += by) one(`killed at ${k}`, { killAt: k });
     for (let k = 0; k < base.commits; k += by) one(`no room at ${k}`, { fullAt: k });
     console.log(`crash, ${name}: ${base.points} points, ${base.commits} commits, ${n} runs, ${took(t0)}`);
+  }
+  if (only("trips")) for (const [name, programs] of [["copy", [copy, sink]], ["all", [all, sink]]] as const) {
+    const t0 = performance.now(), base = run([...programs]), want = base.result(), by = number("--trips", 100) ? Math.ceil(base.calls / number("--trips", 100)) : 1;
+    let n = 0;
+    // (every second one in a run in which a commit finds no room, so that a step waits)
+    for (let k = by >> 1; k < base.calls && failed < 5; k += by, n++) { const why = trip([...programs], k, want, n % 2 ? { fullAt: Math.floor(k * base.commits / base.calls * 0.9) } : {}); ok(why === null, `${name}, ${why}`); }
+    console.log(`trips, ${name}: ${base.calls} calls, ${n} runs, ${took(t0)}`);
   }
   // Theorem 3 needs the one commit: with two, or with the append before it, a run without a fault comes to the same, and a killed one does not
   if (only("controls")) for (const control of ["the appends in a second commit", "the appends before the commit", "the answers in a second commit"] as const) {

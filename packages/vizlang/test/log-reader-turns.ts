@@ -1,10 +1,10 @@
 // The turns and the clock of the reader of a log (docs/design/log-proof.md, RD1, RD5, RD6, RD7), each in a small story that says what has to come, and when.
 import type { Generated, RuntimeOptions } from "../src/runtime/index.js";
-import { type Kit, type Program, type Setting, World, Wrong } from "./log-reader-world.js";
+import { type Kit, type Program, type Setting, type World, Wrong, worldOf } from "./log-reader-world.js";
 
 /** the programs of the stories: `copy`, `all` and `sink` of the world; `timed`, whose entries have a window */
 export interface Programs { copy: Program; all: Program; sink: Program; timed: Program; /** its contract goes on after the `Ack`: it is not closed */ goesOn: Program; /** one port whose entries have one field: an instant, a date, a value of a timeline */ windows: { instant: Generated; date: Generated; timeline: Generated } }
-export interface Story { name: string; run(kit: Kit, p: Programs): void }
+export interface Story { name: string; /** it is of the reader and the small executor alone */ alone?: true; run(kit: Kit, p: Programs): void }
 const same = (got: unknown, want: unknown, what: string): void => { const [a, b] = [JSON.stringify(got), JSON.stringify(want)]; if (a !== b) throw new Wrong(`${what}: ${a}, and not ${b}`); };
 const HOUR = 3_600_000, MINUTE = 60_000;
 
@@ -15,7 +15,7 @@ const turns = (w: World, most = 10_000): void => { for (let n = 0; w.logs.turn()
 const until = (w: World, to: number): void => { for (let n = 0; ; n++) { const t = w.logs.turn(); if (n > 10_000) throw new Wrong("the turns do not end"); w.mail(); if (t.did) continue; const at = t.at === undefined ? Infinity : t.at - ahead(w); if (at > to) { w.now = to; return; } w.now = Math.max(at, w.now + 1); } };
 /** how far the time of the store is ahead of the clock of the world: where the clock of the host was put on */
 const ahead = (w: World): number => w.logs.time() - w.now;
-const open = (kit: Kit, programs: Program[], o: Setting = {}): World => new World(kit, programs, o).open();
+const open = (kit: Kit, programs: Program[], o: Setting = {}): World => worldOf(kit, programs, o).open();
 
 export const stories: Story[] = [
   { name: "RD5: each key has its turn after the others, whatever is in the log before it", run(kit, { copy }) {
@@ -47,12 +47,12 @@ export const stories: Story[] = [
     same(w.order.map((t) => t.split(" ")[2]), ["a", "b"], "the two that have a place");
     put(w, "in", "f", "1"); turns(w);
     same(w.order.length, 2, "a key that comes later gets no place before them");
-    w.client(s, "one", "adm", "Go", []); turns(w);
+    w.client(s, w.one, "adm", "Go", []); turns(w);
     same(w.order.slice(2).map((t) => t.split(" ")[2]), ["c", "d"], "the next two");
     put(w, "in", "g", "1"); // (its turn is before that of those that wait, and there is a place by then)
-    w.client(s, "one", "adm", "Go", []); turns(w);
+    w.client(s, w.one, "adm", "Go", []); turns(w);
     same(w.order.slice(4).map((t) => t.split(" ")[2]), ["e", "f", "g"], "and the others, the last one behind them");
-    w.client(s, "one", "adm", "Go", []); turns(w); w.end();
+    w.client(s, w.one, "adm", "Go", []); turns(w); w.end();
   } },
   { name: "RD1: a value that is in no window yet waits for it, and one whose window is over becomes a marker", run(kit, { timed }) {
     const w = open(kit, [timed]), from = w.now;
@@ -105,6 +105,35 @@ export const stories: Story[] = [
     w.frees("out", "h1", 2);
     same((w.client(s, "x", "adm", "Put", ["#0"]) as { outcome: string }).outcome, "received", "the client when nobody waits");
   } },
+  { name: "RD6: a record from outside that waits for room is there once when there is some, and whoever sent it hears of it once, whatever call of the reader throws meanwhile", run(kit, { copy }) {
+    for (let k = 0, calls = 1; k <= calls; k++) {
+      const o: Setting = { limits: { out: { largest: 300, room: { bytes: 600, policy: "refuse" } } }, tripAt: Infinity }, w = open(kit, [copy], o), heard: number[] = [];
+      w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");
+      same(w.logs.append("out", [{ log: "out", key: '"#y"', body: ["Entry", "#2"] }] as never, (at) => { heard.push(...at.map((p) => p[3])); }), "full", "no room for it");
+      w.frees("out", "h1", 2);
+      const from = w.calls;
+      if (k) o.tripAt = from + k - 1;
+      turns(w); w.now += 10_000; turns(w);
+      same([w.ever.get("out")!.map((e) => e.key), heard], [['"#z"', '"#z"', '"#y"'], [2]], k ? `the call ${k} of ${calls} throws` : "no call throws");
+      if (!k) calls = w.calls - from;
+      if (calls < 10) throw new Wrong(`${calls} calls`);
+    }
+  } },
+  { name: "R1: a message that the component has had, and that the log has removed since, by age or for room, comes again from the next run with its body, or is ended there", run(kit, { copy }) {
+    // (`n`: refused the first time, so that it comes again; `w`: in the hand of the component until its timer)
+    for (const body of ["n", "w"]) for (const age of [true, false]) for (const stops of [true, false]) {
+      const w = open(kit, [copy], { again: 60_000, limits: { in: age ? { age: 3_000 } : { largest: 300, room: { bytes: 600, policy: "oldest" } } } }), its = `${body}, ${age ? "by age" : "for room"}, ${stops ? "stopped" : "killed"}`;
+      put(w, "in", "a", body); put(w, "in", "a", "1"); turns(w);
+      same(w.order, ["copy jobs a 0"], `${its}: what it has had`);
+      if (age) until(w, w.now + 4_000); else for (let n = 0; n < 4; n++) put(w, "in", "b", "1");
+      same([0, 1].map((n) => w.store.log("in")!.pieces[0]!.records.get(n)), [undefined, undefined], `${its}: what the log has of it`);
+      if (stops) w.stop();
+      w.open(); w.now += 60_000; until(w, w.now);
+      if (body === "w") { w.timers(w.served[0]!, "a"); turns(w); }
+      same(w.order.filter((o) => o.includes(" a ")).slice(1), [...(body === "n" ? ["copy jobs a 0 again"] : []), "copy jobs a 1 gap"], `${its}: what the next run gives`);
+      same(w.ever.get("out")!.filter((e) => e.key === '"#a"').map((e) => e.body), [["Entry", `#${body}`], ["Gap"], ...(body === "w" ? [["Gap"]] : [])], `${its}: what comes of it`);
+    }
+  } },
   { name: "RD7: what had 30 minutes left is there after ten hours in which the store was closed", run(kit, { copy }) {
     const w = open(kit, [copy], { limits: { in: { age: HOUR } } });
     w.off = true; put(w, "in", "a", "1"); until(w, w.now + 30 * MINUTE); w.stop();
@@ -156,7 +185,7 @@ export const stories: Story[] = [
     same([w.ever.get("out")!.length, was], [2, 1], "the appends of the step are there");
     turns(w); same(w.order.filter((t) => t.startsWith("copy")), ["copy jobs a 0"], "and the group is given nothing more");
   } },
-  { name: "G2: why only a closed contract is served: where one goes on after the `Ack`, the log has the next message while the conversation is still open", run(kit, { goesOn }) {
+  { alone: true, name: "G2: why only a closed contract is served: where one goes on after the `Ack`, the log has the next message while the conversation is still open", run(kit, { goesOn }) {
     const w = open(kit, [goesOn]);
     put(w, "in", "a", "1"); put(w, "in", "a", "2");
     let why = "";
@@ -164,14 +193,14 @@ export const stories: Story[] = [
     // (the binding refuses such a contract, so no run comes here. If one did: the model has no such step, so it is an error, and nothing of it is kept)
     same([why, w.order, w.store.log("in")!.groups[0]!.floors], ["env_send jobs Entry is not enabled", ["open jobs a 0"], [1]], "the second message");
   } },
-  { name: "the trace of a step from a log is the durable runtime's: one without a store keeps none, and says so", run(kit, { copy }) {
+  { alone: true, name: "the trace of a step from a log is the durable runtime's: one without a store keeps none, and says so", run(kit, { copy }) {
     const opts = { trace: () => {} };
     kit.native.nativeOf.add(opts);
     let why = "";
     try { new kit.runtime.Runtime(copy.generated, opts); } catch (e) { why = (e as Error).message; }
     same(why, "internal error: the trace of a port that reads a log of the store is the durable runtime's", "the refusal");
   } },
-  { name: "a client sends nothing to a port that reads a log", run(kit, { copy }) {
+  { alone: true, name: "a client sends nothing to a port that reads a log", run(kit, { copy }) {
     const w = open(kit, [copy]);
     let why = "";
     try { w.served[0]!.rt.receive("a", "jobs", "Entry", ["#1"], { id: "1" }); } catch (e) { why = (e as Error).message; }
@@ -184,7 +213,7 @@ export const stories: Story[] = [
     if (part === "full" || !("stale" in part)) throw new Wrong(`the answer is ${JSON.stringify(part)}`);
     same([part.stale, seen()], [["b ends the record 0.0.0.0 of the key \"#a\" for the group Map.jobs of the log in, and another instance has done it by now, or has it in hand"], n], "what the host is told");
   } },
-  { name: "RD1: the windows of an instant, a date and a timeline, each at its edges", run(kit, p) { windows(kit, p.windows); } },
+  { alone: true, name: "RD1: the windows of an instant, a date and a timeline, each at its edges", run(kit, p) { windows(kit, p.windows); } },
 ];
 
 /** `take` beside what the contract says: whether the value is in the window at a time, by a rule of this test. Where it is not, "over" has to mean that no later time takes it, and `in` is the first one that does */

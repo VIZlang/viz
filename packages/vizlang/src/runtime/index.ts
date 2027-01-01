@@ -359,8 +359,9 @@ export interface Delivery {
    *  deferred, "acknowledgement", the broker may have taken the `Ack` of the key's last message or may have given that one up, and
    *  the settlement or the report says which; for ignored, "acknowledged" (the broker took the `Ack` of this message: acknowledge this
    *  delivery there), "told" (the dead letter was told before) or "before_upgrade" (it may have been: nothing says). For deferred, of what a log of
-   *  the store has for a port with `log` (`take`): "place" when the port has none, "window" when a value is not in its window */
-  reason?: "protocol" | "late" | "window" | "place" | "receipt" | "retention" | "acknowledgement" | "acknowledged" | "told" | "before_upgrade";
+   *  the store has for a port with `log` (`take`): "place" when the port has none, "window" when a value is not in its window. And for
+   *  deferred, "room": a log that the step appends to, or the disk, has none for its commit, so nothing has changed */
+  reason?: "protocol" | "late" | "window" | "place" | "room" | "receipt" | "retention" | "acknowledgement" | "acknowledged" | "told" | "before_upgrade";
   /** F9', on a port with `dead_letter`: this message showed that the broker had given up on the key's last one, whose report had not
    *  come: the dead letter, told before it, and the properties that it broke */
   inferred?: { event: Event; violated?: string[] };
@@ -1138,6 +1139,8 @@ export class Runtime {
     const its = key as string, left = (this.owners.get(its) ?? []).filter((x) => x !== entity);
     if (left.length) this.owners.set(its, left); else this.owners.delete(its);
   }
+  /** the name of the instance with the key, or the one that it will have */
+  ownerOf(key: string): string { return this.owners.get(key)?.[0] ?? key.slice(1); }
   private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
@@ -2624,6 +2627,7 @@ export class Runtime {
         if (this.sem.ports[j].append) { // `log on p`: no queue has it, since the log takes it in the step that sends it. It goes out at its place among the others, and no settlement is waited for
           const o: Outbound = { entity, port: e.port, msg: e.msg, values: [...datesOf(this.sem.ports[j].contract.messages.get(e.msg)!.fields, e.values, "out")] as Value[], id: `${entity}:${this.run}:${++this.seq}`, key: e.key! };
           emitted.push({ j, k: e.key, id: o.id });
+          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });
           sent.push(o);
         } else if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
       }

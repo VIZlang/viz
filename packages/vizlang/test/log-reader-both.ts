@@ -2,7 +2,7 @@
 // a log is one that the runtime makes. Random programs of what happens, each from its seed.
 import { runComponent } from "../src/check/oracle.js";
 import type { State } from "../src/run/step.js";
-import { type Kit, type Program, type Setting, World, Wrong, conversations, sorted } from "./log-reader-world.js";
+import { type Kit, type Program, type Setting, World, Wrong, conversations, sorted, worldOf } from "./log-reader-world.js";
 
 /** mulberry32 */
 export function random(seed: number): (n: number) => number { let a = seed >>> 0; return (n) => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n); }; }
@@ -22,15 +22,15 @@ export function forth(kit: Kit, programs: Program[], seed: number, met: { steps:
   o.limits = { ...(rnd(2) && { in: { age: 3_000 + rnd(20_000) } }), ...(rnd(2) && programs.some((p) => Object.values(p.reads).includes("out")) && { out: { largest: 300, room: { bytes: LEAST + rnd(1_500), policy: rnd(2) ? "oldest" : "refuse" } } }) };
   const kill = o.killAt !== undefined;
   let at = 0;
-  const w = new World(kit, programs, o).all((v) => {
+  const w = worldOf(kit, programs, o).all((v) => {
     for (; at < ops.length; at++) {
       const op = ops[at]!;
       if ("in" in op) { while (v.ever.get("in")!.length <= op.n) if (v.logs.append("in", [{ log: "in", key: JSON.stringify(`#${op.in}`), body: ["Entry", op.body] }] as never) === "full") v.now += 1_000; }
-      else if ("client" in op) for (const s of v.served) { if (s.name === "copy") v.client(s, op.client, "adm", "Put", ["#cl"], { id: op.id }); else if (s.name === "all") v.client(s, "one", "adm", "Go", []); }
+      else if ("client" in op) for (const s of v.served) { if (s.name === "copy") v.client(s, op.client, "adm", "Put", ["#cl"], { id: op.id }); else if (s.name === "all") v.client(s, v.one, "adm", "Go", []); }
       else if ("time" in op) v.now += op.time;
       else for (let i = op.turns; i > 0; i--) v.logs.turn();
     }
-    for (let i = 0; i < 6; i++) { v.quiet(); for (const s of v.served) if (s.name === "all") v.client(s, "one", "adm", "Go", []); }
+    for (let i = 0; i < 6; i++) { v.quiet(); for (const s of v.served) if (s.name === "all") v.client(s, v.one, "adm", "Go", []); }
     v.quiet();
   });
   w.end();

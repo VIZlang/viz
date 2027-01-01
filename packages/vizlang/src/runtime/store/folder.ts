@@ -13,7 +13,7 @@ import type { Generated } from "../index.js";
 import { ownError, say } from "../hooks.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
-import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
+import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type FenceResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
 import { Engine, EngineError, FORMAT, RealFS, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
@@ -46,6 +46,10 @@ export interface OpenFolder {
 export interface OpenComponents extends Omit<OpenFolder, "store"> {
   /** the store as one of the components that were given has it */
   view(component: string): Store;
+  /** The fence of the run, for all the components that were given, made by the host before the first of them begins: it can read and change the logs then, and each component begins as if it
+   *  were the first. It asks for the programs before it writes anything. Without it the first one that begins fences the store. A start that is given up after it has `abandon`, which writes the
+   *  stop record: `close` alone writes none while a component that was given has not stopped */
+  fence(): FenceResult;
   /** the components that the folder has, the first one first, also those that were not given */
   readonly components: readonly string[];
   /** what this start made, by the word of its host (`create`): the store itself, and the components that it did not have */
@@ -351,6 +355,8 @@ const coded = (code: RuntimeCode, text: string, values: Record<string, unknown>,
 /** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries. Of several components it is the first one's, if that is served, and each of the others has a `View` of it (`of`) */
 class Watched implements Store {
   ended = false;
+  /** the host has fenced the store, for all that begin */
+  private hosted = false;
   /** the files are given back */
   private closed = false;
   /** why the run cannot go on, while it is not known who has the folder, and is asked again */
@@ -519,7 +525,7 @@ class Watched implements Store {
   }
   look(of?: string): Look {
     // (what a component of a run that serves already begins with: nobody else has written since the fence)
-    if (this.begun && this.checks.size > 1) return { list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs() };
+    if (this.begun && (this.checks.size > 1 || this.hosted)) return { list: () => this.list(of), read: (x) => this.read(x, of), log: (name) => this.log(name), logs: () => this.logs() };
     this.met = undefined;
     if (!this.looked || this.looked.by.has(of)) {
       this.looked = undefined;
@@ -533,19 +539,22 @@ class Watched implements Store {
     this.looked.by.add(of);
     return of === undefined ? this.looked.at : this.looked.at.view(of);
   }
-  fence(h: number, of?: string) {
+  /** `all`: by the host, for these components. It is made once: a second call finds it made, and is the start of none of them */
+  fence(h: number, of?: string, all?: readonly (string | undefined)[]) {
     if (this.met) throw this.met;
-    if (this.begun) return this.on(() => this.engine.fence(h, of));
+    if (this.begun) return all ? "ok" : this.on(() => this.engine.fence(h, of));
+    // (the programs are asked for before anything is written, as by the look of a component that begins)
+    if (all && !this.looked) this.look(all[0]);
     this.looked = undefined;
     // (its files deleted since the start looked: a fence would begin a second store in the place of the first)
     const gone = this.fresh ? null : this.on(this.gone);
     if (gone) throw (this.met = gone);
-    const r = this.on(() => this.engine.fence(h, of));
+    const r = this.on(() => (all ? this.engine.fenceFor(h, all) : this.engine.fence(h, of)));
     if (r === "ok") this.on(() => { this.engine.mark(); });
     this.leftovers();
     if (r === "ok") for (const { file, bytes } of this.engine.report.torn)
       this.tell(`the file ${file} of the store ends within a record: its last ${bytes} bytes are not read, and the run that wrote it left no word of where its log ended. A process or a machine that ended while it wrote leaves that, or a disk that was full or failed: then no step in those bytes was answered, nothing is lost, and nothing is to be done. Only if something else changed the file since (a copy that was not whole, a repair of the disk) can steps that were answered be missing. Do not go back to an older copy of the folder for this: it lacks each step that was answered after it was made`);
-    if (r === "ok") { this.known(); this.begun = true; }
+    if (r === "ok") { this.known(); this.begun = true; this.hosted = !!all; }
     try { this.room(); } catch { /* the next commit tells it */ }
     return r;
   }
@@ -603,6 +612,8 @@ class Watched implements Store {
   identity() { return this.engine.identity(); }
   /** (an error here is of this one body: the run goes on) */
   body(log: string, at: Position) { return this.on(() => this.engine.body(log, at)); }
+  /** the components of the run, by the names that the engine knows them by */
+  all(): (string | undefined)[] { return [...this.checks.keys()]; }
   view(component: string): Store { const of = this.first === component ? undefined : component; if (!this.checks.has(of)) this.engine.view(component); return of === undefined ? this : new View(this, component); }
   stops() { return this.on(() => this.engine.stops()); }
   stopRecord(g: number, of?: string) { return this.on(() => this.engine.stopRecord(g, of)); }
@@ -681,7 +692,7 @@ export async function openComponents(given: string, programs: Readonly<Record<st
       components: [...has, ...more.filter((name) => name === first), ...more.filter((name) => name !== first)], made: more,
     };
   }, true);
-  return { view: (component) => store.view(component), components, made: { folder: made.length === components.length, components: made }, ...run };
+  return { view: (component) => store.view(component), fence: () => store.fence(run.generation, undefined, store.all()), components, made: { folder: made.length === components.length, components: made }, ...run };
 }
 /** what a run serves of a folder: each component with its program (`name`: none of the first one; `give`: how its `replaces` is written), what the engine is given for it, the names that the folder has then, and those of them that it did not have */
 interface Chosen { served: { name: string | undefined; program: Program; replaces: string | undefined; give: (id: string) => string }[]; options: Omit<EngineOptions, "nonce">; components: string[]; made: string[] }
