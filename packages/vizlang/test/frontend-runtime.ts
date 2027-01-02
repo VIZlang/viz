@@ -10,8 +10,8 @@ import path from "node:path";
 import { generate } from "../src/check/oracle.js";
 import type * as DurableT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import type * as HttpT from "../src/runtime/http.js";
-import * as http from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as http from "../src/runtime/http-store.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { FaultyStore } from "../src/runtime/store/faulty.js";
@@ -1169,14 +1169,14 @@ const USED = `    // item 9, RR-K: an opening with a used key, which no peer of 
 `;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "the last field of a reply named 'from' is taken for the sender", file: RT, from: 'const fields = p.from && p.contract.msgDir.get(msg) === "?" ?', to: 'const fields = p.from && m.fields.at(-1)?.name === SENDER ?' },
-  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, this.entityOf(inst), v,", to: "this.holds.delete(this.entityOf(inst)); tell.call(this.opts, this.entityOf(inst), v," },
+  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, entity, v, { outcome:", to: "this.holds.delete(entity); tell.call(this.opts, entity, v, { outcome:" },
   { gate: null, name: "none", file: RT, from: "const keep = this.opts.retention;", to: "const keep = this.opts.retention;" },
   { gate: "exchange", name: "no record is looked up", file: RT, from: "const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);", to: "const again = null as Delivery | null;" },
   { gate: "exchange", name: "a request that waits is not said to", file: RT, from: "{ outcome: \"pending\", ...none };", to: "{ outcome: \"replayed\", ...none };" },
   { gate: "exchange", name: "a reply is sent as a message too", file: RT, from: "answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);", to: "answered.push(this.answer(entity, inst, j, e)); emit(j, e.key);" },
-  { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "    x.reply = { message:", to: "    ({ ...x }).reply = { message:" },
+  { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "saved(x).reply = { message:", to: "({ ...x } as Exchange).reply = { message:" },
   { gate: "exchange", name: "the request stays pending after its reply", file: RT, from: "    inst.rr!.pend.delete(qk);\n", to: "" },
-  { gate: "exchange", name: "the records are not exported", file: RT, from: "    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),\n", to: "" },
+  { gate: "exchange", name: "the records are not exported", file: RT, from: "...(i.rr ? { rr: exchangesData(i.rr) } : {}), ", to: "" },
   { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
   { gate: "exchange", name: "a request out of the protocol is its client's last message, so the pending one's record may be dropped", file: RT, from: "    if (to === undefined) return;\n    const last", to: "    if (to === undefined) { if (conv) conv.last = { m: m.m, a: [...m.a], id: m.id! }; return; }\n    const last" },
   { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) { inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) { void 0;" },
@@ -1188,7 +1188,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "edges", name: "the request's reply is the step's first", file: RT, from: "answered.find((x) => x.port === act.port && x.request === att.request!.id)", to: "answered[0]" },
   { gate: "edges", name: "a step gives one reply", file: RT, from: "{ replies: answered } : {})", to: "{ replies: answered.slice(0, 1) } : {})" },
   { gate: "edges", name: "the ports share their ids", file: "runtime/frontend.ts", from: "=> `${port}|${id}`;", to: "=> `${port * 0}|${id}`;" },
-  { gate: "edges", name: "a request refused for its timeline's window is not on record", file: RT, from: "if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: \"rejected\", reason: \"window\" }, fresh);", to: "if (rr) void rk;" },
+  { gate: "edges", name: "a request refused for its timeline's window is not on record", file: RT, from: "this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: \"rejected\", reason: \"window\" }, fresh);", to: "void rk;" },
   { gate: "edges", name: "a late request is on record with another reason", file: RT, from: "act.late ? \"late\" as const : win", to: "act.late ? \"window\" as const : win" },
   { gate: "edges", name: "every rejection is a deviation", file: RT, from: "if (ref.reason === \"protocol\") this.deviation(", to: "if (ref.outcome === \"rejected\") this.deviation(" },
   { gate: "edges", name: "a read has no key of its instance", file: RT, from: "read!(s.v, read, vals, s.ik)", to: "read!(s.v, read, vals, undefined)" },
@@ -1202,7 +1202,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "edges", name: "the window of a timeline is asked in the initial state alone", file: RT, from: "if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {", to: "if ((!rr || inst.state.mv[i] === p.contract.initial) && (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi))) {" },
   { gate: "inputs", name: "a list with a hole is a list of values", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return values.map((v, k) => {\n" },
   { gate: "inputs", name: "the values of a message are those that the list's iterator gives", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return Array.from(values, (v, k) => {\n" },
-  { gate: "stored", name: "the messages of a unit are those that the list's iterator gives", file: DUR, from: "    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id }));\n", to: "" },
+  { gate: "stored", name: "the messages of a unit are those that the list's iterator gives", file: DUR, from: "    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id, ...sentOf(msgs[k]) }));\n", to: "" },
   { gate: "inputs", name: "nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return !by || (by === \"any\"" },
   { gate: "inputs", name: "a reply's name has a bound at the end of the dates", file: RT, from: "if (!cl || !clause) return null;\n    const { within } = clause,", to: "if (!cl) return null;\n    const { within } = clause!," },
   { gate: "inputs", name: "an id is any value", file: RT, from: "if (rr && typeof opts.id !== \"string\") throw", to: "if (rr && opts.id === undefined) throw" },
@@ -1233,10 +1233,10 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "freshPlaces", name: "a key used on one port, on record, is used on every port", file: "runtime/frontend.ts", from: "return e.taken.has(`${port}|${k}`);", to: "return [...e.taken].some((t) => t.slice(t.indexOf(\"|\") + 1) === String(k));" },
   { gate: "freshPlaces", name: "a request that opens nothing is asked for its key", file: RT, from: "!c.key?.fresh || !c.trans.get(c.initial)!.has(`?${msg}`) || ", to: "!c.key?.fresh || " },
   { gate: "freshPlaces", name: "the refusals of a used key are not bounded by the retention", file: RT, from: "    this.refuse(inst, i, id, k, h, ref, fresh);\n    this.prune(inst, entity);\n", to: "    this.refuse(inst, i, id, k, h, ref, fresh);\n" },
-  { gate: "freshPlaces", name: "a used key is asked after the windows", file: RT, from: USED, to: "", also: [["      lines = { lines: offs };\n    }\n", `      lines = { lines: offs };\n    }\n${USED}`]] },
+  { gate: "freshPlaces", name: "a used key is asked after the windows", file: RT, from: USED, to: "", also: [["      if (outside) times = { late: true }; else lines = { lines: offs };\n    }\n", `      if (outside) times = { late: true }; else lines = { lines: offs };\n    }\n${USED}`]] },
   { gate: "freshPlaces", name: "a used key is asked before the dates", file: RT, from: USED, to: "", also: [["    // F5b: a message outside the ranges of the date clocks is refused before anything is recorded", `${USED}    // F5b: a message outside the ranges of the date clocks is refused before anything is recorded`]] },
   { gate: "freshKeys", name: "a record whose id came again as another request remembers no key", file: "runtime/frontend.ts", from: "(x.ref ? []", to: "(x.ref || x.reused ? []" },
-  { gate: "freshPlaces", name: "an opening with a used key observes no counters", file: RT, from: "    this.observeLines(inst, reading, fresh);\n    const key:", to: "    if (!rr || !this.opensUsed(inst, i, msg, kind === \"keyed\" ? opts.key : inst.state.ik, rk)) this.observeLines(inst, reading, fresh);\n    const key:" },
+  { gate: "freshPlaces", name: "an opening with a used key observes no counters", file: RT, from: "    this.observeLines(inst, reading, fresh);\n    if (rec)", to: "    if (!rr || !this.opensUsed(inst, i, msg, kind === \"keyed\" ? opts.key : inst.state.ik, rk)) this.observeLines(inst, reading, fresh);\n    if (rec)" },
   { gate: "freshPlaces", name: "an opening with a used key observes no clock", file: RT, from: "    if (this.sem.timed) this.observeClock(inst, now, out, fresh);\n    if (!out && rr)", to: "    if (this.sem.timed && (out || !rr || !this.opensUsed(inst, i, msg, key, rk))) this.observeClock(inst, now, out, fresh);\n    if (!out && rr)" },
   { gate: "freshKeys", name: "a key taken after the first question is not remembered", file: RT, from: "      rr.taken?.add(`${i}|${k}`);\n", to: "" },
   { gate: "freshKeys", name: "a key is remembered after its records left", file: RT, from: "{ inst.rr.x.delete(k); delete inst.rr.taken; }", to: "inst.rr.x.delete(k);" },
@@ -1249,7 +1249,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "rangeEnd", name: "each refusal is reported", file: RT, from: "if (!rr.end.includes(name)) {", to: "if (true) {" },
   { gate: "rangeEnd", name: "a stretch that never ends", file: RT, from: "{ if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }", to: "return null;" },
   { gate: "rangeEnd", name: "A9 is not absorbed by its count", file: RT, from: "/^A[2359]\\|/", to: "/^A[235]\\|/" },
-  { gate: "senders", name: "the sender is not asked of a message", file: RT, from: "this.sender(entity, \"receive\", p, `?${msg}`, opts.sender);", to: "void 0;" },
+  { gate: "senders", name: "the sender is not asked of a message", file: RT, from: "    if (p?.from) {\n      this.message(port, msg, values);\n      this.sender(entity, \"receive\", p, `?${msg}`, opts.sender);", to: "    if (p?.from) {\n      this.message(port, msg, values);" },
   { gate: "senders", name: "the sender is not asked of a read", file: RT, from: "if (p.from) this.sender(entity, \"read\", p, `@${read}`, opts.sender);", to: "if (p.from) void 0;" },
   { gate: "senders", name: "allow is not checked", file: RT, from: "if (!this.sem.allowed(p, ev, [sender!])) throw", to: "if (false) throw" },
   { gate: "senders", name: "allow is checked for another event of the port", file: RT, from: "this.sem.allowed(p, ev, [sender!])", to: "this.sem.allowed(p, ev[0] === \"@\" ? \"@Sum\" : ev, [sender!])" },
@@ -1258,7 +1258,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "a sender is taken on a port without senders", file: RT, from: "} else if (opts.sender !== undefined) this.noSenders(port);", to: "}" },
   { gate: "reads", name: "a read during a step", file: RT, from: "return this.exclusive(entity, \"read\", () => {", to: "return ((_e: string, _w: string, f: () => Value) => f())(entity, \"read\", () => {" },
   { gate: "reads", name: "a read makes the instance", file: RT, from: "const inst = this.instances.get(entity);\n      const s = inst ? inst.state : this.initial(entity);", to: "const inst = this.instance(entity, []);\n      const s = inst.state;" },
-  { gate: "reads", name: "what a value of the host throws is taken for an Error", file: RT, from: "throw new BadMessage(describeThrown(e)); }\n    });", to: "throw new BadMessage((e as Error).message); }\n    });" },
+  { gate: "reads", name: "what the check of a value throws is no BadMessage", file: RT, from: "throw new BadMessage(describeThrown(e)); }\n    });", to: "throw e; }\n    });" },
   { gate: "reads", name: "a read's arguments are not checked", file: RT, from: "this.wireValues(read, r.params, args).map(", to: "(args as Value[]).map(" },
   { gate: "walks", name: "a record is found by the id's conversation alone", file: RT, from: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone(x.reply), ...none };", to: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone([...inst.rr!.x.values()].filter((y) => y.reply).at(-1)!.reply!), ...none };" },
   { gate: "refusals", name: "the runtime takes a component that is the client", file: RT, from: "if (fp) throw new RuntimeErr(`port '${fp.name}' requires", to: "if (false) throw new RuntimeErr(`port '${fp!.name}' requires" },
@@ -1267,7 +1267,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseClauses(generated.service);\n", to: "" },
   { gate: "stored", name: "a durable read without the check of the store (the fence)", file: DUR, from: "      this.checkX(x, D);\n      none = D.state === null;", to: "      none = D.state === null;" },
   { gate: "stored", name: "a durable read during a step", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = () => {};\n    let none = true;" },
-  { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = this.store.read(x);\n      none = false; // (a breach that the check finds is kept)\n", to: "      const { D } = this.readFor(x);\n      none = false;\n" },
+  { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = asked(() => this.store.read(x));\n      none = false; // (a breach that the check finds is kept)\n", to: "      const { D } = this.readFor(x);\n      none = false;\n" },
   { gate: "stored", name: "a durable read that the store cannot answer stays in memory", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = this.enter(x);\n    let none = false;" },
   { gate: "stored", name: "a breach that a durable read finds is forgotten", file: DUR, from: "      none = false; // (a breach that the check finds is kept)\n", to: "" },
   { gate: "stored", name: "an onBreach that throws hides the breach of a sender", file: DUR, from: "this.guard({ first: null, x }, () => this.opts.onBreach?.(x, own.breach));", to: "this.opts.onBreach?.(x, own.breach);" },
@@ -1276,13 +1276,13 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a durable read of no instance stays in memory", file: DUR, from: "if (none && !known) this.mems.delete(x);", to: "" },
   { gate: "stored", name: "the version of a durable read is of the run", file: DUR, from: "version: D.state?.v ?? 0 };", to: "version: this.inner.version(x) };" },
   { gate: "stored", name: "a durable read's sender is not checked before the store", file: DUR, from: "    yield* this.authorizeSteps(x, port, read, sender);\n", to: "" },
-  { gate: "stored", name: "a message's sender is not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);\n", to: "" },
+  { gate: "stored", name: "a message's sender is not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);\n    const ids", to: "    const ids" },
   { gate: "stored", name: "a unit's senders are not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, msgs, o.sender);\n", to: "" },
   { gate: "stored", name: "the first message's sender alone is checked", file: DUR, from: "for (const m of msgs) yield* this.authorizeSteps(", to: "for (const m of msgs.slice(0, 1)) yield* this.authorizeSteps(" },
   { gate: "stored", name: "the sender is checked before the message's form", file: DUR, from: "    for (const m of msgs) this.inner.message(port, m.msg, m.values);\n", to: "" },
   { gate: "stored", name: "the breach of a sender is told to no one", file: DUR, from: "if (own.breach.length) this.guard({ first: null, x }", to: "if (false) this.guard({ first: null, x }" },
   { gate: "stored", name: "a sender asked about in a step takes the step's reports", file: DUR, from: "finally { if (going) this.cap.set(x, going); else this.cap.delete(x); }", to: "finally { this.cap.delete(x); }" },
-  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) })],", to: "...(o.key !== undefined ? { key: o.key } : {}) })]," },
+  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) }))],", to: "...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(o) }))]," },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;
@@ -1290,7 +1290,7 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
   // the adapters' files are loaded for their gate alone
   const adapters = m.gate === null || m.gate === "refusals" || m.gate === "stored";
-  const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
+  const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http-store.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
   const bad = async (g: Gate): Promise<string | null> => { try { await all[g](); return null; } catch (e) { return (e as Error).message; } };
   run++;
   if (m.gate === null) {

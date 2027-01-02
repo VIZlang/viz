@@ -14,6 +14,9 @@ import type { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
+/** The wait for an answer or an end that a fault keeps from ever coming: far more than a slow machine takes, as no check is of how soon */
+const NEVER = 15_000;
+
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
 const t0 = Date.now();
@@ -144,7 +147,7 @@ async function served(h: H, g = shop, o: Options = {}): Promise<Served> {
 }
 async function withServer<T>(h: H, o: Options, f: (s: Served) => Promise<T>, g = shop): Promise<T> {
   const s = await served(h, g, o);
-  try { return await f(s); } finally { await s.close(); }
+  try { return await f(s); } finally { let late!: NodeJS.Timeout; try { await Promise.race([s.close(), new Promise((_r, no) => { late = setTimeout(() => { no(new Error("the close does not end in 15 s")); }, NEVER); })]); } finally { clearTimeout(late); } }
 }
 const A = { authorization: "A" }, B = { authorization: "B" };
 const replayedOf = (a: Answer) => a.headers["idempotent-replayed"] === "true";
@@ -223,7 +226,7 @@ async function order(h: H) {
       must(x === y, `${m} ${t} is refused with ${x} where the instance exists, and ${y} where it does not`);
     }
     s.log.asked.length = s.log.entries.length = 0;
-    for (const [m, t, st, allow] of [["POST", "/v0/e/cli/Got", 404], ["POST", "/v0/e/bank/Ask", 404], ["GET", "/v0/e/cli/Got", 404], ["POST", "/v0/e/none/Put", 404], ["GET", "/v0/e/cli", 404], ["GET", "/", 404], ["GET", "/v0/%ff/cli/Sum", 400], ["GET", "/v0/e/cli/Put", 405, "POST"], ["POST", "/v0/e/cli/Sum", 405, "GET"], ["HEAD", "/v0/e/cli/Sum", 405, "GET"], ["OPTIONS", "/v0/e/cli/Sum", 405, "GET"], ["GET", "/v0/e/constructor/__proto__", 404]] as const) {
+    for (const [m, t, st, allow] of [["POST", "/v0/e/cli/Got", 404], ["POST", "/v0/e/bank/Ask", 404], ["GET", "/v0/e/cli/Got", 404], ["POST", "/v0/e/none/Put", 404], ["GET", "/v0/e/cli", 405, "POST"], ["GET", "/v0/e/none", 404], ["POST", "/v0/e/none", 404], ["GET", "/v0/e", 404], ["GET", "/", 404], ["GET", "/v0/%ff/cli/Sum", 400], ["GET", "/v0/e/cli/Put", 405, "POST"], ["POST", "/v0/e/cli/Sum", 405, "GET"], ["HEAD", "/v0/e/cli/Sum", 405, "GET"], ["OPTIONS", "/v0/e/cli/Sum", 405, "GET"], ["GET", "/v0/e/constructor/__proto__", 404]] as const) {
       const a = await s.ask(m, t, A);
       must(a.status === st && a.headers.allow === allow, `${m} ${t} gets ${seen(a)}, allow ${a.headers.allow}`);
     }
@@ -347,7 +350,7 @@ async function senders(h: H) {
       let give!: (x: unknown) => void;
       answer = () => new Promise((r) => { give = r; });
       s.log.entries.length = 0;
-      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 1 s", body: {} }), 1000); })]);
+      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 15 s", body: {} }), NEVER).unref(); })]);
       give("A");
       await new Promise((r) => real(r, 20));
       must(late.status === 500 && waits > 0 && !s.log.entries.length, `no answer of authenticate gives ${seen(late)}`);
@@ -446,19 +449,21 @@ async function apart(h: H) {
     let loose = 0;
     const note = () => { loose++; };
     process.once("uncaughtException", note);
-    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(1000) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
+    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(NEVER) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
   } finally { console.error = real; }
   must(lines.length === 4 && lines[3].includes("unread") && lines[0].includes("database") && lines[0].includes("%0A") && lines[1].includes("hook") && lines[2].includes("later"), `standard error has ${json(lines)}`);
 }
 
+/** The work of this process till now, in ms: what a cost is measured in, since a machine that stands still does no work */
+const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
 /** Lemma W: a request costs its size, and one refused leaves nothing */
 async function bounded(h: H) {
   const times: Record<string, number> = {};
   await withServer(h, {}, async (s) => {
     const timed = async (what: string, status: number, f: () => Promise<Answer>) => {
-      const t = Date.now(), a = await f();
-      times[what] = Date.now() - t;
-      must(a.status === status && a.text.length < 1000 && times[what] < 3000, `${what}: ${a.status} after ${times[what]} ms, ${a.text.length} bytes: ${a.text.slice(0, 100)}`);
+      const t = worked(), a = await f();
+      times[what] = Math.round(worked() - t);
+      must(a.status === status && a.text.length < 1000 && times[what] < 3000, `${what}: ${a.status} after ${times[what]} ms of work, ${a.text.length} bytes: ${a.text.slice(0, 100)}`);
     };
     const mb = 1_000_000, post = (t: string, b: string, more = {}) => () => s.ask("POST", `/v0/e/cli/${t}`, { ...A, ...more }, b);
     // (first of a size at which quadratic time is seconds, not minutes)
@@ -484,8 +489,10 @@ async function bounded(h: H) {
     for (const [what, head] of [["a refused body without an end", `POST /no HTTP/1.1\r\n${chunked}`], ["a refused body over the cap", `POST /no HTTP/1.1\r\n${long}`], ["a preflight's body without an end", pre + chunked], ["a preflight's body over the cap", pre + long]]) {
      const ends = await new Promise<string>((resolve) => {
       const c = net.connect(Number(new URL(s.url).port), "127.0.0.1", () => { c.write(`${head}Host: x\r\n\r\n`); });
-      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); }, 5), over = setTimeout(() => done("still open"), 800);
-      const done = (x: string) => { clearInterval(more); clearTimeout(over); c.destroy(); resolve(x); };
+      // (200 turns, and not a time: one stall of the machine is one of them)
+      let turns = 0;
+      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); if (++turns > 200) done("still open"); }, 5);
+      const done = (x: string) => { clearInterval(more); c.destroy(); resolve(x); };
       c.on("error", () => done("closed")); c.on("close", () => done("closed")); c.resume();
     });
      must(ends === "closed", `the connection of ${what} is ${ends}`);
@@ -534,16 +541,17 @@ async function others(h: H) {
       // one key on two ports is two requests; and on a port that reads no Conversation-Key one, whatever is given
       const [p1, p2, p3] = [await post("cli/Put", as("A", "z"), '{"n":1}'), await post("two/Add", as("A", "z"), '{"n":1}'), await post("cli/Put", { ...as("A", "z"), "conversation-key": "#q" }, '{"n":1}')];
       must(!replayed(p1) && p2.status === 200 && !replayed(p2) && replayed(p3) && await n() === 12, `one key on two ports, and with a Conversation-Key, gets ${seen(p1)}, ${seen(p2)}, ${seen(p3)}`);
-      // one key on two conversations is two requests; the third conversation waits, and its 503 is not kept
+      // one key on two conversations is two requests; with 66 whose reply is not settled (max + 1 and 64 more) the next one waits, and its 503 is not kept
       const hi = (c: string, k: string) => s.ask("POST", "/v0/c/chat/Hi", { ...as("A", k), origin: PAGE, "conversation-key": c }, "{}");
       const [h1, h2] = [await hi("#1", "a"), await hi("#2", "a")];
       must(h1.status === 200 && h2.status === 200 && !replayed(h2) && await n("c") === 2, `one key on two conversations gets ${seen(h1)} and ${seen(h2)}`);
-      const wait = await hi("#3", "b");
+      for (let c = 3; c <= 66; c++) { const more = await hi(`#${c}`, "a"); must(more.status === 200, `conversation ${c} gets ${seen(more)}`); }
+      const wait = await hi("#67", "b");
       must(wait.status === 503 && wait.text === '{"outcome":"deferred"}' && wait.headers["retry-after"] === "1" && wait.headers["access-control-allow-origin"] === PAGE, `an opening that must wait gets ${seen(wait)}, retry-after ${wait.headers["retry-after"]}`);
       hold = false; held.forEach((r) => r.end());
       for (let i = 0; i < 200 && s.rt.exportInstance("c")!.inflight.some(([, ids]) => ids.length); i++) await new Promise((r) => setTimeout(r, 5));
-      const then = await hi("#3", "b");
-      must(then.status === 200 && !replayed(then) && await n("c") === 3, `the same opening, once a reply settled, gets ${seen(then)}`);
+      const then = await hi("#67", "b");
+      must(then.status === 200 && !replayed(then) && await n("c") === 67, `the same opening, once a reply settled, gets ${seen(then)}`);
     }, open);
   } finally { hold = false; held.forEach((r) => r.end()); peer.closeAllConnections(); peer.close(); }
   // callers whose values have one text, or are nothing in a test of truth, are callers apart; and a caller and an id are no text joined
@@ -642,16 +650,16 @@ async function waits(h: H) {
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { const t = real(f, ms, ...a) as unknown as NodeJS.Timeout; if (ms! > 1e6) long.push(t); return t; }) as typeof setTimeout;
   try {
     for (const ms of [2 ** 31, 2 ** 32, 1e12]) for (const [what, options, status] of [["retryDelay", { retryDelay: ms }, 500], ["timeout", { timeout: ms, attempts: 1 }, 200]] as const) {
-      let n = 0;
+      let n = 0, cut = 0;
       const lost: string[] = [];
-      const peer = nodeHttp.createServer((q, r) => { n++; q.resume(); real(() => { r.writeHead(status); r.end("{}"); }, 30); });
+      const peer = nodeHttp.createServer((q, r) => { n++; r.on("close", () => { if (!r.writableFinished) cut++; }); q.resume(); real(() => { r.writeHead(status); r.end("{}"); }, 30); });
       await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
       try {
         await withServer(h, { peers: { bank: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` }, ...options, onLost: (_o: unknown, why: string) => { lost.push(why); } } as never, async (s) => {
           await s.ask("POST", "/v0/e/cli/End", { authorization: "A" }, "{}");
           for (let i = 0; i < 100 && !n && !lost.length; i++) await new Promise((r) => real(r, 5));
           await new Promise((r) => real(r, 80));
-          must(n === 1 && !lost.length, `a ${what} of ${ms} ms: ${n} requests in 80 ms, 1 expected, and lost ${json(lost)}`);
+          must(n === 1 && !cut && !lost.length, `a ${what} of ${ms} ms: ${n} requests in 80 ms, ${cut} of them cut, 1 expected, and lost ${json(lost)}`);
         }, open);
       } finally { peer.closeAllConnections(); peer.close(); }
     }
@@ -668,9 +676,9 @@ async function waits(h: H) {
       for (const e of ["e", "e", "f"]) ids.push(s.runtime.receive(e, "cli", "Go", []).sent[0].id);
       for (let i = 0; i < 200 && long.length < before + 2; i++) await new Promise((r) => real(r, 5));
       must(long.length === before + 2 && !lost.length, `${long.length - before} messages wait for their next try, 2 expected`);
-      await Promise.race([s.close(), new Promise((r) => real(r, 1000))]);
+      must(await Promise.race([s.close().then(() => true), new Promise<boolean>((r) => real(() => { r(false); }, 1000))]), "a close while messages wait for their next try does not end");
       must(n === 2 && cleared === 2, `after close, ${n} tries, 2 expected, and ${2 - cleared} waits that hold the process`);
-      const told = ids.map((id) => lost.filter((x) => x === `${id} the HTTP adapter is closed`).length);
+      const told = ids.map((id) => lost.filter((x) => x.startsWith(`${id} the HTTP adapter is closed`)).length);
       must(json(told) === "[1,1,1]" && lost.length === 3 && lost.findIndex((x) => x.startsWith(ids[0])) < lost.findIndex((x) => x.startsWith(ids[1])), `once close resolves, the messages told lost are ${json(lost)}`);
       must(["e", "f"].every((e) => s.runtime.exportInstance(e)!.inflight.every(([, xs]) => !xs.length)), "a message told lost is in flight");
     } finally { globalThis.clearTimeout = of; peer.closeAllConnections(); peer.close(); }
@@ -749,16 +757,17 @@ const SAYS: Record<Gate, string> = {
   contracts: "the contract's hash is of what a client relies on",
 };
 const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts, waits };
-// a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
+// a mutant of the adapter's three files is these three, beside the others in one copy of the source (a copy for each takes
 // longer than its gate); one of another file is a copy of its own
 const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
 const copy = path.join(tmp, "src");
 fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), copy, { recursive: true });
 const SMALL: [string, string] = ["const KEPT = 1024;", `const KEPT = ${BOUND};`];
-/** the adapter of the copy, its two files with the edits that `edit` makes, under the name `as` */
+/** the adapter of the copy, its three files with the edits that `edit` makes, under the name `as` */
 const adapterOf = async (as: string, edit: (text: string, f: string) => string): Promise<H> => {
   const text = (f: string) => edit(fs.readFileSync(path.join(copy, f), "utf8").replace(/\r\n/g, "\n"), f);
-  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-${as}.ts`), text("runtime/http-frontend.ts"));
+  fs.writeFileSync(path.join(copy, "runtime", `wire-${as}.ts`), text("runtime/wire.ts"));
+  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-${as}.ts`), text("runtime/http-frontend.ts").replaceAll("./wire.js", `./wire-${as}.js`));
   fs.writeFileSync(path.join(copy, "runtime", `http-${as}.ts`), text("runtime/http.ts").replaceAll("./http-frontend.js", `./http-frontend-${as}.js`));
   return (await import(pathToFileURL(path.join(copy, "runtime", `http-${as}.ts`)).href)) as H;
 };
@@ -771,7 +780,7 @@ for (const [name, f] of Object.entries(GATES) as [Gate, (h: H) => Promise<unknow
 
 // ---------------------------------------------------------------- the mutations
 
-const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, RT = "runtime/index.ts" as const;
+const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, W = "runtime/wire.ts" as const, RT = "runtime/index.ts" as const;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: null, name: "none", file: F, from: "const KEPT = 1024;", to: "const KEPT = 1024; // the control" },
   { gate: "starts", name: "a service with senders starts without authenticate", file: F, from: "if (from && !opts.authenticate) throw", to: "if (false) throw" },
@@ -781,19 +790,19 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "starts", name: "the new order for every program", file: F, from: "if (!frontendPort(service) && !opts.authenticate && !opts.cors) return null;", to: "" },
   { gate: "starts", name: "cors is not read on a program without the forms", file: F, from: "&& !opts.authenticate && !opts.cors) return null;", to: "&& !opts.authenticate) return null;" },
   { gate: "starts", name: "authenticate is not asked on a program without the forms", file: F, from: "&& !opts.authenticate && !opts.cors) return null;", to: "&& !opts.cors) return null;" },
-  { gate: "order", name: "check 1: a name the component sends", file: F, from: "compDir(p, event) === \"?\"", to: "p.contract.messages.has(event)" },
+  { gate: "order", name: "check 1: a name the component sends", file: W, from: ".filter((m) => compDir(p, m.name) === \"?\")", to: "" },
   { gate: "order", name: "check 1: any method", file: F, from: "if (req.method !== method && !preflight) {", to: "if (false) {" },
   { gate: "order", name: "check 1: a method without allow", file: F, from: "}, { allow: method }); return; }", to: "}); return; }" },
   { gate: "order", name: "check 1: a path that does not decode", file: F, from: "[m[1], m[2], m[3]].map(decodeURIComponent);", to: "[m[1], m[2], m[3]].map((x) => decodeURIComponent(x.replace(/%ff/g, \"\")));" },
   { gate: "order", name: "check 2: any origin", file: F, from: "if (origin !== undefined && !listed && !(wire?.fenced && !preflight)) {", to: "if (false) {" },
-  { gate: "order", name: "check 3: the values of a message are not checked", file: F, from: "          runtime.message(port, event, values);\n", to: "" },
-  { gate: "order", name: "check 3: the arguments of a read are not checked", file: F, from: "runtime.readArguments(port, event, values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1)));", to: "values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1));" },
-  { gate: "order", name: "check 3: bytes that are not UTF-8", file: F, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
-  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (runtime.needsKey(port) && (", to: "if (false && (" },
-  { gate: "order", name: "check 4: the client's contract is not compared", file: F, from: "if (contract !== undefined && contract !== contracts.get(port)) {", to: "if (false) {" },
+  { gate: "order", name: "check 3: the values of a message are not checked", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];" },
+  { gate: "order", name: "check 3: the arguments of a read are not checked", file: W, from: "return checked(params, params.map(", to: "return ((_p: unknown, v: unknown[]) => v as Value[])(params, params.map(" },
+  { gate: "order", name: "check 3: bytes that are not UTF-8", file: W, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
+  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (its.conversation === \"message\" && (", to: "if (false && (" },
+  { gate: "order", name: "check 4: the client's contract is not compared", file: F, from: "if (contract !== undefined && contract !== its.hash) {", to: "if (false) {" },
   { gate: "order", name: "check 4 after check 5", file: F, from: "      // check 4: the contract the client was made for\n", to: "      if (opts.authenticate && header(\"authorization\") === undefined) { void opts.authenticate({ method, path: url, headers: peer?.headers ?? req.headers, body: raw, entity, port, event }); }\n" },
   { gate: "order", name: "check 5: null is let in", file: F, from: "if (sender === null) {", to: "if (false) {" },
-  { gate: "order", name: "check 6: allow is not checked by the adapter", file: F, from: "try { for (ev of u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender); }", to: "try { void 0; }" },
+  { gate: "order", name: "check 6: allow is not checked by the adapter", file: F, from: " : [event]) on.authorize(entity, port, ev, sender);", to: " : [event]) void ev;" },
   { gate: "apart", name: "check 6: a message is asked of allow as a read", file: RT, from: "p, `${read ? \"@\" : \"?\"}${event}`, sender);", to: "p, `@${event}`, sender);" },
   { gate: "cors", name: "an answer without the origin", file: F, from: "    if (listed) { res.setHeader(\"access-control-allow-origin\", origin); res", to: "    if (listed) { if (p0) res.setHeader(\"access-control-allow-origin\", origin); res", also: [["    if (listed) { if (p0)", "    const p0 = !(req.url ?? \"\").startsWith(\"/no\");\n    if (listed) { if (p0)"]] },
   { gate: "cors", name: "the origin of any page is echoed", file: F, from: "listed = origin !== undefined && origins.has(origin);", to: "listed = origin !== undefined;" },
@@ -807,14 +816,14 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "reads", name: "a read of one entity for every name", file: F, from: "value = on.read(entity, port", to: "value = on.read(\"e\", port" },
   { gate: "reads", name: "a version that does not move", file: RT, from: "    inst.steps = (inst.steps ?? 0) + 1;\n", to: "" },
   { gate: "reads", name: "one store for every run", file: F, from: "const store = randomUUID();", to: "const store = \"0\".repeat(36);" },
-  { gate: "reads", name: "a message's answer has a store", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {});", to: "{ \"viz-store\": store });" },
-  { gate: "reads", name: "a parameter given twice", file: F, from: "if (given.has(k)) throw", to: "if (false) throw" },
-  { gate: "reads", name: "a parameter that is not there", file: F, from: "if (!params.some((p) => p.name === k)) throw", to: "if (false) throw" },
-  { gate: "reads", name: "a parameter missing", file: F, from: "if (v === undefined) throw new Malformed", to: "if (false) throw new Malformed" },
-  { gate: "reads", name: "any text of a number", file: F, from: "/^(0|-?[1-9][0-9]{0,15})$/.test(v)", to: "v !== \"\"" },
-  { gate: "reads", name: "a plus is a plus", file: F, from: "s.replace(/\\+/g, \" \")", to: "s" },
-  { gate: "reads", name: "a query that does not decode", file: F, from: "catch { throw new Malformed(\"the query", to: "catch { k = \"n\"; v = \"5\"; } if (false) { throw new Malformed(\"the query" },
-  { gate: "reads", name: "a read with a body", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, maxBody," },
+  { gate: "reads", name: "a message's answer has a store", file: F, from: "{ ...(d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {}), ", to: "{ \"viz-store\": store, " },
+  { gate: "reads", name: "a parameter given twice", file: W, from: "if (given.has(k)) throw", to: "if (false) throw" },
+  { gate: "reads", name: "a parameter that is not there", file: W, from: "if (!params.some((p) => p.name === k)) throw", to: "if (false) throw" },
+  { gate: "reads", name: "a parameter missing", file: W, from: "if (v === undefined) throw new Malformed", to: "if (false) throw new Malformed" },
+  { gate: "reads", name: "any text of a number", file: W, from: "INTEGER.test(v)", to: "v !== \"\"" },
+  { gate: "reads", name: "a plus is a plus", file: W, from: "s.replace(/\\+/g, \" \")", to: "s" },
+  { gate: "reads", name: "a query that does not decode", file: W, from: "catch { throw new Malformed(\"the query", to: "catch { k = \"n\"; v = \"5\"; } if (false) { throw new Malformed(\"the query" },
+  { gate: "reads", name: "a read with a body", file: F, from: "readBody(req, read || places ? 0 : maxBody,", to: "readBody(req, maxBody," },
   { gate: "senders", name: "nothing on a port without senders", file: F, from: "if (!p.from && typeof sender !== \"string\" && typeof sender !== \"boolean\" && !Number.isFinite(sender)) {", to: "if (false) {" },
   { gate: "senders", name: "authenticate is not asked on a port without senders", file: F, from: "if (!asks) { run(undefined)", to: "if (!asks || !p.from) { run(undefined)" },
   { gate: "senders", name: "authenticate is waited for ever", file: F, from: "setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT)", to: "setTimeout(() => {}, AUTH_WAIT)" },
@@ -824,41 +833,41 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "a throw of authenticate is a refusal", file: F, from: "event, ...(peer?.store !== undefined ? { peer: peer.store } : {}) }); } catch (e) { unknown(e); return; }", to: "event, ...(peer?.store !== undefined ? { peer: peer.store } : {}) }); } catch { known(null); return; }" },
   { gate: "apart", name: "the responses are kept without the sender", file: F, from: "JSON.stringify([entity, port, ...by])", to: "JSON.stringify([entity, port])" },
   { gate: "apart", name: "the responses are kept without the entity", file: F, from: "JSON.stringify([entity, port, ...", to: "JSON.stringify([port, ..." },
-  { gate: "apart", name: "a response kept is given before allow", file: F, from: "        // check 6: `allow`, before any response kept, and before the instance\n", to: "        const early = idem === undefined ? undefined : [...kept].filter(([k]) => k.startsWith(JSON.stringify([entity, port]).slice(0, -1))).flatMap(([, x]) => [...x.values()]).find((x) => x.h === createHash(\"sha256\").update(JSON.stringify([event, values])).digest(\"base64\"));\n        if (early && sender === \"B\" && event === \"Slow\") { answer(early.status, early.body, { \"idempotent-replayed\": \"true\" }); return; }\n" },
-  { gate: "apart", name: "a key names any request", file: F, from: "if (was.h !== h) answer", to: "if (false) answer" },
-  { gate: "apart", name: "a key names a content of any message", file: F, from: "JSON.stringify([event, values])", to: "JSON.stringify([values])" },
-  { gate: "apart", name: "an id is every sender's", file: F, from: "{ id: asks ? JSON.stringify([...by, id]) : id }", to: "{ id }" },
+  { gate: "apart", name: "a response kept is given before allow", file: F, from: "        // check 6: `allow`, before any response kept, and before the instance\n", to: "        const early = kept(JSON.stringify([entity, port, \"A\"]), { idem, retry }, runtime.needsKey(port) ? key ?? null : null, contentOf(runtime, port, null, { msg: event, values })).was;\n        if (early && sender === \"B\" && event === \"Slow\") { answer(early.status, early.body, early.headers); return; }\n" },
+  { gate: "apart", name: "a key names any request", file: F, from: "was && was.h !== h ?", to: "was && !h ?" },
+  { gate: "apart", name: "a key names a content of any message", file: F, from: "rt.asksOf(port, m.msg, m.values, by)", to: "rt.asksOf(port, m.msg, m.values, by).replace(JSON.stringify(m.msg), \"0\")" },
+  { gate: "apart", name: "an id is every sender's", file: F, from: " : asks ? JSON.stringify([...by, id]) : id;", to: " : id;" },
   { gate: "apart", name: "the answer has the step's events", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, events: d.events, ...(d.reason" },
   { gate: "apart", name: "the answer has the protocol's state", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, ...(d.state ? { state: d.state } : {}), ...(d.reason" },
   { gate: "apart", name: "the violation's own text", file: HTTP, from: "violation: peerViolation, told:", to: "violation: (v) => v, told:" },
-  { gate: "apart", name: "a step's error is told to the caller", file: F, from: "if (!other(e)) fault(e, \"the step failed\");", to: "if (!other(e)) fault(e, String((e as Error).cause ?? e));" },
-  { gate: "apart", name: "a step that was refused is kept", file: F, from: "if (slot !== null && d.outcome !== \"violation\" && ", to: "if (slot !== null && " },
-  { gate: "apart", name: "the host is not told of a breach", file: F, from: "if (breach && !told(breach)) report(new StepError(breach));", to: "" },
+  { gate: "apart", name: "a step's error is told to the caller", file: F, from: "if (!unfit(e) && !other(e)) fault(e, \"the step failed\");\n", to: "if (!unfit(e) && !other(e)) fault(e, String((e as Error).cause ?? e));\n" },
+  { gate: "apart", name: "a step that was refused is kept", file: F, from: "d.outcome === \"violation\" || ", to: "" },
+  { gate: "apart", name: "the host is not told of a breach", file: F, from: "if (breach && !told(breach)) report(new StepError(textsOf(breach) ?? []));", to: "" },
   { gate: "apart", name: "a breach is told again when its hook takes itself away", file: F, from: "if (breach && !told(breach))", to: "if (breach && !runtime.opts.onBreach)" },
-  { gate: "apart", name: "the host is not told what its hook threw", file: F, from: "for (const x of errorsOf(e)) if", to: "for (const x of [own]) if" },
+  { gate: "apart", name: "the host is not told what its hook threw", file: F, from: "finally { errors.forEach(report); }", to: "finally { errors.length = 0; }" },
   { gate: "apart", name: "the report is called apart from its object", file: F, from: "tell.call(opts, e, where)", to: "tell(e, where)" },
-  { gate: "apart", name: "a report that cannot be read", file: F, from: "      try {\n        const tell = opts.onRequestError;\n", to: "      const tell = opts.onRequestError;\n      try {\n" },
+  { gate: "apart", name: "a report that cannot be read", file: F, from: "  try {\n    const tell = opts.onRequestError;\n", to: "      const tell = opts.onRequestError;\n      try {\n" },
   { gate: "senders", name: "authenticate taken away opens the port", file: F, from: "if (!asks) { run(undefined)", to: "if (!opts.authenticate) { run(undefined)" },
   { gate: "apart", name: "the host is not told of a refused step", file: F, from: "if (d.violation && !told(d.violation)) report", to: "if (false && d.violation) report" },
-  { gate: "apart", name: "a report that rejects", file: F, from: "(r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });", to: "(r as PromiseLike<unknown>).then(undefined, () => {});" },
+  { gate: "apart", name: "a report that rejects", file: F, from: "hear(tell.call(opts, e, where), (x) => { line(() => `${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });", to: "hear(tell.call(opts, e, where), () => {});" },
   { gate: "bounded", name: "a decimal in quadratic time", file: "lang/ordered.ts", from: "  return canonical(v);\n}\n\n/** An ordered value as", to: "  return text(parse(v));\n}\n\n/** An ordered value as" },
-  { gate: "bounded", name: "an error's text is not cut", file: F, from: "answer(400, { error: clip((e as Error).message) })", to: "answer(400, { error: (e as Error).message })" },
-  { gate: "bounded", name: "a body of any size", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, read ? 0 : Infinity," },
+  { gate: "bounded", name: "an error's text is not cut", file: F, from: "answer(400, { error: clip(e.message) })", to: "answer(400, { error: (e as Error).message })" },
+  { gate: "bounded", name: "a body of any size", file: F, from: "readBody(req, read || places ? 0 : maxBody,", to: "readBody(req, read ? 0 : Infinity," },
   { gate: "bounded", name: "a refused body is waited for", file: F, from: "long ? { ...headers, connection: \"close\" } : headers", to: "headers" },
   { gate: "kept", name: "the bound of the responses is another", file: F, from: "const KEPT = 1024;", to: "const KEPT = 1025;" },
-  { gate: "bounds", name: "the responses kept have no bound", file: F, from: "if (of.size > KEPT) of", to: "if (false) of" },
-  { gate: "bounds", name: "one bound for every sender", file: F, from: "if (of.size > KEPT) of.delete(of.keys().next().value!);", to: "if ([...kept.values()].reduce((n, x) => n + x.size, 0) > KEPT) kept.delete([...kept.keys()].find((k) => k !== mine) ?? mine);" },
-  { gate: "bounds", name: "no bound on a port with from", file: F, from: "if (of.size > KEPT) of", to: "if (of.size > KEPT && !p.from) of" },
-  { gate: "bounds", name: "no bound without authenticate", file: F, from: "if (of.size > KEPT) of", to: "if (of.size > KEPT && asks) of" },
+  { gate: "bounds", name: "the responses kept have no bound", file: F, from: "if (free || of.size - x.unit.n < KEPT) break;", to: "break;" },
+  { gate: "bounds", name: "one bound for every sender", file: F, from: "for (const [first, x] of of) { if (free || of.size - x.unit.n < KEPT) break; x.unit.n--; of.delete(first); }", to: "if ([...to.values()].reduce((n, x) => n + x.size, 0) > KEPT) to.delete([...to.keys()].find((k) => k !== place) ?? place);" },
+  { gate: "bounds", name: "no bound on a port with from", file: F, from: "const kept = keptAnswers(false);", to: "const free = keptAnswers(true), bound = keptAnswers(false), kept: typeof bound = (place, ...x) => (service.portByName.get((JSON.parse(place) as string[])[1])!.from ? free : bound)(place, ...x);" },
+  { gate: "bounds", name: "no bound without authenticate", file: F, from: "const kept = keptAnswers(false);", to: "const kept = keptAnswers(!opts.authenticate);" },
   { gate: "senders", name: "a number without end is a caller", file: F, from: "&& !Number.isFinite(sender)) {", to: "&& (typeof sender !== \"number\" || Number.isNaN(sender))) {" },
   { gate: "senders", name: "no number is a caller", file: F, from: " && !Number.isFinite(sender)) {", to: ") {" },
   { gate: "starts", name: "0.1: the Conversation-Key makes another request where none is read", file: HTTP, from: "runtime.needsKey(port) && typeof ckey === \"string\" ? ckey : null", to: "typeof ckey === \"string\" ? ckey : null" },
   { gate: "starts", name: "0.1: one Idempotency-Key in all conversations", file: HTTP, from: "runtime.needsKey(port) && typeof ckey === \"string\" ? ckey : null", to: "null" },
-  { gate: "others", name: "callers are told apart by their texts", file: F, from: "const by = asks ? [sender] : [];", to: "const by = asks ? [String(sender)] : [];" },
-  { gate: "others", name: "a caller that is false is none", file: F, from: "const by = asks ? [sender] : [];", to: "const by = asks && sender ? [sender] : [];" },
-  { gate: "others", name: "a caller and an id joined", file: F, from: "{ id: asks ? JSON.stringify([...by, id]) : id }", to: "{ id: asks ? `${String(sender)}${id}` : id }" },
-  { gate: "others", name: "an id is by sender on a provides port alone", file: F, from: "{ id: asks ? JSON", to: "{ id: asks && p.provided ? JSON" },
-  { gate: "others", name: "an id is dropped without authenticate", file: F, from: "...(id !== undefined ? {", to: "...(id !== undefined && asks ? {" },
+  { gate: "others", name: "callers are told apart by their texts", file: F, from: "const by = asks ? [sender!] : [];", to: "const by = asks ? [String(sender)] : [];" },
+  { gate: "others", name: "a caller that is false is none", file: F, from: "const by = asks ? [sender!] : [];", to: "const by = asks && sender ? [sender] : [];" },
+  { gate: "others", name: "a caller and an id joined", file: F, from: " : asks ? JSON.stringify([...by, id]) : id;", to: " : asks ? `${String(sender)}${id}` : id;" },
+  { gate: "others", name: "an id is by sender on a provides port alone", file: F, from: " : asks ? JSON", to: " : asks && p.provided ? JSON" },
+  { gate: "others", name: "an id is dropped without authenticate", file: F, from: "...who, ...(named !== undefined ? {", to: "...who, ...(named !== undefined && asks ? {" },
   { gate: "others", name: "the responses are kept without the port", file: F, from: "JSON.stringify([entity, port, ...by])", to: "JSON.stringify([entity, ...by])" },
   { gate: "others", name: "the instance's key is asked before authenticate", file: F, from: "      // check 5: who sends; nothing", to: "      if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n      // check 5: who sends; nothing" },
   { gate: "others", name: "the instance's key is asked before allow", file: F, from: "        const who = p.from ? { sender } : {}, on = wire ?? runtime;\n", to: "        const who = p.from ? { sender } : {}, on = wire ?? runtime;\n        if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n" },
@@ -866,7 +875,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "the refusal says the instance's key", file: F, from: "Conversation-Key is its key, or is not given` }", to: "Conversation-Key is ${String(own)}, or is not given` }" },
   { gate: "others", name: "a wrong key is refused with an Idempotency-Key alone", file: F, from: "if (own !== null && key !== own) {", to: "if (own !== null && key !== own && (read || idem !== undefined)) {" },
   { gate: "others", name: "a read with another conversation's key is answered", file: F, from: "if (own !== null && key !== own) {", to: "if (!read && own !== null && key !== own) {" },
-  { gate: "others", name: "a backend's message without its key is not malformed", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.provided && runtime.needsKey(port) && (" },
+  { gate: "others", name: "a backend's message without its key is not malformed", file: F, from: "if (its.conversation === \"message\" && (", to: "if (p.provided && its.conversation === \"message\" && (" },
   { gate: "contracts", name: "the hash leaves out a key that is not fresh", file: F, from: "...(key ? { key:", to: "...(key?.fresh ? { key:" },
   { gate: "starts", name: "authenticate may be anything", file: F, from: "if (opts.authenticate !== undefined && typeof opts.authenticate !== \"function\") throw", to: "if (false) throw" },
   { gate: "starts", name: "authenticate may be null on a program without the forms", file: F, from: "if (opts.authenticate !== undefined && typeof", to: "if (opts.authenticate && typeof" },
@@ -881,19 +890,19 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "any value for a port without senders", file: F, from: "if (!p.from && typeof sender !== \"string\" && typeof sender !== \"boolean\" && !Number.isFinite(sender)) {", to: "if (!p.from && sender === undefined) {" },
   { gate: "apart", name: "the host is not told of a breach of a step taken", file: F, from: "if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));", to: "" },
   { gate: "apart", name: "the report does not say which request", file: F, from: "tell.call(opts, e, where)", to: "tell.call(opts, e, { method: \"\", entity: \"\", port: \"\", event: \"\" })" },
-  { gate: "others", name: "the responses are kept by sender on a port with from alone", file: F, from: "const by = asks ? [sender] : [];", to: "const by = p.from ? [sender] : [];" },
-  { gate: "others", name: "an id is by sender on a port with from alone", file: F, from: "{ id: asks ? JSON", to: "{ id: p.from ? JSON" },
-  { gate: "others", name: "Message-Id is dropped on a port without from", file: F, from: "...(id !== undefined ? {", to: "...(id !== undefined && p.from ? {" },
-  { gate: "others", name: "Idempotency-Key is read on a requires port", file: F, from: "idem = p.provided ? header(\"idempotency-key\") : undefined", to: "idem = header(\"idempotency-key\")" },
-  { gate: "others", name: "a key is one in all conversations", file: F, from: "JSON.stringify([idem, runtime.needsKey(port) ? key : null])", to: "JSON.stringify([idem])" },
-  { gate: "others", name: "a deferral is kept", file: F, from: " && d.outcome !== \"deferred\") {", to: ") {" },
+  { gate: "others", name: "the responses are kept by sender on a port with from alone", file: F, from: "const by = asks ? [sender!] : [];", to: "const by = p.from ? [sender] : [];" },
+  { gate: "others", name: "an id is by sender on a port with from alone", file: F, from: " : asks ? JSON", to: " : p.from ? JSON" },
+  { gate: "others", name: "Message-Id is dropped on a port without from", file: F, from: "...who, ...(named !== undefined ? {", to: "...who, ...(named !== undefined && p.from ? {" },
+  { gate: "others", name: "Idempotency-Key is read on a requires port", file: F, from: "idem = provided ? of(\"idempotency-key\") : undefined", to: "idem = of(\"idempotency-key\")" },
+  { gate: "others", name: "a key is one in all conversations", file: F, from: "hash([retry, conv])", to: "hash([retry])" },
+  { gate: "others", name: "a deferral is kept", file: F, from: "d.outcome === \"deferred\" || ", to: "" },
   { gate: "others", name: "a deferral without Retry-After", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {}", to: "{}" },
-  { gate: "others", name: "a rejection is not kept", file: F, from: " && d.outcome !== \"deferred\") {", to: " && d.outcome !== \"deferred\" && d.outcome !== \"rejected\") {" },
+  { gate: "others", name: "a rejection is not kept", file: F, from: "d.outcome === \"deferred\" || ", to: "d.outcome === \"deferred\" || d.outcome === \"rejected\" || " },
   { gate: "others", name: "without authenticate, no request is answered", file: F, from: "if (!asks) { run(undefined); return; }", to: "if (!asks) { answer(500, {}); return; }" },
-  { gate: "others", name: "one contract for every port", file: F, from: "contract !== contracts.get(port)", to: "contract !== contracts.values().next().value" },
-  { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.contract.key && !p.contract.exchange && (" },
+  { gate: "others", name: "one contract for every port", file: F, from: "contract !== its.hash", to: "contract !== table.values().next().value!.hash" },
+  { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (its.conversation === \"message\" && (", to: "if (p.contract.key && !p.contract.exchange && (" },
   { gate: "others", name: "another conversation's key is ignored", file: F, from: "if (own !== null && key !== own) {", to: "if (false) {" },
-  { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "runtime.needsKey(port) ? key : null", to: "key ?? null" },
+  { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "runtime.needsKey(port) ? key ?? null : null", to: "key ?? null" },
   { gate: "others", name: "the error of instanceKey is told to the caller", file: F, from: "try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, \"the instance's key could not be established\"); return; }", to: "try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, String(e)); return; }" },
   { gate: "bounded", name: "a preflight's body is waited for", file: F, from: "...(long ? { connection: \"close\" } : {}), \"access", to: "\"access" },
   { gate: "bounded", name: "a refused body over the cap is waited for", file: F, from: " || Number(req.headers[\"content-length\"] ?? 0) > maxBody;", to: ";" },
@@ -913,8 +922,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "waits", name: "close leaves the waits for a next try", file: HTTP, from: "closed = true; pauses.cut(); for", to: "closed = true; for" },
   { gate: "waits", name: "a try that fails after the close is waited for", file: HTTP, from: "for (let left = ms; !this.ended && !over; left", to: "for (let left = ms; !over; left" },
   { gate: "waits", name: "close drops the messages that wait", file: HTTP, from: "{ clearTimeout(p.h); p.go(); }", to: "clearTimeout(p.h);" },
-  { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "server.close(() => setImmediate(resolve));", to: "server.close(); resolve();" },
-  { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },
+  { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "      await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });\n", to: "      server.close();\n      return;\n" },
+  { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "Math.min(timeout, MAX_WAIT)", to: "timeout" },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;
@@ -931,7 +940,7 @@ const play = async (m: (typeof MUTANTS)[number], h: H) => {
   const b = await bad(m.gate);
   line(b !== null, `the mutation '${m.name}' ${b !== null ? "fails" : "passes"} the gate ${m.gate}${b ? `: ${b.slice(0, 150)}` : ""}`);
 };
-const own = (m: Mutation) => m.file === F || m.file === HTTP;
+const own = (m: Mutation) => m.file === F || m.file === HTTP || m.file === W;
 for (const [i, m] of MUTANTS.entries()) {
   if (!own(m)) continue;
   await play(m, await adapterOf(`m${i}`, (x, f) => { const y = m.gate === "bounds" && f === F ? x.replace(...SMALL) : x; return m.file === f ? edited(y, m) : y; }));

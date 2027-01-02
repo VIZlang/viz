@@ -385,14 +385,14 @@ for (const w of WRITTEN) {
 }
 {
   // two violations at two depths: the reference meets the other one first, and its search for the checker's alone ends
-  // on the budget: nothing was compared, which is no disagreement
+  // on the budget (from 22 states to 96): nothing was compared, which is no disagreement
   const t = dateType("D", 15 * MIN, "1987-03-29T00:45", "1987-03-29T01:45", "Asia/Barnaul");
   const g = {
     dates: [t.d],
     service: `${t.text}\ncontract C {\n  message Req\n  message Resp\n  queue 1\n  protocol { initial I  I ? Req -> W  W ! Resp -> I }\n}\nservice S {\n  tz ${tzRelease()}\n  provides cli: C\n  time { timer lag 15min }\n  property p0: after cli?Req respond cli!Resp within 15min\n  property p1: at_most 1 cli!Resp within 15min\n}\n`,
     component: "component W for S {\n  var busy: bool\n  var d: D\n  var t: time\n  timer tm\n  on cli?Req { busy = true  d = now(D)  t = now  if d + 1 <= @1987-03-29T01:45 { start tm at d + 1 } else { if busy { busy = false  send cli!Resp } } }\n  on tm { if busy { busy = false  send cli!Resp } }\n}\n",
   };
-  const few = JSON.stringify(compareZones(check, g, 100)), enough = compareZones(check, g, 100_000);
+  const few = JSON.stringify(compareZones(check, g, 60)), enough = compareZones(check, g, 100_000);
   line(few === '{"notes":["skipped: reference budget exhausted"]}' && enough.why === undefined && !enough.notes.some((n) => n.startsWith("skipped")), `a second search that runs out of its budget is no disagreement: ${few}; with enough: ${JSON.stringify(enough)}`);
 }
 {

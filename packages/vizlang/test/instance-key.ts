@@ -12,8 +12,8 @@ import path from "node:path";
 
 import type * as DurableT from "../src/runtime/durable/index.js";
 import * as durable from "../src/runtime/durable/index.js";
-import type * as HttpT from "../src/runtime/http.js";
-import * as httpOf from "../src/runtime/http.js";
+import type * as HttpT from "../src/runtime/http-store.js";
+import * as httpOf from "../src/runtime/http-store.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
@@ -107,6 +107,13 @@ function inProcess({ R }: Mod) {
   try { rt.importInstance("a", kept); rt.importInstance("a", kept); rt.importInstance("b", rt.exportInstance("b")); } finally { console.error = err; }
   must(said.length === 1 && said[0].includes("'#a' and 'a'"), `a pair is told as ${json(said)}`);
   must(thrown(() => rt.tick("a")) === null && thrown(() => rt.tick("#a")) === null, "an instance of a pair does not go on");
+  // (a client chooses the names: none of them acts on the operator's terminal)
+  const esc = made1(R, one, { key: (e) => (e.startsWith("a") ? "#e" : e) }).rt, told: string[] = [];
+  go(esc, "a\u001b[2J");
+  const its = esc.exportInstance("a\u001b[2J");
+  console.error = (s: unknown) => { told.push(String(s)); };
+  try { esc.importInstance("a\u009b", its); } finally { console.error = err; }
+  must(told.length === 1 && !/[\u0000-\u001f\u007f-\u009f]/.test(told[0]!) && told[0]!.includes("a\\u001b[2J"), `a pair with control characters is told as ${json(told)}`);
   // data of another shape makes no instance, and takes no key
   const odd = made1(R, one).rt;
   for (const more of [{ inflight: 5 }, { seen: 5 }, { due: 5 }, { gen: 5 }]) must(thrown(() => odd.importInstance("a", { ...kept, ...more } as never)) !== null && odd.exportInstance("a") === null, `an instance with ${json(more)} is imported`);
@@ -488,13 +495,19 @@ function pairs({ D }: Mod) {
 
 /** the stores of programs whose names have different keys, or none, and what they answered, sent and asked: the digest of
  *  what the version before this rule gives (a run's own id is random, and so is each hash over it: left out; and so is
- *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since: test/durable-l0.ts and
- *  test/honest-peers.ts are its tests) */
-const BEFORE = "427ac5da10b345fd8e77898cd046058d4cefd0d6ae3ae050d363722eb6f877e2";
+ *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since, with `sides`, the number of its
+ *  rules: test/durable-l0.ts and test/honest-peers.ts are its tests; and `turned`, the ids of the messages turned away, that
+ *  L0-F22 added since: the gate r3 of test/durable-runtime.ts is its test; and each queue with nothing in flight, which `inflight`
+ *  names no more since: the gate ended there is its test; and `trace`, what a commit's record says of its steps, which has a form of its own since: the gate trace there; and of `near`, the
+ *  messages of a queue of which a copy may still come, the last one alone is compared, which was all
+ *  that was kept, and a breach of a copy out of place is left out, which was told of each copy but of the last message: the gate copies
+ *  there. The digest was made anew as that breach went out of it, and the code before #192 gives the same one) */
+const BEFORE = "115b132ffca1219d300f397e9dfe2be40c5ae8381d3b0e97e6fb830e2af49ba6";
+const lastOf = (near: Record<string, [string, ...unknown[]][]>) => Object.fromEntries(Object.entries(near).map(([q, its]) => [q, its.at(-1)![0]]));
 const noPeer = (v: unknown): unknown => {
   if (typeof v === "string" && /^[[{]/.test(v)) { try { return noPeer(JSON.parse(v)); } catch { return v; } }
   if (Array.isArray(v)) return v.map(noPeer);
-  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer").map(([k, x]) => [k, noPeer(x)])) : v;
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer" && k !== "sides" && k !== "turned" && k !== "trace").map(([k, x]) => k === "near" ? ["last", lastOf(x as Record<string, [string, ...unknown[]][]>)] : [k, noPeer(k === "inflight" && Array.isArray(x) ? (x as [string, unknown[]][]).filter(([, ids]) => ids.length) : x)])) : v;
 };
 const digest = (D: typeof DurableT): string => {
   const out: string[] = [];
@@ -502,7 +515,8 @@ const digest = (D: typeof DurableT): string => {
     const st = newStore(), { dr, h } = run(D, g, st, 1, more as never), said: unknown[] = [];
     for (const e of ["a", "b", "a", "#c", "d"]) for (const n of [1, 3, 2]) said.push(thrown(() => said.push(dr.receive(e, "cli", "Go", (g === plain ? [] : [n]) as never, { id: `${e}${n}` })))?.message ?? "");
     if (g !== plain) dr.tick("e");
-    out.push([JSON.stringify(noPeer(bytes(st))), json(said), json(h.oks), json(h.ran), json(h.notices)].join("\n").replace(/[0-9a-f]{64}/g, "HASH").replace(/[0-9a-f]{32}/g, "RUN").replace(/:[0-9a-f]+-[0-9a-f]+:/g, ":RUN:"));
+    out.push([JSON.stringify(noPeer(bytes(st))), json(said), json(h.oks), json(h.ran), json(h.notices)].join("\n").replace(/[0-9a-f]{64}/g, "HASH").replace(/[0-9a-f]{32}/g, "RUN").replace(/:[0-9a-f]+-[0-9a-f]+:/g, ":RUN:")
+      .replace(/"a copy of [^"]*, a copy out of place\)",?/g, ""));
   }
   return crypto.createHash("sha256").update(out.join("\n")).digest("hex");
 };
@@ -524,7 +538,7 @@ async function overHttp({ R, H, D }: Mod) {
     go(else2.rt, "x");
     let pass = "", self: () => void = () => {};
     const asked: string[] = [], auths: string[] = [], notices: string[] = [];
-    const opts = (): RuntimeT.RuntimeOptions => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
+    const opts = (): Omit<RuntimeT.RuntimeOptions, "trace"> => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
     const quiet = { peers: {}, onRequestError: () => {}, onError: () => {} };
     const authenticate = (r: HttpT.AuthRequest) => { auths.push(r.entity); return r.headers.authorization ?? null; };
     const st = newStore(), stB = newStore();
@@ -565,7 +579,7 @@ async function overHttp({ R, H, D }: Mod) {
     must(await read("#a") === `409 ${BODY}` && (await read("a")).startsWith("200") && (await read("new")).startsWith("200"), `a read of a second name gives ${await read("#a")}`);
     must(await read("#a", bothS) === `409 ${BODY}` && (await read("a", bothS)).startsWith("200") && (await read("new", bothS)).startsWith("200"), `serveDurable: a read of a second name gives ${await read("#a", bothS)}`);
 
-    // a VIZ sender whose message is refused so: lost after its tries, and its host is told the code
+    // a VIZ sender whose message is refused so: lost, on serveDurable after its tries, and its host is told the code
     const told: string[] = [], lost: string[] = [];
     const tries = { attempts: 2, retryDelay: 1 };
     const mem = await keep(H.serveHttp(teller, {}, { peers: { cli: plainS.url }, ...tries, onLost: (o, why) => { lost.push(`${o.entity} ${why}`); } }));
@@ -621,10 +635,11 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "inProcess", name: "a removed instance keeps its key", file: RT, from: "this.instances.delete(entity); this.freeKey(entity, had); return;", to: "this.instances.delete(entity); return;" },
   { gate: "inProcess", name: "one of a pair removed frees the key of both", file: RT, from: "filter((x) => x !== entity);\n    if (left", to: "filter(() => false);\n    if (left" },
   { gate: "inProcess", name: "a pair is told at every import", file: RT, from: "    if (had.includes(entity)) return [];\n", to: "    if (had.includes(entity)) return had.filter((x) => x !== entity);\n" },
-  { gate: "inProcess", name: "a pair is told to no one", file: RT, from: "if (pair.length && !settling) console.error(", to: "if (false) console.error(" },
-  { gate: "races", name: "the key is claimed after the clock", file: RT, from: "      if (key !== undefined) this.ownKey(entity, key);\n      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); }", to: "      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); if (key !== undefined) this.ownKey(entity, key); }" },
+  { gate: "inProcess", name: "a pair is told to no one", file: RT, from: "if (pair.length && !settling) line(", to: "if (false) line(" },
+  { gate: "inProcess", name: "a pair is told with the names as they are", file: RT, from: "if (pair.length && !settling) line(", to: "if (pair.length && !settling) toStderr(" },
+  { gate: "races", name: "the key is claimed after the clock", file: RT, from: "        if (key !== undefined) this.ownKey(entity, key);\n        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);", to: "        if (this.sem.timed) inst.state.now = inst.made = this.now(entity);\n        if (key !== undefined) this.ownKey(entity, key);" },
   { gate: "races", name: "an entry that the clock cut keeps its claim", file: RT, from: "catch (e) { if (mine) this.freeKey(entity, key); throw e; }", to: "catch (e) { throw e; }" },
-  { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || this.instances.get(entity)?.state.ik === key) return;", to: ") return;" },
+  { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || [this, this.self()].some((rt) => rt.instances.get(entity)?.state.ik === key)) return;", to: ") return;" },
   { gate: "races", name: "an inner entry that the clock cut frees the claim of the outer", file: RT, from: "catch (e) { if (mine) this", to: "catch (e) { this" },
   { gate: "races", name: "the instance made from the clock is replaced", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "" },
   { gate: "races", name: "a key freed from the clock is not tested again", file: RT, from: "if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }", to: "if (key !== undefined) this.ownKey(entity, key);" },
@@ -633,14 +648,14 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "races", name: "a claim that made no instance is kept", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "      if (there) return there;\n" },
   { gate: "races", name: "the key asked for is lost to another name's entry", file: RT, from: "    const a = this.asked.get(entity);\n    this.asked.delete(entity);\n", to: "    const a = this.asked.get(entity);\n    this.asked.clear();\n" },
   { gate: "races", name: "the key asked for is kept after the turn", file: RT, from: "    queueMicrotask(() => { if (this.asked.get(entity) === a) this.asked.delete(entity); });\n", to: "" },
-  { gate: "inProcess", name: "an import that throws has the key", file: RT, from: "    const inst: Instance = { ...instanceOf(d), ", to: "    if (d.state.ik !== undefined) this.ownKey(entity, d.state.ik as string);\n    const inst: Instance = { ...instanceOf(d), " },
+  { gate: "inProcess", name: "an import that throws has the key", file: RT, from: "    const inst: Instance = { ...this.stored(d), ", to: "    if (d.state.ik !== undefined) this.ownKey(entity, d.state.ik as string);\n    const inst: Instance = { ...this.stored(d), " },
   { gate: "inProcess", name: "an import that changes the key keeps the old one", file: RT, from: "    this.freeKey(entity, had); // (one that it has no more)\n", to: "" },
   { gate: "stored", name: "the restart does not read the keys", file: DUR, from: "others = k === undefined ? [] : this.inner.ownKey(x, k);", to: "others: string[] = [];" },
   { gate: "stored", name: "a snapshot of a second name gives a state", file: DUR, from: "      view.knowKeys(this.inner);\n", to: "" },
   { gate: "stored", name: "a snapshot asks for the key twice when it throws", file: DUR, from: "      return view.snapshot(entity);\n    }\n", to: "      try { view.tick(entity); } catch { /* */ }\n      return view.snapshot(entity);\n    }\n" },
   { gate: "stored", name: "a snapshot before the start does not look in the store", file: DUR, from: "      if (!this.started && view", to: "      if (false && view" },
   { gate: "crashes", name: "a snapshot does not settle the keys not sure", file: DUR, from: "      this.sureOthers(entity);\n      view", to: "      view" },
-  { gate: "crashes", name: "a read does not settle the keys not sure", file: DUR, from: "      if (!inst) this.sureKeys(x);\n", to: "" },
+  { gate: "crashes", name: "a read does not settle the keys not sure", file: DUR, from: "      if (!inst) this.sureKeys(x);\n      this.inner.importInstance(x, inst);\n", to: "      this.inner.importInstance(x, inst);\n" },
   { gate: "crashes", name: "a tick does not settle the keys not sure", file: DUR, from: "      this.mem(x).none = !P.inst;\n      if (!P.inst) this.sureKeys(x);\n", to: "      this.mem(x).none = !P.inst;\n" },
   { gate: "crashes", name: "an instance with no state record is not told of", file: DUR, from: "        if (!D.state && D.records.size) throw new Error(\"no state record\");\n", to: "" },
   { gate: "crashes", name: "a record that cannot be read is not told of", file: DUR, from: "} catch { giveNotice(this.opts, `the record of the instance", to: "} catch { if (false) giveNotice(this.opts, `the record of the instance" },
@@ -653,8 +668,8 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "losses", name: "a record in breach is not read for the units lost", file: DUR, from: "    try { this.toTell(m, this.payloadOf(D).lost); } catch { /* not readable */ }\n", to: "" },
   { gate: "losses", name: "the restart does not read the units lost", file: DUR, from: "      this.toTell(m, this.payloadOf(D).lost);\n", to: "" },
   { gate: "losses", name: "a unit lost is told, then taken off", file: DUR, from: "      m.lost.delete(t.id);\n      m.lostTold.add(t.id);\n      const { ids, port, why } = t;\n", to: "      const { ids, port, why } = t;\n", also: [["is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : \"\"}`);\n", "is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : \"\"}`);\n      m.lost.delete(t.id);\n      m.lostTold.add(t.id);\n"]] },
-  { gate: "losses", name: "a unit lost is told on another port", file: DUR, from: "{ lost: { ids, port: p.queue.port,", to: "{ lost: { ids, port: \"nowhere\"," },
-  { gate: "losses", name: "a message that was taken is told as lost", file: DUR, from: "{ lost: { ids, port", to: "{ lost: { ids: (p.h?.messages ?? []).map((o) => o.id), port" },
+  { gate: "losses", name: "a unit lost is told on another port", file: DUR, from: "{ lost: { ids: told, port: p.queue.port,", to: "{ lost: { ids: told, port: \"nowhere\"," },
+  { gate: "losses", name: "a message that was taken is told as lost", file: DUR, from: "{ lost: { ids: told, port", to: "{ lost: { ids: (p.h?.messages ?? []).map((o) => o.id), port" },
   { gate: "losses", name: "only the last unit lost is told", file: DUR, from: "    for (const t of m.lost.values()) {\n", to: "    const all = [...m.lost.values()];\n    m.lost.clear();\n    for (const t of all) m.lostTold.add(t.id);\n    for (const t of all.slice(-1)) {\n" },
   { gate: "stored", name: "a refused name stays in the memory of the run", file: DUR, from: "throw this.unkept(x, known0, thrown);", to: "throw thrown;" },
   { gate: "stored", name: "a refused tick stays in the memory of the run", file: DUR, from: "throw this.unkept(x, known0, (refusal as { e: unknown }).e);", to: "throw (refusal as { e: unknown }).e;" },
@@ -666,28 +681,28 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "stored", name: "an instance made gives up its key", file: DUR, from: "      if (inst) m.none = false;\n", to: "" },
   { gate: "pairs", name: "a stored pair is told to no one", file: DUR, from: "for (const [k, names] of pairs) giveNotice(this.opts, pairText(k, names));", to: "" },
   { gate: "overHttp", name: "check 6a and the instance ask for the key apart", file: RT, from: "a ? a.key : this.keyOf(entity)", to: "this.keyOf(entity)" },
-  { gate: "overHttp", name: "serveHttp answers the refusal as an error", file: HTTP, from: "        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }\n", to: "" },
+  { gate: "overHttp", name: "serveHttp answers the refusal as an error", file: HTTP, from: "        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }\n        const cause", to: "        const cause" },
   { gate: "overHttp", name: "serveDurable answers the refusal as an error", file: HTTP, from: "        if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }\n", to: "" },
   { gate: "overHttp", name: "the refusal of another name is this request's", file: HTTP, from: " && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "the refusal of this name by another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy", to: " && heldBy" },
   { gate: "overHttp", name: "serveDurable answers the refusal as an error, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };\n", to: "" },
-  { gate: "overHttp", name: "serveDurable stores the refusal, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409,", to: "    if (keyTaken(e, runtime.inner, entity)) { if (entered) setImmediate(() => { runtime.receive(\"a\", \"cli\", \"Go\", [1], { id: String(Math.random()), key: \"#a\", sender: \"A\" }); }); }\n    if (keyTaken(e, runtime.inner, entity)) return { status: 409," },
+  { gate: "overHttp", name: "serveDurable stores the refusal, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409,", to: "    if (keyTaken(e, runtime.inner, entity)) { setImmediate(() => { runtime.receive(\"a\", \"cli\", \"Go\", [1], { id: String(Math.random()), key: \"#a\", sender: \"A\" }); }); }\n    if (keyTaken(e, runtime.inner, entity)) return { status: 409," },
   { gate: "overHttp", name: "the refusal of another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy(e, \"entity\") === entity;", to: ";" },
-  { gate: "overHttp", name: "a message with a sender is answered as an error", file: FRONT, from: "if (!other(e)) fault(e, \"the step failed\");", to: "fault(e, \"the step failed\");" },
+  { gate: "overHttp", name: "a message with a sender is answered as an error", file: FRONT, from: "if (!unfit(e) && !other(e)) fault(e, \"the step failed\");\n", to: "fault(e, \"the step failed\");\n" },
   { gate: "overHttp", name: "a read is answered as an error", file: FRONT, from: "if (!refusal(e) && !other(e)) failed(e, \"the read failed\");", to: "if (!refusal(e)) failed(e, \"the read failed\");" },
-  { gate: "overHttp", name: "serveHttp's sender takes the refusal for an answer", file: HTTP, from: "if (res.status < 500 && !none) {", to: "if (res.status < 500) {" },
-  { gate: "overHttp", name: "serveHttp's sender does not tell the code", file: HTTP, from: "why = `HTTP ${res.status}${none ?", to: "why = `HTTP ${res.status}${false ?" },
+  { gate: "overHttp", name: "serveHttp's sender takes the refusal for an answer", file: HTTP, from: "if (code === undefined && (status", to: "if (true && (status" },
+  { gate: "overHttp", name: "serveHttp's sender does not tell the code", file: HTTP, from: "why = `HTTP ${res.status}${code === KEY_TAKEN ?", to: "why = `HTTP ${res.status}`; void `${code === KEY_TAKEN ?" },
   { gate: "overHttp", name: "serveDurable's sender is not told of a unit lost", file: DUR, from: "    if (c) this.tellLost(x, m);\n", to: "" },
   { gate: "overHttp", name: "serveDurable's sender is told of this code alone", file: DUR, from: "      const { ids, port, why } = t;\n", to: "      const { ids, port, why } = t;\n      if (!why?.includes(\"instance_key_taken\")) continue;\n" },
   { gate: "overHttp", name: "serveDurable's sender with no peer is not told why", file: HTTP, from: "    if (!base) h.words = \"the port has no peer URL\";\n", to: "" },
-  { gate: "overHttp", name: "serveHttp's sender sends again at any 409", file: HTTP, from: "const none = res.status === 409 && text.includes(KEY_TAKEN) && codeIn(text) === KEY_TAKEN;", to: "const none = res.status === 409;" },
+  { gate: "overHttp", name: "serveHttp's sender takes a rejection for a loss", file: HTTP, from: "if (code === undefined && (status === 409 &&", to: "if (code === undefined && (false &&" },
   { gate: "overHttp", name: "serveDurable's sender is not told why", file: HTTP, from: "        last = h.words = `the last answer", to: "        last = `the last answer" },
 ];
 console.log("[the mutations: each must fail its gate]");
 let copies = 0;
 await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
-  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile(HTTP)) as typeof HttpT };
+  const mod: Mod = { R: (await loadFile(RT)) as typeof RuntimeT, D: (await loadFile(DUR)) as typeof DurableT, H: (await loadFile("runtime/http-store.ts")) as typeof HttpT };
   const bad = async (g: string): Promise<string | null> => { try { await GATES[g](mod); return null; } catch (e) { return (e as Error).message; } };
   copies++;
   if (m.gate === null) {

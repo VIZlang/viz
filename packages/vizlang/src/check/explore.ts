@@ -1,14 +1,17 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
+import { instanceWarnings } from "./instances.js";
+import { EVEN, twoLoopsOf } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
+import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
-import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
+import { OrbitBound } from "./broker-orbit.js";
+import { answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
-import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars, isOwnComponent } from "./impl.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
-import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
+import { MAX_EXTERNAL_CALLS, searchHooks, type Action } from "../run/step.js";
 
 const used = (ch: Msg[]) => {
   let n = 0;
@@ -67,17 +70,80 @@ export function faultBudgets(service: RService): FaultBudget[] {
   });
 }
 
-/** Item 7: what `accelerate` did, on a result that is not a counterexample, when the search met a periodic timer:
+/** What a proof assumes of the parts around the component that the program does not say */
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time" | "kept_until_answered" | "instances_apart_at_peer"; ports: string[]; text: string }
+
+/** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
+ *  each delivery of a message meets the state that the ones before it left (A5). Its runs have no copy, and no answer to another message,
+ *  that the program does not declare: the adapter keeps the requests of a key apart (A7), applies an answer to the delivery that it names (A8), and
+ *  gives each message an id of its own (A9), and hands over the broker's identity of each enqueue (A10). With `dead_letter`, `p~DeadLetter` is the report of the
+ *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. The `Ack` of the step that takes a delivery
+ *  comes in time (A11), with `dead_letter` or without: else the key is free while the component has the job again, or the broker never takes that `Ack`.
+ *  And the broker keeps a message that it delivered until it takes the `Ack` or has made the last delivery (A12): one that it removed before then is over in no run,
+ *  so none has the next message of its key.
+ *
+ *  A `per` component is checked as one instance, and the peer of each port that it requires as the peer of that one: what two instances say there, with the same key,
+ *  with a hidden one or with none, the peer keeps apart. A component without `per` that runs under several names needs the same, which the program does not show */
+export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
+  const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
+  const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
+  const timely = service.ports.filter((p) => has(p.name) && answersInStep(impl, p.name, !!p.dedup)).map((p) => p.name);
+  const counted = dead.length === ports.length ? " or has made its last delivery" : dead.length ? `, or on ${dead.join(", ")} has made its last delivery` : "";
+  const required = impl.declaration().per ? service.ports.filter((p) => !p.provided).map((p) => p.name) : [];
+  return [...(ports.length ? [{ assumption: "broker_places" as const, ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
+    { assumption: "one_state_per_key" as const, ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
+    { assumption: "one_request_per_key" as const, ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
+    { assumption: "answer_to_its_delivery" as const, ports, text: `the broker's adapter on ${ports.join(", ")} applies each answer to exactly the delivery that it names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more` },
+    { assumption: "one_id_per_message" as const, ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
+    { assumption: "enqueue_identity" as const, ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
+    ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : []),
+    { assumption: "kept_until_answered" as const, ports, text: `the broker behind ${ports.join(", ")} keeps each message that it has delivered until it takes the Ack${counted}: it does not remove one before, for its age, for want of space, by a purge${dead.length < ports.length ? " or after a number of deliveries that the program does not declare" : ""}, unless no other message of its key follows` }] : []),
+    ...(required.length ? [{ assumption: "instances_apart_at_peer" as const, ports: required, text: `the peer of ${required.join(", ")} keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there` }] : [])];
+}
+
+/** Why nothing is proved on port `p` with a broker, or null (docs/design/f9-redelivery-proof.md, 4.3): the step function follows the client's side of a
+ *  conversation only where its place is the start whenever the broker keeps no message. That is so when the client speaks at the start alone, the component
+ *  never does, and each `Ack` leads to the start or to an end, which nothing leaves: no transition, and no timeout (`isFinal`; `trans` has no timeouts) */
+export function clientGoesOn(p: RPort): string | null {
+  const { trans, timeouts, initial } = p.contract;
+  for (const [st, m] of trans) for (const [dm, to] of m) {
+    const t = `'${st} ${dm[0]} ${dm.slice(1)} -> ${to}'`;
+    if (dm[0] === "?" && st !== initial) return `the client can send in the state '${st}' (${t})`;
+    if (dm[0] === "!" && st === initial) return `the component can send first (${t})`;
+    if (dm === "!Ack" && to !== initial && !isFinal(p.contract, to)) {
+      const x = trans.get(to)!.size ? undefined : timeouts!.get(to)![0];
+      return `the conversation goes on after the Ack (${t})${x ? `, until a timeout ends it ('${to} after ${x.d}ms ${x.dm[0]} ${x.dm.slice(1)} -> ${x.to}')` : ""}`;
+    }
+  }
+  return null;
+}
+
+/** A search that found no failure on a program with such a port: no proof, and no violation either */
+function withoutProof(service: RService, r: CheckResult, maxStates: number): CheckResult {
+  if (r.result !== "proved" || !searchHooks.closed) return r;
+  const at = service.ports.filter((p) => service.broker && Object.hasOwn(service.broker, p.name)).flatMap((p) => { const why = clientGoesOn(p); return why ? [`port '${p.name}', contract '${p.contract.name}': ${why}`] : []; });
+  if (!at.length) return r;
+  return {
+    result: "inconclusive", states: r.states, max_states: maxStates, ...(r.ms !== undefined ? { ms: r.ms } : {}), code: "limit.broker_client_side", ...(r.acceleration ? { acceleration: r.acceleration } : {}),
+    reason: `no failure was found, and nothing is proved: with 'redeliver', what a client may still send in a conversation after the broker is done with its message is not followed whole (${at.join("; ")}). A larger budget does not help. For a proof, let the client send only in the initial state, let the component send only after it, and end the conversation with the Ack, sent when the work is done`,
+  };
+}
+
+/** Item 7: what `accelerate` did, when the search met a periodic timer:
  *  `jumps`, the chains of whole periods it skipped, in which nothing else could happen; `tails`, the firings, with
- *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on (none when
- *  another deadline comes before that period); `stepped`, such firings with a lag of 0, explored one at a time as without
- *  the option; `note` says so when there are any of these. */
-export interface Acceleration { jumps: number; tails: number; stepped: number; note?: string }
+ *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on; `stepped`,
+ *  such firings explored one at a time as without the option, since the lag is 0, another deadline comes before enough
+ *  later periods, or those start after every duration of the program; `note` says so, and why, when there are any of
+ *  these. On a counterexample only when it is the accelerated search's own, since the search without the option stopped at
+ *  a limit: `counterexample` and `note` say so. When this search stopped at a limit, the result is that of the search
+ *  without the option, and this key is there only if that one stopped too: `note` says so. */
+export interface Acceleration { jumps: number; tails: number; stepped: number; counterexample?: "accelerated"; note?: string }
 
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
 export type CheckResult =
-  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; tz?: RService["tz"]; acceleration?: Acceleration } & FrontendFacts
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; assumes?: Assumption[]; range?: string; tz?: RService["tz"]; acceleration?: Acceleration } & FrontendFacts
   | {
       result: "violation";
       kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
@@ -89,11 +155,11 @@ export type CheckResult =
       /** for a runtime_error (item 10): its code, and the values of its message */
       code?: RuntimeCode;
       values?: Record<string, unknown>;
-      /** with `accelerate`, for an unreachable_goal only: a counterexample is the one of the search without it */
+      /** with `accelerate`, for an unreachable_goal, and for a counterexample that is the accelerated search's own */
       acceleration?: Acceleration;
     }
   | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode; acceleration?: Acceleration };
-/** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
+/** F10: the profile a `durable` service lacks, and L0-F15: two loops of a contract, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
 /** item 3: how brokers were searched, when the option `brokers` is given (an additive key; no verdict changes) */
 export type Searched = { search?: SearchInfo };
@@ -119,20 +185,27 @@ export function cutResult(cut: string, states: number, maxStates: number, ms: { 
   };
 }
 
+/** The most runs of one step (one action in one state) that the search lists, unless `maxStates` is given and larger. A run
+ *  is one order of the entries with one result for each call, and a step of n entries can have n! orders: without a
+ *  bound the search could stay in one step for hours, where the state budget counts nothing. */
+export const MAX_STEP_RUNS = 1_000_000;
+
 export interface CheckOptions {
   /** state budget: the search stops with `inconclusive` once it has found more than this many states */
   maxStates?: number;
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number };
+  stats?: { /** `--brokers native`: how many steps of the rebuilt counterexample had to be looked for in the stored order (item3-proof.md, 9.2) */ looks?: number; /** the states of the first search and of the second, where the second ran (f9-redelivery-proof.md, "What the search forgets") */ second?: [number, number]; states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number; /** `warning.time_stands_still`: the places whose firings at one instant were looked at, after the search */ still?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
-   *  for "native", each broker port with the layers performed and the conditions it fails. Milestone M1 has no layer:
-   *  both modes run the reference search, and `search` is their only difference. Default: the reference, without
-   *  `search`. */
+   *  for "native", each broker port with the layers performed and the conditions it fails. With layer B
+   *  (milestone M2) the native search stores one state for all the orders of a broker port's conversations: the same
+   *  result, fewer states, and maybe another violation of the same program. Default: the reference, without `search`. */
   brokers?: BrokersMode;
+  /** told at the end of a whole search: the timers and contract timeouts that can fire for ever at one instant (`warning.time_stands_still`), or null. `explore` gives it */
+  still?: (due: string[] | null) => void;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
   /** for the differential test of E4: filled with every failure of the level where it found the first one */
@@ -140,16 +213,22 @@ export interface CheckOptions {
   /** for tests of time (D2): filled with the discrete part of each state the search stores (keyed search only) */
   discrete?: Set<string>;
   /** for tests of time (D2): do not split zones on comparisons of two instants, as classical extrapolation does
-   *  (unsound with diagonal constraints, Bouyer 2004); never set outside the tests */
+   *  (wrong with them: test/extrapolation.ts, "a program that needs the split"); never set outside the tests */
   noSplit?: boolean;
-  /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
+  /** for tests of collections (F3): explore every order of every `for` and every aggregate, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
+  /** for tests: the runs of one step past which the search stops, in the place of MAX_STEP_RUNS */
+  stepRuns?: number;
   /** item 7 (docs/design/item7-proof.md): skip whole periods of a periodic timer in which nothing else can happen (Theorem
-   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A). Off by default. The result is the
-   *  same whenever both searches conclude; the counts differ. A counterexample is the one of the search without it,
-   *  which runs again when a violation is found after either. It applies to programs with time. */
+   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A), if no other deadline comes first.
+   *  Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample is the
+   *  one of the search without it, which runs again when a violation is found after either, or when the search stops at a
+   *  limit after either (a result is never lost to the option). It applies to programs with time. */
   accelerate?: boolean;
+  /** for tests of item 7, with `accelerate`: the counterexample is the accelerated search's own, as when the search
+   *  without it stops at a limit first */
+  ownTrace?: boolean;
   /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
    *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks
    *  of the encoding. The result is the serial one, byte for byte. The caller's thread waits for the workers
@@ -177,15 +256,41 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
-  const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
+  const t0 = opts.timing && opts.brokers !== undefined ? Date.now() : 0;
+  let gaveUp: string | null = null, r: CheckResult, due: string[] | null = null;
+  opts = { ...opts, still: (x) => { due = x; } };
+  try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
+    // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
+    if (!(e instanceof OrbitBound)) throw e;
+    gaveUp = e.message;
+    opts.discrete?.clear();
+    r = search(service, impl, { ...opts, brokers: undefined });
+    // (the check took both searches)
+    if (r.ms !== undefined) r.ms = Date.now() - t0;
+  }
+  r = withoutProof(service, r, opts.maxStates ?? DEFAULT_MAX_STATES);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
-  const budgets = faultBudgets(service);
-  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
-  const warnings = durableWarnings(service);
+  const budgets = faultBudgets(service), assumes = assumptions(service, impl);
+  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
+  // (the check took the search of the warnings too, where there is one: a contract with a timeout)
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...instanceWarnings(service, impl.declaration()), ...windowWarnings(service), ...loopWarnings(service)];
+  if (due) warnings.push(standingWarning(due));
+  if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
-  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, isOwnComponent(impl) ? impl.declaration() : null);
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
   return out;
+}
+
+/** What fires for ever at one instant (src/check/standing.ts): each name once, in the order of the firings. Other runs can go past that instant, with what comes later in the search:
+ *  the text says what is not checked of such a run alone */
+function standingWarning(due: string[]): { text: string; code: WarningCode; values: Record<string, unknown> } {
+  const all = [...new Set(due)], named = all.map((x) => (x.includes("?") ? `the contract timeout '${x}'` : `timer '${x}'`));
+  const again = all.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]} can fire one after the other for ever at one instant` : `${named[0]} can fire again and again at one instant, each time due at once`;
+  const outs = all.filter((x) => x.includes("?")).length, ways = !outs ? `or start ${all.length > 1 ? "one of the timers" : "the timer"} at a later instant`
+    : outs === all.length ? `or give ${outs > 1 ? "one of the timeouts" : "the timeout"} a longer time` : "start a timer at a later instant, or give a timeout a longer time";
+  return { code: "warning.time_stands_still", values: { timers: all },
+    text: `from some instant on, ${again}, with a lag of 0: while it goes on so, no time passes, and what would come later in such a run is not checked. Set 'timer lag' to 1ms or more, ${ways}` };
 }
 
 /** F10: what a `durable` service lacks of the profile for durable backends: `dup` on every port (a crash after the
@@ -202,6 +307,43 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
     if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
+}
+
+/** J13 (docs/design/f9-redelivery-proof.md): the ports whose broker sends a message again without end, though the runtime rejects it each time, once a value
+ *  that it carries has passed its window. A date or a value of a timeline whose window reaches back is left out: its author chose how old a message may be. */
+export function windowWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  return service.ports.flatMap(({ name, contract: ct }) => {
+    const b = service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined;
+    if (!b?.redeliver || b.deadLetter !== undefined) return [];
+    const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
+    const all = [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && t.win.lo >= 0) ? [{ field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+    if (!all.length) return [];
+    // (no window of an instant reaches back, so where there is one only `dead_letter` ends the message)
+    const back = all.every((x) => !x.instant) ? `, or give ${all.length > 1 ? "each of them" : "it"} a window that reaches back as far as the broker keeps a message` : "";
+    return [{ code: "warning.window_redelivered" as const, values: { port: name, fields: all.map((x) => x.field) },
+      text: `port '${name}': a message that comes again keeps its value of ${all.map((x) => `'${x.field}'`).join(", ")}. Once that has passed its window each delivery is rejected, without end, and the later messages of its key wait (faults { dead_letter N on ${name} }${back})` }];
+  });
+}
+
+/** L0-F15 (docs/design/durable-l0.md): the ports on which this service and its peer can come to wait for each other for ever, once a timeout of the contract
+ *  parted them. Only where the runtime holds back a message of its peer: on a queue kept in order, with no `dup` budget; and not on the port of a broker,
+ *  which a timeout does not part from its component. */
+export function loopWarnings(service: RService, meter?: { work: number }): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  const has = (kind: "loss" | "dup" | "reorder", port: string) => service.faults.list.some((f) => f.kind === kind && f.n !== 0 && f.ports.includes(port));
+  // (one search for a contract, on however many ports)
+  const ports = service.ports.filter(({ name, contract: ct }) => !(ct.orderNone || has("reorder", name) || has("dup", name) || (service.broker && Object.hasOwn(service.broker, name)))).map((p) => ({ ...p, id: `${p.contract.name}|${has("loss", p.name)}` }));
+  const ids = [...new Set(ports.map((p) => p.id))], found = twoLoopsOf(ids.map((id) => { const p = ports.find((x) => x.id === id)!; return { ct: p.contract, loss: has("loss", p.name) }; }), meter);
+  return ports.flatMap(({ name, contract: ct, id }) => {
+    const x = found[ids.indexOf(id)];
+    if (!x) return [];
+    const [provides, requires] = x.loops, states = x.ends?.states.map((s) => `'${s}'`) ?? [];
+    // (each only where it is so, and the one that holds after any number of timeouts where it can be given: durable-l0.md, "What the author can do")
+    const advice = x.ends ? `give the end that ${x.ends.at} it a contract timeout in ${states.length > 1 ? `each of the states ${states.join(", ")}` : `the state ${states[0]}`}, where it can wait and has none`
+      : x.even ? `give every loop of the contract, a conversation that ends and opens again among them, the same proportion of messages each way: no such wait then comes after one timeout, for a contract of at most ${EVEN} states`
+        : "do without the timeouts of the contract, for it is one of them that parts the two";
+    return [{ code: "warning.two_loops" as const, values: { port: name, contract: ct.name, timeout: x.timeout, at: x.at, provides, requires, add_timeouts: x.ends },
+      text: `port '${name}': two VIZ services on contract '${ct.name}' can come to wait for each other for ever, each proved. After '${x.timeout}' at the end that ${x.at} the port, the one that provides it can go on in the loop '${provides.join(", ")}', and the one that requires it in '${requires.join(", ")}': each sends more than the other takes, until each holds back the other's next message. To prevent it, ${advice}` }];
+  });
 }
 
 function search(service: RService, impl: ComponentImpl, opts: CheckOptions): CheckResult {

@@ -18,6 +18,7 @@ import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { Chooser, DslComponent, RunContext, Send, TimeRef, TimerOp, Vars } from "../../src/check/impl.js";
 import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
+import { everyTake, notATake } from "./takes.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import type { Beside } from "./beside.js";
 import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
@@ -34,7 +35,7 @@ function placeOf(v: number, exact: boolean, K: number[]): number {
   return exact && K.includes(v) ? 2 * below + 1 : 2 * below;
 }
 
-class Region {
+export class Region {
   /** `df`: for a pair "a|b" with one clock beyond M, the place of x_a - x_b, kept from the moment it went beyond: a
    *  difference does not change as time passes, so this is the relation ≈ of the design ("Why exact" in D2) */
   constructor(public cl: Map<number, Reg> = new Map(), public df: Map<string, number> = new Map()) {}
@@ -121,7 +122,7 @@ class Region {
 }
 
 /** The clock of a step over regions. */
-class RegionClock implements StepClock {
+export class RegionClock implements StepClock {
   private k = 0;
   /** the windows asked for, in ms, each with the instant chosen */
   windows: { lo: number; hi: number; h: number }[] = [];
@@ -396,7 +397,9 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       const ids = () => ++top;
       if (s.dk) succ.push(...(s.dk.t[0] < 0 ? starts(s, reg) : boundaries(s, reg)));
       // the step function lists its own starts and boundary steps: not taken
-      const actions = s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick");
+      const offered = s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick"), actions = s.dk && s.dk.t[0] < 0 ? [] : everyTake(sem, s, offered);
+      // (the rules read the list with every take, so what the step function itself offers out of order is held against it here)
+      obeyed(rules && notATake(offered, actions));
       obeyed(rules?.listed(s, actions));
       outer: for (const a of actions) {
         const stack: { ext: boolean[]; watch: NonNullable<Taken["watch"]>; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
@@ -422,7 +425,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       }
       // a step shares with its state what it does not change, and changes nothing of it (looked at in one state of four)
       if (rules && ++left % 4 === 0 && !key.startsWith(`${JSON.stringify(s)}|`)) obeyed("a step changes the state it is taken from");
-      if (failures.length > before) continue;
+      if (failures.length) continue; // the level of the first violation: finish it, add nothing new (so no budget ends the search with a violation found and not told)
       for (const x of succ) {
         const nx = norm(x.s, x.reg);
         if (seen.has(nx.key)) continue;

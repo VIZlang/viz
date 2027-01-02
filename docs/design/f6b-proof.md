@@ -33,6 +33,7 @@ The transitions are:
   - set `e = now(H) + n` or `e = now(H) − n`, where n is an integer literal or an int value of q;
   - copy `e = f`;
   - receive a field `H[A..B]`, which takes any integer in [h + A, h + B];
+  - reject a message that has such a field, for a value outside [h + A, h + B] (see "A rejected message");
   - set `e = none`;
   - comparisons `now(H) + a ~ e + b` and `e + a ~ f + b`, where ~ is one of `< <= > >= == !=` and a, b are
     offsets as above.
@@ -267,6 +268,60 @@ That includes a monitor state, that is, a property violation.
 
 Inclusion subsumption (D3) is sound on top: a zone inside a stored one adds no behavior. ∎
 
+## A rejected message
+
+A message with a field `H[A..B]` may arrive with a value outside [h + A, h + B]. The runtime then takes the message from
+its queue and does nothing else: no handler runs, and no timeline value changes. The transition is
+(q, h, v) → (q′, h, v), where q′ is q without the message (on a request port, with the record of the refusal).
+
+*When it is enabled.* Always, when such a message is at the head of its queue. The semantics has no value for a message
+on its way, since the value is chosen at arrival; a rejection chooses an integer outside [h + A, h + B], and there is one for
+every h, A and B. So the condition reads neither h nor v. This allows more than one counter that every party reads
+allows: there a value leaves its window only after a move. A sender may read another node, so the semantics asks for no move
+and spends no move back.
+
+*The lemmas.*
+- **Lemma 1.** The step is the same from (q, h + t, v + t), so it is a step on (q, x) that leaves x as it is. It is no reset, so
+  X, W and S are as before, and the invariant y_e ≥ r·R holds after it since y and r do not change.
+- **Lemma 2.** With a ≈ b, both sides have the step, reach the same q′, and keep a and b; r does not change, so the cap does
+  not. The atoms of G\* are the same.
+- **Lemmas 3 and 4.** The zone does not change. There is no new constraint, constant or reset, so K, R_w, D, M and C(r) are
+  as before.
+
+The theorem holds as stated, with this transition among the program steps. The discrete states may be more: q′ may be a state that no
+other step reaches. They are finite if the program's are; on a port of a broker a rejected message waits to be sent again, and
+[f9-redelivery-proof.md](f9-redelivery-proof.md) keeps the waiting ones finite.
+
+## What the runtime tells of the counter
+
+The runtime does not see the moves. It reads the counter once at each step (`observeLines`, `packages/vizlang/src/runtime/index.ts`), so
+what it has is the readings h_0, h_1, …, h_k. The first is the instance's start. Between two of them the counter may have moved several times, back and
+forward.
+
+**Lemma 5.** Let d_i be h_{i−1} − h_i where that is positive, and 0 elsewhere. With `back R max N`, a run of the model has the
+readings h_0 … h_k at its steps if and only if the sum of ⌈d_i / R⌉ is at most N. The most moves back that such a run has left
+is N less that sum. Without `back`, a run has them if and only if every d_i is 0.
+
+*Proof.* Take a run that has the readings. Between h_{i−1} and h_i let its moves forward add up to F ≥ 0, and let it have b moves back that add up to B. Then
+h_i = h_{i−1} + F − B, so B ≥ d_i, and B ≤ b·R. So b ≥ d_i / R, and b is whole: b ≥ ⌈d_i / R⌉. This holds whatever
+the counter did in between: a move forward before or after a move back makes B larger, and never asks for fewer moves. The budget is one for the whole run, so at
+least the sum is spent.
+
+The other way, a fall by d_i > 0 is ⌈d_i / R⌉ moves back in a row: each by R but the last, which is by what is left, from 1 to R. A rise is one move forward. A step
+neither moves the counter nor reads r, so these moves and the steps are a run if the sum is at most N, and it spends just the sum. ∎
+
+The runtime keeps r, which starts at N. A fall by d needs ⌈d / R⌉ moves. If that is more than r, the runtime tells a breach. It takes them from r, which is never
+below 0. By the lemma:
+- **A breach that is told is a true one.** No run of the model has the readings so far, so the counter has moved back more than was declared. The count is a lower
+  bound on the moves that there were. That is also so for two instances that read one counter, of which each sees some of the moves.
+- **After a breach each later fall is one too,** since no run has all the readings.
+- **With no breach told, the counter may still have broken its declaration:** it may have gone back and up again between two steps more often than `max` allows. No proof
+  rests on that. The component has seen only readings that a run of the model has, and `viz check` speaks of that run.
+
+Before, each fall was taken for one move: one by more than R was a breach whatever was left, and took one move from r. So a counter that went back twice between two
+steps, as it may, was told as a breach. `test/timeline.ts` compares the runtime with every state that the model's `move` reaches, on random readings, and finds three
+mutations of the rule.
+
 ## A correction to AT16: verdicts under scaling
 
 AT16 says: "Scaling. Every constant times k: the verdicts must not change." F6b's cost section says the same:
@@ -347,10 +402,15 @@ differential tests when the code lands.
   interval resets, and guards up to K. **0 failures.**
 - **The scaling counterexample:** unreachable at scale 1, reachable at scale 2.
 
+**What the split is given** has a test in the repository, `test/timeline-zones.ts`: a program in 15 forms, one for each operator
+and each place that the offset of a comparison of two values may come from. In each form, the search without the split says
+`proved` of a goal that no run reaches, and a concrete search agrees that none does. 13 mutations of the constants of G\* and of
+the split give the same wrong `proved`. The intersection of step 3 has no mutation, for it is redundant while M ≥ D, as the checker
+has it: a decided constraint has a constant in [−D − 1, D], and Extra_C keeps what a bound says within [−(C + 1), C].
+
 ## What remains open
 
 - The citations behind D2 (Bouyer 2004 and others) are not needed here. Lemmas 3 and 4 are proved directly for
   integer DBMs, without the real-valued results.
 - AT14 (D2 on real-valued `time`) is a separate gate. This note does not close it.
-- The `per` theorem with timelines rests on the same unverified sketch as for time ("`per` with dates and
-  timelines"), and is outside AT16.
+- The `per` theorem with timelines is outside AT16. It is proved in cutoff-proof.md (Lemma 6).

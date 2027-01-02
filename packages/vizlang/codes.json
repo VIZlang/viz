@@ -14,9 +14,15 @@
       "summary": "A file that cannot be written (its path is the key `file`)."
     },
     {
+      "code": "gen.described",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi described the service."
+    },
+    {
       "code": "gen.frontend_forms",
       "area": "gen",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.",
       "values": [
         "port"
@@ -38,6 +44,16 @@
       ]
     },
     {
+      "code": "gen.openapi_not_served",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.",
+      "values": [
+        "port",
+        "adapter"
+      ]
+    },
+    {
       "code": "gen.validation_failed",
       "area": "gen",
       "rule": "spec.md#generating-code-and-running-it",
@@ -47,7 +63,19 @@
       "code": "limit.accelerated_trace",
       "area": "limit",
       "rule": "spec.md#what-the-checker-explores-with-time",
-      "summary": "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first."
+      "summary": "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out."
+    },
+    {
+      "code": "limit.beyond_exact",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-time",
+      "summary": "A bound of the zones, or an instant or a timeline's counter of a counterexample, is a number at or beyond 2^53, where whole numbers are not exact: durations or offsets near the largest (2^47), with several instants and timers at once, or many one after another. Hold fewer at once. In a program with `time`, no clock of dates and no duration added to a date, all durations divided by a common factor give the same result."
+    },
+    {
+      "code": "limit.broker_client_side",
+      "area": "limit",
+      "rule": "spec.md#brokers-01",
+      "summary": "No failure was found, and nothing is proved: on a port with redeliver the contract lets the client send after its first message, lets the component send first, or goes on after the Ack."
     },
     {
       "code": "limit.date_stretches",
@@ -88,7 +116,7 @@
     {
       "code": "limit.read_arguments",
       "area": "limit",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each."
     },
     {
@@ -96,6 +124,12 @@
       "area": "limit",
       "rule": "spec.md#search",
       "summary": "The search found more states than its budget (--max-states)."
+    },
+    {
+      "code": "limit.step_runs",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-collections",
+      "summary": "One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger."
     },
     {
       "code": "limit.timeline_zones",
@@ -133,7 +167,7 @@
     {
       "code": "runtime.callers_unnamed",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same.",
       "values": [
         "entity",
@@ -153,7 +187,7 @@
     {
       "code": "runtime.contract_mismatch",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded."
     },
     {
@@ -177,7 +211,7 @@
     {
       "code": "runtime.frontend_forms",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.",
       "values": [
         "port"
@@ -186,7 +220,7 @@
     {
       "code": "runtime.id_reuse",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)."
     },
     {
@@ -226,7 +260,7 @@
     {
       "code": "runtime.key_reuse",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
     },
     {
@@ -265,6 +299,15 @@
       ]
     },
     {
+      "code": "runtime.new_not_fresh",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The host's own source of values for 'new' (fresh) gave a value that the instance holds already, or that the step made.",
+      "values": [
+        "type"
+      ]
+    },
+    {
       "code": "runtime.no_adapter",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
@@ -294,7 +337,7 @@
     {
       "code": "runtime.origin_refused",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded."
     },
     {
@@ -312,14 +355,14 @@
     {
       "code": "runtime.received_before",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told."
     },
     {
       "code": "runtime.recorded_not_run",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken."
+      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. Of the adapter in memory: a copy of a message on a 'dedup' port whose record was dropped, alone or in a unit, reported as a breach; and, on a 'provides' port without a broker, a unit with a message on record and one before it that is not, which may have been taken before. Nothing of them is run."
     },
     {
       "code": "runtime.reentrant_delivery",
@@ -332,9 +375,16 @@
       ]
     },
     {
+      "code": "runtime.reentrant_export",
+      "area": "runtime",
+      "rule": "spec.md#the-trace-of-a-run",
+      "summary": "A call of exportTrace from a function of the host that an export of the same runtime is calling (onStoreBreach, say, or the trace's own file). It is refused, and appends nothing. The export that is going on goes on where that function catches the error, and ends with it where it does not: nothing is lost, since the next one appends what is left.",
+      "values": []
+    },
+    {
       "code": "runtime.rr_needs_durable",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.",
       "values": [
         "port"
@@ -343,11 +393,112 @@
     {
       "code": "runtime.sender_refused",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A message or a read from a sender that 'allow' does not list for it.",
       "values": [
         "port",
         "event"
+      ]
+    },
+    {
+      "code": "runtime.store_damaged",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store is damaged ('why' says where): a part of what was acknowledged cannot be read. Nothing is run, and what is there is kept as it is.",
+      "values": [
+        "folder",
+        "why"
+      ]
+    },
+    {
+      "code": "runtime.store_format",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and no file of that version is changed: it runs it.",
+      "values": [
+        "folder",
+        "stored",
+        "known"
+      ]
+    },
+    {
+      "code": "runtime.store_in_use",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that a live process serves ('pid', with the 'generation' of its run, when they are known). Nothing is run, and that process goes on.",
+      "values": [
+        "folder",
+        "pid",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_missing",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that does not exist, or that holds no store, without create: true. The path may be wrong, or a volume not mounted; or the service is new, and this is its first start. Nothing is run, and no store is begun.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_moved",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The folder that serveDurable was given was moved, replaced or deleted while the service had it. The service ends, or does not start, and writes nothing to the folder that is there now.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_other_program",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder with the state of another program than the module's, or of another version of it: 'stored' and 'given' are their ids, and 'component' the name of the one on record. Nothing is run, and what is stored is kept as it is; 'replaces', with the id stored, goes on from it when the contracts, the properties and the variables are the same.",
+      "values": [
+        "folder",
+        "stored",
+        "given",
+        "component"
+      ]
+    },
+    {
+      "code": "runtime.store_taken",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, because a later run has its folder, or has taken its lock and is starting ('generation'; not given when a later version of vizlang wrote that run's files). That run serves or is starting, and the service is not to be started again beside it.",
+      "values": [
+        "folder",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_taken_ended",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, because a later run ('generation') had its folder; that run has ended too, and no other was there, so the service may be started again.",
+      "values": [
+        "folder",
+        "generation"
+      ]
+    },
+    {
+      "code": "runtime.store_taken_unknown",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "The service has ended, and whether a later run goes on is not known: the files of its folder could not be read whole, asked again for about a second and a half; or a run has taken its lock, and is not known to live; or a peer refused the service as an older run, and no later run is in the folder. Whoever starts it again looks first whether another process serves it; where none does, it may be started.",
+      "values": [
+        "folder"
+      ]
+    },
+    {
+      "code": "runtime.store_unusable",
+      "area": "runtime",
+      "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
+      "summary": "serveDurable was given a folder that cannot hold a store ('why'): it cannot be made, read or written, it holds other files, or its file system is one of a network or lacks what the store needs.",
+      "values": [
+        "folder",
+        "why"
       ]
     },
     {
@@ -392,7 +543,7 @@
     {
       "code": "runtime.unauthenticated",
       "area": "runtime",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded."
     },
     {
@@ -434,7 +585,7 @@
     {
       "code": "syntax.allow_form",
       "area": "syntax",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "An entry of 'allow' without 'by' and its senders.",
       "values": [
         "found"
@@ -464,7 +615,7 @@
     {
       "code": "syntax.bare_enum",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum written alone instead of as a type declaration."
     },
     {
@@ -512,7 +663,7 @@
     {
       "code": "syntax.empty_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A range whose upper bound is below its lower bound.",
       "values": [
         "lo",
@@ -688,7 +839,7 @@
     {
       "code": "syntax.int_needs_range",
       "area": "syntax",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An int type without its range int[min..max]."
     },
     {
@@ -760,7 +911,7 @@
     {
       "code": "syntax.request_clause_form",
       "area": "syntax",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request clause without 'within D' or without 'else' and the timeout reply.",
       "values": [
         "found"
@@ -1011,6 +1162,19 @@
       "summary": "A broker freedom on a port that the component does not provide.",
       "values": [
         "port"
+      ]
+    },
+    {
+      "code": "type.broker_second_message",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A port with a broker freedom whose contract takes a second message before the component's Ack or Nack of the first.",
+      "values": [
+        "port",
+        "contract",
+        "state",
+        "message",
+        "first"
       ]
     },
     {
@@ -1287,6 +1451,16 @@
       ]
     },
     {
+      "code": "type.dead_letter_needs_redeliver",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "'dead_letter N' on a port without 'redeliver'.",
+      "values": [
+        "port",
+        "n"
+      ]
+    },
+    {
       "code": "type.dedup_on_requires",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -1331,7 +1505,7 @@
     {
       "code": "type.duplicate_enum_value",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A value repeated in one enum.",
       "values": [
         "value"
@@ -1455,7 +1629,7 @@
     {
       "code": "type.duplicate_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared twice with different definitions.",
       "values": [
         "type"
@@ -1548,7 +1722,7 @@
     {
       "code": "type.enum_value_not_unique",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "An enum value that already belongs to another enum of the file.",
       "values": [
         "value"
@@ -1809,7 +1983,7 @@
     {
       "code": "type.key_fresh",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "'key fresh' in a contract without request clauses (RR6).",
       "values": [
         "contract"
@@ -2128,7 +2302,7 @@
     {
       "code": "type.read_definition",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3).",
       "values": [
         "read"
@@ -2137,7 +2311,7 @@
     {
       "code": "type.read_impure",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1).",
       "values": [
         "read",
@@ -2147,7 +2321,7 @@
     {
       "code": "type.read_key",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A read event written with a conversation's key: a read is of the component's whole state.",
       "values": [
         "port",
@@ -2157,7 +2331,7 @@
     {
       "code": "type.read_type",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2).",
       "values": [
         "read",
@@ -2210,7 +2384,7 @@
     {
       "code": "type.reserved_type_name",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type named 'ordered' or 'timeline', which are types of their own.",
       "values": [
         "type"
@@ -2225,7 +2399,7 @@
     {
       "code": "type.rr_alternation",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3).",
       "values": [
         "state",
@@ -2235,7 +2409,7 @@
     {
       "code": "type.rr_port_side",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6).",
       "values": [
         "port",
@@ -2245,7 +2419,7 @@
     {
       "code": "type.rr_request_clause",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1).",
       "values": [
         "message",
@@ -2255,7 +2429,7 @@
     {
       "code": "type.rr_state_mixed",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2).",
       "values": [
         "state"
@@ -2264,7 +2438,7 @@
     {
       "code": "type.rr_timeout_or_idempotent",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4).",
       "values": [
         "contract"
@@ -2313,7 +2487,7 @@
     {
       "code": "type.sender_type",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1).",
       "values": [
         "port",
@@ -2323,7 +2497,7 @@
     {
       "code": "type.sender_unlisted",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2).",
       "values": [
         "port",
@@ -2333,7 +2507,7 @@
     {
       "code": "type.sender_value",
       "area": "type",
-      "rule": "spec.md#requests-reads-and-senders-01",
+      "rule": "spec.md#requests-reads-and-senders-02",
       "summary": "A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends).",
       "values": [
         "port",
@@ -2536,7 +2710,7 @@
     {
       "code": "type.type_alias",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type declared as an alias of another type."
     },
     {
@@ -2617,7 +2791,7 @@
     {
       "code": "type.unknown_type",
       "area": "type",
-      "rule": "spec.md#types-only-three-forms-of-data",
+      "rule": "spec.md#types",
       "summary": "A type name that is not declared.",
       "values": [
         "type"
@@ -2753,6 +2927,53 @@
       "values": [
         "port",
         "contract"
+      ]
+    },
+    {
+      "code": "warning.for_each_in_one_instance",
+      "area": "warning",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A property 'for each' value of a key is checked in one instance of a 'per' component at a time: two instances that each keep it can break it together, with the same value.",
+      "values": [
+        "property",
+        "variable",
+        "type",
+        "component",
+        "instance"
+      ]
+    },
+    {
+      "code": "warning.time_stands_still",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "With a lag of 0, timers can fire for ever at one instant, each time due at once: while they do, no time passes, and what would come later in such a run is not checked.",
+      "values": [
+        "timers"
+      ]
+    },
+    {
+      "code": "warning.two_loops",
+      "area": "warning",
+      "rule": "spec.md#time-01",
+      "summary": "Two services on the contract of a port can come to wait for each other for ever: after a contract timeout each goes on in another loop of it.",
+      "values": [
+        "port",
+        "contract",
+        "timeout",
+        "at",
+        "provides",
+        "requires",
+        "add_timeouts"
+      ]
+    },
+    {
+      "code": "warning.window_redelivered",
+      "area": "warning",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker sends a message again without end, though each delivery is rejected once a value of it has passed its window: the port has 'redeliver' and no 'dead_letter'.",
+      "values": [
+        "port",
+        "fields"
       ]
     }
   ]

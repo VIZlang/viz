@@ -60,7 +60,7 @@ them with `copyJson` first). So PO17 splits into three parts:
   function: `viz run` and the runtime answer where the call is made (PO9, Q2); the checker may throw `NeedChoice`.
 - `ctx`: `key` (the conversation's key, or the entry's key for an entry timer), `inst` (the instance key of a `per`
   component), `fresh(type)` (`new`), `clock` (`make(off)`, `test(a, op, b)`, F5), `today` (the unit of each date clock,
-  F5b), `lines` (each timeline's `make` and `test`, F6b), and `pick`/`everyOrder` (the order of a `for`, F3).
+  F5b), `lines` (each timeline's `make` and `test`, F6b), and `pick`/`everyOrder` (the order of a `for` and of an aggregate, F3).
 
 **The observation** of a run is everything the step reads back, and nothing else:
 - **O1, the interactions, in order:** each call of `choose` (name, arguments, `at`), of `fresh`, and of each clock's
@@ -167,7 +167,7 @@ checker give.
 | D | `x = -n`, `y = x * 3` with `n = 0` | `0` (`ineg` is `0 - a`, `imul` turns `-0` into `0`) | `-0` (plain `-` and `*` inside the safe integers) | no: it compares variables as JSON, which writes `-0` as `0` |
 | E | `start T at t` (and `start m[k].t at t`) with `t` none | `runtime.instant_none` with `where` = the line | the same error without `where` (`x.ref` throws it) | no: the runtime drops `where` |
 | F | a timeline value none compared with `>=` | `runtime.timeline_none` with `where` | the same without `where` | no |
-| G | a `for` whose body does not commute, with `ctx.pick` (viz run's `order`) | follows the order | takes the collection's order | no: the harness gives no order |
+| G | a `for` or an aggregate whose body does not commute, with `ctx.pick` (viz run's `order`) | follows the order | takes the collection's order | no: the harness gives no order |
 
 Three conclusions:
 1. **The conformance suite is weaker than PO17.** It compares violations by kind and property, variables as JSON, no
@@ -497,10 +497,10 @@ yes, Q7 (a) now, Q8 (a).
   `-0` through `imul`), or (b) equality up to `-0 = 0`, which needs a proof that nothing downstream tells them apart
   (the item 11 self-check does, with `Object.is`; `copyJson` normalizes it at the next step but not in that step's
   result and sends). **Recommended: (a)**: two lines of the generator against a proof about every consumer.
-- **Q2. The order of a `for` with `ctx.pick`.** (a) PO17 is stated for the canonical order (no `order` list), which
+- **Q2. The order of a `for`, and of an aggregate, with `ctx.pick`.** (a) PO17 is stated for the canonical order (no `order` list), which
   is the only one the runtime uses and one the checker explores, so every run of the code is a run of the model; or (b)
   the generated code takes `pick` too. **Recommended: (a)**: (b) adds a choice the runtime never makes to every
-  generated loop.
+  generated loop and aggregate.
 - **Q3. `where` in the observation.** **Recommended: yes**, and the generator gives it (E, F): it is part of the step's
   result and of `viz check`'s message.
 - **Q4. Evaluation order (A to C).** (a) Fix the generator so the templates follow the interpreter's order, or (b)

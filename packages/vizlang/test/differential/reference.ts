@@ -6,13 +6,14 @@
 //     no renaming of opaque values and no symmetry reduction;
 //   - instead of stopping at the first violation, it finishes the breadth-first level where the first violation was
 //     found and returns every (kind, property) found in that level, with the level.
-// It shares only the parser, the typechecker, the handler interpreter and the step function with the checker. It
-// builds no trace.
+// It shares only the parser, the typechecker, the handler interpreter and the step function with the checker, and with the step
+// function the list of the actions of a state, but for the messages taken out of order (takes.ts). It builds no trace.
 import { Dir } from "../../src/lang/ast.js";
 import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent } from "../../src/check/impl.js";
 import { Semantics, State } from "../../src/run/step.js";
+import { everyTake } from "./takes.js";
 
 export type RefResult =
   | { result: "proved"; states: number }
@@ -103,7 +104,7 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
       // a run starts between two boundaries; a boundary is one step, and another step comes before the next one is due
       if (clock && p === undefined) clock.starts.forEach((yes, q) => { if (yes) succ.push(placed(s, q)); });
       else if (clock && p! + 1 < clock.units.length) succ.push(placed(s, p! + 1));
-      const actions = clock ? (p !== undefined && clock.starts[p] ? sem.enabled(s, domain).filter((a) => a.type !== "tick") : []) : sem.enabled(s, domain);
+      const actions = clock ? (p !== undefined && clock.starts[p] ? everyTake(sem, s, sem.enabled(s, domain)).filter((a) => a.type !== "tick") : []) : everyTake(sem, s, sem.enabled(s, domain));
       let failed = false;
       expand: for (const a of actions) {
         // every combination of external results is a separate successor (rule 5.3)
@@ -189,15 +190,18 @@ export function keyedPool(service: RService, vars: { type: RType }[], bindTypes:
  *  with a concrete pool of opaque values per type (keyedPool; each type its own names) and, for a `per` component,
  *  `instances` concrete instances with keys #1, #2, … that share nothing but the fault budget. A violation of any
  *  instance is a violation; a goal is reached when an instance reaches it. Every choice of the `for each` monitors
- *  is tried, as the externals are. With one opaque type, the pool's values and `new`'s never mean two types. */
-export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: { instances?: number; maxStates?: number; neverReuse?: number } = {}): RefResult {
+ *  is tried, as the externals are. With one opaque type, the pool's values and `new`'s never mean two types.
+ *  `everNew`: `new` gives a name that the run never had, as the runtime's does, and not one by the rule of the step function, which
+ *  the checker has too. There the values of each state are renamed by their first appearance, so that the search ends, and a peer sends each
+ *  value of the state or one of three new ones. */
+export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: { instances?: number; maxStates?: number; neverReuse?: number; everNew?: boolean } = {}): RefResult {
   const maxStates = opts.maxStates ?? 2_000_000;
-  let service: RService, sem: Semantics, vars: { name: string; type: RType }[];
+  let service: RService, sem: Semantics, vars: { name: string; type: RType }[], made = 0;
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
     service = model.service;
     const per = model.component!.per;
-    sem = new Semantics(model.service, new DslComponent(model.component!, model.service), { ...(per ? { per: per.type } : {}), ...(opts.neverReuse !== undefined ? { keepMemo: true } : {}) });
+    sem = new Semantics(model.service, new DslComponent(model.component!, model.service), { ...(per ? { per: per.type } : {}), ...(opts.neverReuse !== undefined ? { keepMemo: true } : {}), ...(opts.everNew ? { fresh: () => `#new${++made}` } : {}) });
     if (opts.neverReuse !== undefined && per) throw new Error("the reference with values that never repeat takes no 'per' component");
     vars = model.component!.vars;
   } catch (e) {
@@ -238,8 +242,9 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
     else if (x && typeof x === "object") Object.values(x).forEach((y) => valuesIn(y, prefix, out));
     return [...out];
   };
-  const domainAt = (s: State, depth: number) => opts.neverReuse === undefined ? domain : (t: RType): Value[] => {
+  const domainAt = (s: State, depth: number) => opts.neverReuse === undefined && !opts.everNew ? domain : (t: RType): Value[] => {
     if (t.k !== "opaque") return domain(t);
+    if (opts.everNew) { const all = valuesIn(s, "#"); return [...all, ...[1, 2, 3].map((k) => `#${all.length + k}`)]; }
     const prefix = `#${t.name}:`;
     return [...valuesIn(s, prefix).sort(), `${prefix}${depth}a`, `${prefix}${depth}b`];
   };
@@ -250,6 +255,10 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
     if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
     xs0.push(st.state);
   }
+  const renamed = (xs: State[]): State[] => {
+    const names = new Map<string, string>();
+    return JSON.parse(JSON.stringify(xs).replace(/"#[^"]*"/g, (x) => { if (!names.has(x)) names.set(x, `"#${names.size + 1}"`); return names.get(x)!; })) as State[];
+  };
   // the step function builds every state with its keys in one order, so JSON is a canonical text
   const seen = new Set<string>([JSON.stringify(xs0)]);
   let level: State[][] = [xs0];
@@ -266,7 +275,7 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
       const fail = (kind: string, property?: string) => { failures.push(property === undefined ? { kind } : { kind, property }); failed = true; };
       inst: for (let j = 0; j < n; j++) {
         const s = xs[j];
-        for (const a of sem.enabled(s, domainAt(s, depth))) {
+        for (const a of everyTake(sem, s, sem.enabled(s, domainAt(s, depth)))) {
           const stack: { ext: boolean[]; watch: boolean[]; order: number[] }[] = [{ ext: [], watch: [], order: [] }];
           while (stack.length) {
             const { ext, watch, order } = stack.pop()!;
@@ -288,8 +297,8 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
         if (c) { fail(c.kind, c.kind === "obligation" ? c.property : undefined); break; }
       }
       if (failed || failures.length) continue;
-      for (const x of succ) {
-        const k = JSON.stringify(x);
+      for (const y of succ) {
+        const x = opts.everNew ? renamed(y) : y, k = JSON.stringify(x);
         if (seen.has(k)) continue;
         seen.add(k);
         nextLevel.push(x);

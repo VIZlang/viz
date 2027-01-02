@@ -1,4 +1,4 @@
-// Item 3, milestone M1: the measurements of docs/design/item3-proof.md. Not a test: the numbers are reported, not
+// Item 3, milestones M1 and M2: the measurements of docs/design/item3-proof.md. Not a test: the numbers are reported, not
 // promised (G6). It fails only if a row of the table of section 1.3 has other counts or verdicts than the document's.
 //   tsx test/broker-measure.ts [--only TEXT] [--max-states N]    every broker program of the corpus: the checker's states
 //                         and time in both modes, and the explorer's states for R, B, C, and B and C (section 1.3)
@@ -38,7 +38,7 @@ function counts(): void {
     const cols = [at(false, false, true), at(true, false, x.hasB), at(false, true, x.hasC), at(true, true, x.hasB && x.hasC)];
     const met = cols.filter((c) => c !== null);
     // the explorer's verdict is the checker's, in every column
-    const same = (ref.result === null || met.every((c) => c.result === ref.result)) && new Set(met.map((c) => c.result)).size <= 1 && ref.states === nat.states && ref.verdict === nat.verdict;
+    const same = (ref.result === null || met.every((c) => c.result === ref.result)) && new Set(met.map((c) => c.result)).size <= 1 && (x.hasB ? nat.verdict.startsWith("violation") || nat.states <= ref.states : nat.states === ref.states) && ref.verdict === nat.verdict;
     const paper = !p.paper || p.paper.join() === cols.map((c) => c?.states).join();
     if (!same || !paper) bad++;
     const levels = met[0]?.level === undefined ? "" : ` (${met[0].level}${cols[2]?.level === undefined ? "" : `, ${cols[2].level}`})`;

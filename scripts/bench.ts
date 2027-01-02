@@ -59,11 +59,11 @@ const EXPECTED: Record<string, { result: string; states: number }> = {
   "broker dead_letter 5 max 1": { result: "proved", states: 2_322 },
   "broker dead_letter 3 max 2": { result: "violation/property", states: 60_258 },
   "broker dead_letter 4 max 2": { result: "violation/property", states: 203_163 },
-  // the native mode (docs/design/item3-proof.md, G6): in its milestone M1 it searches as the reference does
-  "broker native dead_letter 3 max 1": { result: "proved", states: 1_206 },
-  "broker native dead_letter 5 max 1": { result: "proved", states: 2_322 },
-  "broker native dead_letter 3 max 2": { result: "violation/property", states: 60_258 },
-  "broker native dead_letter 4 max 2": { result: "violation/property", states: 203_163 },
+  // the native mode (docs/design/item3-proof.md, G6): its milestone M2 stores one state for all the orders of a port's conversations
+  "broker native dead_letter 3 max 1": { result: "proved", states: 638 },
+  "broker native dead_letter 5 max 1": { result: "proved", states: 1_218 },
+  "broker native dead_letter 3 max 2": { result: "violation/property", states: 13_524 },
+  "broker native dead_letter 4 max 2": { result: "violation/property", states: 43_767 },
   "keyed lease max 2 loss 1 dup 1": { result: "proved", states: 2_870 },
   "keyed lease max 2 loss 2 dup 2": { result: "proved", states: 68_587 },
   "keyed lease max 3 loss 2 dup 2": { result: "proved", states: 128_608 },

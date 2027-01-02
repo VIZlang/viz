@@ -30,7 +30,7 @@ component OrderImpl for Orders per order: Order {
 `new` makes a value never seen before, here the key of a lease with the lender, and `up[lease]` sends in that
 conversation. `max 2` on the lender's port bounds the leases open at once. `dedup` on the client's port answers a
 copy of a request from the record of the first one instead of handling it again. The checker checks one instance:
-by the cutoff theorem of the design, a property proved for one instance holds for any number of instances. A
+by the [cutoff theorem](../design/cutoff-proof.md), a property proved for one instance holds for any number of instances. A
 property across instances, such as a limit on the leases of all orders together, cannot be written in 0.1 (it would
 need a map in one component; see "Known limitations").
 
@@ -149,8 +149,8 @@ service Worker {
 }
 ```
 
-The broker redelivers a job until the worker sends `Ack`, and at the third `Nack` of a job it moves it to its
-dead-letter queue: the event `jobs~DeadLetter`. `component.viz` retries a failing job twice and then parks it, and
+The broker sends a job until it has the worker's `Ack`, three times at most: a `Nack` of the third, or no answer to it, moves the job
+to its dead-letter queue, the event `jobs~DeadLetter`. `component.viz` has one instance for each job. It retries a failing job twice and then parks it, and
 proves. `component-always-nack.viz` refuses every failing job, and `handled` fails.
 
 ## Timelines
@@ -189,14 +189,14 @@ no integer and no date field; see "Engine E4" in the reference.
 The same component runs outside the checker. `viz gen` writes it as a TypeScript module, and the runtime in
 `vizlang/runtime` runs it: one instance per entity, the protocols, queues and ranges enforced (a step that breaks one is refused),
 and the properties monitored at each step (all but `for each` ones, which `viz check` covers). A proof also
-rests on assumptions about the world. The runtime reports two of them when they break, a timer's lag and a
-timeline's budget of moves back, and the step still runs; how a host receives these breaches, in process and over
-HTTP, is in the reference. Others, such as the purity of a `pure` external or a broker's declared variant, it does not
-monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
+rests on assumptions about the world. The runtime reports those that it can see broken, such as a timer's lag, a
+timeline's budget of moves back, a clock outside the range of the dates, and a broker that loses more than its `loss`; how a host
+receives these breaches, in process and over HTTP, is in the reference ("Breaches"). It tests a `pure` external only with the
+option `checkPure`. Others it does not monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
 agree on traces generated from each model's states to reach every protocol transition and handler branch (a
 shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
 ## Next
 
 - [The language reference](../spec.md).
-- [Known limitations](../limitations.md): what 0.1 does not cover, and the assumptions of each proof.
+- [Known limitations](../limitations.md): what is not covered, and the assumptions of each proof.

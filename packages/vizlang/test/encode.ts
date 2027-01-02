@@ -1,5 +1,5 @@
 // Item 11, second part (docs/design/item11-encoding.md, sections 4 and 5): the byte code of the states of the search
-// without time (src/check/encode.ts) and the encoder of a state (`stateEncoder`, next to `canonical` in
+// (src/check/encode.ts; with time, of their discrete parts, docs/design/item11-timed.md) and the encoder of a state (`stateEncoder`, next to `canonical` in
 // src/check/keyed.ts). Notation of the note: K(s) the canonical key, J(s) = JSON.parse(K(s)), T the code of a JSON
 // value (`json`), E(s) the encoder's bytes, D the decoder. Checked, on random data with every case JSON treats apart
 // (-0, NaN, infinities, undefined properties and slots, functions, integer-like keys, '__proto__', long and
@@ -181,7 +181,7 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
       case 6: if (c.cv) for (const cs of c.cv) for (const cv of cs) { if (rnd() < 0.5) cv.te = undefined; else cv.nk = pick([0, 3, -0]); } break;
       case 7: c.fb = c.fb.map((x) => (rnd() < 0.5 ? -0 : x)); break;
       case 8: if (c.last.length) c.last[0] = c.last[0] ? { ...c.last[0], id: pick([1, 7, 2 ** 31]), d: 1 } : null; break;
-      // the used keys of 'key fresh' (item 9), in any order: every program with them has time, so no state found here does
+      // the used keys of 'key fresh' (item 9), in any order: most states found have none
       case 9: c.uk = c.mv.map(() => [...canonical(s, colls).values].filter(() => rnd() < 0.5).sort(() => rnd() - 0.5)); break;
     }
   }
@@ -198,7 +198,8 @@ for (const d of dirs) {
   try { exploreKeyed(model.service, new DslComponent(model.component!, model.service), { maxStates: 1000 }); }
   catch (e) { line(false, `${path.basename(d)}: the search collecting the states: ${(e as Error).message}`); }
   finally { encodingHooks.observe = undefined; }
-  if (!found.length) continue; // the search with time keeps text keys
+  // (with time, the states observed are the discrete parts)
+  if (!found.length) { line(false, `${path.basename(d)}: the search shows no state`); continue; }
   programs++;
   const name = path.basename(d);
   // the same states and changes, with the hash as it is and forced to a constant (every look-up of every table then
@@ -219,18 +220,19 @@ for (const d of dirs) {
     console.log(`  ok   ${name}${hashed}: ${found.length} states found, ${seen.byKey.size} distinct keys, ${st.size} stored`);
   }
 }
-line(programs >= 15, `${programs} programs of the search without time, ${states} states checked`);
+line(programs >= 40, `${programs} programs of the search, ${states} states checked`);
 
 // ---- a host's own component: values JSON writes another way (the review of the change). Its states are stored as
 // T(J(s)), canonical's own text read back, and the values present come from canonical; the self-check compares every
 // decision with the text keys. The encoder above sees the programs of the language only: their states hold JSON values.
-{
+// Without time, and with a timer, whose states are a text and a zone.
+for (const timed of [false, true]) {
   const svc = `type Id = opaque
 contract C { message A(i: Id)  message B  protocol { initial S  S ? A -> T  T ! B -> S } }
-service X { provides p: C }`;
-  const comp = `component W for X { var seen: set Id max 2  var x: bool  on p?A(i) { if size(seen) < 2 { add i to seen }  send p!B } }`;
+service X { provides p: C${timed ? "  time { timer lag 1ms }" : ""} }`;
+  const comp = `component W for X { var seen: set Id max 2  var x: bool${timed ? "  timer w  on w { }" : ""}  on p?A(i) { if size(seen) < 2 { add i to seen }${timed ? "  start w after 2ms" : ""}  send p!B } }`;
   const model = buildModel(parse(svc, "service"), parse(comp, "component"));
-  line(!!model.component && newForms(model.service, model.component), "the host program is one of the search without time");
+  line(!!model.component && newForms(model.service, model.component), "the host program is one of the 0.1 search");
   const dsl = new DslComponent(model.component!, model.service);
   const hostOf = (x: () => unknown, after?: () => unknown): ComponentImpl => ({
     variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => ({ ...dsl.init(), x: x() }),
@@ -272,8 +274,8 @@ service X { provides p: C }`;
       const a = exploreKeyed(model.service, mk(), { maxStates: 1000 });
       delete process.env.VIZ_SELFCHECK_ENCODING;
       const b = exploreKeyed(model.service, mk(), { maxStates: 1000 });
-      line(JSON.stringify(a) === JSON.stringify(b), `host component, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
-    } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
+      line(JSON.stringify(a) === JSON.stringify(b), `host component${timed ? " with time" : ""}, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
+    } catch (e) { line(false, `host component${timed ? " with time" : ""}, ${what}: ${(e as Error).message}`); }
   }
   if (before === undefined) delete process.env.VIZ_SELFCHECK_ENCODING; else process.env.VIZ_SELFCHECK_ENCODING = before;
 }
@@ -301,8 +303,8 @@ service X { provides p: C }`;
   } catch (e) { line(false, `a host's state with the name #1000000000: ${(e as Error).message}`); }
 }
 
-// ---- with time, nothing of the component is inspected: a Proxy adapter that refuses every reflection still gets a
-// verdict (the search with time keeps its text keys)
+// ---- nothing of a host's component is inspected: a Proxy adapter that refuses every reflection still gets a verdict (with
+// time here; its states are kept as canonical's texts)
 {
   const ex = path.join(root, "examples", "charge-timeout");
   const model = buildModel(parse(fs.readFileSync(path.join(ex, "service.viz"), "utf8"), "service"), parse(fs.readFileSync(path.join(ex, "component.viz"), "utf8"), "component"));

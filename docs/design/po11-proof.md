@@ -66,6 +66,9 @@ report alone, and with it, for both, which carry the same list.
   `receive` throws a `StepError`, the response is the one its `cause` gets today (status 400 for a `BadMessage`,
   500 with `"outcome": "error"` otherwise), plus a `breach` field with the list, the same field as a `Delivery`'s.
   (A `BadMessage` is thrown before any monitor runs, so it never comes with a list; the rule covers it anyway.)
+  Since 0.2 two things are left out of that answer, and only of it: what a pure external answered, where it gave two
+  answers (the breach says that it did, and `onBreach` has the values); and the cause and the list of an error that a
+  function of the host let through, which are not of this step (500, `"the step failed"`, and the host is told).
 - *Its own timers* (`fire` and `timeout`, which the adapter calls itself). A non-empty `breach` of a `Delivery`,
   and the list of a `StepError`, go to the runtime's `onBreach` when the host set it (the runtime already called
   it), and otherwise to the adapter's `onError`, or to standard error when that is not set either. Independently,
@@ -239,7 +242,7 @@ error of its report (an `onBreach` that threw) goes with it as its `hookError` (
 entry met several, all of them as one `SeveralErrors`, so the HTTP adapter reports each for a timer. An entry that ends with another error (a message its
 port does not have, a request of a stale run, the store's, the first of several of the host) keeps it too, and every other error the entry met
 is its `hostError`: one place, the entry's end, reads them once and puts them together, so none is lost (a notice when
-the error thrown cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9).
+the error thrown cannot hold them; the error of an `onOwed` or an `onNotice` is no error of the entry, and is written to standard error; durable-proof.md 3.9).
 Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance
 of the work (at the restart, the work on that instance only); a store breach of another instance, or a peer's stop or
 store breach, thrown through a callback or a transport, is a host error. A transport that throws before it answered
@@ -296,9 +299,9 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
 **The two cases where the commit records no step (M4b-2).**
-- *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, but its attempt
-  observed the world: the clock, the host's tz data, the counters. Solution (i), one rule of what is kept, of occurrence
-  identity and of absorption:
+- *A unit refused whole* (3.7: a member is deferred, or its step is refused or throws). Nothing of the unit is
+  committed, but its attempt observed the world: the clock, the host's tz data, the counters. Solution (i), one rule
+  of what is kept, of occurrence identity and of absorption:
   - *What is kept.* The observation commit of a refused unit holds the instance before the unit with what the attempt
     observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which clocks), the
     counters' readings with the moves back they spent and the origin (A2), and the counts of the observations (below).

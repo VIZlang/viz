@@ -8,6 +8,10 @@
 //           that are copies;
 //   check   CHECK on a correct chain passes; each kind of witness (K0 to K6) is reported, a fenced check is not a
 //           breach, and the breach names what 5.5 lists;
+//   texts   5.6 and 6.3: what a commit stores of each record, and what each hash is of, are its canonical bytes (the definition
+//           written again in test/texts.ts), and the texts of a fixed chain are those of the versions before; a value changed after its
+//           text was made or read is hashed and stored as changed; a store's text that is not canonical checks as the same
+//           value, and a damaged one is the breach it was;
 //   rule    the deletion rule of 3.4, clause by clause (D1; settled; acknowledged and out of the response index; D2's
 //           holds and their lifts);
 //   g2      G2 (8.2), on a small runtime written here over the real store and CHECK (M4a wrote the real one): for each
@@ -43,6 +47,7 @@ import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Pla
 import * as P5 from "./durable-p5.js";
 import * as O6 from "./durable-op6.js";
 import { checkNames } from "./names.js";
+import { CHANGES, NOT_CANONICAL, chainSpec, hashText, hashesOf, long, ownEmpty, plain, readAgain, remade, type Changed } from "./texts.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +92,8 @@ const MUTATIONS: Mutation[] = [
   { name: "breach-tombs-unnamed", gate: "check", what: "R6: a breach does not name the tombstones", file: "check.ts", from: "tombs: [...(D.state?.man.tomb ?? [])]", to: "tombs: []" },
   { name: "echo-any-sender", gate: "rule", what: "O2 (a): the echo of one VIZ sender lifts the holds of another's records", file: "rule.ts",
     from: " && r?.kind === \"commit\" && r.input?.from === s.echo.from)", to: ")" },
-  { name: "commit-hprev-lost", gate: "ref", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? sha256(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hprev-lost", gate: "ref", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? stateHash(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hprev-whole", gate: "ref", what: "I2-F5: `hprev` is of the whole state record read, and not its commit's `hstate`", file: "rule.ts", from: "const hprev = read ? stateHash(read) : null;", to: "const hprev = read ? sha256(read) : null;" },
   { name: "commit-hstate-lost", gate: "ref", what: "3.3: the commit record without the hash of its state record", file: "rule.ts", from: "hstate: sha256(state)", to: "hstate: \"\"" },
   { name: "manifest-input-lost", gate: "ref", what: "3.3: the manifest without the ids of its input", file: "rule.ts", from: "input: input ? [...input.ids] : null, n: outbox.length", to: "input: null, n: outbox.length" },
   { name: "commit-trace-lost", gate: "ref", what: "3.3: the commit record without the step's trace", file: "rule.ts", from: "trace: s.trace ?? null", to: "trace: null" },
@@ -95,16 +101,41 @@ const MUTATIONS: Mutation[] = [
     from: "const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));", to: "const live = [...m.values()].reverse();" },
   { name: "prepare-damaged-read", gate: "ref", what: "3.3: a commit computed from a read without its own commit record", file: "rule.ts", from: "if (read && head?.kind !== \"commit\") throw", to: "if (false) throw" },
   { name: "canonical-unsorted", gate: "ref", what: "5.6: the keys of an object in the order they were written", file: "canonical.ts", from: "!== undefined).sort()", to: "!== undefined)" },
-  { name: "canonical-unsafe-number", gate: "ref", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(v)) throw", to: "if (false) throw" },
+  { name: "canonical-unsafe-number", gate: "ref", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(u)) throw", to: "if (false) throw" },
   { name: "model-conflict-first", gate: "ref", what: "durable-op6.md 3.1: a commit of a fenced generation on another version answers conflict (a breach, where a fence is none)", file: "memory.ts",
     from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";\n    if (g < this.F) return \"fenced\";\n    if (g !== this.F) return \"conflict\";" },
-  { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (this.has(x, k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
+  { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "for (const k of t.recs.keys()) if (this.has(x, k)) throw", to: "for (const k of t.recs.keys()) if (false) throw" },
   { name: "model-list-stateless", gate: "ref", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
     from: ".filter(([, i]) => i.reg !== null || i.recs.size > 0)", to: ".filter(([, i]) => i.reg !== null)" },
   { name: "stop-record-again", gate: "ref", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
   { name: "faulty-ungated", gate: "ref", what: "8.2: the faulty store applies an operation of a fenced generation though SA2g holds", file: "faulty.ts", from: "return this.anyGen || g >= this.inner.generation();", to: "return true;" },
   { name: "faulty-stale-nothing", gate: "ref", what: "8.2: the faulty store's lost update applies nothing", file: "faulty.ts",
     from: "if (p.kind === \"stale\") { for (const o of ops) this.apply(x, o); return \"ok\"; }", to: "if (p.kind === \"stale\") return \"ok\";" },
+  { name: "kept-unasked", gate: "texts", what: "5.6 (CT): the text of a value taken though the value was changed since", file: "canonical.ts", from: "if (k && still(u, k.parts, 0) >= 0)", to: "if (k)" },
+  { name: "kept-never-used", gate: "texts", what: "5.6 (CT): no kept text is used: each is made at every hash", file: "canonical.ts", from: "if (k && still(u, k.parts, 0) >= 0)", to: "if (k && still(u, k.parts, 0) < -1)" },
+  { name: "kept-any-object", gate: "texts", what: "5.6 (CT): an object in the place of another is not seen", file: "canonical.ts", from: "if (!Object.is(v, parts[at++])) return -1;", to: "const was = parts[at++]; if (!Object.is(v, was) && !(typeof v === \"object\" && v !== null && typeof was === \"object\" && was !== null)) return -1;" },
+  { name: "kept-long-by-start", gate: "texts", what: "5.6 (CT): a long text is compared by its length and its first characters", file: "canonical.ts", from: "if (!Object.is(v, parts[at++])) return -1;", to: "const was = parts[at++]; if (!Object.is(v, was) && !(typeof v === \"string\" && typeof was === \"string\" && v.length > 64 && v.length === was.length && v.slice(0, 64) === was.slice(0, 64))) return -1;" },
+  { name: "kept-whatever-it-holds", gate: "texts", what: "5.6 (CT): the text of many small values is kept, and their parts with it", file: "canonical.ts", from: "return chars >= 32 * parts;", to: "return true;" },
+  { name: "string-pair-split", gate: "texts", what: "5.6: a long string is cut between the halves of a pair (each is then escaped)", file: "canonical.ts", from: "=== 0xd800) end--;", to: "=== 0xd800) end += 0;" },
+  { name: "kept-value-unasked", gate: "texts", what: "5.6 (CT): a value that differs from the one its text was made of is not seen", file: "canonical.ts", from: "if (!Object.is(v, parts[at++])) return -1;", to: "at++;" },
+  { name: "kept-names-unasked", gate: "texts", what: "5.6 (CT): a field under another name is not seen", file: "canonical.ts", from: "if (at < 0 || k !== parts[at++]) return -1;", to: "if (at < 0) return -1; at++;" },
+  { name: "kept-count-unasked", gate: "texts", what: "5.6 (CT): a field that is gone from the end of a value is not seen", file: "canonical.ts", from: "ks.length !== parts[at++]) return -1;", to: "at++ < 0) return -1;" },
+  { name: "kept-length-unasked", gate: "texts", what: "5.6 (CT): an element that is gone from the end of a value is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "at++;" },
+  { name: "kept-longer-unasked", gate: "texts", what: "5.6 (CT): an array that is longer than it was is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "if (v.length < (parts[at++] as number)) return -1;" },
+  { name: "kept-not-plain", gate: "texts", what: "5.6 (CT): an object that is not plain any more is written by its kept text", file: "canonical.ts", from: "if ((proto !== Object.prototype && proto !== null) || ks", to: "if (ks" },
+  { name: "kept-accessor-asked", gate: "texts", what: "5.6 (CT): an accessor in the place of a field is asked, and what it answers taken for data", file: "canonical.ts", from: "Object.getOwnPropertyDescriptor(o, k)?.value", to: "(o as Record<PropertyKey, unknown>)[k]" },
+  { name: "commit-reads-again", gate: "texts", what: "2.3: the version beside the register is read from the caller's record after its text was made", file: "memory.ts", from: "return { ...r };", to: "return r;" },
+  { name: "commit-key-read-again", gate: "texts", what: "2.3: a record's key is of another read of it than its text", file: "memory.ts", from: "const k = keyOf(r);", to: "const k = keyOf(one);" },
+  { name: "commit-array-any", gate: "texts", what: "2.1: a record that is an array, whose text has none of its fields", file: "memory.ts", from: "if (![Object.prototype, null].includes(", to: "if (!Array.isArray(r) && ![Object.prototype, null].includes(" },
+  { name: "commit-id-any", gate: "texts", what: "2.1: a key made of a commit id that is no string", file: "memory.ts", from: "if (typeof r.c !== \"string\") throw", to: "if (false) throw" },
+  { name: "commit-version-any", gate: "texts", what: "2.1: a key made of a version that is no whole number, or such a version compared", file: "memory.ts", from: "if (!Number.isSafeInteger(r.v)) throw", to: "if (false) throw" },
+  { name: "commit-number-any", gate: "texts", what: "2.1: a key made of an entry's number that is no whole number", file: "memory.ts", from: "if (entry && (r as StoredRecord).kind", to: "if (false && (r as StoredRecord).kind" },
+  { name: "commit-deletes-any", gate: "texts", what: "2.3: a key to delete that is no string taken", file: "memory.ts", from: "if (typeof k !== \"string\") throw", to: "if (false) throw" },
+  { name: "commit-asked-once", gate: "texts", what: "2.3: a commit that an accessor of T made while T was read is not seen", file: "memory.ts", from: "    if (since) return since;\n", to: "" },
+  { name: "insert-key-read-again", gate: "texts", what: "2.3: the key of a record inserted is of another read of it than its text", file: "memory.ts", from: "k = keyOf(one);", to: "k = keyOf(r);" },
+  { name: "commit-deletes-late", gate: "texts", what: "2.3: the keys to delete are read after the store has changed", file: "memory.ts", from: "del: [...del] };", to: "get del() { return [...T.del]; } };" },
+  { name: "text-not-canonical", gate: "texts", what: "6.3: the store keeps a record's text with its keys in the order they were given in", file: "memory.ts", from: "    recs.set(k, canonical(r));", to: "    recs.set(k, JSON.stringify(r));" },
+  { name: "no-K3", gate: "texts", what: "K3 removed: a record whose stored text was damaged is not named (an entry of an earlier commit passes)", file: "check.ts", from: "if (r && sha256(r) !== e.hash)", to: "if (false)" },
   { name: "no-K6", gate: "check", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
     from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
 ];
@@ -177,9 +208,8 @@ function gateRef(M: M, f: Fails): void {
   const keys = I2.state.man.live.map((e) => e.key);
   // (the state record holds the commit record's hash and the commit record the state's: the state's is taken with that
   // one hash empty)
-  const S2 = structuredClone(I2.state);
-  S2.man.live.find((e) => e.key === M.commitKey(2, I2.state.c))!.hash = "";
-  f.ok(I1.state.man.hprev === null && I2.state.man.hprev === M.sha256(I1.state) && I2.commit.hprev === I2.state.man.hprev && I2.commit.hstate === M.sha256(S2)
+  // (and the next commit takes the same hash of the record that it reads, so that its `hprev` is the `hstate` of the commit before)
+  f.ok(I1.state.man.hprev === null && I2.state.man.hprev === hashText(plain(ownEmpty(I1.state))) && I2.state.man.hprev === I1.commit.hstate && I2.commit.hprev === I2.state.man.hprev && I2.commit.hstate === hashText(plain(ownEmpty(I2.state)))
     && I2.state.man.input?.join() === "m1,m2" && JSON.stringify(I2.commit.trace) === '{"t":1}' && JSON.stringify(I2.commit.response) === '{"ok":1}' && keys.join() === [...keys].sort().join(),
     "a commit holds the hashes of the state record it read and of its own, the ids of its input, its response and its trace, and its live keys in order");
   f.ok(M.check(si.read(x), { g: 1, expect: I2.state.c }).verdict === "pass", "a commit of eleven messages checks (K5 hashes them in the order of their numbers)");
@@ -827,9 +857,142 @@ function gateModels(M: M, f: Fails): void {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// gate texts: what is stored of a commit and hashed, against the definition of 5.6 written a second time (test/texts.ts)
+
+const TEXTS = "2360dfe02fc8dc3a214112258d2354f4a8997f753236cfde77b5ea18d83d14f8";
+
+function gateTexts(M: M, f: Fails): void {
+  const throws = (fn: () => unknown) => { try { return `gives ${String(fn())}`; } catch (e) { return e instanceof TypeError ? "is refused" : `throws ${String(e)}`; } };
+  // a chain of commits: each hash is of the canonical bytes of its record, and the store keeps those bytes
+  const s = new M.MemoryStore({ id: "S" }), x = "x", all: string[] = [];
+  s.fence(1);
+  const kept = () => { const i = (s as unknown as { xs: Map<string, { reg: string | null; recs: Map<string, string> }> }).xs.get(x)!; return { reg: i.reg, recs: i.recs }; };
+  let prev: Txn["state"] | null = null;
+  const same: string[] = [];
+  for (let n = 1; n <= 40; n++) {
+    if (n === 15 || n === 30) s.fence(s.generation() + 1);
+    const D = s.read(x), spec = chainSpec(D, n, s.generation()), T = M.prepare({ ...spec, read: D });
+    if (plain(M.prepare({ ...chainSpec(structuredClone(D), n, s.generation()), read: structuredClone(D) })) !== plain(T)) same.push(`commit ${n}: computed from a copy of the read, it is another`);
+    same.push(...hashesOf(T, prev).map((w) => `commit ${n}: ${w}`));
+    if (s.commit(x, D.state?.v ?? 0, s.generation(), T) !== "ok") { same.push(`commit ${n} is refused`); break; }
+    const at = kept();
+    if (at.reg !== plain(T.state)) same.push(`commit ${n}: the register is not the canonical text of the state record`);
+    for (const r of [T.commit, ...T.outbox]) if (at.recs.get(M.keyOf(r)) !== plain(r)) same.push(`commit ${n}: ${M.keyOf(r)} is not kept as its canonical text`);
+    if (M.check(s.read(x), { g: s.generation(), expect: T.state.c }).verdict !== "pass") same.push(`commit ${n} does not check`);
+    all.push(at.reg ?? "", ...[...at.recs].sort(([a], [b]) => (a < b ? -1 : 1)).flat());
+    prev = T.state;
+  }
+  f.ok(!same.length, `what a commit stores and hashes is not the canonical bytes: ${same.slice(0, 3).join("; ")} (${same.length})`);
+  f.ok(hashText(all.join("\n")) === TEXTS, `the texts of the chain are not those of the version before (${hashText(all.join("\n"))})`);
+  // a value changed after its text was made or read: the text is the value's, in the check, in the next commit and in the store
+  const g = s.generation(), v = s.read(x).state!.v;
+  for (const [what, change, verdict] of CHANGES) {
+    const D = s.read(x), o = [...D.records.values()].find((r) => r.kind === "outbox" && r.v === v) as Real.OutboxEntry;
+    change(o as unknown as Changed);
+    const copy: Snapshot = { ...D, records: new Map([...D.records].map(([k, r]) => [k, r === o ? remade(r) : r])) };
+    const said = (E: Snapshot) => throws(() => { const r = M.check(E, { g }); return r.verdict === "breach" ? r.failed.join("; ") : r.verdict; });
+    f.ok(said(D) === said(copy) && said(D).includes(verdict), `a record read, then changed (${what}): the check ${said(D)}; of a copy it ${said(copy)}; expected: ${verdict}`);
+    f.ok(throws(() => M.canonical(o)) === throws(() => plain(o)) && throws(() => M.canonical([o])) === throws(() => plain([o])), `a record read, then changed (${what}): its canonical text ${throws(() => M.canonical(o)).slice(0, 200)}`);
+    // and the entry of a commit, changed between the commit's computation and the store
+    const D1 = s.read(x), T = M.prepare({ ...chainSpec(D1, 41, g), read: D1 }), t = new M.MemoryStore();
+    t.fence(1);
+    change(T.outbox[0] as unknown as Changed);
+    const want = throws(() => plain(T.outbox[0])), got = throws(() => { t.insert(x, T.outbox[0]!); return (t as unknown as { xs: Map<string, { recs: Map<string, string> }> }).xs.get(x)!.recs.get(M.keyOf(T.outbox[0]!)); });
+    f.ok(want === got, `an entry changed after its commit was computed (${what}): the store ${got.slice(0, 200)}`);
+  }
+  // a record changed at its very end, where nothing after it would show the change
+  for (const [what, end, change] of [
+    ["its last element less", ["a", "b"], (e) => { (e as string[]).pop(); }],
+    ["its last field less", { a: 1, b: 2 }, (e) => { delete (e as Record<string, unknown>).b; }],
+    ["its last field under another name", { a: 1, b: 2 }, (e) => { const o = e as Record<string, unknown>; o.c = o.b; delete o.b; }],
+    ["an element more, and the parts after it as they were", { a: ["x"], b: "b" }, (e) => { const o = e as { a: string[]; b?: string }; o.a.push("b"); o.b = undefined; }],
+  ] as [string, unknown, (end: unknown) => void][]) {
+    const t = new M.MemoryStore();
+    t.insert(x, { kind: "outbox", v: 1, c: "c.1", j: 1, queue: { port: "q" }, message: long(4000), zz: end } as unknown as Real.OutboxEntry);
+    const o = [...t.read(x).records.values()][0] as unknown as { zz: unknown };
+    change(o.zz);
+    f.ok(Object.keys(o).at(-1) === "zz" && M.canonical(o) === plain(o), `a record read, then changed at its end (${what}): its canonical text ends in ${M.canonical(o).slice(-40)}`);
+  }
+  // a field or an element that is an accessor, which answers otherwise the second time: the check and the text are those of a value with no kept text
+  for (const [what, at] of [["a field", (o) => [o.message, "text"]], ["an element", (o) => [o.message.list, 0]]] as [string, (o: Changed) => [object, PropertyKey]][]) {
+    const said = [s.read(x), structuredClone(s.read(x))].map((E) => {
+      const o = [...E.records.values()].find((r) => r.kind === "outbox" && r.v === v) as unknown as Changed, [of, k] = at(o), was = Reflect.get(of, k) as unknown;
+      let n = 0;
+      Object.defineProperty(of, k, { enumerable: true, configurable: true, get: () => (n++ ? "another" : was) });
+      const r = [JSON.stringify(M.check(E, { g }))];
+      n = 0;
+      return [...r, M.canonical(o), M.canonical(o)].join(" ");
+    });
+    f.ok(said[0] === said[1] && said[0]!.includes("does not hash to its hash"), `${what} of a record read is an accessor: ${said[0]!.slice(0, 200)}; with no kept text ${said[1]!.slice(0, 200)}`);
+  }
+  // a state record whose version throws, or is another, when it is read again, and keys to delete that throw: a commit applies whole or
+  // not at all, and the version the store compares is the one it holds
+  for (let nth = 1; nth <= 4; nth++) for (const what of ["throws", "is another"]) for (const by of ["commit", "write"] as const) {
+    const t = new M.MemoryStore(), y = "y";
+    t.fence(1);
+    const T = M.prepare({ ...chainSpec(t.read(y), 1, 1), read: t.read(y) }), v1 = T.state.v;
+    let n = 0;
+    Object.defineProperty(T.state, "v", { enumerable: true, get: () => { if (++n < nth) return v1; if (what === "throws") throw new Error("read again"); return 9; } });
+    const got = throws(() => (by === "commit" ? t.commit(y, 0, 1, T) : t.write(y, T.state))), E = t.read(y), took = E.state !== null;
+    f.ok(t.version(y) === (E.state?.v ?? 0) && took === !got.startsWith("throws") && (by === "write" || E.records.has(M.keyOf(T.commit)) === took), `a version that ${what} at its read ${nth}: ${by} ${got}; the store compares ${t.version(y)} and holds ${E.state?.v}, the commit record is ${E.records.has(M.keyOf(T.commit)) ? "" : "not "}there`);
+  }
+  const again = readAgain(() => { const t = new M.MemoryStore(); t.fence(1); return t; }, (t) => t);
+  f.ok(!again.length, `a transaction whose fields do not stay as they were: ${again.slice(0, 3).join("; ")} (${again.length})`);
+  for (let nth = 2; nth <= 4; nth++) {
+    const t = new M.MemoryStore(), r = { kind: "outbox", v: 1, c: "c.1", j: 1, queue: { port: "q" }, message: 1 } as Real.OutboxEntry;
+    let n = 0;
+    t.insert(x, Object.defineProperty(r, "c", { enumerable: true, get: () => (++n < nth ? "c.1" : "zz.9") }));
+    const [[k, had]] = [...t.read(x).records] as [[string, StoredRecord]];
+    f.ok(k === M.keyOf(had), `a record inserted whose id is another from its read ${nth} on: ${k} holds ${M.keyOf(had)}`);
+  }
+  {
+    const t = new M.MemoryStore(), y = "y";
+    t.fence(1);
+    const T = Object.defineProperty(M.prepare({ ...chainSpec(t.read(y), 1, 1), read: t.read(y) }), "del", { get: () => { throw new Error("no keys"); } });
+    const got = throws(() => t.commit(y, 0, 1, T));
+    f.ok(got.startsWith("throws") && t.read(y).state === null, `keys to delete that throw: the commit ${got}, and the store holds ${t.read(y).state === null ? "nothing" : "its state record"}`);
+  }
+  { // a state record read, then changed: the next commit's `hprev` is of what it was computed from
+    const D = s.read(x); (D.state!.payload as { deep: { list: unknown[] } }).deep.list.push("later");
+    f.ok(M.prepare({ ...chainSpec(D, 41, g), read: D }).state.man.hprev === hashText(plain(ownEmpty(D.state!))), "a state record read, then changed: `hprev` is not of the changed record");
+  }
+  { // how often a long text is written out in a step: of what was read, never, for all its hashes in the check and in the next commit; of what
+    // is computed, at each hash and in the store. What holds many small values is written out anew
+    const real = JSON.stringify, made = (fn: () => void): number => { let n = 0; JSON.stringify = ((v: unknown, ...a: []) => { if (typeof v === "string" && v.length >= 4000) n++; return real(v, ...a); }) as typeof JSON.stringify; try { fn(); } finally { JSON.stringify = real; } return n; };
+    const t = new M.MemoryStore(), y = "y", g1 = 1, ns: number[] = [];
+    t.fence(g1);
+    let T!: Txn;
+    for (let n = 1; n <= 2; n++) {
+      const D1 = t.read(y);
+      ns.push(made(() => { M.check(D1, { g: g1 }); }), made(() => { T = M.prepare({ ...chainSpec(D1, n, g1), read: D1 }); }), made(() => { if (t.commit(y, n - 1, g1, T) !== "ok") throw new Error("no commit"); }), made(() => { M.check(t.read(y), { g: g1 }); }));
+    }
+    f.ok(ns.join() === "0,3,2,0,0,5,3,0", `the long texts written out by a check, a commit's computation, the store and the check of what it has, for two commits with one long text in the state and one and two in the outbox: ${ns.join(", ")}`);
+    const many = { long: long(4000), list: Array.from({ length: 2000 }, (_, i) => ({ i })) }, D3 = t.read(y);
+    if (t.commit(y, 2, g1, M.prepare({ ...chainSpec(D3, 3, g1), read: D3, payload: many, outbox: [] })) !== "ok") throw new Error("no commit");
+    const D4 = t.read(y);
+    f.ok(made(() => { M.canonical(D4.state); }) === 1, "the text of a list of many small values is kept, whose parts take more than it");
+  }
+  // a long string is written in parts: its text and its hash are those of the whole, wherever a pair of surrogates, or half of one, lies
+  for (const at of [65_534, 65_535, 65_536, 131_070, 131_071, 131_072]) for (const what of ["\u{1f600}", "\ud83d", "\ude00", "\ude00\ud83d", "\"\\\n", "\u00e9"]) {
+    const v = { a: `${"x".repeat(at)}${what}${"y".repeat(70_000)}` };
+    f.ok(M.canonical(v) === JSON.stringify(v) && M.sha256(v) === hashText(JSON.stringify(v)), `a string with ${JSON.stringify(what)} at ${at} is not written as JSON.stringify writes it`);
+  }
+  // a store of the host, whose text is JSON and not canonical, and one whose text is damaged
+  const D = s.read(x);
+  const raw = (to: (text: string, k: string) => string): Snapshot => ({ F: D.F, state: JSON.parse(to(plain(D.state), "")) as Snapshot["state"], records: new Map([...D.records].map(([k, r]) => [k, JSON.parse(to(plain(r), k)) as StoredRecord])) });
+  const at = M.outboxKey(v, D.state!.c, 1), next = plain(M.prepare({ ...chainSpec(D, 41, g), read: D }));
+  for (const [what, to] of NOT_CANONICAL) {
+    const E = raw(to);
+    f.ok(plain(E.state) === plain(D.state) && to(plain(D.state)) !== plain(D.state) && M.check(E, { g }).verdict === "pass" && plain(M.prepare({ ...chainSpec(E, 41, g), read: E })) === next, `a store's text ${what}: the check says ${JSON.stringify(M.check(E, { g })).slice(0, 200)}`);
+  }
+  const bad = M.check(raw((t, k) => (k === at ? t.replace("the message", "the massage") : t)), { g });
+  f.ok(bad.verdict === "breach" && bad.failed.join("; ") === `K5: the outbox entries of ${D.state!.c} do not hash to hout; K3: ${at} does not hash to its hash in live`, `a store's text damaged: ${JSON.stringify(bad).slice(0, 300)}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 const GATES: [string, (M: M, f: Fails) => void][] = [
-  ["ref", gateRef], ["check", gateCheck], ["rule", gateRule], ["g2", gateG2], ["p5run", gateP5run], ["op6", gateOp6], ["models", gateModels],
+  ["ref", gateRef], ["check", gateCheck], ["texts", gateTexts], ["rule", gateRule], ["g2", gateG2], ["p5run", gateP5run], ["op6", gateOp6], ["models", gateModels],
 ];
 
 async function main(): Promise<number> {

@@ -421,8 +421,9 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
   the monitor reports the budget **unconfirmed**, and every verdict that depends on `loss` is reported as unconfirmed,
   not "safe within budget", until enough unknowns are resolved. Until N7
   closes, every verdict that depends on a budget says so. Check: MON + CT. Target 0.2 (losses), 0.4 (N7). P1. Deps:
-  D-FT-1. Status: gap for losses (http.ts reports a loss to `onLost` without comparing it to `loss`; the ledger of
-  durable-proof.md 1.3 monitors copies only under Theorem 1').
+  D-FT-1. Status: built for `L` in 0.2 (M6d, item2-proof.md 4.8): the breach `message_lost`. Copies are monitored under
+  Theorem 1' only. `U` is not kept and "unconfirmed" is not reported: in 0.2 only `serveHttp` gives up an unknown
+  outcome, as it closes, and `onLost` and the trace say so. Open: one rule for a port with `loss` and `dup` (4.8).
 
 ### 1.6 Fencing, leases and locks (D-FEN)
 
@@ -554,8 +555,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   writes to two stores can be stated and their races found; both are corpus examples. Check: ES (N8). Target 0.4.
   P0. Deps: N8. Status: gap.
 - **D-CON-4, causality.** The trace checker computes happens-before; a property can state causal delivery; a causal
-  delivery mode, if offered, is proved. The spec's "Reordering changes no verdict" is stated as a fact about one queue,
-  not about messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
+  delivery mode, if offered, is proved. The spec's "What reordering changes" is stated of one queue,
+  not of messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
   N8. Status: gap.
 - **D-CON-5, ordering scope declared.** Each native service's contract states its ordering scope (per queue, per group
   key, per partition) and its consistency model as fields; a property that needs an order beyond the scope is refused
@@ -727,7 +728,7 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   that deduplication does not cover it (today it "is neither recorded nor recognized", spec "Keys, conversations and
   instances"). Check: CT. Target 0.2. P0. Deps: —. Status: gap.
 - **D-E2E-6, ids never repeat.** Every outgoing id is unique across restarts, failovers and restores; the `fresh:
-  "model"` option of `RuntimeOptions` (the smallest `#n` not in the state, index.ts) is refused in durable mode.
+  "model"` option of `RuntimeOptions` (the smallest `#n` not in the state before the step, index.ts) is refused in durable mode.
   Check: CT + WP. Target 0.2. P1. Deps: —. Status: gap.
 - **D-E2E-7, reconciliation.** A system-level monitor: for each key, the inputs a producer saw confirmed equal those
   applied or parked at the receiver once quiet (the runtime's counterpart of N8's target). Check: MON + FI. Target
@@ -1026,12 +1027,12 @@ horizon in 0.4 (D-MSG-10, Q6).
   memory are cases to check. Action: the history checker of D-CON-1 as the gate of every such claim.
 - **F14. The spec's partitioned-log row is an approximation.** docs/spec.md, "Brokers (0.1)": a partitioned log is
   declared as "`order fifo` per partition key, `redeliver`". Action: say so in the spec now (D-MSG-4).
-- **F15. Lost messages are not compared with the `loss` budget in 0.2.** http.ts calls `onLost` and nothing counts
-  it; the ledger of durable-proof.md 1.3 monitors budgets for copies under Theorem 1' only. Action: D-FT-10.
+- **F15. Lost messages were not compared with the `loss` budget.** http.ts called `onLost` and nothing counted
+  it; the ledger of durable-proof.md 1.3 monitors budgets for copies under Theorem 1' only. Closed in 0.2: D-FT-10.
 - **F16. Requests without an id fall out of deduplication silently.** docs/spec.md, "Keys, conversations and
   instances": "A message without an id is neither recorded nor recognized." Action: D-E2E-5.
 - **F17. `fresh: "model"` reissues ids after a rollback.** index.ts, `RuntimeOptions.fresh`: "the smallest `#n` not in
-  the instance's state". Harmless in tests; refused in durable mode (D-E2E-6).
+  the instance's state before the step". Harmless in tests; refused in durable mode (D-E2E-6).
 - **F18. Documentation drift.** docs/spec.md, "Known limitations (0.x preview)": "There is no time or expiry", while
   the spec defines time, timers, dates and timelines; docs/limitations.md is titled "(0.1)". Action: D-SYS-7.
 - **F19. A gate with lossy state storage.** durable-p5.md, section 6: the bounded check of P5 keeps 64-bit

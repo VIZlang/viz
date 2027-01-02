@@ -256,7 +256,7 @@ service, and a differential test:
 
 - **Two layers.**
   - **Control logic in VIZ:** a queue, a log partition, a group coordinator and a cache shard are `per` instances in the
-    standard library, checked with `viz check` and compiled with `viz gen`. The cutoff theorem covers any number of them.
+    standard library, checked with `viz check` and compiled with `viz gen`. The cutoff theorem (cutoff-proof.md) covers any number of them.
   - **Data in the runtime:** message bodies are opaque values whose bytes live in the storage engine.
 - **Storage: VIZ's own engine from the start.** `node:sqlite` is not allowed, so there is no SQLite phase. The engine
   is log-structured:

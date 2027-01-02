@@ -3,18 +3,18 @@
 // fixed set of operators, each behind a switch, and runs the searches of the reference, held to the rules, on the programs
 // of run-timed.ts --frontend that reach its place, one mutant at a time, until a rule (or a crash) stops one.
 //
-//   tsx packages/vizlang/test/differential/sweep-rules.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--states N] [--unreached] [--verbose]
+//   tsx packages/vizlang/test/differential/sweep-rules.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--states N] [--judged FILE] [--unreached] [--verbose]
 // (--only: the mutants with TEXT in their name; --skip: not those that FILE names, one on each line; two processes take
 // --part 1/2 and --part 2/2)
 //
-// The operators: a statement is left out (`gone`); a condition, or a part of one, is always or never so (`true`,
-// `false`); a comparison takes or loses its equal case; + and - are exchanged; a number is one more or one less; a result,
-// an outcome, a kind of violation or a direction is another one of its kind; a result has a field less, or one of another
-// kind of result; its events are gone, an event has a field that no event has; an error has another code, place, read or arguments; an action that is not possible is a step. A
+// The operators are those of sweep-mutants.ts. A
 // place no program reaches is counted, and its mutants are not run ("not reached": also a condition that has one value in
 // every program, so that its mutant is the source); nor are those of COPIES, the functions that copy a
 // state or freeze it, which test/share.ts and test/clone.ts compare with a plain copy (the rules hold only that no step
 // changes its state; 11.1 has the reason of each).
+//
+// A mutant that runs past ten times what the source asks is run on, for a rule that says what is wrong; the limit is no verdict. With no such rule its steps are counted, each by itself: one that asks
+// more than a hundred times the most that a step of the source asks on any program here has no end, and the mutant is caught ("one step does not end"). Else it is open, as any other.
 //
 // A mutant that nothing stops is listed as one of two. "a gap": on some program its search is another one (another list of
 // actions, another answer on a state, or another step), and no rule says so. "no effect": every search is the same, step
@@ -25,14 +25,13 @@
 // when the numbers of 11.1 are not those of the run.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
+import { fileURLToPath } from "node:url";
 import type { Inspect, referenceTimed as Reference } from "./regions.js";
 import type { rulesOf as Rules } from "./frontend-rules.js";
 import type { PROGRAMS as Programs, generateFrontend as Generate } from "./generate-frontend.js";
-import { ACCEPTED } from "./sweep-accepted.js";
+import { ACCEPTED, twice } from "./sweep-accepted.js";
+import { counted, TIMES, workshop } from "./sweep-mutants.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -40,133 +39,18 @@ const count = Number(opt("--count") ?? 95), maxStates = Number(opt("--states") ?
 const skip = new Set(opt("--skip") ? fs.readFileSync(opt("--skip")!, "utf8").split(/\r?\n/) : []);
 const [part, parts] = (opt("--part") ?? "1/1").split("/").map(Number);
 if (![count, maxStates, part, parts].every((n) => Number.isInteger(n) && n >= 1) || part > parts) { console.log("the sweep FAILED: a count or a part it cannot take"); process.exit(1); }
+/** `--judged FILE`: the names of the mutants that this sweep gave a verdict, one on each line (sweep-broker.ts --joined reads them) */
+const judged = (name: string) => { if (opt("--judged")) fs.appendFileSync(opt("--judged")!, `${name}\n`); };
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// ---------------------------------------------------------------- the mutants
-interface Mutant { name: string; line: number }
-const mutants: Mutant[] = [];
-/** another of its kind, for the words of a step's result */
-const OTHER: Record<string, string> = {
-  received: "ignored", ignored: "received", discarded: "received", rejected: "refused", refused: "rejected", replayed: "received",
-  runtime_error: "missing_handler", missing_handler: "runtime_error", property: "runtime_error", obligation: "deadlock", deadlock: "obligation",
-  send_outside_protocol: "queue_full", queue_full: "too_many_conversations", too_many_conversations: "send_outside_protocol", ok: "disabled", violation: "ok", "!": "?", "?": "!", "~": "!", "@": "?",
-};
-const COPIES = new Set(["copyJson", "zeroed", "queue", "queues", "conv", "share", "prims", "monitors", "shareHooks", "deepFreeze", "freezeLeaves"]);
-const WORDS = new Set(["k", "kind", "outcome", "dir"]);
-/** The text of the step function with every mutant in it: `vizMutant(i)` is so when the mutant i is the one that runs;
- *  `vizTest(i, j, x)` is x, or true for the mutant i, or false for j; `vizSwap(i, x, y)` is x, or y for the mutant i */
-function schemata(text: string): string {
-  const file = ts.createSourceFile("step.ts", text, ts.ScriptTarget.ESNext, true), K = ts.SyntaxKind;
-  let where = "";
-  const seen = new Map<string, number>();
-  const mutant = (node: ts.Node, what: string): string => {
-    const short = node.getText(file).replace(/\s+/g, " "), base = `${where}: ${short.length > 90 ? `${short.slice(0, 87)}...` : short} -> ${what}`, n = (seen.get(base) ?? 0) + 1;
-    seen.set(base, n);
-    mutants.push({ name: n > 1 ? `${base} (${n})` : base, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1 });
-    return `vizMutant(${mutants.length - 1})`;
-  };
-  const LESS: Partial<Record<ts.SyntaxKind, string>> = { [K.LessThanToken]: "<=", [K.LessThanEqualsToken]: "<", [K.GreaterThanToken]: ">=", [K.GreaterThanEqualsToken]: ">" };
-  const EQUAL = new Set([K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken]);
-  const isTest = (n: ts.Node): boolean => ts.isParenthesizedExpression(n) ? isTest(n.expression) : ts.isPrefixUnaryExpression(n) ? n.operator === K.ExclamationToken
-    : ts.isBinaryExpression(n) && (EQUAL.has(n.operatorToken.kind) || n.operatorToken.kind in LESS || n.operatorToken.kind === K.AmpersandAmpersandToken || n.operatorToken.kind === K.BarBarToken);
-  /** the source text of a node, each of its children written by `emit` */
-  const inner = (node: ts.Node): string => {
-    let out = "", at = node.getStart(file);
-    node.forEachChild((c) => {
-      if (c.getStart(file) < at) return; // a decorator or a comment
-      out += text.slice(at, c.getStart(file)) + emit(c);
-      at = c.end;
-    });
-    return out + text.slice(at, node.end);
-  };
-  const test = (n: ts.Expression, ways: ("true" | "false")[]): string => {
-    const of = (w: "true" | "false") => (ways.includes(w) ? (mutant(n, w), mutants.length - 1) : -1);
-    return `vizTest(${of("true")}, ${of("false")}, ${inside(n)})`;
-  };
-  /** an expression whose own mutants are made, when it is a test that its parent did not take */
-  const inside = (n: ts.Node): string => {
-    if (ts.isParenthesizedExpression(n)) return `(${inside(n.expression)})`;
-    if (ts.isBinaryExpression(n)) {
-      const op = n.operatorToken.kind;
-      if (op === K.AmpersandAmpersandToken) return `(${test(n.left, ["true"])} && ${test(n.right, ["true"])})`;
-      if (op === K.BarBarToken) return `(${test(n.left, ["false"])} || ${test(n.right, ["false"])})`;
-      const l = emit(n.left), r = emit(n.right), sign = n.operatorToken.getText(file);
-      const swap = (to: string) => { mutant(n, to); return `((l, r) => vizSwap(${mutants.length - 1}, l ${sign} r, l ${to} r))(${l}, ${r})`; };
-      if (op in LESS) return swap(LESS[op]!);
-      const string = [n.left, n.right].some((x) => ts.isStringLiteral(x) || ts.isTemplateExpression(x) || /Dir\(|msg$/.test(x.getText(file)));
-      if ((op === K.PlusToken || op === K.MinusToken) && !string) return swap(op === K.PlusToken ? "-" : "+");
-      return `${l} ${sign} ${r}`;
-    }
-    return inner(n);
-  };
-  const emit = (node: ts.Node): string => {
-    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isImportDeclaration(node) || ts.isTypeParameterDeclaration(node)) return node.getText(file);
-    if (ts.isThrowStatement(node)) return node.getText(file); // what cannot be: its condition has its mutants
-    const was = where;
-    if (ts.isVariableDeclaration(node) && node.parent.parent.parent === file) { where = node.name.getText(file); if (COPIES.has(where)) { where = was; return node.getText(file); } }
-    if ((ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name) where = node.name.getText(file);
-    if (ts.isConstructorDeclaration(node)) where = "constructor";
-    if (ts.isClassDeclaration(node)) where = node.name!.text;
-    try {
-      if (ts.isExpressionStatement(node) || ts.isContinueStatement(node) || ts.isBreakStatement(node) && !ts.isCaseClause(node.parent) || (ts.isReturnStatement(node) && !node.expression)) {
-        if (ts.isExpressionStatement(node) && node.expression.getText(file).startsWith("super(")) return node.getText(file);
-        return `{ if (!${mutant(node, "gone")}) { ${inner(node)} } }`;
-      }
-      if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression) && /^\{ k: "disabled"/.test(node.expression.getText(file))) return `return ${mutant(node, "a step")} ? { k: "ok", state: n, events: [] } : ${inner(node.expression)};`;
-      if (ts.isIfStatement(node)) return `if (${test(node.expression, ["true", "false"])}) ${emit(node.thenStatement)}${node.elseStatement ? ` else ${emit(node.elseStatement)}` : ""}`;
-      if (ts.isConditionalExpression(node)) return `(${test(node.condition, ["true", "false"])} ? ${emit(node.whenTrue)} : ${emit(node.whenFalse)})`;
-      if (ts.isWhileStatement(node)) return `while (${test(node.expression, ["true", "false"])}) ${emit(node.statement)}`;
-      if (ts.isForStatement(node)) return `for (${node.initializer ? emit(node.initializer) : ""}; ${node.condition ? test(node.condition, ["true", "false"]) : ""}; ${node.incrementor ? emit(node.incrementor) : ""}) ${emit(node.statement)}`;
-      if (ts.isBinaryExpression(node) || ts.isParenthesizedExpression(node) || ts.isPrefixUnaryExpression(node)) return isTest(node) ? test(node as ts.Expression, ["true", "false"]) : inside(node);
-      if (ts.isPropertyAssignment(node) && ts.isStringLiteral(node.initializer) && WORDS.has(node.name.getText(file)) && OTHER[node.initializer.text]) return `${node.name.getText(file)}: (${mutant(node, `"${OTHER[node.initializer.text]}"`)} ? "${OTHER[node.initializer.text]}" : ${node.initializer.getText(file)})`;
-      if (ts.isNumericLiteral(node) && !ts.isPropertyAssignment(node.parent) || ts.isNumericLiteral(node) && ts.isPropertyAssignment(node.parent) && node.parent.initializer === node) {
-        const n = Number(node.text);
-        return `(${mutant(node.parent, `${node.text} is ${n + 1}`)} ? ${n + 1} : ${n >= 1 ? `${mutant(node.parent, `${node.text} is ${n - 1}`)} ? ${n - 1} : ` : ""}${node.text})`;
-      }
-      if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) { const to = node.kind === K.TrueKeyword ? "false" : "true"; return `(${mutant(node.parent, `${node.getText(file)} is ${to}`)} ? ${to} : ${node.getText(file)})`; }
-      if (ts.isObjectLiteralExpression(node)) {
-        // the fields of a result: one that it has is left out, and one of another kind of result is there
-        const has = (f: string) => node.properties.find((x) => x.name?.getText(file) === f), word = (f: string) => { const x = has(f); return x && ts.isPropertyAssignment(x) && ts.isStringLiteral(x.initializer) ? x.initializer.text : ""; };
-        const bad = word("k") === "violation" || (where.startsWith("check") && !!has("kind")), good = word("k") === "ok" && !!has("events");
-        const changes = (bad || good ? Object.entries(bad ? { property: '"p"', attempted: '{ port: "", dir: "!", msg: "", values: [] }', message: "", calls: "" } : { outcome: '"received"', calls: "" }) : []).flatMap(([f, value]) => (has(f) ? [`if (${mutant(node, `no ${f}`)}) delete o.${f};`] : value ? [`if (${mutant(node, `with ${f}`)}) o.${f} = ${value};`] : []));
-        // ... also those that come with another object (an error's), and the events: each when the result has it
-        if ((bad || good) && has("events") && !/^events: \[\]$/.test(has("events")!.getText(file))) changes.push(`if (o.events.length && ${mutant(node, "events is []")}) o.events = [];`);
-        if (bad && node.properties.some((x) => ts.isSpreadAssignment(x))) for (const f of ["where", "code", "values", ...(/readError/.test(node.getText(file)) ? ["read", "args"] : [])]) if (!has(f)) {
-          changes.push(`if (o.${f} !== undefined && ${mutant(node, `no ${f}`)}) delete o.${f};`);
-          if (f !== "values") changes.push(`if (o.${f} !== undefined && ${mutant(node, `another ${f}`)}) o.${f} = ${f === "args" ? "[...o.args, 0]" : f === "code" ? '"stop.no_action"' : '"x"'};`);
-        }
-        // an event with a field that no event has
-        if (["port", "dir", "msg", "values"].every(has)) changes.push(`if (${mutant(node, "with late")}) o.late = 1;`);
-        if (changes.length) return `((o) => { ${changes.join(" ")} return o; })(${inner(node)})`;
-      }
-      return inner(node);
-    } finally { where = was; }
-  };
-  return emit(file) + "\n";
-}
-
 // ---------------------------------------------------------------- the runs
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-sweep-"));
+const { mutants, run, at, close } = workshop(["test/differential"]);
 let bad = 0;
 const t0 = Date.now();
 try {
-  for (const d of ["src", "tz", "std", path.join("test", "differential")]) fs.cpSync(path.join(pkgDir, d), path.join(tmp, d), { recursive: true });
-  fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(tmp, "package.json"));
-  const step = path.join(tmp, "src", "run", "step.ts");
-  const text = schemata(fs.readFileSync(step, "utf8").replace(/\r\n/g, "\n"));
-  fs.writeFileSync(step, `// @ts-nocheck\n${text}`);
-  const run = { on: -1, hit: new Uint8Array(mutants.length), n: 0, most: Infinity };
-  // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks
-  const asked = () => { if (++run.n > run.most) throw new Error("the search does not end"); };
-  Object.assign(globalThis, {
-    vizMutant: (i: number) => { run.hit[i] = 1; asked(); return run.on === i; },
-    // a mutant that gives the value the source has changes nothing here: it is reached when it gives another one
-    vizTest: (i: number, j: number, x: unknown) => { asked(); const other = x ? j : i; if (other >= 0) { run.hit[other] = 1; if (run.on === other) return !x; } return x; },
-    vizSwap: (i: number, x: unknown, y: unknown) => { asked(); if (x !== y) { run.hit[i] = 1; if (run.on === i) return y; } return x; },
-  });
-  const at = (f: string) => import(pathToFileURL(path.join(tmp, "test", "differential", f)).href);
-  const { referenceTimed } = await at("regions.ts") as { referenceTimed: typeof Reference }, { rulesOf, BACKEND_RANDOM } = await at("frontend-rules.ts") as { rulesOf: typeof Rules; BACKEND_RANDOM: string[] };
-  const { PROGRAMS, generateFrontend } = await at("generate-frontend.ts") as { PROGRAMS: typeof Programs; generateFrontend: typeof Generate };
+  const { referenceTimed } = await at("test/differential/regions.ts") as { referenceTimed: typeof Reference }, { rulesOf, BACKEND_RANDOM } = await at("test/differential/frontend-rules.ts") as { rulesOf: typeof Rules; BACKEND_RANDOM: string[] };
+  const { PROGRAMS, generateFrontend } = await at("test/differential/generate-frontend.ts") as { PROGRAMS: typeof Programs; generateFrontend: typeof Generate };
+  counted((await at("src/run/step.ts") as typeof import("../../src/run/step.js")).Semantics.prototype, run);
   Error.stackTraceLimit = 0;
   const programs = [...PROGRAMS.map((p) => ({ ...p })), ...Array.from({ length: count }, (_, k) => ({ what: `seed ${k + 1}`, ...generateFrontend(k + 1) }))];
   /** one search with the rules: why it stopped, or "", and with `print` a print of all that the step function said; with
@@ -207,6 +91,7 @@ try {
   /** the print of a program up to its names, without a mutant: made when a mutant that only renames asks for it */
   const named = new Map<number, string>();
   const cells = new Set<string>();
+  const start = performance.now();
   const reach = programs.map((p, k) => {
     run.hit.fill(0);
     run.most = Infinity;
@@ -214,12 +99,12 @@ try {
     if (why) throw new Error(`${p.what}: ${why}`);
     return { print, hit: run.hit.slice(), n: run.n };
   });
-  // the shortest searches first: most mutants are seen in the first one that reaches them
-  const cost = programs.map((p) => { const t = performance.now(); search(p, false); return performance.now() - t; });
-  const order = programs.map((_, k) => k).sort((x, y) => cost[x] - cost[y]);
+  const pass = performance.now() - start, end = TIMES * run.long, endCalls = TIMES * run.longCalls;
+  // the searches that ask least first: most mutants are seen in the first one that reaches them (counted, and not timed: the same order on each machine)
+  const order = programs.map((_, k) => k).sort((x, y) => reach[x].n - reach[y].n || x - y);
   const reached = mutants.map((_, i) => i).filter((i) => reach.some((r) => r.hit[i]));
   const mine = reached.filter((i, k) => k % parts === part - 1 && (only === undefined || mutants[i].name.includes(only)) && !skip.has(mutants[i].name));
-  console.log(`${mutants.length} mutants, ${reached.length} in a place that ${programs.length} programs reach (one pass ~${(cost.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s); ${mine.length} are run here`);
+  console.log(`${mutants.length} mutants, ${reached.length} in a place that ${programs.length} programs reach (one pass ~${(pass / 1000).toFixed(1)} s); ${mine.length} are run here`);
   if (args.includes("--unreached")) for (const [i, m] of mutants.entries()) if (!reach.some((r) => r.hit[i])) console.log(`  not reached ${m.line} ${m.name}`);
   // 11.1 of the design gives the numbers of a run with no options: each one is counted here
   if (count === 95 && maxStates === 1_000) {
@@ -230,30 +115,42 @@ try {
   // (the random programs alone, with these budgets, have the faults on the way to a backend)
   const missed = count >= 95 ? BACKEND_RANDOM.filter((c) => !cells.has(c)) : [];
   if (missed.length) { bad++; console.log(`  no random program has these faults on a backend's port: ${missed.join("; ")}`); }
-  const tally = { rule: 0, crash: 0, gap: 0, none: 0, proof: 0, open: 0 };
+  const tally = { limit: 0, rule: 0, crash: 0, endless: 0, gap: 0, none: 0, proof: 0, open: 0 };
   const reasons = new Map(ACCEPTED.flatMap((x) => x.names.map((n) => [n, "proof" in x ? { kind: "proof" as const, why: x.proof, renames: x.renames } : { kind: "open" as const, why: x.open }] as const)));
   // a name of the list that is no mutant, or whose place no program reaches, has no reason to be there
   if (part === 1) for (const n of reasons.keys()) if (!reached.some((i) => mutants[i].name === n)) { bad++; console.log(`  IN THE LIST, and not run: ${n}`); }
+  for (const n of twice(ACCEPTED)) { bad++; console.log(`  TWICE IN THE LIST: ${n}`); }
   if (!mine.length) { bad++; console.log("  no mutant is run: nothing here says that one is caught"); }
   for (const i of mine) {
     const { name, line } = mutants[i], known = reasons.get(name), renames = known?.kind === "proof" && known.renames, seeds = order.filter((k) => reach[k].hit[i]);
     run.on = i;
-    let why = "", by = "", differs = "";
+    let why = "", by = "", differs = "", past = "", endless = "";
+    run.end = end; run.endCalls = endCalls;
     for (const k of seeds) {
-      run.most = 10 * reach[k].n + 100_000;
+      run.most = 10 * reach[k].n + 100_000 + 2 * end; run.endless = ""; // (and what a step without an end needs to show it)
       const r = search(programs[k], !differs && (renames ? "names" : true));
+      // (the limit is no verdict: the mutant is run on, for a rule that says what is wrong)
+      if (run.n > run.most || run.endless) { past ||= programs[k].what; if (run.endless) endless ||= `${programs[k].what}: one step does not end: ${run.endless}`; continue; }
       if (r.why) { why = r.why; by = programs[k].what; break; }
       if (differs) continue;
       if (renames && !named.has(k)) { run.on = -1; named.set(k, search(programs[k], "names").print); run.on = i; }
       if (r.print !== (renames ? named.get(k) : reach[k].print)) differs = programs[k].what;
     }
-    run.on = -1;
+    if (endless && !why) {
+      run.on = -1; run.end = run.endCalls = Infinity; tally.endless++; judged(name);
+      if (verbose) console.log(`  caught ${line} ${name} | ${endless}, past ${end} asked in it, or ${endCalls} calls (the most in the source: ${end / TIMES}, ${endCalls / TIMES})`);
+      if (known) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
+      continue;
+    }
+    run.on = -1; run.end = run.endCalls = Infinity;
+    judged(name);
     if (why) {
       tally[why.includes("a rule of the design is broken") ? "rule" : "crash"]++;
       if (verbose) console.log(`  caught ${line} ${name} | ${by}: ${why.slice(0, 160)}`);
       if (reasons.has(name)) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
       continue;
     }
+    if (past) { tally.limit++; console.log(`  no rule, and the limit on ${past}: ${line} ${name}`); differs ||= past; }
     // a proof says that the search is the same one (`renames`: up to the names in it): it is false when a program's is another
     if (known?.kind === "proof" && differs) { bad++; console.log(`  THE PROOF IS FALSE: ${name}: another search on ${differs}, and the list says: ${known.why}`); }
     tally[known ? known.kind : differs ? "gap" : "none"]++;
@@ -261,7 +158,7 @@ try {
     bad++;
     console.log(`  ${differs ? "A GAP" : "NO EFFECT"} ${line} ${name}${differs ? ` | ${differs}` : ` (${seeds.length} programs)`}`);
   }
-  console.log(`caught by a rule: ${tally.rule}; by a crash of the search: ${tally.crash}; in the list, with a proof: ${tally.proof}, as not held: ${tally.open}; a gap: ${tally.gap}; no effect: ${tally.none} (~${((Date.now() - t0) / 60_000).toFixed(1)} min)`);
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  console.log(`caught by a rule: ${tally.rule}; by a crash of the search: ${tally.crash}; a step does not end: ${tally.endless}; in the list, with a proof: ${tally.proof}, as not held: ${tally.open}; a gap: ${tally.gap}; stopped at the limit and seen by no rule: ${tally.limit}; no effect: ${tally.none} (~${((Date.now() - t0) / 60_000).toFixed(1)} min)`);
+} finally { close(); }
 console.log(bad ? `the sweep FAILED: ${bad} line(s) above, of a mutant with no rule and no reason, a list that is not right, or a number of 11.1` : "the sweep PASSED: every mutant that is run is caught, or in the list with its reason");
 process.exit(bad ? 1 : 0);

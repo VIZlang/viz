@@ -1,0 +1,9 @@
+component SessionImpl for Sessions {
+  timer beat
+  timer expiry
+  on cli?Open  { start beat after 2ms  start expiry after 20ms }
+  on cli?Ask   { send cli!Answer }
+  on cli?Pause { }
+  on beat      { start beat after 2ms }
+  on expiry    { cancel beat  send cli!Expired }
+}

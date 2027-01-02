@@ -12,11 +12,12 @@
 // the nodes of two graphs is a functional bisimulation that preserves them (G3). In milestone M1 both sides are `R`.
 import { canonical, describeProperty } from "../src/check/keyed.js";
 import { DslComponent } from "../src/check/impl.js";
+import { arranger } from "../src/check/broker-orbit.js";
 import { brokerPorts } from "../src/check/brokers.js";
 import type { OracleResult } from "../src/check/oracle.js";
 import { gaps, orderedIn } from "../src/lang/ordered.js";
 import type { RType, Value } from "../src/lang/typecheck.js";
-import { Semantics, type Action, type State } from "../src/run/step.js";
+import { Semantics, type Action, type Event, type State } from "../src/run/step.js";
 import type { Program } from "./broker-corpus.js";
 
 export { describeProperty };
@@ -30,11 +31,13 @@ export class Explorer {
   private readonly width: number;
   private readonly ow: number;
   /** the ports, by index, whose conversations B leaves unordered and whose replies C takes at once */
-  private readonly nb: number[];
+  readonly nb: number[];
   private readonly nc: number[];
-  constructor(readonly p: Program) {
+  /** `Sem`: the step function of a mutated copy, for the gates' mutations. `whole`: that of `viz run`, which forgets no message that waits
+   *  at a broker, and not that of the search */
+  constructor(readonly p: Program, Sem: typeof Semantics = Semantics, whole = false) {
     const impl = new DslComponent(p.component, p.service), per = p.component.per;
-    this.sem = new Semantics(p.service, impl, per ? { per: per.type } : {});
+    this.sem = new Sem(p.service, impl, { ...(per ? { per: per.type } : {}), brokerSearch: !whole });
     if (this.sem.timed || this.sem.lines.length) throw new Error(`${p.name}: the explorer takes programs without time and timelines`);
     if (!p.service.ports.some((x) => x.contract.key)) throw new Error(`${p.name}: no keyed port`);
     this.colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
@@ -53,7 +56,8 @@ export class Explorer {
   get hasC(): boolean { return this.nc.length > 0; }
 
   /** κ: the canonical key. */
-  key(s: State): string { return canonical(s, this.colls, this.ow).key; }
+  key(s: State): string { return this.form(s).key; }
+  form(s: State): { key: string; values: string[] } { return canonical(s, this.colls, this.ow); }
   /** The number of opaque values of a state. */
   values(s: State): number { return canonical(s, this.colls, this.ow).values.length; }
   initial(): State {
@@ -62,8 +66,8 @@ export class Explorer {
     return r.state;
   }
 
-  /** The successor list of a canonical state, in the checker's order; every entry, also past a violation. */
-  successors(s: State): { a: Action; out: Out }[] {
+  /** The successor list of a canonical state, in the checker's order; every entry, also past a violation, with its events. */
+  successors(s: State): { a: Action; out: Out; events: Event[] }[] {
     const present = canonical(s, this.colls, this.ow).values;
     const opaque: Value[] = [...present, ...Array.from({ length: this.width }, (_x, k) => `#${present.length + 1 + k}`)];
     const o = this.ow ? orderedIn(s) : [], ordered: Value[] = [...o, ...gaps(o, this.ow).flat()];
@@ -78,7 +82,7 @@ export class Explorer {
         default: throw new Error(`${this.p.name}: a message field of type ${t.k}`);
       }
     };
-    const outs: { a: Action; out: Out }[] = [];
+    const outs: { a: Action; out: Out; events: Event[] }[] = [];
     for (const a of this.sem.enabled(s, values)) {
       // depth first, false before true, the first order first; a cut drops the action's runs not listed yet (D6)
       const runs = (ext: boolean[], watch: boolean[], order: number[]): boolean => {
@@ -87,9 +91,9 @@ export class Explorer {
           case "need_external": return runs([...ext, false], watch, order) && runs([...ext, true], watch, order);
           case "need_watch": return runs(ext, [...watch, false], order) && runs(ext, [...watch, true], order);
           case "need_order": { for (let i = 0; i < r.n; i++) if (!runs(ext, watch, [...order, i])) return false; return true; }
-          case "cut": outs.push({ a, out: { k: "cut" } }); return false;
-          case "violation": outs.push({ a, out: { k: "violation", what: `${r.kind}${r.property !== undefined ? ` of ${r.property}` : ""}` } }); return true;
-          case "ok": outs.push({ a, out: { k: "edge", to: r.state } }); return true;
+          case "cut": outs.push({ a, out: { k: "cut" }, events: [] }); return false;
+          case "violation": outs.push({ a, out: { k: "violation", what: `${r.kind}${r.property !== undefined ? ` of ${r.property}` : ""}` }, events: r.events }); return true;
+          case "ok": outs.push({ a, out: { k: "edge", to: r.state }, events: r.events }); return true;
           default: throw new Error(`${this.p.name}: ${a.type} gives ${r.k}`);
         }
       };
@@ -114,6 +118,10 @@ export class Explorer {
     }
     return s;
   }
+  /** ρ of section 3.2: the key of the state that layer B stores. `make`: another arranger, for the gates' mutations. */
+  rho(s: State, make: typeof arranger = arranger): string { return this.key(make(this.nb, (t) => this.form(t))(s)); }
+  /** Lemma B1 on a state (G4): every run of every action, and what `checkState` observes. */
+  equivariant(s: State): string | null { return arranger(this.nb, (t) => this.form(t)).selfCheck(s, (t) => [...listOf(this, t, (u) => this.rho(u)).map((o) => `${o.obs}>${o.to}`), this.observe(t)]); }
   /** The least κ over the orders of the conversations of the ports under NB: one key per orbit (section 1.3). */
   orbit(s: State): string {
     let best: string | null = null;
@@ -182,9 +190,12 @@ export interface Graph { keys: string[]; nodes: Node[] }
 
 const goalsOf = (x: Explorer, s: State) => JSON.stringify(s.goal.map((g, i) => g >= x.p.service.goals[i].seq.length ? "done" : g));
 
+/** The successor list of a state, each target in the form given: κ for `G_R`, ρ for `G_N` with layer B (3.5). */
+export const listOf = (x: Explorer, s: State, form: (s: State) => string): { obs: string; to: string | null }[] =>
+  x.successors(s).map(({ out }) => (out.k === "edge" ? { obs: "", to: form(out.to) } : { obs: out.k === "cut" ? "cut" : out.what, to: null }));
+
 /** Builds a graph in full; null past `max` nodes. `list`: the successor list of a node, by default the explorer's. */
-export function graph(x: Explorer, max: number, list: (key: string, s: State) => { obs: string; to: string | null }[] = (_k, s) =>
-  x.successors(s).map(({ out }) => (out.k === "edge" ? { obs: "", to: x.key(out.to) } : { obs: out.k === "cut" ? "cut" : out.what, to: null }))): Graph | null {
+export function graph(x: Explorer, max: number, list: (key: string, s: State) => { obs: string; to: string | null }[] = (_k, s) => listOf(x, s, (t) => x.key(t))): Graph | null {
   const ids = new Map<string, number>(), keys: string[] = [], nodes: Node[] = [];
   const id = (k: string) => { let i = ids.get(k); if (i === undefined) { i = keys.length; ids.set(k, i); keys.push(k); } return i; };
   id(x.key(x.initial()));
@@ -220,4 +231,32 @@ export function compare(a: Graph, b: Graph, image: (key: string) => string): str
     if (other !== undefined) return `node ${n}: the edge '${other}' of its image is not matched`;
   }
   return null;
+}
+
+// ------------------------------------------------------------------ layer B on a whole graph (test/brokers-orbit.ts, G3 to G5)
+/** Other orders of the conversations of the ports `on`, one port at a time: reversed, and turned by one. */
+export const turned = (s: State, on: readonly number[]): State[] => s.cv!.flatMap((cs, i) => (cs.length < 2 || !on.includes(i) ? [] : [[...cs].reverse(), [...cs.slice(1), cs[0]]].map((row) => ({ ...s, cv: s.cv!.map((y, j) => (j === i ? row : y)) }))));
+/** `s` with other names: the opaque values in reverse, and the ordered ones moved up by 1 to 9, which keeps their order and not
+ *  that of their texts ("~10" is before "~8"). */
+export const renamed = (s: State): State[] => {
+  const t = JSON.stringify(s), top = Math.max(0, ...[...t.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
+  const back = t.replace(/#(\d+)/g, (_m, x: string) => `#${top + 1 - Number(x)}`);
+  return [back, ...(new Set(t.match(/~\d+/g)).size > 1 ? Array.from({ length: 9 }, (_x, k) => t.replace(/~(\d+)/g, (_m, x: string) => `~${Number(x) + k + 1}`)) : [])].map((x) => JSON.parse(x) as State);
+};
+/** What is wrong with layer B on the graph of `p`, or null; the graph's size and the native one's. `make`: the arranger. */
+export function onGraph(p: Program, max: number, make = arranger): { nodes: number; native: number; bad: string | null } | null {
+  const x = new Explorer(p), a = graph(x, max);
+  if (!a) return null;
+  const rho = (s: State) => x.rho(s, make), at = (k: string) => JSON.parse(k) as State;
+  const b = graph(x, max, (_k, s) => listOf(x, s, rho));
+  const all = { nodes: a.keys.length, native: b?.keys.length ?? 0 };
+  if (!b) return { ...all, bad: "the native graph is the larger" };
+  let bad = compare(a, b, (k) => rho(at(k)));
+  if (!bad && b.keys.length !== new Set(a.keys.map((k) => x.orbit(at(k)))).size) bad = `${b.keys.length} nodes, not one for each orbit`;
+  for (const k of a.keys) {
+    if (bad) break;
+    const s = at(k), e = x.equivariant(s), own = rho(s), t = [...turned(s, x.nb), ...renamed(s)].find((u) => rho(u) !== own);
+    bad = e ? `Lemma B1 at ${k}: ${e}` : t ? `Lemma B2: another representative for ${JSON.stringify(t)}, of the orbit of ${k}` : null;
+  }
+  return { ...all, bad };
 }

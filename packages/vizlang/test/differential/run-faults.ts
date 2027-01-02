@@ -9,16 +9,16 @@
 //     (reference.ts, referenceKeyed), as in run.ts: same verdict, and a violation at the same breadth-first level
 //     with a kind and property the reference finds there. Each counterexample is replayed with `viz run`;
 //   - the same comparison on "writer" programs (writer below), where several messages are in flight at once.
-// And for every program that reorders (`reorder`, `order none`): the verdict, kind, property and counterexample
-// length are those of the same program without reordering. A message taken out of order that the protocol gate
-// accepts makes a sequence that the peer, following the same contract, could have sent in order; one it rejects
-// changes nothing. So reordering changes no verdict of 0.1 (docs/spec.md "Faults"); this checks that claim.
+// And every program that reorders (`reorder`, `order none`) is compared with the same program in order, whose runs are runs of it: a
+// failure in order is one with reordering, at the same level or before; and where the program in order has none, reordering adds a failure
+// only of the kinds `queue_full`, `obligation` and `deadlock`, of a peer that is elsewhere than the component (docs/spec.md "Faults";
+// docs/design/reorder-takes.md, Lemma R4). Until 0.1.2 this test asked for the same verdict: it would have called a right one a failure.
 //
 //   tsx packages/vizlang/test/differential/run-faults.ts [--count N] [--from SEED] [--verbose]
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generate } from "./generate.js";
 import { referenceKeyed } from "./reference.js";
-import { endOfSeeds, shardOf } from "./shard.js";
+import { endOfSeeds, leftOut, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -139,8 +139,14 @@ function compareWithReference(part: string, svc: string, comp: string, fail: (pa
   if (/order none|reorder/.test(svc)) {
     const fifo = check(unordered(svc), comp, { maxStates: BUDGET });
     if (fifo.result === "inconclusive") bump(`${part}: reordering against in order: skipped, budget exhausted`);
-    else if (desc(fifo) !== desc(main)) fail(part, `with reordering ${desc(main)}, in order ${desc(fifo)}: reordering changed the verdict`, svc);
-    else bump(`${part}: reordering changes no verdict`);
+    else {
+      const of = (r: Res) => (r.result !== "violation" || r.kind === "unreachable_goal" ? null : { kind: r.kind, level: r.steps.length - (r.kind === "deadlock" || r.kind === "obligation" ? 0 : 1) });
+      const a = of(fifo), b = of(main), said = `with reordering ${desc(main)}, in order ${desc(fifo)}`;
+      if (a && !b) fail(part, `${said}: a run in order is one with reordering`, svc);
+      else if (a && b && b.level > a.level) fail(part, `${said}: the failure in order comes first`, svc);
+      else if (!a && b && !["queue_full", "obligation", "deadlock"].includes(b.kind)) fail(part, `${said}: reordering added a failure of another kind`, svc);
+      else bump(`${part}: compared with the program in order: ${desc(fifo) === desc(main) ? "the same" : `${b?.kind ?? main.result} for ${a?.kind ?? fifo.result}`}`);
+    }
   }
   for (const f of ["loss 1 on be", "loss any", "reorder", "order none"]) if (svc.includes(f)) bump(`${part}: programs with '${f}'`);
   if (main.result === "violation" && main.steps.length) {
@@ -210,8 +216,8 @@ for (const seed of sh.seeds) {
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`faults differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
-const skipped = [...tally].filter(([k]) => k.includes("skipped")).reduce((a, [, v]) => a + v, 0);
+const skipped = leftOut(tally, { from, count }, { 40: 7 }, /skipped/);
 if (disagreements) { console.log(`faults differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
-if (skipped > count / 5) { console.log(`faults differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
-if (!(tally.get("writers: reordering changes no verdict") ?? 0)) { console.log("faults differential test FAILED: no reordering program was compared with its in-order form"); process.exit(1); }
+if (skipped) { console.log(`faults differential test FAILED: ${skipped}`); process.exit(1); }
+if (![...tally.keys()].some((k) => k.startsWith("writers: compared with the program in order"))) { console.log("faults differential test FAILED: no reordering program was compared with its in-order form"); process.exit(1); }
 console.log("faults differential test PASSED: both ways of writing a fault agree, and the checker agrees with the reference");

@@ -8,14 +8,17 @@ import fs from "node:fs";
 import nodeHttp from "node:http";
 import os from "node:os";
 import path from "node:path";
-import * as http from "../src/runtime/http.js";
-import type * as HttpT from "../src/runtime/http.js";
+import * as http from "../src/runtime/http-store.js";
+import type * as HttpT from "../src/runtime/http-store.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { internalOf } from "../src/runtime/durable/index.js";
 import type { Json, Snapshot, Store, Txn } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { another, newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+
+/** The wait for an answer or an end that a fault keeps from ever coming: far more than a slow machine takes, as no check is of how soon */
+const NEVER = 15_000;
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
@@ -46,11 +49,15 @@ const open = await gen(`${DESK}  ${BANK}
 service S { provides cli: Desk dedup  requires bank: Bank }`, `component C for S { var n: int[0..99] = 0  read Sum = n
   on cli?Put(k) { if n < 80 { n = n + k } }  on cli?Big(k) { if n < 80 { n = n + k } }  on bank?Ok(k) { if n < 80 { n = n + k } } }`);
 const plain = await gen("contract C { message Put(n: int[0..9])  protocol { initial I  I ? Put -> I } }\nservice S { provides cli: C dedup }", "component C for S { var n: int[0..99] = 0  on cli?Put(k) { if n < 80 { n = n + k } } }");
+/** a step that arms a timer and sends a message */
+const armed = await gen("contract C { message Put(n: int[0..9])  protocol { initial I  I ? Put -> I } }\ncontract B { message Out  queue 9  protocol { initial I  I ? Out -> I } }\nservice S { provides cli: C  requires b: B  time { timer lag 1000ms } }", "component C for S { timer t  on cli?Put(k) { start t after 60000ms  send b!Out }  on t { } }");
 const tight = await gen(`${DESK}
 service S { provides cli: Desk }`, "component C for S { var n: int[0..99] = 0  read Sum = n  on cli?Put(k) { n = n + 9 + 10 * k }  on cli?Big(k) { n = 0 } }");
 const chat = (dedup: string) => gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
 service S { provides chat: K max 4 ${dedup} }`, "component X for S { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { if n < 80 { n = n + k } } }");
+const ends = (read: string) => gen(`contract C { message Begin  message End  protocol { initial I  I ? Begin -> O  O ? End -> I }${read ? "  read N: int[0..1]" : ""} }\nservice S { provides cli: C }`, `component C for S { ${read} on cli?Begin { }  on cli?End { } }`);
+const strict = [await ends("read N = 0 "), await ends("")];
 const chats = [await chat(""), await chat("dedup")];
 const each = await gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
@@ -472,7 +479,7 @@ async function faults(h: H) {
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 10_000 ? 30 : ms, ...a)) as never;
   try { for (const fails of [() => { throw no(); }, () => Promise.reject(no()), () => new Promise(() => {})]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
     down = true;
-    const soon = async (a: Promise<Answer>, what: string) => { let t: ReturnType<typeof real>; const r = await Promise.race([a, new Promise<null>((f) => { t = real(() => { f(null); }, 3000); })]); clearTimeout(t!); if (!r) { a.catch(() => { /* cut by the close */ }); throw new Fails(`${what} has no answer in 3 s from a host whose authenticate gives none`); } return r; };
+    const soon = async (a: Promise<Answer>, what: string) => { let t: ReturnType<typeof real>; const r = await Promise.race([a, new Promise<null>((f) => { t = real(() => { f(null); }, NEVER); })]); clearTimeout(t!); if (!r) { a.catch(() => { /* cut by the close */ }); throw new Fails(`${what} has no answer in 15 s from a host whose authenticate gives none`); } return r; };
     const c = await soon(s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), "a client"), p = await soon(s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ), "a VIZ peer");
     must(c.status === 500 && p.status === 503 && p.headers["retry-after"] === "1" && p.headers["viz-signature"] !== undefined && !(c.text + p.text).includes("secret"), `a host that cannot say who sends gives a client ${seen(c)} and a VIZ peer ${seen(p)}`);
     must(s.log.said.length === 2 && s.store.reads === 0, `the host is told ${s.log.said.length} errors, and the store is read ${s.store.reads} times`);
@@ -497,7 +504,7 @@ async function faults(h: H) {
   const store = new Counted();
   let go!: (s: string) => void;
   await withServer(h, shop, { authenticate: () => new Promise((r) => { go = r; }) }, async (s) => {
-    const first = Promise.race([s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)).then(seen, () => "closed"), new Promise((r) => setTimeout(() => r("nothing in 2 s"), 2000))]);
+    const first = Promise.race([s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)).then(seen, () => "closed"), new Promise((r) => { setTimeout(() => r("nothing in 15 s"), NEVER).unref(); })]);
     while (!go) await new Promise((r) => setTimeout(r, 5));
     store.fence(1000 + gens); s.s.runtime.stop();
     go("A");
@@ -704,18 +711,22 @@ async function needs(h: H) {
   } finally { receiver.closeAllConnections(); receiver.close(); }
 }
 
+/** The work of this process till now, in ms: what a cost is measured in, since a machine that stands still does no work */
+const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
 /** Lemma W: the checks of a unit cost its size (its step is the runtime's, and costs more: 6.13) */
 async function bounded(h: H) {
   await withServer(h, open, { authenticate: who }, async (s) => {
     const big = unit(...Array.from({ length: 6000 }, (_, i) => [`id${i}`, 0] as [string, number]));
-    const t = Date.now();
+    const t = worked();
     const a = await s.ask("POST", "/v0/e/cli", {}, big.replace('"n":0', '"n":10'), SQ);
-    must(a.status === 400 && Date.now() - t < 2000 && s.store.reads === 0, `a unit of 6000 messages, the first of another form, is answered ${seen(a)} in ${Date.now() - t} ms`);
+    const ms = Math.round(worked() - t);
+    must(a.status === 400 && ms < 2000 && s.store.reads === 0, `a unit of 6000 messages, the first of another form, is answered ${seen(a)} for ${ms} ms of work`);
   });
   // a unit that passes every check of its body, refused by the next: a cost of the square takes many times as long
   await withServer(h, open, { authenticate: who, maxBody: 2 ** 23 }, async (s) => {
-    const t = Date.now(), b = await s.ask("POST", "/v0/e/cli", { "viz-contract": "0" }, unit(...Array.from({ length: 20_000 }, (_, i) => [`id${i}`, 0] as [string, number])), SQ);
-    must(b.status === 409 && b.body.code === "runtime.contract_mismatch" && Date.now() - t < 2500, `a unit of 20000 messages, well formed, is answered ${seen(b)} in ${Date.now() - t} ms`);
+    const t = worked(), b = await s.ask("POST", "/v0/e/cli", { "viz-contract": "0" }, unit(...Array.from({ length: 20_000 }, (_, i) => [`id${i}`, 0] as [string, number])), SQ);
+    const ms = Math.round(worked() - t);
+    must(b.status === 409 && b.body.code === "runtime.contract_mismatch" && ms < 2500, `a unit of 20000 messages, well formed, is answered ${seen(b)} for ${ms} ms of work`);
   });
 }
 
@@ -785,6 +796,19 @@ async function withdrawn(h: H) {
     }
     const s = await served(h, g, { authenticate: who }, store);
     try { must(sumOf(s) === 16, `sixteen messages of four starts give ${sumOf(s)}`); } finally { await s.close(); }
+  }
+  // a hand-off that was rejected is on record as one that was received (L0-F16): its store, which asks again after the host
+  // changed, gets the same outcome, and is not refused; the component's state would take the message by then
+  for (const g of strict) for (const first of [true, false]) {
+    const kept = new Counted(), host = (names: boolean) => (names ? { authenticate: who } : { unnamedCallers: true });
+    const all = (s: Served) => [["a hand-off", () => s.ask("POST", "/v0/e/cli/End", { "message-id": "h" }, "{}", SQ)], ["a unit", () => s.ask("POST", "/v0/e/cli", {}, json({ messages: [{ message: "End", id: "u" }, { message: "End", id: "v" }] }), SQ)]] as const;
+    await withServer(h, g, host(first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && !replayed(a) && a.text.includes("rejected"), `${what} that the state rejects is answered ${seen(a)}`); }
+      must((await s.ask("POST", "/v0/e/cli/Begin", { "message-id": "b" }, "{}", SQ)).status === 200, "Begin is refused");
+    }, kept);
+    await withServer(h, g, host(!first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && replayed(a) && a.text.includes("rejected") && !a.text.includes("received"), `${what} rejected when the host ${first ? "gave" : "did not give"} \`authenticate\`, asked again after that changed, is answered ${seen(a)}`); }
+    }, kept);
   }
   // an id that is only among the ids seen, and one on a port that the component requires
   const far = new Counted();
@@ -881,11 +905,20 @@ async function answers(h: H) {
     await withServer(h, open, { authenticate: who, onBreach: () => { at2.fence(++gens); throw new Error("the breach sink is down"); } } as never, async (s) => {
       // (a copy of a backend's message is answered, then told to onBreach, during which the run ends)
       if (!throws) at2.fence(++gens); else must((await s.ask("POST", "/v0/e/bank/Ok", mid("x"), put(1))).status === 200, "the backend's message is refused");
-      const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
+      const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => { setTimeout(() => f("nothing in 15 s"), NEVER).unref(); })]);
       must(s.s.runtime.isStopped && (throws || r === "closed"), `a run fenced meanwhile answers ${String(r)}`);
-      must(json(s.log.said.map(String)) === json(throws ? ["Error: the breach sink is down"] : []), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
+      must(s.log.said.length === (throws ? 1 : 0) && (!throws || (/^HookError: onBreach threw the breach sink is down on a breach of 'e': a copy of /.test(String(s.log.said[0])) && String((s.log.said[0] as Error).cause) === "Error: the breach sink is down")), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
     }, at2);
   }
+  // the same with an error that no hook threw: the clock's, as the adapter arms the timer of the step, which is taken; the run ends in it
+  const at3 = new Counted(), commit = at3.commit.bind(at3);
+  let ends = false;
+  at3.commit = (x, expect, g, T) => { const r = commit(x, expect, g, T); ends = x === "e" && at3.commits === 1; return r; };
+  await withServer(h, armed, { authenticate: who, clock: () => { if (ends) { ends = false; at3.fence(++gens); throw new Error("the clock is down"); } return 1000; } } as never, async (s) => {
+    const r = await Promise.race([s.ask("POST", at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => { setTimeout(() => f("nothing in 15 s"), NEVER).unref(); })]);
+    must(s.s.runtime.isStopped && r !== "nothing in 15 s", `a run fenced as a timer is armed answers ${String(r)}`);
+    must(json(s.log.said.map(String)) === '["Error: the clock is down"]', `a run fenced as a timer is armed tells the host ${json(s.log.said.map(String))}`);
+  }, at3);
 }
 
 type Gate = "reuse" | "elsewhere" | "answers" | "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed" | "needs";
@@ -912,7 +945,7 @@ const GATES: Record<Gate, (h: H) => Promise<void>> = { reuse, elsewhere, answers
 
 // ---------------------------------------------------------------- the mutations
 
-const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, DUR = "runtime/durable/index.ts" as const;
+const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, DUR = "runtime/durable/index.ts" as const, W = "runtime/wire.ts" as const;
 type Mutant = Mutation & { gate: Gate | "none" | "before" };
 const WRITES = '...(inp.content ? { content: inp.content } : {})';
 const MUTANTS: Mutant[] = [
@@ -922,10 +955,10 @@ const MUTANTS: Mutant[] = [
     [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (marked(D)) named.push(x);", ""]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
-  { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
-  { gate: "order", name: "a unit's equal ids are taken", file: F, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
+  { gate: "order", name: "two ids of one request are taken", file: F, from: "if (id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
+  { gate: "order", name: "a unit's equal ids are taken", file: W, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
   { gate: "order", name: "allow is asked for a unit's first message alone", file: F, from: "new Set(msgs.map((x) => x.msg))", to: "[msgs[0].msg]" },
-  { gate: "order", name: "a unit's form is not checked before who sends it", file: F, from: "return runtime.message(port, msg, v) && v;", to: "return v;", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
+  { gate: "order", name: "a unit's form is not checked before who sends it", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
   { gate: "order", name: "a read says the store of serveHttp", file: F, from: "wire ? {} : { \"viz-store\"", to: "false ? {} : { \"viz-store\"" },
   { gate: "order", name: "the instance's key is the option's, not the record's", file: DUR, from: "this.payloadOf(D).inst?.state.ik ?? this.inner.ownConversation(x, port)", to: "(void D, this.inner.ownConversation(x, port))" },
   { gate: "peers", name: "the string holds neither header", file: HTTP, from: "...more, String(body.length)]", to: "String(body.length)]" },
@@ -943,7 +976,7 @@ const MUTANTS: Mutant[] = [
   { gate: "pages", name: "a preflight with a fencing header passes check 2", file: F, from: "&& !(wire?.fenced && !preflight)) {", to: "&& !wire?.fenced) {" },
   { gate: "callers", name: "the callers share their ids", file: HTTP, from: "const ids = by ? bare.map(", to: "const ids = false ? bare.map(", also: [["([...by, id])", "([...by!, id])"]] },
   { gate: "callers", name: "an id used again is answered with the first's", file: DUR, from: "if (inp?.content) this.used(x, D, P, inp);", to: "" },
-  { gate: "callers", name: "the hash leaves the message out", file: HTTP, from: "JSON.stringify([by ?? null, m.msg, m.values])", to: "JSON.stringify([by ?? null, m.values])" },
+  { gate: "callers", name: "the hash leaves the message out", file: HTTP, from: "contentOf(runtime.inner, port, by ?? null, m)", to: "JSON.stringify([by ?? null, m.values])" },
   { gate: "callers", name: "a unit's hashes are compared by their place", file: DUR, from: "mine.get(id) === had.content![k])", to: "inp.content![k] === had.content![k])" },
   { gate: "callers", name: "an id used again is a fault", file: HTTP, from: "    if (isA(e, IdReuse)) return", to: "    if (false) return" },
   { gate: "apart", name: "the pair on record is a text that a caller can give", file: HTTP, from: "`\\n${JSON.stringify([...by, id])}`", to: "JSON.stringify([...by, id])" },
@@ -953,7 +986,7 @@ const MUTANTS: Mutant[] = [
   { gate: "upgraded", name: "the first response is given to whoever asks", file: DUR, from: "inp.from === undefined ? undefined : all.find((e) => of(e)?.input?.from === inp.from), r", to: "all[0] as IndexEntry | undefined, r" },
   { gate: "upgraded", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
   { gate: "upgraded", name: "a unit's own store is refused", file: DUR, from: "    if (!own || !a ||", to: "    if (true as boolean || !own || !a ||" },
-  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (", to: "else if (!ag && !inp.callers && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (" },
+  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id, k) => this.seenOn(P, inp, k) && !(", to: "else if (!ag && !inp.callers && inp.ids.some((id, k) => this.seenOn(P, inp, k) && !(" },
   { gate: "upgraded", name: "a pair's text that is only seen is called a retry", file: DUR, from: "\"horizon\", inp.callers\n", to: "\"horizon\", false\n" },
   { gate: "upgraded", name: "an id that is a pair's text is the pair's", file: DUR, from: "    if (had && inp.callers && !had.content) throw", to: "    if (false as boolean) throw" },
   { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(named && bare.length ? { callers: true } : {})", to: "...(bare.length ? { callers: true } : {})" },
@@ -963,7 +996,7 @@ const MUTANTS: Mutant[] = [
   { gate: "faults", name: "a host that never answers is waited for ever", file: F, from: "setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT)", to: "setTimeout(() => {}, AUTH_WAIT)" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
-  { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (entered && isA(e, StepError)", to: "if (isA(e, StepError)" },
+  { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (runtime.recordedNotRun(e, entity)) return", to: "if (isA(e, StepError)) return" },
   { gate: "faults", name: "a run that is over keeps the connection", file: F, from: "else if (wire) req.socket.destroy(); };", to: "};" },
   { gate: "handOff", name: "a unit is lost when the host cannot say", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "handOff", name: "the sender signs another string", file: HTTP, from: "const head = [\"viz-request-2\",", to: "const head = [\"viz-request-3\" + String(Math.random())," },
@@ -977,24 +1010,25 @@ const MUTANTS: Mutant[] = [
   { gate: "answers", name: "a deferral of a message does not say its wait", file: F, from: "...(d.reason === \"retention\" ? { retry_in: d.retryIn } : {}), ", to: "" },
   { gate: "answers", name: "a deferral of a unit does not say its wait", file: HTTP, from: "outcome: a.outcome, ...(late?.reason === \"retention\" ? { retry_in: late.retryIn } : {}),", to: "outcome: a.outcome," },
   { gate: "answers", name: "a deferral has no Retry-After", file: HTTP, from: "({ ...(d ? retryAfterOf(d) : {}),", to: "({" },
-  { gate: "answers", name: "a store breach is a fault like another", file: HTTP, from: "    if (isA(cause, StoreBreach) || isA(cause, Quarantined)) return { status: 500,", to: "    if (false) return { status: 500," },
-  { gate: "answers", name: "a request on an instance quarantined before is a fault like another", file: HTTP, from: "isA(cause, StoreBreach) || isA(cause, Quarantined)) return", to: "isA(cause, StoreBreach)) return" },
+  { gate: "answers", name: "a store breach is a fault like another", file: HTTP, from: "    if (runtime.isOwn(cause, entity) && (isA(cause, StoreBreach) || isA(cause, Quarantined))) return { status: 500,", to: "    if (false) return { status: 500," },
+  { gate: "answers", name: "a request on an instance quarantined before is a fault like another", file: HTTP, from: "(isA(cause, StoreBreach) || isA(cause, Quarantined))) return", to: "isA(cause, StoreBreach)) return" },
   { gate: "answers", name: "the error of the report of a store breach is told to nobody", file: HTTP, from: "|| heldBy(cause, \"hookFailed\") === true };", to: "};" },
-  { gate: "answers", name: "the errors that came with a refusal are told to nobody", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (!k && !over && r.own) report(x);" },
-  { gate: "answers", name: "the errors that came with the end of the run are told to nobody", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (!over && (k || r.own)) report(x);" },
-  { gate: "answers", name: "the end of the run is told as an error", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (k || over || r.own) report(x);" },
+  { gate: "answers", name: "the errors that came with a refusal are told to nobody", file: F, from: "if (k ? !(over && isA(x, RunStopped)) : !over && r.own) report(x);", to: "if (!k && !over && r.own) report(x);" },
+  { gate: "answers", name: "the errors that came with the end of the run are told to nobody", file: F, from: "if (k ? !(over && isA(x, RunStopped)) : !over && r.own) report(x);", to: "if (!over && (k || r.own)) report(x);" },
+  { gate: "answers", name: "the end of the run is told as an error", file: F, from: "if (k ? !(over && isA(x, RunStopped)) : !over && r.own) report(x);", to: "if (k || over || r.own) report(x);" },
   { gate: "answers", name: "a refused step is told to nobody", file: F, from: "          if (d.violation && !told(d.violation)) report(refused(d.violation));\n", to: "" },
   { gate: "answers", name: "a run that ended is a fault", file: HTTP, from: "    if (isA(e, RunStopped)) return \"stopped\";\n", to: "" },
-  { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(unknown);" },
-  { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "for (const d of a.deliveries) t.met(d);\n        ack(status,", to: "for (const d of a.deliveries) t.met(d);\n        ack(replayed ? status : 503," },
+  { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(safe(", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(safe(" },
+  { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "fresh = !replayed;\n          ack(status,", to: "fresh = !replayed;\n          ack(replayed ? status : 503," },
   // (four times over: once takes about as long as the gate allows, on a fast machine)
-  { gate: "bounded", name: "a unit's messages are compared with each other", file: F, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
+  { gate: "bounded", name: "a unit's messages are compared with each other", file: W, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
   { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },
   { gate: "credentials", name: "the credentials are not sent", file: HTTP, from: "      if (auth.key) headers[\"viz-try\"] = newTry();\n", to: "      if (auth.key) headers[\"viz-try\"] = newTry();\n      url.username = url.password = \"\";\n" },
   { gate: "withdrawn", name: "an id under a caller is a new one", file: HTTP, from: ": text.startsWith(\"\\n\") ? at.get(", to: ": false ? at.get(" },
-  { gate: "withdrawn", name: "a program of 0.1 takes a client's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),", to: "...sender," },
-  { gate: "withdrawn", name: "a program of 0.1 takes a hand-off's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, id }], false),", to: "...sender," },
-  { gate: "withdrawn", name: "a program of 0.1 takes a unit's ids under a caller for new ones", file: HTTP, from: "...sender, ...beforeOf(msgs, false),", to: "...sender," },
+  { gate: "withdrawn", name: "a program of 0.1 takes a client's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),", to: "...sender," },
+  { gate: "withdrawn", name: "a program of 0.1 takes a hand-off's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),", to: "...sender," },
+  { gate: "withdrawn", name: "a program of 0.1 takes a unit's ids under a caller for new ones", file: HTTP, from: "...sender, ...beforeOf(runtime.inner, port, msgs, false),", to: "...sender," },
+  { gate: "withdrawn", name: "a message that was rejected is not on record for the store that handed it", file: DUR, from: "if (!own || !a || !(inp.callers", to: "if (!own || !a || !taken(a) || !(inp.callers" },
   { gate: "withdrawn", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
   { gate: "withdrawn", name: "an id under a caller is looked for in the index alone", file: DUR, from: "if (inp?.before && !fromIndex && !found) {", to: "if (false as boolean && inp?.before) {" },
   { gate: "withdrawn", name: "another content of a hand-off is told as received", file: DUR, from: "kept !== was.content()) throw", to: "false as boolean) throw" },
@@ -1038,7 +1072,7 @@ const MUTANTS: Mutant[] = [
   { gate: "needs", name: "this version writes the member", file: DUR, from: ", ...(P.callers || o.callers ? { callers: true } : {})", to: ", ...(P.callers || o.callers ? { callers: true } : {}), needs: []" },
   { gate: "needs", name: "a run that a later version fenced tells what the payload needs", file: DUR, from: "if (!isA(e, StoredNeeds) || D.F <= this.g) throw e;", to: "if (D.F > 0) throw e;" },
   { gate: "needs", name: "the state of a payload that needs more is given", file: DUR, from: "  if (refused) throw refused;\n  const p", to: "  const p" },
-  { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = messagesOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = messagesOf(" },
+  { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = unitOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = unitOf(" },
 ];
 
 console.log("[the gates, and the mutations: each must fail its gate]");
@@ -1047,7 +1081,7 @@ let run = 0;
 if (process.argv[2] && !process.argv[2].startsWith("--") && !(process.argv[2] in GATES)) { console.error(`no gate '${process.argv[2]}': ${Object.keys(GATES).join(", ")}`); process.exit(2); }
 const only = process.argv[2] as Gate | undefined, quick = process.argv.includes("--no-mutants");
 await eachMutant(MUTANTS.filter((m) => m.gate === "before" || (!quick && (!only || only.startsWith("--") || m.gate === only))), async (raw, _c, loadFile) => {
-  const m = raw as Mutant, h = (await loadFile(HTTP)) as H;
+  const m = raw as Mutant, h = (await loadFile("runtime/http-store.ts")) as H;
   internals.set(h, ((await loadFile(DUR)) as { internalOf: typeof internalOf }).internalOf);
   run++;
   if (m.gate === "before") {

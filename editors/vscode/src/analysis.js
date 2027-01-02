@@ -246,6 +246,25 @@ function componentHeader(componentText) {
   return rangeAt(componentText, line, col, RE.component);
 }
 
+/** What a proof rests on and the program does not say, one text each (`assumes` of `viz check`). */
+function assumed(result) {
+  return (result.assumes || []).map((a) => a.text);
+}
+
+/**
+ * The warnings that come with a result, whatever it is: [{ message, code, related }]. They belong to the
+ * component; `related` has the place in the service of the property that a warning names, when there is one.
+ */
+function warningsOf(result, serviceText) {
+  const codes = result.warning_codes || [];
+  return (result.warnings || []).map((message, i) => {
+    const { code, values = {} } = codes[i] || {};
+    const svc = serviceText != null && values.property !== undefined ? outline(serviceText).program : null;
+    const p = svc && svc.decls.find((d) => d.kind === "service").properties.find((x) => x.name === values.property);
+    return { message, code, related: p ? [{ file: "service", range: rangeAt(serviceText, p.loc.line - 1, p.loc.col - 1, RE.property), message: `property ${p.name}` }] : [] };
+  });
+}
+
 /** A check result as text for the output channel. */
 function formatResult(result) {
   const out = [];
@@ -258,6 +277,8 @@ function formatResult(result) {
   if (result.properties && result.properties.length) out.push(`properties: ${result.properties.length} kept`);
   if (result.goals && result.goals.length) out.push(`goals: ${result.goals.join(", ")}`);
   if (result.abstractions && result.abstractions.length) out.push(`abstractions: ${result.abstractions.join("; ")}`);
+  for (const f of result.faults || []) out.push(`under the faults: ${f.text}`);
+  for (const a of assumed(result)) out.push(`assuming: ${a}`);
   if (result.steps && result.steps.length) {
     out.push("counterexample:");
     for (const s of result.steps) {
@@ -269,7 +290,8 @@ function formatResult(result) {
       for (const [k, v] of Object.entries(s.in_flight || {})) out.push(`      in flight ${k}: ${v.join(", ")}`);
     }
   }
+  for (const w of warningsOf(result, null)) out.push(`warning [${w.code}]: ${w.message}`);
   return out.join("\n");
 }
 
-module.exports = { outline, declaresService, rangeAt, ownProblems, componentProblems, locateViolation, componentHeader, formatResult, stepText, RE };
+module.exports = { outline, declaresService, rangeAt, ownProblems, componentProblems, locateViolation, componentHeader, formatResult, assumed, warningsOf, stepText, RE };

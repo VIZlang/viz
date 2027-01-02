@@ -147,6 +147,16 @@ console.log("[max: refusal and too many conversations]");
     `an opening beyond the client port's max is refused by the runtime, and 'cli~Refused' sees it (${show(r)})`);
   const r2 = check(gateway("", 1), gatewayImpl());
   line(r2.result === "violation" && r2.kind === "too_many_conversations", `a component that opens more backend conversations than their max is caught (${show(r2)})`);
+  // a conversation counts until the end of the step in which it ends (docs/spec.md, "max N")
+  const next = (n: number): string => `type K = opaque
+contract D { key m: K message Job message Ack queue 1 protocol { initial R  R ? Job -> W  W ! Ack -> Done } }
+contract Go { message Go(a: K, b: K) queue 1 protocol { initial I  I ? Go -> J  J ? Go -> J } }
+service S { requires out: D max ${n}  provides go: Go }`;
+  const NEXT = `component X for S { var nxt: K  var busy: bool = false  var two: bool = false
+  on go?Go(a, b) { if not busy and a != b { busy = true  nxt = b  send out[a]!Job } }
+  on out[x]?Ack { if not two and nxt != x { two = true  send out[nxt]!Job } } }`;
+  const e1 = check(next(1), NEXT), e2 = check(next(2), NEXT);
+  line(e1.result === "violation" && e1.kind === "too_many_conversations" && e2.result === "proved", `a conversation opened in the step that ends another: beyond max 1, within max 2 (${show(e1)}; ${show(e2)})`);
   const r3 = check(gateway("", 2), gatewayImpl());
   line(r3.result === "proved", `with the backend's max equal to the client's, it proves (${show(r3)})`);
 }
@@ -259,8 +269,8 @@ console.log("[the runtime: openings at max + 1 entries (L0-F3), and the records 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-keyed-rt-"));
   const ev = (d: { events: { key?: unknown; dir: string; msg: string }[] }) => d.events.map((e) => `${e.key}${e.dir}${e.msg}`).join(" ");
   {
-    // max 1: #k1 closes with its Resp in flight (an entry still), #k2 is open: a third client's opening finds max + 1
-    // entries, which the model's peer cannot send; it is not taken, and nothing of it is recorded
+    // max 1: #k1 closes with its Resp in flight (an entry still), #k2 is open. A third client's opening finds max + 1
+    // entries, where the model's peer has taken the Resp and #k1 is forgotten (L0-F13): it is the model's refusal at once
     const g = await loadGenerated(load(`
 type K = opaque
 contract C {
@@ -277,12 +287,36 @@ service S { provides p: C max 1  dedup }
     rt.receive("e", "p", "Req", [true], { key: "#k1", id: "a" });
     rt.receive("e", "p", "Req", [false], { key: "#k2", id: "b" });
     const c = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
-    line(c.outcome === "deferred" && c.events.length === 0 && c.sent.length === 0, `an opening at max + 1 entries is deferred, with no event (${c.outcome} [${ev(c)}])`);
-    for (const o of out.splice(0)) rt.settle("e", o.port, o.id);
+    line(c.outcome === "refused" && ev(c) === "#k3~Refused" && out.length === 1, `an opening at max + 1 entries, one closed with its reply in flight, is the model's refusal (${c.outcome} [${ev(c)}])`);
     const again = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
-    line(again.outcome === "refused" && ev(again) === "#k3~Refused", `once #k1's Resp settled, the same opening with the same id is the model's refusal, not a copy (${again.outcome} [${ev(again)}])`);
+    line(again.outcome === "refused" && ev(again) === "#k3~Refused", `the same opening with the same id is refused again, not a copy (${again.outcome} [${ev(again)}])`);
     const reopen = rt.receive("e", "p", "Req", [true], { key: "#k1", id: "d" });
     line(reopen.outcome === "refused", `a new opening of the closed #k1 counts against max as any (${reopen.outcome})`);
+  }
+  {
+    // what a client that takes no reply can make the port hold is bounded: max + 1 entries and 64 more. Then an opening
+    // waits, with a notice that names no key, and is taken once a reply settles
+    const g = await loadGenerated(load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Resp -> D }
+}
+service S { provides p: C max 1  dedup }
+`, "component X for S { on p[k]?Req { send p[k]!Resp } }"), dir, "ahead");
+    const out: string[] = [], told: string[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o.id); }, onNotice: (x) => { told.push(x); } });
+    const open = (n: number) => rt.receive("e", "p", "Req", [], { key: `#c${n}`, id: `c${n}` }).outcome;
+    const got = Array.from({ length: 66 }, (_x, n) => open(n));
+    const before = JSON.stringify(rt.snapshot("e")), held = [open(66), open(66), open(66)];
+    const same = JSON.stringify(rt.snapshot("e")) === before;
+    rt.settle("e", "p", out[0]);
+    const then = open(66);
+    line(got.every((x) => x === "received") && held.every((x) => x === "deferred") && same && then === "received", `with 66 conversations whose reply is in flight, one more opening is ${held.join(", ")}${same ? "" : ", CHANGED"}; once a reply settled, ${then}`);
+    line(told.length === 2 && told.every((x) => x.includes("port 'p'") && !x.includes("#c")), `a notice at the 1st and the 2nd, none at the 3rd, naming the port and no key: ${told.join(" | ")}`);
   }
   {
     // 70 conversations alive on a dedup port: the record of each client's last message stays (the model keeps it)
@@ -516,19 +550,19 @@ ${time}}
   const bad = wrong(check);
   line(!bad, bad || "viz run gives each counterexample, name by name, and the text of the violation has the same names");
   await eachMutant([
-    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" },
+    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true });\n    return checked();", to: "{ ...sem.opts });\n    return checked();" },
     { name: "the runs past a cut of the first build are counted in the second", file: "check/keyed.ts", from: "not the second one's\n      cutRuns = 0;", to: "not the second one's" },
     { name: "the names of a build with time or a timeline are not compared", file: "check/keyed.ts", from: "    if (!forgets) return;\n", to: "    return;\n" },
     { name: "only the names of the variables are compared", file: "check/keyed.ts", from: "JSON.stringify([x.variables, x.protocol, x.timers, x.events, x.externals, x.in_flight])", to: "JSON.stringify([x.variables])" },
-    { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && JSON.stringify(ran.steps) === JSON.stringify(r.steps)) return r;", to: ") return r;" },
-    { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "[...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === \"#\")]", to: "canonical(s, colls, owidth).values" },
+    { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && r.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(ran.steps[i])) && (ran.steps.length", to: " && (ran.steps.length" },
+    { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "(s.fg ?? []).slice(k).filter((x) => x[0] === \"#\");", to: "[];" },
     { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
-    { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
-    { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return replayed(); }", to: "try { if (forgets) throw new NotReproduced(); return replayed(); }" },
+    { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw Object.assign(new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw Object.assign(new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
+    { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return checked(); }", to: "try { if (forgets) throw new NotReproduced(); return checked(); }" },
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
-  const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
-  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return replayed();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
+  const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true });\n    return checked();", to: "{ ...sem.opts });\n    return checked();" };
+  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return checked();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
     let said: string;
     try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }
     line(m.also ? said === "a counterexample, for which viz run gives stopped" : /^internal error: viz run does not reproduce the counterexample step for step/.test(said), `${m.name}: ${said.slice(0, 120)}`);
@@ -627,9 +661,9 @@ ${o.vars ?? ""}  var x: L
   await eachMutant([
     { name: "the replay goes by the stored forms alone", file: "check/keyed.ts", from: "      paired = !cut;\n", to: "      paired = false;\n      if (!cut) throw new ReplayMiss(\"internal error: the counterexample cannot be replayed\");\n" },
     { name: "a replay past a cut that misses ends the check", file: "check/keyed.ts", from: "if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget))", to: "if (cut && !e2)" },
-    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;", to: "mate = n;" },
-    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));", to: "v[k] = sortEntries(v[k] as unknown[], names, () => undefined);" },
-    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "names, (y) => ranks.get(y));\n    name(v[k]);", to: "names, (y) => ranks.get(y));\n    if (!colls.has(k)) name(v[k]);" },
+    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "if (paired) mate = asStored(beside, formed(beside, x), true);", to: "if (paired) mate = beside;" },
+    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "vmap, (y) => omap.get(y), false, order", to: "vmap, (y) => (order ? undefined : omap.get(y)), false, order" },
+    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "sortEntries(x as unknown[], vmap, (y) => omap", to: "sortEntries(x as unknown[], order ? new Map([...vmap].filter(([y]) => ![...colls].some((c) => JSON.stringify(s.v[c]).includes(JSON.stringify(y))))) : vmap, (y) => omap" },
     { name: "the replay by pairs has no bound", file: "check/keyed.ts", from: "else if (++cutRuns > maxStates)", to: "else if (!paired && ++cutRuns > maxStates)" },
     { name: "the replay by pairs ends in an error at its bound", file: "check/keyed.ts", from: "if (!(e2 instanceof ReplayBudget)) throw e2;", to: "if (!(e2 instanceof ReplayBudget) || paired) throw e2;" },
     { name: "the replay by pairs is not built again with the notes", file: "check/keyed.ts", from: "if (!(e instanceof NotReproduced)) throw e; }", to: "if (!(e instanceof NotReproduced) || paired) throw e; }" },

@@ -366,13 +366,12 @@ component W for S {
 
 console.log("[D2: comparing two stored instants (AT14)]");
 {
-  // Bengtsson and Yi's counterexample ("Timed Automata: Semantics, Algorithms and Tools", 2004, Fig. 6), of the same
-  // kind as Bouyer's (whose own automaton, with four clocks and a loop, is not tested: her paper could not be read):
+  // the idea is from Bengtsson and Yi ("Timed Automata: Semantics, Algorithms and Tools", 2004); a program for which the
+  // search is wrong without the split is in test/extrapolation.ts:
   // clocks x, y, z from 0; S0 -(z := 0)-> S1 -(y > 2, y := 0)-> S2 -(x < z + 1, z < y + 1)-> S3.
-  // S3 is unreachable (the zone at S2 has x - y > 2, the guard needs x - y < 2), but the classical normalization by
-  // the ceilings of the clocks (2 for y, 1 for z) enables the guard. Here each clock is a stored instant
+  // S3 is unreachable: the zone at S2 has x - y > 2, and the guard needs x - y < 2. Here each clock is a stored instant
   // (x = now - tx), so the guard x - z < 1 is tz < tx + 1ms and z - y < 1 is ty < tz + 1ms.
-  const bouyer = [`
+  const threeClocks = [`
 contract C {
   message Start
   message A
@@ -398,8 +397,8 @@ component W for S {
   on cli?Go { if passed and z < x + 1ms and y < z + 1ms { send cli!Bad } }
 }
 `] as const;
-  const b = check(...bouyer);
-  line(b.result === "proved", `Bengtsson and Yi's counterexample: the last location is unreachable (${show(b)})`);
+  const b = check(...threeClocks);
+  line(b.result === "proved", `three clocks, two of them compared after a reset: the last location is unreachable (${show(b)})`);
   // a booking: a slot of length LEN must start at least LEAD after now and must not overlap the stored one
   const booking = (k: number, lead: number, len: number) => [`
 contract C {

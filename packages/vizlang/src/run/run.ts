@@ -32,6 +32,11 @@ export interface RunOptions {
   /** item 9: the most combinations of arguments of a read that a state evaluates, as `maxStates` of `check`
    *  (default 10,000,000): beyond it the run ends `inconclusive` */
   maxStates?: number;
+  /** for the search: at the end of the trace, the ends of the messages whose last Nack the broker took. The search does not see
+   *  them when nothing else does, and its state is quiet before them */
+  ends?: boolean;
+  /** for the search: the state at the end of the trace */
+  atEnd?: (s: State) => void;
 }
 
 /** An action that can happen next. A peer's send lists the fields to fill in rather than every value; on a keyed
@@ -198,7 +203,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     move: ["line", "delta"],
     read: ["port", "read", "values"],
   };
-  /** `order` (F3): the choices of the `for` loops whose body does not commute, whole numbers 0 or more */
+  /** `order` (F3): the choices of the loops and the aggregates whose body does not commute, whole numbers 0 or more */
   const readAction = (x: unknown): Action => {
     const a = readAction0(x);
     const o = x as Record<string, unknown>;
@@ -244,7 +249,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     // item 9: a read is of the whole instance, so it names no conversation
     const keyed = sem.kind[pi] === "keyed" && type !== "read";
     for (const k of Object.keys(o)) {
-      const out = (k === "index" && (type === "deliver" || type === "env_receive")) || ((k === "times" || k === "late" || k === "lines") && type === "deliver");
+      const out = (k === "index" && (type === "deliver" || type === "env_receive")) || (k === "late_ack" && type === "env_receive") || ((k === "times" || k === "late" || k === "lines") && type === "deliver");
       if (k !== "type" && k !== "watch" && k !== "order" && !(k === "key" && keyed) && !out && !KEYS[type].includes(k)) throw new BadInput(`action '${type}' has no '${k}'`);
     }
     if (keyed && !("key" in o)) throw new BadInput(`port '${p.name}' is keyed: action '${type}' needs 'key'`);
@@ -297,6 +302,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     if ("index" in o && (!Number.isInteger(o.index) || (o.index as number) < 1)) {
       throw new BadInput(`'index' of '${type}' is the position of a message that is not first (1, 2, …); leave it out for the first`);
     }
+    if ("late_ack" in o && ((o.late_ack !== "taken" && o.late_ack !== "passed") || "index" in o)) throw new BadInput(`'late_ack' of 'env_receive' is "taken" or "passed", without 'index'`);
     const time: { times?: number[]; late?: true } = {};
     if ("times" in o) {
       if (!Array.isArray(o.times) || o.times.some((t) => typeof t !== "number")) throw new BadInput(`'times' must be a list of offsets in ms, one for each instant of the message`);
@@ -311,7 +317,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!Array.isArray(o.lines) || o.lines.some((t) => !Number.isSafeInteger(t))) throw new BadInput(`'lines' must be a list of whole offsets, one for each timeline value of the message`);
       (time as { lines?: number[] }).lines = o.lines as number[];
     }
-    return { type, port: p.name, ...(keyed ? { key: extra.key } : {}), ...("index" in o ? { index: o.index as number } : {}), ...time, ...(extra.watch ? { watch: extra.watch } : {}) } as Action;
+    return { type, port: p.name, ...(keyed ? { key: extra.key } : {}), ...("index" in o ? { index: o.index as number } : {}), ...("late_ack" in o ? { late_ack: o.late_ack } : {}), ...time, ...(extra.watch ? { watch: extra.watch } : {}) } as Action;
   };
   const readExternals = (x: unknown): boolean[] => {
     if (x === undefined) return [];
@@ -346,7 +352,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   };
   /** The peer's sends that open a conversation on a keyed port, with `key` unset: a key of the caller's choice. */
   const openings = (s: State): Action[] => sem.ports.flatMap((p, i): Action[] => {
-    if (sem.kind[i] !== "keyed" || s.cv![i].length >= sem.cap(i)) return [];
+    if (sem.kind[i] !== "keyed" || !sem.mayOpen(s, i)) return [];
     return [...p.contract.trans.get(p.contract.initial)!.keys()].filter((dm) => dm[0] === Semantics.peerSendDir(p))
       .map((dm) => ({ type: "env_send", port: p.name, key: null, msg: dm.slice(1), values: [] }));
   });
@@ -461,6 +467,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       }
       if (end) return end;
     }
+    for (let a: Action | null; opts.ends && (a = sem.lastEnd(s)); ) { const end = apply(a, []); if (end) return end; }
+    opts.atEnd?.(s);
     if (opts.seed === undefined) return { result: "stopped", reason: "end of trace", steps, enabled: listEnabled(s), code: "stop.end_of_trace" };
 
     const rand = rng(opts.seed);
@@ -532,7 +540,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         const drawn = below(choices.length);
         let a = choices[drawn];
         // F6b: a message with timeline values takes each in its window, drawn at random
-        if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
+        if (a.type === "deliver" && !a.late && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
           const [p, i] = portOf(a.port);
           const head = s.ci[i][a.index ?? 0];
           const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [within(f.type.name, f.type.win!)] : [])) : [];

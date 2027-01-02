@@ -351,7 +351,8 @@ console.log("[A4, a pure external answering two ways: each mismatch once]");
 }
 
 /** a timer and a contract timeout, `timer` and `timeout` after the message that starts both, whose steps read a
- *  timeline's counter and ask a pure external, in the range of a date clock */
+ *  timeline's counter and ask a pure external, in the range of a date clock. (No bank is there: what is sent to it is lost,
+ *  and the service says that it may be) */
 const paths = (timer: string, timeout: string): [string, string] => [`
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
 type H = timeline
@@ -372,6 +373,7 @@ service S {
   provides cli: Front
   requires bank: Bank
   external pure ok(r: Res): bool
+  faults { loss any on bank }
   time { timer lag 10ms }
 }
 `, `
@@ -427,7 +429,7 @@ for (const [ok, what] of firings(Runtime)) line(ok, what);
   const MUTANTS: Mutation[] = [
     { name: "none", file, from: clock, to: clock },
     { name: "a timer's firing reads no counter", file, from: `only for a current one\n${read}`, to: "only for a current one\n" },
-    { name: "a timeout's firing reads no counter", file, from: `{ outcome: "discarded", events: [], sent: [] };\n${read}`, to: '{ outcome: "discarded", events: [], sent: [] };\n' },
+    { name: "a timeout's firing reads no counter", file, from: `{ outcome: "discarded", events: [], sent: [] };\n    this.begins(hold, inst);\n${read}`, to: '{ outcome: "discarded", events: [], sent: [] };\n    this.begins(hold, inst);\n' },
     ...(["timer", "timeout"] as const).flatMap((t): Mutation[] => [
       { name: `a ${t}'s step outside the ranges reports nothing`, file, from: clock, to: `if (this.sem.timed && act.type !== "${t}") this.observeClock(inst, now, v, fresh);` },
       { name: `a ${t}'s step with an impure external reports nothing`, file, from: pureFound, to: `if (again !== got && act.type !== "${t}") this.found(` },
@@ -507,7 +509,7 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   now = 200;
   await new Promise((r) => setTimeout(r, 400));
-  line(errors.map((e) => e.message).join("|") === "adapter down|hook failed",
+  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message.startsWith("onBreach threw hook failed on a breach of 'e': timer 'T' is ") && (errors[1].cause as Error).message === "hook failed",
     `a timer that throws after a breach, with an onBreach that throws: both errors to onError (${errors.map((e) => e.message).join(" | ")})`);
   await srv.close();
 }
@@ -520,14 +522,15 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   now = 200;
   await new Promise((r) => setTimeout(r, 400));
-  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message === "onBreach threw undefined",
+  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message.startsWith("onBreach threw undefined on a breach of 'e': timer 'T' is ") && errors[1].cause === undefined,
     `an onBreach that throws undefined: both reach onError (${errors.map((e) => e.message).join(" | ")})`);
   await srv.close();
 }
 {
   // a request whose step throws after a breach: the cause's response, with the same `breach` field as a delivery's
   let hc = 100, mode: "ok" | "throw" = "ok";
-  const srv = await serveHttp(gLined, { clock: () => 1000, counters: { H: () => hc }, externals: { ok: () => { if (mode === "throw") throw new Error("adapter down"); return true; } } }, { peers: {} });
+  const told: string[] = [];
+  const srv = await serveHttp(gLined, { clock: () => 1000, counters: { H: () => hc }, externals: { ok: () => { if (mode === "throw") throw new Error("adapter down"); return true; } } }, { peers: {}, onRequestError: (e) => { told.push((e as Error).message); } });
   const post = (msg: string) => fetch(`${srv.url}/v0/e/cli/${msg}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await (await post("Go")).arrayBuffer();
   hc = 90;
@@ -536,9 +539,9 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   hc = 80; mode = "throw";
   const bad = await post("Beat");
   const badBody = await bad.json() as { outcome?: string; error?: string; breach?: string[] };
-  line(ok.status === 200 && okBody.breach?.length === 1 && bad.status === 500 && badBody.outcome === "error" && badBody.error === "adapter down" && badBody.breach?.length === 1
+  line(ok.status === 200 && okBody.breach?.length === 1 && bad.status === 500 && badBody.outcome === "error" && badBody.error === "the step failed" && told.join("|") === "adapter down" && badBody.breach?.length === 1
     && /moved back by 10/.test(badBody.breach[0]),
-    `a step that throws: 500 as today, with a 'breach' field like a delivery's (${JSON.stringify(badBody)})`);
+    `a step that throws: 500 that does not say what it threw, which onRequestError has once, with a 'breach' field like a delivery's (${JSON.stringify(badBody)}; told ${told.join(" | ")})`);
   await srv.close();
 }
 
@@ -546,9 +549,9 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   // values JSON cannot write, thrown with no breach: the adapter still answers a request, and still reports a timer's
   const cyc: Record<string, unknown> = {}; cyc.self = cyc;
   let throwWhat: unknown = 1n;
-  const errors: Error[] = [];
+  const errors: Error[] = [], told: unknown[] = [];
   let now = 0;
-  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw throwWhat; } } }, { peers: {}, onError: (e) => { errors.push(e); } });
+  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw throwWhat; } } }, { peers: {}, onError: (e) => { errors.push(e); }, onRequestError: (e) => { told.push(e); } });
   const post = (msg: string) => fetch(`${srv.url}/v0/e/cli/${msg}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await (await post("Go")).arrayBuffer();
   const big = await post("Beat");
@@ -558,8 +561,8 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await new Promise((r) => setTimeout(r, 300));
   now = 105;
   await new Promise((r) => setTimeout(r, 300));
-  line(big.status === 500 && /the step threw 1/.test(bigBody.error ?? "") && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
-    `a bigint thrown in a request: 500 (${bigBody.error}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
+  line(big.status === 500 && bigBody.error === "the step failed" && told.length === 1 && told[0] === 1n && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
+    `a bigint thrown in a request: 500 (${bigBody.error}), and onRequestError has it (${told.map(String).join()}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
   await srv.close();
 }
 
@@ -940,7 +943,7 @@ service S { provides cli: Front }
     ]), `from schedule, a stale firing is discarded and a current one refused (${log.join(" | ")})`);
   }
   {
-    // serveHttp, a port with no peer URL: the loss is reported after the hand-off, so onLost may deliver a fallback to
+    // serveHttp, a port with no peer URL, whose messages may be lost: the loss is reported after the hand-off, so onLost may deliver a fallback to
     // the same entity; an onLost that throws leaves no unhandled rejection
     const gLost = await gen(`
 contract Front {
@@ -950,7 +953,7 @@ contract Front {
   queue 1
   protocol { initial I  I ? Go -> I  I ! Ack -> I  I ? Fallback -> I }
 }
-service S { provides cli: Front }
+service S { provides cli: Front  faults { loss any on cli } }
 `, `
 component C for S {
   var n: int[0..3] = 0

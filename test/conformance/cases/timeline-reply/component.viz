@@ -1,0 +1,6 @@
+component Watch for Heights {
+  var tip: Height
+  on cli?Go { tip = none  send chain!Ask }
+  on chain?Tip(at) { tip = at }
+  on chain?End { if tip == none { send cli!Unknown } else { send cli!Done } }
+}

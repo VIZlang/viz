@@ -1,0 +1,105 @@
+name: Sweep
+
+# The two sweeps of the step function (packages/vizlang/test/differential/sweep-rules.ts and sweep-broker.ts): each small
+# defect of a fixed set, one at a time, in a place that the programs of these tests reach, must be caught or be in the list
+# with its reason. (The log counts those in a place that no program reaches, and those of ELSEWHERE, which other tests
+# hold: neither is run here.) One process takes some twenty hours, so they are no part of the CI: push the commit to a branch `sweep/NAME` before a release, and after a
+# change of the step function or of the tests that hold it.
+on:
+  push:
+    branches: ["sweep/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    name: Rules
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Both parts
+        run: |
+          mkdir judged
+          pids=()
+          for k in 1 2; do
+            npx tsx packages/vizlang/test/differential/sweep-rules.ts --part $k/2 --judged judged/rules-$k > judged/rules-$k.log 2>&1 & pids+=($!)
+          done
+          bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          cat judged/*.log; exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: judged-rules
+          path: judged
+
+  # 24 parts, three on each machine (four cores, and up to 4 GB for a process)
+  broker:
+    name: Brokers, ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Three parts
+        env:
+          NODE_OPTIONS: --max-old-space-size=4144
+        run: |
+          mkdir judged
+          pids=()
+          for j in 0 1 2; do
+            k=$((${{ matrix.machine }} + 8 * j))
+            npx tsx packages/vizlang/test/differential/sweep-broker.ts --part $k/24 --judged judged/broker-$k > judged/broker-$k.log 2>&1 & pids+=($!)
+          done
+          bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          cat judged/*.log; exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: judged-broker-${{ matrix.machine }}
+          path: judged
+
+  # each defect that is reached has a verdict of one of the parts
+  joined:
+    name: Joined
+    needs: [rules, broker]
+    if: always()
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - uses: actions/download-artifact@v8
+        with:
+          path: judged
+          merge-multiple: true
+      - name: Every one has a verdict, and every part passed
+        run: |
+          files=(); for k in 1 2; do files+=(judged/rules-$k); done; for k in $(seq 24); do files+=(judged/broker-$k); done
+          npx tsx packages/vizlang/test/differential/sweep-broker.ts --joined "$(IFS=,; echo "${files[*]}")"
+          [ "${{ needs.rules.result }} ${{ needs.broker.result }}" = "success success" ]

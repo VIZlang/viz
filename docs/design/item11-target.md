@@ -55,6 +55,9 @@ values, and no longer walks the state for them.
 
 ### 2.2 Messages equal to an earlier one, without their texts (`newTexts`, step.ts)
 
+This section is about the time of the list, not about which messages may be left out. That was wrong for a `reorder` budget, and is now in
+[reorder-takes.md](reorder-takes.md): `newTexts` is used under `order none` alone, and `apart`, which compares neighbors by their texts, with a budget.
+
 Before: for the out-of-order takes of a queue, `each` kept a set of the JSON texts of the messages seen, starting
 with the first, and took index `j ≥ 1` when the text of message `j` was not in it. Now `newTexts` takes index `j`
 when no message `i < j` has the same text, which is the same condition (the set holds, at `j`, exactly the texts of
