@@ -275,6 +275,8 @@ export class Engine implements Store {
       log: Math.max(0, this.based - next) + all.reduce((n, [k, b]) => n + (k > this.covered && (!b.count || this.wins(b)) ? of(b) : 0), 0),
     };
   }
+  /** to tell it: how much shorter the files would be if each step were made that gives room back on a full disk (without what the snapshot gets shorter by), and how long the last snapshot is */
+  unused(): { bytes: number; base: number } { return { bytes: [...this.files.values()].reduce((n, b) => n + (!b.count ? b.size + b.rest : this.wins(b) ? b.size + b.rest - this.takes(b) : 0), 0), base: this.based }; }
   /** how long the files are that go with the next frame: no body is in them any more */
   private dead(): number { return [...this.files].reduce((n, [k, b]) => n + (k <= this.covered && b.named && !b.count ? b.size + b.rest : 0), 0); }
   /** what it takes to write the bodies of a file again, and to have the file go; and whether that is the less, on a full disk, than what goes */
@@ -588,7 +590,11 @@ export class Engine implements Store {
       const program = b ? of(b) ?? null : of(log.base);
       if (program !== undefined) by.set(n, program);
     }
-    this.named2(files, log.M, created);
+    const was = this.fs.list();
+    // (Its seals are on record and that list is made: now this start asks whether it is the last run still. If so, each later one reads the log as this one did, and what that one makes is not in the list: so nobody needs what this start deletes and cuts
+    // from here on, or cuts later at one of these seals. If not, a later one may have read on behind them, or have files of its own in the list)
+    if (this.fs.exists(segName(created + 1)) || this.fs.fstat(fd).nlink < (this.twin ? 2 : 1)) return beaten(0);
+    this.named2(files, log.M, was);
     // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
     // generations (a lower run that was writing one is fenced: its link fails)
     const names = this.fs.list();
@@ -600,14 +606,13 @@ export class Engine implements Store {
     gens.add(h);
     Object.assign(this, { idx, g: h, F: h, n: created, fd, made: -1, old: this.fd, links: this.twin ? 2 : 1, size, acked: size, storeId: store, by, gens, parts, files, covered: log.M, based: sized.bytes, sized, need: 0, report: { notices, quarantined, torn, empty } });
     this.shut("old");
-    // (what is behind a seal is cut off where the disk has no room for the reserve. Of this start's own seals: a run that fences the store from now on has read them, so it reads each segment up to there, as this one did)
-    if (idx.logs().length && !this.o.copy && !this.reserve() && this.writerCheck()) { for (const n of files.keys()) this.trim(n, true); this.reserve(); }
+    // (what is behind a seal is cut off where the disk has no room for the reserve)
+    if (idx.logs().length && !this.o.copy && !this.reserve()) { for (const n of files.keys()) this.trim(n, true); this.reserve(); }
     return "ok";
   }
   /** The second names, once the log is read. A segment in which a log has a body has one: it was made before the first body was written, and gets it again from the first name if something else deleted it. One of a segment in which
-   *  none has is of no more use. `base`: the last segment that the snapshot covers; `open`: the segment of this run */
-  private named2(files: Map<number, Bodies>, base: number, open: number): void {
-    const names = this.fs.list();
+   *  none has is of no more use. `base`: the last segment that the snapshot covers; `names`: those that were there when this start found itself to be the last run */
+  private named2(files: Map<number, Bodies>, base: number, names: string[]): void {
     let linked = false;
     for (const [n, b] of files) {
       b.named = b.count > 0;
@@ -725,8 +730,8 @@ export class Engine implements Store {
     return { bytes: buf.length, store: head!.store, gens: head!.gens, program: head!.program ?? (insts.some((b) => b.of === undefined) ? null : undefined), parts, ...(head!.wide && { wide: head!.wide }), insts, pages: frames.filter((f) => f.type === FT.LOG).map((f) => f.body as unknown as LogPage) };
   }
 
-  /** the log: the highest base and every segment above it, read whole; again if a file loses its name meanwhile (a
-   *  compaction of a lower run deleting what a higher base covers: a delay, durable-op6.md 4.5) */
+  /** the log: the highest base and every segment above it, read whole, the last one first; again if a file loses its name
+   *  meanwhile (a compaction of a lower run deleting what a higher base covers: a delay, durable-op6.md 4.5) */
   private readLog(): { M: number; base: ReturnType<Engine["readBase"]>; segs: Seg[] } {
     for (let attempt = 0; ; attempt++) {
       if (attempt > 64) throw new Error("recovery: the log kept changing");
@@ -736,7 +741,8 @@ export class Engine implements Store {
       if (M > 0 && !base) continue;
       const segs: Seg[] = [];
       let lost = false;
-      for (const k of ns) {
+      // (a segment is read after the seals of it: a run below this one may still write on in it, and the next one seal what came since)
+      for (const k of [...ns].reverse()) {
         let buf: Uint8Array;
         try { buf = ours(segName(k), this.fs.read(segName(k))); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") { lost = true; break; } throw e; }
         segs.push({ n: k, buf, ...scan(buf) });
@@ -746,7 +752,7 @@ export class Engine implements Store {
         if (attempt < 2) continue;
         throw damage(`the segments above ${M} are not contiguous: ${ns.join(", ")}`);
       }
-      return { M, base, segs };
+      return { M, base, segs: segs.sort((a, b) => a.n - b.n) };
     }
   }
 
@@ -816,7 +822,7 @@ export class Engine implements Store {
     if (this.cramped && !this.small(x, t) && !this.guard(() => this.reserve())) return "full";
     const of = (t?.parts ?? []).map((p) => all.findIndex((l) => l.name === p.log)).filter((n) => n >= 0);
     const { frame, texts } = wideFrame(FT.WIDE, x, [component, ...of], all.length, head, (t?.bodies ?? []).map((b) => Buffer.from(b, "utf8")));
-    if (frame.length >= this.long) { if (!this.guard(() => this.fits(placed(this.size, frame).length))) { this.cramped = true; return "full"; } this.long = Infinity; }
+    if (frame.length >= this.long && !this.small(x, t)) { if (!this.guard(() => this.fits(placed(this.size, frame).length))) { this.cramped = true; return "full"; } this.long = Infinity; }
     const r = this.guard(() => this.append(frame, (t?.bodies.length ?? 0) > 0, logs));
     if (typeof r === "string") return r;
     this.guard(() => {
@@ -855,7 +861,7 @@ export class Engine implements Store {
     this.cramped = true;
     this.moving = []; this.long = len / 2;
     this.scrap = this.fs.fstat(this.fd).size - this.size; this.owed = true;
-    if (this.room) { const its = this.room; this.room = ""; this.drop(its); }
+    this.gives();
     let r = this.rolled();
     if (r === "full") {
       if (this.scrap >= len) throw why;
@@ -865,13 +871,15 @@ export class Engine implements Store {
     }
     return r === "fenced" ? r : "full";
   }
+  /** the reserve gives way: to the seal of a torn frame, and to each step that gives room back. The disk can be full beside it: for a long message, of which no part was written then */
+  private gives(): void { const its = this.room; this.room = ""; if (its) this.drop(its); }
   /** Cuts off what is behind the valid part of a segment, or of a file of bodies: bytes that no seal covers, and none that is made later will. So a start reads the same with them, without them, and with a part of them, and the cut needs no sync.
-   *  `any`: also where this run knows of none. Another program may have the file open: then they stay, and count as room that could be given back */
+   *  `any`: also where this run knows of none. Nothing rests on it, so no error of the disk in it ends a run or a start: another program may have the file open, or have it in its memory. Then they stay, and count as room that could be given back */
   private trim(n: number, any = false): void {
     const b = this.files.get(n)!;
     if (!b.rest && !any) return;
     try { this.fs.cut(n > this.covered ? segName(n) : bodyName(n), b.size); b.rest = 0; }
-    catch (e) { if (codeOf(e) === "ENOENT") b.rest = 0; else if (!(heldUp(e) || noRoom(e) || codeOf(e) === "EPERM")) throw e; }
+    catch (e) { if (codeOf(e) === undefined) throw e; if (codeOf(e) === "ENOENT") b.rest = 0; }
   }
   /** the next segment, whose first frame says where this one ends; `full`: there is no room for it */
   private rolled(): "ok" | "fenced" | "full" {
@@ -963,6 +971,7 @@ export class Engine implements Store {
     const left = (): number => [...this.files.values()].reduce((n, b) => n + b.rest, 0), had = left();
     if (had) { for (const n of this.files.keys()) this.trim(n); if (left() < had && this.reserve()) return "more"; }
     const [next] = [...this.files].filter(([n, b]) => n <= this.covered && this.wins(b)).sort(([, a], [, b]) => this.takes(a) - this.takes(b));
+    if (next || this.dead() > FRAME) this.gives();
     if (next && this.fits(this.takes(next[1]))) { this.moving = this.bodiesIn((n) => n === next[0]); next[1].stays = !this.moving.length; return undefined; }
     if (this.dead() <= FRAME) return next ? this.lacks(this.takes(next[1])) : left() ? this.lacks(FRAME) : "done";
     if (!this.fits(FRAME)) return this.lacks(FRAME);
@@ -1071,6 +1080,7 @@ export class Engine implements Store {
         this.need = snap.length; this.sized = { bytes: snap.length, many: this.idx.many() };
         const more = this.cramped ? this.toMove(snap.length + first) : 0;
         if (more === null) return "later";
+        if (this.cramped) this.gives();
         this.fs.create(tmp, snap);
         if (more && !this.fits(first + more)) { this.drop(tmp); this.tries++; return this.lacks(snap.length + first + more); }
         fd = this.newSegment(n + 1, head, this.g);

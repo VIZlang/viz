@@ -27,7 +27,9 @@
 //            generation (Lemma G0), and with right judgments at most one owner (section 7, the Claim);
 //   g8fence  G8, fencing: first, two first fences on an empty directory, either paused at every file operation while
 //            the other runs (one store id, which recovery reads); two overlapping fences paused at every pair of their
-//            file operations, the directory crashed there (no gap in the log of any image); then a writer of generation 1 (commits, checks, a
+//            file operations, the directory crashed there (no gap in the log of any image); three runs alive at once, a writer paused
+//            within a commit and two starts, each paused at every file operation (the last one is never refused, and has each
+//            commit that was answered); then a writer of generation 1 (commits, checks, a
 //            compaction) and a new run of generation 2 (lock, fence and seal, reads, commits, two compactions, so that
 //            the name of the segment after the writer's is free again), the writer paused at every file operation and the new run
 //            at every one of its own: every frame the writer appends is within a seal exactly when it was appended
@@ -101,6 +103,7 @@ const MUTATIONS: Mutation[] = [
   { name: "look-after-close", gate: "look", what: "4.7: a look of a closed engine taken", file: "engine.ts", from: "  look(of?: string): MemoryStore {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(of?: string): MemoryStore {\n" },
   { name: "look-after-error", gate: "look", what: "4.7: a look of an engine that stopped at an error taken", file: "engine.ts", from: "  look(of?: string): MemoryStore {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(of?: string): MemoryStore {\n    if (this.closed) this.usable();\n" },
   { name: "look-calls-damage", gate: "look", what: "4.7: a look whose log changed calls it damaged", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw damage(\"the log is damaged\");\n" },
+  { name: "look-read-upwards", gate: "look", what: "4.7: a look reads a segment before the seals of it, and calls a good log damaged", file: "engine.ts", from: "for (const k of [...ns].reverse()) {", to: "for (const k of ns) {" },
   { name: "look-any-change", gate: "look", what: "4.7: a look throws at every change of the directory", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw new Error(\"a look: the log changed while it was read\");\n" },
   { name: "look-over-a-new-run", gate: "look", what: "4.7: a look reads the segments that a new run created above its own", file: "engine.ts", from: "if (log.M >= created || log.segs.some((s) => s.n > created)) return", to: "if (log.M >= created || (h !== Number.MAX_SAFE_INTEGER && log.segs.some((s) => s.n > created))) return" },
   { name: "look-no-generation", gate: "look", what: "4.7: a look gives snapshots of the generation 0", file: "engine.ts", from: "    if (F) copy.idx.fence(F);\n", to: "" },
@@ -123,6 +126,8 @@ const MUTATIONS: Mutation[] = [
   { name: "no-R5", gate: "g8fence", what: "R5 removed from the fence: the log is read before the next segment is created", file: "engine.ts",
     from: "const next = this.createNext(h); // the next segment, created exclusively\n    if (!next) return \"fenced\";\n    const log = this.readLog();",
     to: "const log = this.readLog();\n    const next = this.createNext(h);\n    if (!next) return \"fenced\";" },
+  { name: "log-read-upwards", gate: "g8fence", what: "recovery reads a segment before the seals of it, and a run that wrote on in it meanwhile makes the next start find damage (durable-op6.md 4.4)", file: "engine.ts",
+    from: "for (const k of [...ns].reverse()) {", to: "for (const k of ns) {" },
   { name: "no-nlink", gate: "g8fence", what: "beyond G6: the writer's check without the link count (FS2)", file: "engine.ts",
     from: "if (st.nlink < this.links || st.size !== this.size + this.scrap) return this.fenced();", to: "if (st.size !== this.size) return this.fenced();" },
   { name: "no-fdatasync", gate: "g4", what: "beyond G6: no fdatasync on the commit path (6.4 step 4)", file: "engine.ts",
@@ -1136,12 +1141,13 @@ function gateLook(E: Eng, f: Fails): void {
       step(emu, "N", newRun(E), hn, d, log);
       schedules++; news++;
       const l = step(emu, "L", lookAt, hl, Infinity, log), where = `the writer paused after ${wi} operations, a new run after ${i}, a look after ${j}, ${more ? `the writer ${more} more, ` : ""}the new run ${d} more`;
+      // (a commit that the writer appends, and the new run seals, between two segments that the look reads)
+      const came = hw.slice(B + wi, B + wi + more).find((r) => r.desc.startsWith("append"))?.at ?? -1, reads = hl.filter((r) => r.desc.startsWith("read log-")).map((r) => r.at);
+      if (came >= 0 && reads.some((at) => at < came) && reads.some((at) => at > came)) sealed++;
       if (l.status === "error") {
-        // (a seal of a segment that the look read before its last commits is of more than it read)
-        threw++;
-        const why = (l.error as Error).message, gone = took([...hw.slice(B + wi), ...hn.slice(i)]), grew = more > 0 && /^damage: the seal of log-\d+\.viz at \d+ is not the end of a whole frame/.test(why);
-        if (grew) sealed++; else during++;
-        if (!f.ok(grew || (why === CHANGED && gone), `look, ${where}: a look throws (${why}), and the log ${gone ? "changed" : "did not"}`)) return;
+        threw++; during++;
+        const why = (l.error as Error).message, gone = took([...hw.slice(B + wi), ...hn.slice(i)]);
+        if (!f.ok(why === CHANGED && gone, `look, ${where}: a look throws (${why}), and the log ${gone ? "changed" : "did not"}`)) return;
         continue;
       }
       const got = l.status === "done" ? l.value : { s: "", F: [] }, v = pre.indexOf(got.s), low = first + NC.filter((s) => s.ops[1] <= i).length, high = mine.length + NC.filter((s) => s.ops[0] < i + d).length;
@@ -1160,14 +1166,49 @@ function gateLook(E: Eng, f: Fails): void {
   over.fence(1); over.close();
   f.ok(String(attempt(() => over.look())).includes("closed"), "look: a closed engine answers a look");
   f.ok(threw > 0 && behind > 0, `look: the schedules reached a log that changed (${threw}) and a look behind the writer (${behind})`);
-  f.ok(during > 0 && sealed > 0, `look: the schedules reached a look whose log a new run compacted (${during}), and one that read a segment before its last commit (${sealed})`);
+  f.ok(during > 0 && sealed > 0, `look: the schedules reached a look whose log a new run compacted (${during}), and one with a commit between two segments that it reads (${sealed})`);
   f.notes.push(`${schedules} schedules (${news} with a new run between two operations of the look), ${images} crash images; ${threw} looks threw at a log that changed, ${behind} were behind the writer`);
+}
+
+/** three runs alive at once (two wrong judgments of death): a writer of generation 1 paused within its second commit, a start of
+ *  generation 2 and one of generation 3, each paused at every file operation; then each goes on to its end. The last run is not
+ *  refused, and has each commit that was answered `ok`; the one before it commits nothing once the last has made its segment */
+function threeRuns(E: Eng, f: Fails): { schedules: number; between: number } {
+  const r = rng(91), Ts = new Map<string, Txn>(), T = (who: string, v: number, g: number): Txn => { const k = `${who} ${v}`; if (!Ts.has(k)) Ts.set(k, mkT(r, "a", v, commitId(who, v), g, [])); return Ts.get(k)!; };
+  const run = (who: string, g: number, commits: number) => (fsys: ActorFS): { ans: string[]; v: number } => {
+    const e = new E.Engine(fsys, { nonce: who, store: "S" }), ans: string[] = [e.fence(g)], v = ans[0] === "ok" ? e.version("a") : -1;
+    for (let k = 1; k <= commits && ans[0] === "ok"; k++) ans.push(e.commit("a", v + k - 1, g, T(who, v + k, g)));
+    return { ans, v };
+  };
+  const W = run("w", 1, 2), A = run("m", 2, 1), B = run("n", 3, 1), all: Rec[] = [];
+  const w0 = new Emu(); step(w0, "W", W, all, Infinity, []);
+  const lenOf = (emu: Emu, a: typeof W) => { const h: Rec[] = []; step(emu, "x", a, h, Infinity, []); return h.length; }, la = lenOf(w0.clone(), A), appends = all.map((x, i) => (x.desc.startsWith("append") ? i : -1)).filter((i) => i >= 0), at = appends[appends.length - 1];
+  let schedules = 0, between = 0;
+  for (const i of quick ? [at] : Array.from({ length: all.length - at }, (_, k) => at + k)) for (let j = 1; j <= la; j++) for (let k = 1, over = false; !over; k++) {
+    schedules++;
+    const emu = new Emu(), hw: Rec[] = [], ha: Rec[] = [], hb: Rec[] = [], log: Entry[] = [], where = `G8, three runs, the writer paused after ${i} operations, the next start after ${j}, the last one after ${k}`;
+    step(emu, "W", W, hw, i, log); step(emu, "A", A, ha, j, log);
+    over = step(emu, "B", B, hb, k, log).status !== "paused";
+    const w = step(emu, "W", W, hw, Infinity, log), a = step(emu, "A", A, ha, Infinity, log), b = step(emu, "B", B, hb, Infinity, log);
+    const reads = hb.filter((x) => x.desc.startsWith("read log-")).map((x) => x.at), came = hw.filter((x) => x.desc.startsWith("append")).pop()?.at ?? -1;
+    if (reads.some((t) => t < came) && reads.some((t) => t > came)) between++;
+    for (const [o, who] of [[w, "the writer"], [a, "the next start"], [b, "the last one"]] as const) if (!f.ok(o.status === "done", `${where}: ${who} ${o.status === "error" ? `throws: ${(o.error as Error).message}` : "is paused"}`)) return { schedules, between };
+    if (w.status !== "done" || a.status !== "done" || b.status !== "done") return { schedules, between };
+    const answered = w.value.ans.slice(1).filter((x) => x === "ok").length + a.value.ans.slice(1).filter((x) => x === "ok").length;
+    if (!f.ok(b.value.ans.join() === "ok,ok" && b.value.v >= answered, `${where}: the last one answers ${b.value.ans.join()} on a store of ${b.value.v} commits, and ${answered} were answered`)) return { schedules, between };
+    try { const last = new E.Engine(emu, { nonce: "r", store: "S" }); if (!f.ok(last.fence(4) === "ok" && last.version("a") === b.value.v + 1, `${where}: a later recovery has ${last.version("a")} commits, not ${b.value.v + 1}`)) return { schedules, between }; }
+    catch (e) { f.ok(false, `${where}: a later recovery fails: ${(e as Error).message}`); return { schedules, between }; }
+  }
+  f.ok(between > 0, "G8, three runs: no schedule has a commit between two segments that the last one reads");
+  return { schedules, between };
 }
 
 function gateG8fence(E: Eng, f: Fails): void {
   const first = firstFences(E, f);
   if (f.list.length) return;
   const over = overlappingFences(E, f);
+  if (f.list.length) return;
+  const three = threeRuns(E, f);
   if (f.list.length) return;
   // the writer's setup, alone
   const base = new Emu(), baseLog: Entry[] = [], baseHist: Rec[] = [];
@@ -1234,7 +1275,7 @@ function gateG8fence(E: Eng, f: Fails): void {
     }
   }
   f.ok(fencedW > 0 && voidW > 0, `G8: the schedules reached fenced commits (${fencedW}) and void frames (${voidW})`);
-  f.notes.push(`${first} schedules of two first fences; ${over.schedules} of two overlapping fences, ${over.images} crash images of them; ${schedules} schedules (the writer paused at each of ${wLen} operations${stride > 1 ? ` by ${stride}` : ""}, the new run at each of ${nLen}); ${fencedW} commits answered fenced, ${voidW} frames beyond a seal`);
+  f.notes.push(`${first} schedules of two first fences; ${over.schedules} of two overlapping fences, ${over.images} crash images of them; ${three.schedules} of three runs, ${three.between} with a commit between two segments that the last one reads; ${schedules} schedules (the writer paused at each of ${wLen} operations${stride > 1 ? ` by ${stride}` : ""}, the new run at each of ${nLen}); ${fencedW} commits answered fenced, ${voidW} frames beyond a seal`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -406,13 +406,24 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
             five.abandon("over"); five.close();
 
             // Where there is no room for what makes room, it is tried again once the answers have cost as much as it takes, and not by the time alone; where there is none to be won, never
+            told.length = 0;
+            /** what the host is told of such a step: how often, and how much is of no use, how much it takes, how much the reserve has, and after how much it is done on a disk that has room, all in KB */
+            const missing = (): (number | string)[] => { const its = told.filter((t) => t.includes("are of no more use, and stay")); return [its.length, ...(/^about (\d+) KB .* takes (\d+) KB at once, and on a full disk it has (\d+) KB for it\. It is done by itself once (\d+) KB more /.exec(its.at(-1) ?? "")?.slice(1) ?? [])].map(Number); };
             const six = await filled(60, 300, dead), again = async (k: number): Promise<number> => { E.SIZES.room = 1000; tries = 0; for (let i = 0; i < k; i++) { same(change(six, [put("w")]), "full", "an append on the full disk"); await after(5); } return tries; };
             await after(); tries = 0; await after(); await wait(50);
             const rest = tries, some = await again(30);
             must(!last(/^BASE-/) && rest === 0 && some >= 2 && some <= 10, `${rest} tries at rest, and ${some} in 30 answers`);
+            const [times, dust, takes, has, later] = missing() as number[], gone = Math.ceil(fs.readdirSync(on).filter((n) => /^log-/.test(n)).reduce((n, x) => n + size(x), 0) / 1024);
+            must(times === 1 && dust! > gone - 3 && dust! <= gone && takes! > has! && has === 1 && later === Math.ceil(COMPACT.floor / 1024), `what is told of the room that is missing: ${missing().join()}; ${gone} KB of files, and ${told.join(" | ")}`);
             E.SIZES.room = 100_000; most = used(on) + 6000;
             let k = 0; for (; k < 9 && !last(/^BASE-/); k++) { change(six, [put("w")]); await after(); }
             must(k <= 2, `with room for it, it is made after ${k} answers`);
+            // (and told once more when it is so again)
+            most = Infinity; E.SIZES.room = 1000; const at = six.view("shop").log!("L")!.pieces[0]!, to = at.start + at.records.count; for (let i = 0; i < 2; i++) same(change(six, Array.from({ length: 50 }, () => put("x".repeat(90)))), "ok", "appends");
+            same(change(six, Array.from({ length: 50 }, (_, i) => leave(to + i))), "ok", "they leave"); same(change(six, Array.from({ length: 50 }, (_, i) => leave(to + 50 + i))), "ok", "they leave");
+            most = used(on) + 300; same(change(six, [put("y".repeat(3900))]), "full", "the disk is full"); most = used(on) + 300;
+            for (let i = 0; i < 9; i++) { change(six, [put("w")]); await after(5); }
+            same(missing()[0], 2, `how often it is told: ${told.join(" | ")}`);
             six.abandon("over"); six.close();
             const seven = await filled(20, 300);
             E.SIZES.room = 1000;
@@ -2264,6 +2275,10 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a long message that finds no room beside the reserve asks for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "{ this.cramped = true; return \"full\"; } this.long = Infinity;", to: "return \"full\"; this.long = Infinity;" }] },
   { name: "what found no room is tried again at each answer", gate: "components", edits: [{ from: "if (full && !tight && this.engine.vain < this.idle &&", to: "if (full && !tight && this.idle < 0 &&" }] },
   { name: "what found no room is never tried again", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = Infinity;" }] },
+  { name: "the room that a step misses is not told", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (lack || !lack) return;" }] },
+  { name: "the room that a step misses is told each time", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (lack <= SIZES.room) return;" }] },
+  { name: "room that a step misses is told where the reserve has as much", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (!lack || this.short) return;" }] },
+  { name: "the room that a step misses is told once for ever", gate: "components", edits: [{ from: "this.wait = this.idle = 0; this.short = false;", to: "this.wait = this.idle = 0;" }] },
   { name: "what there is not to be won is tried again at the next answer", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = vain + lack;" }] },
   { name: "what comes to be of no use later is not seen", gate: "components", edits: [{ from: "&& (this.had || !spare)) return;", to: ") return;" }] },
   { name: "a step that found no room is tried at once, for ever", gate: "components", edits: [{ from: "this.grown(r === \"later\");", to: "this.grown();" }] },

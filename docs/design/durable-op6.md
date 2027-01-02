@@ -434,7 +434,10 @@ and the effects after a passing check. An effect sent after a passing check and 
 and, for receivers that cannot be fenced (W-ext and W-peer), R6.
 
 **Lemma E3 (the engine realizes 3.1).** Linearize `fence(h)` at the fencing run's read of `log-n` (the read that fixes
-the seal), a commit at its append, and a check at its `stat`. Then: a commit is applied (its frame lies in a valid part)
+the seal), a commit at its append, and a check at its `stat`. (When that read finds in `log-n` no seal of the segment below it, the run of
+`log-n` had not finished its fence, and the segment of the higher run is there already. So each commit and each check of it
+finds that segment (4.3) and answers `fenced`, and its frames are void: it is as if its fence had not been. The read that counts is
+then the one of the segment below, by the same rule.) Then: a commit is applied (its frame lies in a valid part)
 if and only if it is appended before the fence of every higher generation, so SA2g holds; a commit that answers `fenced`
 is one of the two cases of 3.1, by E2 (b): appended before the fence, it applied with `g = F` and its answer follows the
 fence, or appended after it, it is void; a check that passes saw `F = g(E)` (by E2's argument, no fence was linearized
@@ -448,12 +451,17 @@ fence, which the engine meets by those `fsync`s.
 ### 4.4 Recovery
 
 Steps 1 to 3 of 6.5 read from the highest `BASE-M`: the snapshot, then the segments above `M` in order, each up to
-its valid part. In addition: a `COMMIT` frame must carry its segment's `SEG` generation (otherwise: damage, stop and
+its valid part. The files of the segments are read from the last one down. A run below this one that is alive may still
+append to its segment, and a run between the two may seal what came. Read from the first one up, the segment would be
+shorter than its seal says, and a good log would be called damaged. Read from the last one down, a segment is read after
+each seal of it that this recovery knows, and that seal names only what was there before it was written. In addition: a `COMMIT` frame must carry its segment's `SEG` generation (otherwise: damage, stop and
 report); the version check of every `COMMIT` stays; "a `COMMIT` with the nonce of a run older than the last `OPEN` is a
 second writer" is replaced by the seal (such a frame is beyond a seal, hence void). Recovery truncates nothing (but what is behind a seal, for a store with logs on a full disk: log-store.md, section 6): the
 torn tail of the last segment is classified as in 6.5 (the side file, the quarantine of a whole frame that fails, the
 rules of OP-7), and the fencing run's `SEAL` puts it outside the valid part. Step 4 of 6.5 (the `OPEN` frame) is the
-fence of 4.2.
+fence of 4.2. Before recovery deletes anything it asks whether a later segment is there, by the two calls of 4.3. If so the
+fence is answered `fenced`, as one that a higher run had overtaken before (log-store.md, section 4: needed for a store
+with logs, and harmless for one without).
 
 ### 4.5 Compaction
 
@@ -496,21 +504,21 @@ costs one more recovery's read, and the memory of one more index until the start
 
 **Lemma E4 (a look).** (a) A look changes no file and no name of the directory, so no commit, check, fence, compaction or
 recovery of any run answers otherwise for it. (b) If it answers, it answers the store after a prefix of the commits
-appended, in their order, which contains each that was acknowledged before the look began; its last ones may be frames that a
-fence under way is about to make void, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
+appended, in their order, which contains each that was acknowledged before the look began; after them there may be frames that a
+fence made void since, or is about to, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
 listings, reads and `stat`s. A run's checks (4.3) ask for the next segment, and for the links and the size of its own, and a
 look makes none. (b) The copy's segment `log-(n+1)` is made after a listing in which `n` was the highest, and recovery reads
-the log after it (R5), in increasing order. An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
+the log after it (R5), from the last segment down (4.4). An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
 that covers it, so it is read, unless the log lost a file meanwhile, and then recovery lists again. What other runs create above
 `n` is not read, under the copy's own name: the answer stops there. A segment below `n` with a seal is
-read up to it; if the seal came after that segment was read, and names more than was read, recovery finds no whole frame at its
-end and stops. One with no seal is the last that a run appended to, or the one that a fence under way is about to seal: it is
-read up to its last whole frame, and frames that this fence does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
-`fenced`, and the look throws. ∎ A look that throws so calls no log damaged but in the case of the seal; the start makes it again (item9-proof.md 3.13, 2). So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
+read up to it, and what the seal names is there, since the segment is read after it. One with no seal is the last that had a commit when
+the segments above it were read, since a run seals what is below its segment before its first commit: it is
+read up to its last whole frame, and frames that the fence of the next segment does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
+`fenced`, and the look throws. ∎ A look that throws so calls no log damaged; the start makes it again (item9-proof.md 3.13, 2). So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
 looks again at what the fence lets it read. Gate `look` of `test/durable-engine.ts`: at rest a look answers what a recovery
 answers, with a writer and with a new run paused at each file operation, and on crash images; and with the writer going on
 between any two operations of the look, a prefix that (b) allows, or an error where the log changed so, and the writer's own answers; the same with a
-new run that fences, commits and compacts there, also with a commit of the writer that its seal takes in after the look read the segment; and the
+new run that fences, commits and compacts there, also with a commit of the writer that comes between two segments that the look reads, and that the new run seals; and the
 generation of each snapshot.
 
 ## 5. The proofs
