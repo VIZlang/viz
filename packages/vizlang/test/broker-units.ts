@@ -739,7 +739,7 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 /** the steps that wait for room at a broker, one for each kind: judged by test/broker-room.ts alone */
 /** (rule O holds these too: an error of the runtime itself that cuts the end of the window leaves the instance owed, by the one mark at the end of an entry or by the one of a transport's answer, and the next entry asks for its timers) */
-const UNOWED: Mutation["also"] = [["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"], [" if (ownError(e) && !this.owing(x)) this.owe(x); }", " }"]];
+const UNOWED: Mutation["also"] = [["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"], ["    if (ownError(e) && !this.owing(x)) this.owe(x);\n", ""]];
 const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutation[] = ([
   ["a message of another port is refused", FULL, `(act.type !== "deliver" || !!att?.arrival) && ${FULL}`],
   ["a reply to the component is refused", FULL, `(act.type !== "deliver" || this.sem.ports[i].provided) && ${FULL}`],
