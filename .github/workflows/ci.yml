@@ -1,10 +1,12 @@
 name: CI
 
 # A pull request has its own run; a push has one only where no pull request may follow it.
+# One into `review/**` is there to be read alone: its head is a release branch, whose push has run the same commit, and 20 jobs run at once.
 on:
   push:
     branches: [main, "release/**"]
   pull_request:
+    branches-ignore: ["review/**"]
 
 permissions:
   contents: read
