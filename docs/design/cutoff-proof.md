@@ -101,12 +101,14 @@ What is not in the state:
 | the peers | any behavior that the contract allows, in each conversation by itself (H3) |
 
 **The step function's own memory.** One object `Semantics` serves every instance of a runtime. Its fields that change are the context of a step (`ck`,
-`lsym`, `ord`, `seenC`, `passed`, `uncut`), which `step` and `letter` put back at the end, and two caches. `readsDone` is kept under the
+`lsym`, `ord`, `seenC`, `passed`, `uncut`), which `step` and `letter` put back at the end, the state that the step starts from (`before`), and two caches. `before` is written first
+in each step, and read once, before the handler runs and so before anything of the host is called: no step reads that of another. `readsDone` is kept under the
 variables and the instance key, which is all that a read reads. `dead` depends on the program alone. So a step has the same result whatever ran before it.
 
 | Of `Semantics` | What it is | Whose |
 |---|---|---|
 | `ck`, `lsym`, `ord`, `seenC`, `passed`, `uncut` | the context of a step | the step that runs; put back at its end |
+| `before` | the state that the step starts from, for its `new` ([item5-proof.md](item5-proof.md), 4.3) | the step that runs. It is read before the handler, so a step inside may change it, and it is not put back |
 | `readsDone` | the states whose reads had no error | all, by the variables and the instance key |
 | `dead` | the ports with `dead_letter` that a property or a goal names, worked out when it is first asked for | the program |
 | `service`, `impl`, `opts` | what the constructor is given | the program, and no step writes |
@@ -119,8 +121,9 @@ These are all its fields. `test/instances-apart.ts` reads the text of the class,
 - **H1. Two instances have two keys.** The typechecker wants the key of a `per` component to be opaque, and every `provides` port to be keyed by its type
   (`typecheck.ts`, 887 to 902). The runtime refuses a second instance with the key of another (`InstanceKeyTaken`, `runtime/index.ts`). So each message of a client goes to one instance. (A store
   of an older version may hold two instances with one key. They go on as two instances, each with a state of its own, and the host is told. No step of the proof fails for them, but "one instance for each key" is not so.)
-- **H2. New names are new.** A value of `new`, the id of a message and the key of an exchange are never given twice. In the runtime the first is a random UUID, and the other two
-  have the instance's name, a random text of the run and a count. A host that gives its own source of values has to keep this.
+- **H2. New names are new.** A value of `new`, the id of a message and the key of an exchange are never given twice, and a value of `new` is none that a peer sent before (the premise
+  NV of [item5-proof.md](item5-proof.md), 4.3, asks less, of one instance and its state; here it is for all the instances of a runtime). In the runtime the first is a random UUID, and the other two
+  have the instance's name, a random text of the run and a count. A host that gives its own source of values (`fresh`) has to keep this: the runtime refuses only a value that the same instance holds.
 - **H3. The peer of every `requires` port of a `per` component keeps the conversations of two instances apart,** also where both use the same key, and where the port has no key. To a peer, a conversation is an
   instance, a port and, if the port has one, a key. On a port without a key, the peer of `n` instances holds `n` sessions by the contract, one with each. Over HTTP the instance and the port are in the path of each request, and the key in a header (`runtime/http.ts`), in both directions. So the adapter supplies what tells two instances apart, and the peer has to honour it: VIZ neither checks that nor can.
   A peer that looks at the key alone, or that has one session for all, is another system (section 9 has a program for each). [n8-composition.md](n8-composition.md) (4.1, P3) has the same point for two components.
@@ -169,9 +172,9 @@ that left the state never comes back.*
 
 Proof. Keep a one-to-one map between the values in the state now and the names in the state of `S_1`.
 
-(a) A value that comes with a message or an answer of `new` is in the state or not. If it is, its name is there, and the environment of `S_1` offers it. If not, `S_1` offers a name that is not in its state (and for an
+(a) A value that comes with a message is in the state or not. If it is, its name is there, and the environment of `S_1` offers it. If not, `S_1` offers a name that is not in its state (and for an
 ordered value, one in each gap), and the map is extended. It does not matter where the value was before. It may have been in this state and have gone. Another instance may have it, or it may be another instance's key. To `S_1` all these are one case:
-a value that the state does not hold. By Lemma 3 the step is the same.
+a value that the state does not hold. A value of `new` is not in the state before the step, and the step has not made it already (H2). `S_1` gives a name of which both are true, and the map is extended by it. By Lemma 3 the step is the same.
 
 (b) Each time that `S_1` takes a name that is not in the state, take a real value that the run never had. There is always one, and for ordered values one in the same gap.
 By induction the map stays one-to-one, and Lemma 3 gives each step. The run has finitely many values, so those of an ordered type can be moved, in their order, into any infinite total order: the values need not be dense. ∎ *Proved.*
@@ -327,7 +330,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `withCopies` | the program: for each port the number of records that a copy can need, worked out from the contract and the fault budgets when the runtime is made. Nothing writes it, and each instance counts its own records (`dd`) against it |
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
-| `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
+| `run`, `opts`, `newBy`, `ageFn`, `left`, `handed` | the runtime and its host |
 | `tap`, `lines` | the runtime and its host: what is given the trace, where one is kept. `lines` has a chain by entity, and one count for all, which makes the number `c` of each line different, and only that. Where the host's file failed it has what the host was told and the file did not take, each with its entity: the file is given these before the next line of any entity, and a file that fails at one of them fails the step of that line, as it would at the line itself |
 
 | Of the modules | Whose |

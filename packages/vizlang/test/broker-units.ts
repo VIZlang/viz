@@ -916,7 +916,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["a place tells of sends that were lost, and counts them nowhere", "        this.losesSends(inst, fresh, i, key, { id }, n);\n        delete saved(was).inferred;", "        this.tellHoles(inst, fresh, i, key, { id }, n);\n        delete saved(was).inferred;", "source"],
 ] as [string, string, string, string, Mutation["file"]?][]).map(([name, from, to, on, file = IX]) => ({ ...m(`torn alone: ${name}`, from, to, file), on }));
 {
-  const spent = "    this.spends(inst, fresh, i, this.keyIn(inst, i, qk) ?? undefined, name.id, a.holes);\n", past = "    if (a.past) this.nowPast(L, qk, a.past);\n";
+  const spent = "    this.spends(inst, fresh, i, this.keyIn(inst.state, i, qk) ?? undefined, name.id, a.holes);\n", past = "    if (a.past) this.nowPast(L, qk, a.past);\n";
   ALONE.push({ ...m("torn alone: the sends before a delivery are taken off the budget after what it shows besides", `${spent}    // (L3: it took`, "    // (L3: it took", IX), also: [[past, `${past}${spent}`, IX]], on: "source" });
 }
 // each place where a step writes to a record of the instance, and each map that the instance holds, without what keeps the value from before

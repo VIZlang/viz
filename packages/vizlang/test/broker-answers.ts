@@ -500,7 +500,7 @@ const MUTATIONS: Mutation[] = ([
   ["a message that came first with a later send is followed", "!a.late && !a.was ? this.placed", "!a.was ? this.placed"],
   ["a message that was over once is followed", "!a.late && !a.was ? this.placed", "!a.late ? this.placed"],
   ["a message that came again after its Ack is followed", "if (x.after || m === undefined) {", "if (m === undefined) {"],
-  ["a conversation that ended is followed", "if (x.after && live.get(x.q!)?.o !== 1) {", "if (x.after && live.get(x.q!)?.o === 2) {"],
+  ["a conversation that ended is followed", "if (x.after && live.get(x.q!)?.o !== 1) this.unplaced(x);", "if (x.after && live.get(x.q!)?.o === 2) this.unplaced(x);"],
   ["a message whose Ack was sent in the step that took it shows it", "if (!it || it[1].own || N === undefined)", "if (!it || N === undefined)"],
   ["the next message never shows it", "!arrival.late) ended = this.shown(", "!arrival.late && !key) ended = this.shown("],
   ["a delivery runs, though the message is over and may have had its Ack", "kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)", "!i && i > 0"],

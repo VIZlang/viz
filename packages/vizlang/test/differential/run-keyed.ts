@@ -69,8 +69,9 @@ for (const seed of sh.seeds) {
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`keyed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
-// (the instances that are too many for the budget: bounded at the count of `npm test` alone, and by the floor below)
-const skipped = leftOut(tally, { from, count }, { 60: 3 }) ?? leftOut(tally, { from, count }, { 60: 35 }, /^not run with/, Infinity);
+// (the instances that are too many for the budget: bounded at the count of `npm test` alone, and by the floor below. Of the 36, seed 12 is not run with 2: its handler makes a `new` while it holds
+// a field of the message, and since `new` avoids that field too, the reference, which renames no value, has 344 states with one instance where it had 260)
+const skipped = leftOut(tally, { from, count }, { 60: 3 }) ?? leftOut(tally, { from, count }, { 60: 36 }, /^not run with/, Infinity);
 if (disagreements) { console.log(`keyed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 if (skipped) { console.log(`keyed differential test FAILED: ${skipped}`); process.exit(1); }
 if ((tally.get("agree with 3 instance(s)") ?? 0) < count / 10) { console.log("keyed differential test FAILED: too few programs ran with 3 instances"); process.exit(1); }

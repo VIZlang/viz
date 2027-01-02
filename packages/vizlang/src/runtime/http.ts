@@ -126,7 +126,7 @@ export interface HttpOptions extends FrontendOptions {
    *  same: given up, it could arrive after a later one */
   attempts?: number;
   /** ms before the second try (default 200): each wait is twice the one before, up to 128 times this; also before a timer
-   *  whose clock could not be read is tried again (`onError`), and before a settlement that threw twice is (told on stderr) */
+   *  whose clock could not be read is tried again (`onError`), or whose step the host's own `fresh` had refused (`runtime.new_not_fresh`), and before a settlement that threw twice is (told on stderr) */
   retryDelay?: number;
   /** ms before a try with no answer is ended (default 10,000): its outcome is not known */
   timeout?: number;
@@ -139,7 +139,7 @@ export interface HttpOptions extends FrontendOptions {
    *  cannot be read (it throws, gives no whole ms, or went back at the firing) is one: the timer is kept, and tried again
    *  after `retryDelay`, until it can be. Also, when the runtime has no `onBreach`, the breaches such a timer found, as a
    *  `StepError` without a `cause` (PO11), and when it has no `onViolation`, a step of such a timer that was refused, as
-   *  a `RefusedStep`. And what the runtime's `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, with the
+   *  a `RefusedStep` (of one that is made again, for a value of `fresh`, the first and every 32nd after it). And what the runtime's `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, with the
    *  timer it was called with, in a turn of the event loop after the step (at a request, `onRequestError` has it): a host that takes
    *  a step here again, while its `schedule` is down, keeps no request and no timer waiting. `close` resolves after the reports of what
    *  was met before it */
@@ -241,7 +241,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
  * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given (each
  * `written`: it may throw what it was given), and not called again for it. `room`: what the texts of the errors reported
- * together may take (rule H). `comes`: the timer is fired again whatever `e` is, for an error of the runtime itself came with it, so it is counted as that one
+ * together may take (rule H). `comes`: the timer is fired again whatever `e` is, for an error of the runtime itself came with it, or it is the refusal of a value of `fresh`, so it is counted as such an error is
  */
 function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor(), comes = false): void {
   if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;
@@ -272,6 +272,9 @@ function tellsCut(opts: object, t: Scheduled, e: unknown): boolean {
 }
 /** `t` had its step, or is dropped */
 const cutsEnd = (opts: object, t: Scheduled): void => { cutsOf.get(opts)?.delete(scheduledName(t)); };
+/** whether the step of a timer or timeout was refused because the host's `fresh` gave a value that the instance has (NV, docs/design/item5-proof.md, 4.3). It has no sender to make it again, as a
+ *  message has, and the next value may be a new one: the adapter fires it again after `retryDelay`, with its generation, and tells of it as of a step that an error of the runtime cut */
+const notFresh = (d: Delivery | undefined): boolean => d?.outcome === "violation" && d.violation?.code === "runtime.new_not_fresh";
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 /** F9': the report of a message that its broker ended without an `Ack`, and the free places of a broker's port, at the path of a message */
@@ -739,10 +742,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const errors: unknown[] = [];
       try {
         const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
-        cutsEnd(opts, t);
+        // (held first, then reported, as in `later`)
+        const again = notFresh(d);
+        if (again) hold(t, pause, a); else cutsEnd(opts, t);
         if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
         // a refused step has no caller to answer: without onViolation, the host learns of it here
-        if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
+        if (d.outcome === "violation" && d.violation && !told.has(d.violation)) reportOf(opts, t, new RefusedStep(d.violation), undefined, again);
       } catch (e) {
         // (one that is itself what cut the step is of a getter of the host, and its breaches are not the step's)
         if (isA(e, StepError) && !runtime.cutByClock(t.entity, e)) {
@@ -1987,11 +1992,13 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
       const errors: unknown[] = [], hooks = (comes = false) => { for (const e of errors) report(e, t, undefined, comes); };
-      const refusal = (d: Delivery | undefined) => { if (d?.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t); };
+      const refusal = (d: Delivery | undefined) => { if (d?.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t, undefined, notFresh(d)); };
+      // (held first, then reported, as in `serveHttp`. The instance owes nothing here: the step is made again by itself)
+      const again = () => { hold(t, Math.max(1, retryDelay), armedNow()); };
       unreturned.delete(runtime);
       try {
         const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
-        cutsEnd(opts, t);
+        if (notFresh(d)) again(); else cutsEnd(opts, t);
         hooks();
         // a timer's step has no caller: its breaches went to onBreach (the host's, or the adapter's own), and, without
         // onViolation, its refusal is reported here
@@ -1999,11 +2006,12 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        const room = roomFor(), all = errorsOf(e), comes = all.some(ownError);
+        const room = roomFor(), all = errorsOf(e), comes = all.some(ownError), its = unreturned.get(runtime) as Delivery | undefined;
+        if (notFresh(its)) again();
         hooks(comes);
         cutBefore(t.entity, e);
         all.forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(plain(`a callback of the host threw ${say(x, room)}`)), t, room, comes); });
-        refusal(unreturned.get(runtime) as Delivery | undefined);
+        refusal(its);
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };

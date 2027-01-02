@@ -141,7 +141,7 @@ exactly what a link must satisfy for that.
 - **L6, separate externals and timelines.** Each component keeps its own externals (two components that call an
   external of the same name call two functions) and its own timelines, until a later decision binds them (decision
   Q10, accepted as recommended: separate in 0.4).
-- **L7, global freshness.** `new` in `Sys` gives a value absent from the whole state of `Sys`, which the runtime's
+- **L7, global freshness.** `new` in `Sys` gives a value absent from the whole state of `Sys` before the step, which the runtime's
   UUIDs give.
 - **L8, copy alignment** (to prove, not a typing rule; see F1 below).
 
@@ -244,7 +244,7 @@ Let `Sys_n` be `Sys` where the environment uses at most n distinct keys, and `Sy
 - **Lemma B (renaming).** As Lemma 3 of cutoff-proof.md, for the product: every component's handlers treat opaque values
   by equality only (P4), so a bijection on opaque values maps runs of `Sys` to runs of `Sys`.
 - **Lemma C (fresh values).** As Lemma 4 of cutoff-proof.md: in `Sys_1` the boundary peers offer every value present in
-  the slice and one absent one, and `new` is absent from the slice; values held only by other slices are absent
+  the slice and one absent one, and `new` is absent from the slice before the step; values held only by other slices are absent
   from the slice of `#1`, so a run that uses them is equal, up to a renaming fixing the slice, to one that uses
   fresh values.
 

@@ -246,8 +246,8 @@ export interface SemanticsOptions {
   /** item 9, Lemma K: note in the state (`fg`) each value that it forgets with a used key or a memo entry: the replay of
    *  a counterexample, whose `new` must take the names that `viz run`, which forgets nothing, will give */
   noteForgotten?: boolean;
-  /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
-   *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
+  /** where `new` takes its values (the runtime: values that the instance never had). Default: the smallest `#n` not present in
+   *  the state before the step, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
   /** keep the records of `dedup` ports (the runtime prunes them itself) */
   keepRecords?: boolean;
@@ -606,6 +606,14 @@ export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> 
   return out;
 }
 
+/** Whether the opaque value `v` is in a part of a state: `opaqueIn(x).has(v)`, with no set made, up to the first place that has it. */
+export function holdsOpaque(x: unknown, v: string): boolean {
+  if (typeof x === "string") return x === v;
+  if (Array.isArray(x)) { for (const y of x) if (holdsOpaque(y, v)) return true; }
+  else if (x && typeof x === "object") for (const k in x) if (holdsOpaque((x as Record<string, unknown>)[k], v)) return true;
+  return false;
+}
+
 /** Every text in a part of a state. */
 function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
   if (typeof x === "string") out.add(x);
@@ -657,6 +665,9 @@ export class Semantics {
   private ord: Order | null = null;
   /** D6: the step asks for a 13th result too, and every later one (the rebuild of a counterexample, keyed.ts) */
   private uncut = false;
+  /** the state that the current step starts from: every value that a handler holds is there, or the step made it
+   *  (docs/design/item5-proof.md, Lemma 11). `handle` reads it before the handler runs, so a step inside this one may change it */
+  private before: State | null = null;
   /** item 9: the reads the component defines */
   readonly reads: Map<string, RReadDef>;
   /** item 9: the reads a property or a goal names, by port: the only ones `enabled` lists. A read changes no state, so
@@ -1145,6 +1156,7 @@ export class Semantics {
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
+    this.before = s;
     const n = share(s, this.ownVars);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
@@ -1999,11 +2011,13 @@ export class Semantics {
     let cut = false;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
     const ord = this.ord;
-    // the values `new` made, and the `for each` monitors that start watching one of them
-    const made = new Set<string>();
+    // the values `new` made, and the `for each` monitors that start watching one of them. `new` avoids the values of the
+    // state before the step, not of `n`: the message has left its queue in `n`, and the conversation of a timeout is gone,
+    // and the handler holds their values
+    const made = new Set<string>(), before = this.before!;
     const watched: { i: number; v: Value }[] = [];
     const fresh = (type: string): Value => {
-      const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(n, made);
+      const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(before, made);
       made.add(String(v));
       ord?.follow?.made(v);
       this.service.properties.forEach((pr, j) => {

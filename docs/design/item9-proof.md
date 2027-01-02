@@ -1725,25 +1725,28 @@ happen. In a `per` component the one key is the instance's, which is in every st
 the checks say the same.
 
 *(2) What `A` does, `F` does.* Take a run of `A`, and build one of `F` with the same `π`: where the environment, or `new`,
-brings a value that is not in `|t|`, let `F` bring one that never was in the run. This is a choice `F` has. Then
-`V = π(U ∩ |s|)` at every state: a value that left `|s|` never comes back in this run, so a used key that is in `|s|` was in
-it at every state since its conversation closed, and `A` never cut it. An opening that `A` takes has a key that is not in
-`V`: if it is in `|t|`, its key in `F` is not in `U`, by that equality; if it is not, the key in `F` is new. So `F` takes it
-too, and the checks agree as above. So what `A` reports, `F` has.
+brings a value that is not in `|t|`, for `t` the state before the step, let `F` bring one that never was in the run.
+This is a choice `F` has (for `new`, up to names: item5-proof.md, Lemma 12 (b)). Then `V = π(U ∩ |s|)` at every state:
+a value that left `|s|` never comes back in this run, so a used key that is in `|s|` was in it at every state since
+its conversation closed, and `A` never cut it. An opening that `A` takes has a key that is not in `V`: if it is in
+`|t|`, its key in `F` is not in `U`, by that equality; if it is not, the key in `F` is new. So `F` takes it too, and
+the checks agree as above. So what `A` reports, `F` has.
 
 *The counterexample is a run of `viz run`*, which is an `F` that keeps every result of a pure external too. Its trace
 names the values that the environment brings, and not those that `new` makes: `viz run` gives those the smallest name
-that its state does not hold, so the trace must use the names that `viz run` will give. The search's own names will not
-do: it gives a new value the name of a used key that it forgot. So, for a program with `key fresh`, the trace is rebuilt
-as a run of `A` whose states carry one thing more, `N`: the values that were forgotten with a used key or with an entry
-of the memo. In it `new` takes the smallest name that is neither in the state nor in `N`, and the environment brings a
-name above every one that the states and `N` had so far, or, for a new ordered value, one of the same gap of the values
+that its state before the step does not hold and that the step has not made, so the trace must use the names that `viz
+run` will give. The search's own names will not do: it gives a new value the name of a used key that it forgot. So,
+for a program with `key fresh`, the trace is rebuilt as a run of `A` whose states carry one thing more, `N`: the
+values that were forgotten with a used key or with an entry of the memo. In it `new` takes the smallest name that is
+neither in the state before the step nor in `N`, and that the step has not made, and the environment brings a name
+above every one that the states and `N` had so far, or, for a new ordered value, one of the same gap of the values
 present that is not in `N`: a gap has values without end, and nothing compares a new value with one of `N`. Then, at
 each step:
 
 - *The names in `viz run`'s state are those in `A`'s and in `N`.* The two states differ in the used keys and the memo
   only. Both add to these the same entries, by the same step, and `A` moves to `N` each value that it takes out of them.
-  So `new` makes the same name in both, also within a step, where `A` has taken nothing out yet.
+  So `new` makes the same name in both: it asks the state before the step, and what the step has made already is the
+  same.
 - *A value that left the state never comes back.* What `A` takes out, a used key or an entry of the memo, has such a
   value: the key, or at least one argument of the entry. The value is in `N` from then on, so `new` avoids it, and the
   environment brings a value of the state, where it is not, or a name never used. `N` may also hold values that the state

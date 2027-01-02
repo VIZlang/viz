@@ -30,7 +30,7 @@ export type Gaps = [from: number, to: number][];
 export type How = "dead" | "presumed" | "replaced" | "dropped";
 /** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
  *  its key has come since: until then, a dead letter of it is in its place; `body`: such a message itself, with
- *  `Placed`; `inferred`: the next message of its key made its dead letter, and its report
+ *  `Placed`, and where `new` has to differ from its fields (`Runtime.keepsFields`); `inferred`: the next message of its key made its dead letter, and its report
  *  has not come yet (1: that message counted the sends that were lost; 2: the report does, as a send may still have been on its way); `came`: the greatest count of a send that came after its end, whether it was run as a copy or not at all; `gaps`: as in `Kept`; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
 export interface Over extends Placed { how: How | "ack"; d: number; first?: First; c?: string; q?: string; body?: { m: string; a: (Value | null)[] }; inferred?: 1 | 2; e?: number; own?: 1 | 2; came?: number; gaps?: Gaps; w?: { q: string; d: number; ids: string[] } }
 /** The end `how` of the message that was held. (Its `gaps` only where a later send or a report can still count them) */

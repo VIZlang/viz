@@ -522,8 +522,11 @@ service Orders {
   there, before a name: `key fresh: K` is a key named `fresh`.
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
-  nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
-  `#` and a random UUID.
+  nowhere in the state before the step (variables, monitors, keys, messages in flight, records), and that no `new` of the
+  same step made before it. So it differs from every value that the handler holds: the fields, the sender and the key of the
+  message it handles are in that state, and so is the key of a conversation that its timeout closes
+  (docs/design/item5-proof.md, Lemma 11). The runtime uses `#` and a random UUID, or the values that the host gives, which must be
+  as new (`fresh` in "Generating code and running it").
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
   recorded replies are sent again, with the message ids they were first sent with, so that a receiver can tell
@@ -2046,9 +2049,32 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   and of a queue past its bound ("In flight"), through `onNotice`: the port and a count,
   never a key. (With no `onNotice`, `serveHttp` and `serveDurable` write it to standard error; a `Runtime` that
   the host makes itself tells no one.) It answers copies on a `dedup` port from its record
-  (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
-  (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
+  (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID,
+  or what the host's `fresh` gives (below). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
+- **The values of `new`, and the duty of a host that gives its own.** `fresh: (type) => …` in the options takes the place of the
+  random UUID. Every proof about `new` rests on this: a value that it gives starts with `#`, is given once, by all the instances
+  together and also after a restart, and **is none that a peer sent before**, nor the key of an instance. That the values never
+  repeat is not enough. With a count (`#id-1`, `#id-2`, …), a peer that sends `#id-1` in a field before the count comes to it makes
+  `new` equal to what the handler holds: a program whose proof rests on the two being different then does what the proof
+  excludes. So the runtime looks for each value of `fresh` in what it holds of the instance, and refuses a step that gets one that is there
+  already (`runtime_error`, `runtime.new_not_fresh`), or that does not start with `#` (`runtime.not_opaque`): nothing of it stays, the sender gets what it gets for any violation, and the
+  message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after a
+  refusal for a value that is there `serveHttp` and `serveDurable` fire it again, with the same generation, after a pause of `retryDelay` (200 ms by default, at
+  least 1 ms), and so on while `fresh` gives a value that is there, until the timer is cancelled or set anew, or the adapter closes. So it is taken once at most.
+  Each try runs the handler again, and asks the externals that it calls again, as a message that comes again does. `onViolation` hears of each
+  refusal; where there is none, `onError` or standard error has the first, and every 32nd after it. A host that calls `fire` or `timeout` itself
+  has the refusal as its answer, and can make the same call again. Where `fresh` or an external *throws* in such a step, the host is told, and
+  `serveHttp` does not fire it again; `serveDurable` does so only at its next start, or after an error of the store or of the clock. The runtime holds the state, the jobs that a broker is to send again, and those
+  that it may still report as given up. The proofs need no more, but in two cases, which the host answers for: with `redeliver`
+  and `dup` on a port, a copy of a job that is over can bring a value that the runtime no longer holds; and after a change from the
+  default to a `fresh` of the host's own, or from an older version, or to a program that adds `dead_letter` to the port, the fields of the jobs that the broker may still
+  report as given up are not known, until the next message of their key. What the runtime does not see either is a
+  value that the instance had once and lost, or that another instance has: a peer that remembers it takes two things for one.
+  So let the values be random (122 bits, as in a UUID,
+  make a clash as unlikely as it is by default), or of a form that no peer can send before they are given. The default keeps
+  the duty but for that probability, which is an assumption of every proof (NV, docs/design/item5-proof.md, 4.3), and is not looked for.
+  `fresh: "model"` and `{ avoid }` give the names of `viz run`, and give a name again once it left the state: they are for tests.
 - **Time** (0.1). The runtime's one source of time is `clock` (whole ms; default `Date.now`), read once at the
   start of each step. It asks the host to fire each armed timer and contract timeout through `schedule`
   (`{entity, timer | port, msg, key?, generation, at}`); the host calls `fire(entity, timer, generation)` or
@@ -2110,7 +2136,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
   durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
   A step of such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`,
-  or else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the one
+  or else to `onError` (a `RefusedStep`, with the violation) or standard error. It is not made again, but for the cause
+  `runtime.new_not_fresh` ("The values of `new`", above). The message of a `RefusedStep`, the one
   standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own message is
   in its `violation`. An `onError` that throws (or cannot be read), or returns a promise that rejects, is not called
   again for that report: the adapter writes both to standard error, and the process goes on. In the durable mode

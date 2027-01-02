@@ -354,8 +354,8 @@ and `checkState(π·s) = checkState(s)`, with the same goal positions.
 - the refusal beyond `max` and the component's `too_many_conversations` count the entries with `o = 1`; the opening
   of the peer counts the entries (`cap`); `checkState` asks whether some entry has messages in flight, some peer can
   send, some entry owes a reply;
-- `freshId`, `freshValue` and the values the search offers are sets of the values present; `introduce` (the
-  `for each` choices) reads the action's values and the set of values present;
+- `freshId`, `freshValue` and the values the search offers are sets of the values present (before the step);
+  `introduce` (the `for each` choices) reads the action's values and the set of values present;
 - a waiting message that the search keeps without its key (F9') is one of a kind: each step sorts them by their text, a return is
   offered once for each kind, and names the first of it. Which one is the first differs in `π·s`, and the message does not (Lemma M6 of f9-redelivery-proof.md); and the answers that the search takes first are offered for every
   conversation that has one, not for the first (section 4 of f9-redelivery-proof.md, Lemma T);
@@ -498,8 +498,8 @@ action:
 - deliveries and refusals beyond `max` read `o`, which `τ_c` does not change;
 - handlers do not read `c` (c3 confines their sends on `p` to their own conversation, which is not `c` since `c` has
   nothing to deliver), so `queue_full` and `send_outside_protocol` on `c` cannot depend on `c.co`;
-- `freshId` and `new` take the smallest id or value absent: after `τ_c` it may be one `c` held, which `κ` renames to
-  the same canonical form;
+- `freshId` and `new` take the smallest id or value absent from the state before the step: after `τ_c` it may be one
+  `c` held, which `κ` renames to the same canonical form;
 - `tidy` is a function of the state before it, and the records it drops after `τ_c` are those of messages of `c`, of
   which no copy can arrive (c2: no `dup`; `redeliver` needs the entry and, after `Ack`, `rd`), so dropping them at
   either point gives the same state after both steps;
@@ -1045,9 +1045,9 @@ first table with the rules as they are.)
     argument of a missing entry) is renamed to a new value of `v`; a call that an entry of `u` answers and `v` lacks
     is free in `v`, which takes the same result (a `pure` external's result is a boolean) and records it; the `for
     each` choices a new value opens in `v` (`introduce`, `fresh`) are forks that include not watching, the choice `u`
-    makes, since in `u` the value is not new; `new` takes a value absent from `v`, a renaming apart; and `forget` keeps
-    in `v` only entries whose arguments are present outside the memo, hence present in `u`, where it keeps them too,
-    so the subset holds after the step;
+    makes, since in `u` the value is not new; `new` takes a value absent from `v`, the state before the step, a
+    renaming apart; and `forget` keeps in `v` only entries whose arguments are present outside the memo, hence present
+    in `u`, where it keeps them too, so the subset holds after the step;
   - `D`, `s` simulates `t`: `u D v` iff `u` and `v` are equal up to renaming once both drop the memo entries whose
     arguments are nowhere else outside the memo. Each action of `v` is matched by the same action of `u`, and a new
     value of `v` by a value absent from `u`, memo included (so never a dropped argument, which `new` avoids as well,

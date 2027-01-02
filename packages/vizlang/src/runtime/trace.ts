@@ -44,7 +44,7 @@ export interface TraceSent { port: string; key?: Value; msg: string; values: Val
 /** A reply on a port with request clauses: it is in the events as any send, and it goes on the record of its request and in no queue of
  *  the runtime, so it has no settlement. */
 export interface TraceReply { port: string; key?: Value; msg: string; id: string; request: string }
-/** A violation, as the runtime reports it. `host`: a function of the host failed (an external, `fresh`), or the step is outside the
+/** A violation, as the runtime reports it. `host`: a function of the host failed (an external, `fresh`) or gave what it may not, or the step is outside the
  *  ranges of the date clocks: no step of the model gives it. `copy`: the message refused is a copy that no `dup` is left for (its id). */
 export interface TraceViolation { kind: string; property?: string; message?: string; where?: string; code?: string; values?: Record<string, unknown>; copy?: string; host?: true }
 /** One step of the model that the runtime made (2.2): what it read (the message, the externals' answers, the instant, the counters'
@@ -141,8 +141,9 @@ export function componentPart(s: State, sem: Semantics): Json {
   return JSON.parse(JSON.stringify(part)) as Json;
 }
 
-/** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives */
-const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer"]);
+/** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives. (The last two codes are of a value of the host's own `fresh`, where a `new` of the model gives
+ *  an opaque value that its state does not have) */
+const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer", "runtime.new_not_fresh", "runtime.not_opaque"]);
 export const violationOf = (v: { kind: string; code?: string }): TraceViolation => ({
   ...JSON.parse(JSON.stringify(v)) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
 });

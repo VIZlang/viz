@@ -28,6 +28,7 @@ runtime.instant_none
 runtime.key_none
 runtime.missing_entry
 runtime.months_out_of_range
+runtime.new_not_fresh
 runtime.no_adapter
 runtime.none_sent
 runtime.not_opaque
