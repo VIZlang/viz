@@ -8,7 +8,7 @@
 //   - `viz run` replays each counterexample, and the runtime with the generated code and random values breaks the property with it, and does
 //     what the model does on a trace to every branch of the program (differential/play-new.ts);
 //   - a value that left the component comes back from the client when another `new` has its name, in the model and in the runtime (Lemma 12);
-//   - a host's own source of values (`fresh`) that gives one that the instance holds: the step is refused with a code (NV, 4.3 there). The step
+//   - a host's own source of values (`fresh`) that gives one that the instance holds, or none that is opaque: the step is refused with a code (NV, 4.3 there), and the trace says that no step of the model gives that. The step
 //     of a timer or of a contract's timeout, which has no sender, is then made again by `serveHttp` and by `serveDurable`;
 //   - mutations: each part of the rule, and of that check, left out, and the program that finds it.
 //   tsx test/new-values.ts
@@ -38,24 +38,24 @@ service S { provides cli: Give }`, `component C for S { var mine: T  var s: set 
 const KEYED = [`type T = opaque
 contract Give { key k: T  message A  message Ok  protocol { initial I  I ? A -> B  B ! Ok -> I } }
 service S { provides cli: Give }`, "component C for S per k: T { var mine: T  on cli?A { mine = new  send cli!Ok } }"] as const;
-/** What is wrong in each case, or null. `steps`: a message, and the values that the host gives while it is handled. The last step is refused with the
- *  code and changes nothing, and is taken when it comes again with a value that the instance never had; or, with `taken`, it is taken at once */
+/** What is wrong in each case, or null. `steps`: a message, and the values that the host gives while it is handled. The last step is refused with
+ *  `code` and changes nothing, and is taken when it comes again with a value that the instance never had; or, with `taken`, it is taken at once */
 function sources(R: typeof Runtime, own: Generated, keyed: Generated): Record<string, string | null> {
-  type Steps = [entity: string, msg: string, args: string[], gives: string[]][];
-  const run = (steps: Steps, taken = false, g = own): string | null => {
-    let gives: string[] = [], n = 0, k = 0;
-    const told: unknown[] = [], rt = new R(g, { fresh: () => gives.shift() ?? `#own-${++n}`, output: () => {}, onViolation: (_e, v) => { told.push((v as { code?: string }).code); } });
+  type Steps = [entity: string, msg: string, args: string[], gives: unknown[]][];
+  const run = (steps: Steps, taken = false, g = own, code = "runtime.new_not_fresh"): string | null => {
+    let gives: unknown[] = [], n = 0, k = 0;
+    const told: unknown[] = [], rt = new R(g, { fresh: () => (gives.length ? gives.shift() as string : `#own-${++n}`), output: () => {}, onViolation: (_e, v) => { told.push((v as { code?: string }).code); } });
     for (const [at, [entity, msg, args, its]] of steps.entries()) {
       const before = JSON.stringify(rt.snapshot(entity)), send = (): string => { const d = rt.receive(entity, "cli", msg, args, { id: `m${k}` }); for (const o of d.sent) rt.settle(entity, o.port, o.ref ?? o.id); return d.outcome === "violation" ? `${d.violation!.kind} ${(d.violation as { code?: string }).code}` : d.outcome; };
       k++;
       gives = [...its];
-      const got = send(), want = at === steps.length - 1 && !taken ? "runtime_error runtime.new_not_fresh" : "received";
+      const got = send(), want = at === steps.length - 1 && !taken ? `runtime_error ${code}` : "received";
       if (got !== want) return `${msg} is ${got}`;
       if (want === "received") continue;
       if (JSON.stringify(rt.snapshot(entity)) !== before) return "the refused step changed the instance";
       gives = [];
       const again = send();
-      if (again !== "received" || told.join() !== "runtime.new_not_fresh") return `the message again is ${again}, and the host was told ${told.join()}`;
+      if (again !== "received" || told.join() !== code) return `the message again is ${again}, and the host was told ${told.join()}`;
     }
     return null;
   };
@@ -69,6 +69,8 @@ function sources(R: typeof Runtime, own: Generated, keyed: Generated): Record<st
     "the sixth value of a step is in the set": run([["e", "Put", ["#x"], []], ["e", "Six", [], ["#1", "#2", "#3", "#4", "#5", "#x"]]]),
     "the key of the instance, in its first step": run([["e", "A", [], ["#e"]]], false, keyed),
     "the key of the instance, in a later step": run([["e", "A", [], []], ["e", "A", [], ["#e"]]], false, keyed),
+    [NOTHING]: run([["e", "A", ["#x"], [null]]], false, own, "runtime.not_opaque"),
+    "a text that does not start with `#`": run([["e", "A", ["#x"], ["x"]]], false, own, "runtime.not_opaque"),
     // what the check does not see, and no proof needs (Lemma 12)
     "a value that left the instance is taken": run([["e", "A", ["#x"], []], ["e", "A", ["#y"], []], ["e", "A", ["#z"], ["#x"]]], true),
     "a value of another instance is taken": run([["e", "Put", ["#x"], []], ["f", "A", ["#y"], ["#x"]]], true),
@@ -260,7 +262,9 @@ async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach
     await close();
     // (each try that was refused is in the trace, with its cause. A start that makes no step writes nothing, and the next run of a store may export an entry again, as the same line)
     for (const part of durable ? [lines] : lines.filter((l) => l.length).map((l) => [l])) { const w = wellFormed(part, { sem }); if (!w.ok) return `the trace breaks ${w.rule}: ${w.why}`; }
-    const cause = (l: string) => (JSON.parse(l) as { refusal?: { violation: { code?: string } } }).refusal?.violation.code;
+    // (and each of these causes is the host's: the entry says that no step of the model gives it, item2-proof.md 3.2)
+    const its = (l: string) => (JSON.parse(l) as { refusal?: { violation: { code?: string; host?: true } } }).refusal?.violation, cause = (l: string) => its(l)?.code, unsaid = lines.flat().find((l) => its(l) && !its(l)!.host);
+    if (unsaid) return `the trace has ${cause(unsaid) ?? "what `fresh` threw"} as a violation that a step of the model can give`;
     const refused = [...new Set(lines.flat())].filter((l) => cause(l) === "runtime.new_not_fresh").length, tried = calls.filter(([, x]) => /new_not_fresh|throws StoreBreach/.test(x)).length;
     if (refused !== tried) return `${tried} tries were refused, and the trace has ${refused}`;
     const gaps = [...new Set(calls.slice(1).map(([at], i) => at - calls[i]![0]))];
@@ -281,6 +285,7 @@ async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach
     // what the next try would refuse again, and what stays open (B24 of docs/design/f9-redelivery-proof.md)
     [OTHER]: { options: { externals: { fine: () => "yes" } }, want: "20: 1 runtime.adapter_not_boolean; told RefusedStep" },
     "`fresh` throws": { options: { fresh: () => { throw new Error("no value"); } }, want: "20: 1 runtime_error; told RefusedStep" },
+    [PLAIN]: { options: { fresh: () => "x" }, want: "20: 1 runtime.not_opaque; told RefusedStep" },
   };
   try {
     Object.assign(globalThis, { setTimeout: (go: () => void, ms = 0) => { const h = {}; due.set(h, { at: now + ms, go }); return h; }, clearTimeout: (h: unknown) => { if (!due.delete(h)) real.clearTimeout(h as never); } });
@@ -300,10 +305,11 @@ async function timed({ serveHttp: overHttp, serveDurable: overStore, StoreBreach
 /** (the cases on a port with the key of the instance) */
 const PER = ", its key the instance's";
 const AWAY = "a field of a job whose Ack the broker does not know, where the host took `fresh` away once the runtime was made", AGAIN = "the step is made again after `retryDelay`, and is taken once", EVER = "a source that gives no other value: each `retryDelay`, and `onError` is told of the first and of every 32nd",
-  TOLD = "the timer is cancelled as the host is told", LATE = "the step is late, and `onBreach` throws", OTHER = "a step refused for another cause is not made again", NAMED = "the model's names, where the host took `fresh` away once the runtime was made";
+  TOLD = "the timer is cancelled as the host is told", LATE = "the step is late, and `onBreach` throws", OTHER = "a step refused for another cause is not made again", PLAIN = "`fresh` gives a text that is no opaque value", NOTHING = "no value, which the component would store as `none`", NAMED = "the model's names, where the host took `fresh` away once the runtime was made";
 const CHECK = "made.includes(v) || holdsOpaque(state, v)", KEPT = "all = opaqueIn(made, opaqueIn(state));", WAITS = "a field of a job that waits at its broker", ASKED = "a field of a job whose Ack the broker does not know", NEXT = "the next version of a program gives up a job that this one never does: the next job of its key makes its dead letter", LETTER = "the next job of the key makes the dead letter, with the default source of values";
 const CHECKS: (Mutation & { finds: string[] })[] = [
-  { name: "the host's value is not looked for", file: "runtime/index.ts", from: 'v.startsWith("#") && held(v, made, current!)', to: "false", finds: ["a field of the message", "a value of the same step", "the sixth value of a step is the fifth"] },
+  { name: "the host's value is not looked for", file: "runtime/index.ts", from: "if (held(v, made, current!))", to: "if (false as boolean)", finds: ["a field of the message", "a value of the same step", "the sixth value of a step is the fifth"] },
+  { name: "it is taken whatever it is", file: "runtime/index.ts", from: 'if (typeof v !== "string" || !v.startsWith("#"))', to: "if (false as boolean)", finds: [NOTHING] },
   { name: "it is not looked for in the state", file: "runtime/index.ts", from: CHECK, to: "made.includes(v)", finds: ["a field of the message", "a value of an earlier message, in a set", "a value made before", "the key of the instance, in its first step", "the key of the instance, in a later step"] },
   { name: "it is not looked for among the first values of the step", file: "runtime/index.ts", from: CHECK, to: "holdsOpaque(state, v)", finds: ["a value of the same step"] },
   { name: "the set has not the values of the state", file: "runtime/index.ts", from: KEPT, to: "all = opaqueIn(made);", finds: ["the sixth value of a step is in the set"] },
@@ -329,7 +335,7 @@ const CHECKS: (Mutation & { finds: string[] })[] = [
   { name: "such a message counts where the broker never gives one up", file: "runtime/index.ts", from: "if (this.brokerOf(i)?.deadLetter !== undefined) yield", to: "yield", finds: ["the key of a job whose Ack the broker does not know is taken, where it never gives a job up"] },
   { name: "a step of a unit has a state of its own, which the source of values does not see", file: "runtime/index.ts", from: '"made", "current"', to: '"made"', finds: [`${WAITS}, in a unit`] },
 ];
-/** (of the adapters' timers) `on`: the one that the case finds, for a timer and for a contract's timeout */
+/** (of the adapters' timers, and what the trace says of them) `on`: the one that the case finds, for a timer and for a contract's timeout */
 const ADAPTERS: (Mutation & { finds: string[]; on: "serveHttp" | "serveDurable" })[] = [
   { name: "serveHttp does not make the step of a timer again", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a); else cutsEnd(opts, t);", to: "if (!again) cutsEnd(opts, t);", finds: [AGAIN, EVER, LATE] },
   { name: "serveDurable does not", on: "serveDurable", file: "runtime/http.ts", from: "if (notFresh(d)) again(); else cutsEnd(opts, t);", to: "if (!notFresh(d)) cutsEnd(opts, t);", finds: [AGAIN, EVER] },
@@ -343,6 +349,8 @@ const ADAPTERS: (Mutation & { finds: string[]; on: "serveHttp" | "serveDurable" 
   { name: "serveHttp tells of each", on: "serveHttp", file: "runtime/http.ts", from: "new RefusedStep(d.violation), undefined, again);", to: "new RefusedStep(d.violation));", finds: [EVER] },
   { name: "serveDurable tells of each", on: "serveDurable", file: "runtime/http.ts", from: "report(new RefusedStep(d.violation), t, undefined, notFresh(d));", to: "report(new RefusedStep(d.violation), t);", finds: [EVER] },
   { name: "serveHttp counts each as the first", on: "serveHttp", file: "runtime/http.ts", from: "if (again) hold(t, pause, a); else cutsEnd(opts, t);", to: "if (again) hold(t, pause, a);\n        cutsEnd(opts, t);", finds: [EVER] },
+  { name: "the trace has the refusal for a value that the instance has as one that the model can give", on: "serveHttp", file: "runtime/trace.ts", from: ', "runtime.new_not_fresh"', to: "", finds: [AGAIN, EVER] },
+  { name: "and so that for a value that is not opaque", on: "serveDurable", file: "runtime/trace.ts", from: ', "runtime.not_opaque"', to: "", finds: [PLAIN] },
   { name: "serveDurable counts each as the first", on: "serveDurable", file: "runtime/http.ts", from: "if (notFresh(d)) again(); else cutsEnd(opts, t);", to: "if (notFresh(d)) again();\n        cutsEnd(opts, t);", finds: [EVER] },
 ];
 

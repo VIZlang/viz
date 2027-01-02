@@ -315,7 +315,7 @@ come for a service that is not `durable`, which it did not in 0.1.
 - An instance on a keyed port got slower with each conversation that had ended.
 - `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity. If you give `fresh`, look at its values again: that they never repeat is not
   enough, as none may be one that a peer sent before. A count alone (`#id-1`, `#id-2`, …) does not keep this.
-  The runtime now refuses a step that gets a value that the instance holds already (`runtime.new_not_fresh`), where the two were one value before. [Spec](docs/spec.md#generating-code-and-running-it)
+  The runtime now refuses a step that gets a value that the instance holds already (`runtime.new_not_fresh`), where the two were one value before, or one that does not start with `#` (`runtime.not_opaque`). [Spec](docs/spec.md#generating-code-and-running-it)
 - **A copy on a port with `dedup` could run its handler again**, once 64 newer messages had come to the port. The runtime kept the last 64 records of a port. It now keeps, while a
   conversation lives, each record that a copy within its `dup` and `reorder` budgets can need. What `viz check` proved of the component held all the same. What did not hold is that a
   message is handled once, and its sender got a second answer, with an id of its own. [Spec](docs/spec.md#keys-conversations-and-instances-01), [proof](docs/design/durable-l0.md).

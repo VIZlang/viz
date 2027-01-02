@@ -405,7 +405,7 @@ export interface RuntimeOptions {
    *  nor an instance's key. So let it be random, or of a form that no peer can send before it is given: a count alone
    *  ("#id-1", "#id-2") never repeats, and a peer may send "#id-1" first. Of what the proofs rest on (NV,
    *  docs/design/item5-proof.md, 4.3) all that the runtime can see is checked: a value that it holds of the instance already
-   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again (`serveHttp` and `serveDurable` make the step of a timer again). The rest is the host's to keep.
+   *  refuses the step, with the code `runtime.new_not_fresh`, and the message can come again (`serveHttp` and `serveDurable` make the step of a timer again); one that does not start with "#" refuses it with `runtime.not_opaque`. The rest is the host's to keep.
    *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
@@ -1151,9 +1151,13 @@ export class Runtime {
         let v: Value;
         try { v = gen(type, made, current!.state); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
         // NV (docs/design/item5-proof.md, 4.3): the host's own source is asked for a value that the state before the step has not, nor the step
-        // made. (The default is random, and the model's rule keeps it. One that is no opaque value is refused where it is used.)
-        if (this.newBy === "host" && typeof v === "string" && v.startsWith("#") && held(v, made, current!))
-          throw new RuntimeErr(`the host's 'fresh' gave a value of ${type} that the instance holds already, where 'new' asks for one that it never had`, undefined, { code: "runtime.new_not_fresh", values: { type } });
+        // made. (The default is random, and the model's rule keeps it.) And no `new` gives a value that is not opaque: `null` would be stored as `none`
+        if (this.newBy === "host") {
+          if (typeof v !== "string" || !v.startsWith("#"))
+            throw new RuntimeErr(plain(`the host's 'fresh' gave ${v === undefined ? "undefined" : shownValue(v)} for a value of ${type}, where 'new' asks for a text that starts with '#'`), undefined, { code: "runtime.not_opaque" });
+          if (held(v, made, current!))
+            throw new RuntimeErr(`the host's 'fresh' gave a value of ${type} that the instance holds already, where 'new' asks for one that it never had`, undefined, { code: "runtime.new_not_fresh", values: { type } });
+        }
         return (made[n] = v);
       } } : {}),
       keepRecords: true,

@@ -2058,9 +2058,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   repeat is not enough. With a count (`#id-1`, `#id-2`, …), a peer that sends `#id-1` in a field before the count comes to it makes
   `new` equal to what the handler holds: a program whose proof rests on the two being different then does what the proof
   excludes. So the runtime looks for each value of `fresh` in what it holds of the instance, and refuses a step that gets one that is there
-  already (`runtime_error`, `runtime.new_not_fresh`): nothing of it stays, the sender gets what it gets for any violation, and the
-  message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after such a
-  refusal `serveHttp` and `serveDurable` fire it again, with the same generation, after a pause of `retryDelay` (200 ms by default, at
+  already (`runtime_error`, `runtime.new_not_fresh`), or that does not start with `#` (`runtime.not_opaque`): nothing of it stays, the sender gets what it gets for any violation, and the
+  message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after a
+  refusal for a value that is there `serveHttp` and `serveDurable` fire it again, with the same generation, after a pause of `retryDelay` (200 ms by default, at
   least 1 ms), and so on while `fresh` gives a value that is there, until the timer is cancelled or set anew, or the adapter closes. So it is taken once at most.
   Each try runs the handler again, and asks the externals that it calls again, as a message that comes again does. `onViolation` hears of each
   refusal; where there is none, `onError` or standard error has the first, and every 32nd after it. A host that calls `fire` or `timeout` itself
