@@ -294,6 +294,42 @@ export const stories: Story[] = [
     w.off = true; put(w, "in", "a", "0"); put(w, "in", "a", "1"); is = "nothing"; until(w, w.now + 10_000); is = "room"; until(w, w.now + 2_000);
     same([count(w), w.told], [0, []], "a short age, when there is room again");
   } },
+  { name: "RD7: who sends again and again what a full disk has no room for does not put off what makes room, and makes the disk be asked no more often for that", run(kit, { copy }) {
+    for (const every of [1_500, 900, 300, 40]) for (const logs of [["in"], ["in", "out"]]) {
+      let is: Disk = "room", asked = 0;
+      const w = open(kit, [copy], { limits: Object.fromEntries(logs.map((log) => [log, { age: MINUTE }])) }), from = w.now, its = `one each ${every} ms, ${logs.length} logs`, left = (): number => logs.reduce((n, log) => n + w.store.log(log)!.pieces[0]!.records.count, 0);
+      disk(w, () => is);
+      const change = w.store.change;
+      w.store.change = (g, T) => { if (!T.log?.changes.some((c) => c.do === "append")) asked++; return change(g, T); };
+      /** until then a message comes each `every` ms, and is refused */
+      const sends = (to: number): void => { while (w.now + every <= to) { until(w, w.now + every); same(put(w, "in", "b", "1"), false, `${its}: a message while the disk is full`); } until(w, to); };
+      w.off = true;
+      for (const log of logs) for (const k of ["a", "b", "c"]) put(w, log, k, "0");
+      until(w, from + MINUTE - 5_000); is = "nothing"; asked = 0; sends(from + MINUTE - 1);
+      const before = asked, had = left();
+      asked = 0; sends(from + MINUTE + 20_000);
+      // (once a second: the clock alone, and what is over by age in each log)
+      const most = 21 * (1 + logs.length);
+      same([had >= 3 * logs.length, left() === had, asked >= 20 && asked <= most, before <= 6], [true, true, true, true], `${its}: with no room for anything nothing leaves, and the disk is asked at least once a second, and no more than ${most} times in 20 s: ${asked}, and ${before} before`);
+      is = "small"; sends(w.now + 1_500);
+      same([left(), w.told], [0, []], `${its}: a second and a half after there is room for what makes room; and no time of it is a closing`);
+    }
+    // (the same for steps: each of five keys has one that waits, and they are tried again one after the other)
+    let is: Disk = "room", step = false, steps = 0, asked = 0;
+    const w = open(kit, [copy], { limits: { in: { age: MINUTE } } }), from = w.now;
+    disk(w, () => is);
+    const { change } = w.store, { store } = w.served[0]!, commit = store.commit.bind(store);
+    w.store.change = (g, T) => { asked++; return change(g, T); };
+    store.commit = (...of) => { step = true; try { return commit(...of); } finally { step = false; } };
+    w.asks = (f) => { if (!step || is === "room") return f(); steps++; return "full"; };
+    for (const k of ["a", "b", "c"]) put(w, "in", k, "0");
+    until(w, from + MINUTE - 5_000);
+    for (let n = 0; n < 5; n++) { is = "room"; put(w, "in", `k${n}`, "1"); is = "nothing"; until(w, w.now + 200); }
+    until(w, from + MINUTE - 1); asked = steps = 0; until(w, from + MINUTE + 20_000);
+    same([count(w), asked >= 20 && asked <= 42, steps >= 20], [8, true, true], `steps: with no room for anything: the disk is asked ${asked} times in 20 s for what makes room, and ${steps} times for a step`);
+    is = "small"; until(w, w.now + 1_500); same([count(w), w.told], [5, []], "steps: a second and a half after there is room for what makes room");
+    is = "room"; until(w, w.now + 1_500); same([w.store.log("out")!.pieces[0]!.records.count, w.told], [8, []], "steps: and once there is room for all");
+  } },
   { name: "1.4: the clock that is in the frame of a record is to come again before a quarter of its age is over, also where nothing had waited before", run(kit, { copy }) {
     for (const log of ["in", "out"] as const) {
       const w = open(kit, [copy], { limits: { [log]: { age: 20_000 } } }), has = (): number => w.store.log(log)!.pieces[0]!.records.count;

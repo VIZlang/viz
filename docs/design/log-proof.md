@@ -347,6 +347,9 @@ What this is good for is Lemma 3a, and it needs one duty more of the reader:
 
 *So room is made in this order:* the clock, with its closing; what is over by age; the rows and the floors; and then the
 store writes its files anew. The first does not keep the second from being done, since it can be in the same frame.
+On a full disk the run tries the first three again each second, counted from its own last try. What others ask of the disk
+in vain, an append from outside or a step, does not count: else a program that sends again more often than that would
+keep everything from leaving for as long as it goes on, and the disk would stay full.
 
 **`pass`.** `next` is a record, and not h and not m: m of the row becomes its position, and a row without a c gets one
 just before it, as in point 5. The record stays in the log, and it is done when the marker is. Only for a group with

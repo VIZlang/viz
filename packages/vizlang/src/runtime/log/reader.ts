@@ -347,7 +347,7 @@ export class Logs {
   private readonly behind = new Set<Line>();
   /** whose turn it is: of what kind, and of the lines and the logs which one */
   private readonly turnOf = { kind: 0, line: 0, log: 0 };
-  /** nothing that only tidies up is tried before this time: the disk had no room for it */
+  /** nothing that only tidies up is tried before this time: the disk had no room for it at its last try. (A try of somebody else does not count: who asks again and again for what has no room would put off what makes room) */
   private rest = 0;
   /** the time of the store: `t` when the clock for durations was at `m`, and from then on what that one says; and as it was when the run began */
   private at: { t: number; m: number };
@@ -556,15 +556,17 @@ export class Logs {
   }
 
   /** A commit without an instance: what `f` says of the log as it is, and of the clock that is in the same frame, or the clock alone. Whether something was changed */
-  change(name?: string, f?: (log: Log, clock: Clock) => Change[]): boolean {
+  change(name?: string, f?: (log: Log, clock: Clock) => Change[]): boolean { return this.put(name, f) === "ok"; }
+  /** the same, with the answer of the store; none: there was nothing to change */
+  private put(name?: string, f?: (log: Log, clock: Clock) => Change[]): CommitResult | undefined {
     if (name !== undefined) this.open([name]);
     const clock = this.clock(), log = name === undefined ? undefined : this.store.log(name), changes = log && f!(log, clock), c = this.o.id();
-    if (changes && !changes.length) return false;
-    return this.frame(c, clock, changes && partOf(name!, log, changes, { gen: this.g, c })) === "ok";
+    if (changes && !changes.length) return undefined;
+    return this.frame(c, clock, changes && partOf(name!, log, changes, { gen: this.g, c }));
   }
   private frame(c: CommitId, clock: Clock, p?: ReturnType<typeof partOf>, who?: string): CommitResult {
     const res = this.store.change(this.g, { c, clock, ...(p && { log: p.part }) });
-    if (res === "ok") try { this.made({ clock, ...(who !== undefined && { who }), ...(p && { logs: [p] }) }); } catch (e) { this.cut ??= { e }; } else if (res === "full") { this.rest = clock.now + PAUSE; this.refuse(clock); }
+    if (res === "ok") try { this.made({ clock, ...(who !== undefined && { who }), ...(p && { logs: [p] }) }); } catch (e) { this.cut ??= { e }; } else if (res === "full") this.refuse(clock);
     else if (res === "fenced") this.lost(); else {
       // (the next turn throws it too: who asked for this frame need not be the one that hears of the end of the run)
       const e = new Error(plain(`a frame of the log ${p?.part.log ?? ""} was refused, and nobody else writes there`));
@@ -664,14 +666,14 @@ export class Logs {
   /** what is over by age, a floor that is behind, or the clock */
   private tidy(now: number): boolean {
     if (now < this.rest) return false;
-    const ages = this.ages();
+    const ages = this.ages(), tries: Logs["change"] = (...of) => { const r = this.put(...of); if (r === "full") this.rest = now + PAUSE; return r === "ok"; };
     // (Before anything leaves by age the time is on record, and with it each closing, that of the opening too. Where the disk has no room for it alone, it goes into the frame in which something leaves, and
     // that is asked with the closings as they are then)
-    if (ages.length && (this.gap !== undefined || now >= this.beat()) && this.change()) return true;
-    for (let n = 0; n < ages.length; n++) { const { name } = ages[this.turnOf.log++ % ages.length]!; if (this.change(name, (log, clock) => retain(log, clock.now, this.closed(clock), PORTION))) return true; }
+    if (ages.length && (this.gap !== undefined || now >= this.beat()) && tries()) return true;
+    for (let n = 0; n < ages.length; n++) { const { name } = ages[this.turnOf.log++ % ages.length]!; if (tries(name, (log, clock) => retain(log, clock.now, this.closed(clock), PORTION))) return true; }
     for (const l of this.behind) {
       this.behind.delete(l);
-      if (this.change(l.of.log, (log) => floor(log, l.on(this.store)!.group, 0))) return true;
+      if (tries(l.of.log, (log) => floor(log, l.on(this.store)!.group, 0))) return true;
       if (now < this.rest) { this.behind.add(l); return false; }
     }
     return false;
