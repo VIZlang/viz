@@ -190,15 +190,18 @@ export function keyedPool(service: RService, vars: { type: RType }[], bindTypes:
  *  with a concrete pool of opaque values per type (keyedPool; each type its own names) and, for a `per` component,
  *  `instances` concrete instances with keys #1, #2, … that share nothing but the fault budget. A violation of any
  *  instance is a violation; a goal is reached when an instance reaches it. Every choice of the `for each` monitors
- *  is tried, as the externals are. With one opaque type, the pool's values and `new`'s never mean two types. */
-export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: { instances?: number; maxStates?: number; neverReuse?: number } = {}): RefResult {
+ *  is tried, as the externals are. With one opaque type, the pool's values and `new`'s never mean two types.
+ *  `everNew`: `new` gives a name that the run never had, as the runtime's does, and not one by the rule of the step function, which
+ *  the checker has too. There the values of each state are renamed by their first appearance, so that the search ends, and a peer sends each
+ *  value of the state or one of three new ones. */
+export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: { instances?: number; maxStates?: number; neverReuse?: number; everNew?: boolean } = {}): RefResult {
   const maxStates = opts.maxStates ?? 2_000_000;
-  let service: RService, sem: Semantics, vars: { name: string; type: RType }[];
+  let service: RService, sem: Semantics, vars: { name: string; type: RType }[], made = 0;
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
     service = model.service;
     const per = model.component!.per;
-    sem = new Semantics(model.service, new DslComponent(model.component!, model.service), { ...(per ? { per: per.type } : {}), ...(opts.neverReuse !== undefined ? { keepMemo: true } : {}) });
+    sem = new Semantics(model.service, new DslComponent(model.component!, model.service), { ...(per ? { per: per.type } : {}), ...(opts.neverReuse !== undefined ? { keepMemo: true } : {}), ...(opts.everNew ? { fresh: () => `#new${++made}` } : {}) });
     if (opts.neverReuse !== undefined && per) throw new Error("the reference with values that never repeat takes no 'per' component");
     vars = model.component!.vars;
   } catch (e) {
@@ -239,8 +242,9 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
     else if (x && typeof x === "object") Object.values(x).forEach((y) => valuesIn(y, prefix, out));
     return [...out];
   };
-  const domainAt = (s: State, depth: number) => opts.neverReuse === undefined ? domain : (t: RType): Value[] => {
+  const domainAt = (s: State, depth: number) => opts.neverReuse === undefined && !opts.everNew ? domain : (t: RType): Value[] => {
     if (t.k !== "opaque") return domain(t);
+    if (opts.everNew) { const all = valuesIn(s, "#"); return [...all, ...[1, 2, 3].map((k) => `#${all.length + k}`)]; }
     const prefix = `#${t.name}:`;
     return [...valuesIn(s, prefix).sort(), `${prefix}${depth}a`, `${prefix}${depth}b`];
   };
@@ -251,6 +255,10 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
     if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
     xs0.push(st.state);
   }
+  const renamed = (xs: State[]): State[] => {
+    const names = new Map<string, string>();
+    return JSON.parse(JSON.stringify(xs).replace(/"#[^"]*"/g, (x) => { if (!names.has(x)) names.set(x, `"#${names.size + 1}"`); return names.get(x)!; })) as State[];
+  };
   // the step function builds every state with its keys in one order, so JSON is a canonical text
   const seen = new Set<string>([JSON.stringify(xs0)]);
   let level: State[][] = [xs0];
@@ -289,8 +297,8 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
         if (c) { fail(c.kind, c.kind === "obligation" ? c.property : undefined); break; }
       }
       if (failed || failures.length) continue;
-      for (const x of succ) {
-        const k = JSON.stringify(x);
+      for (const y of succ) {
+        const x = opts.everNew ? renamed(y) : y, k = JSON.stringify(x);
         if (seen.has(k)) continue;
         seen.add(k);
         nextLevel.push(x);

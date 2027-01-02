@@ -141,6 +141,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
 | NU, two runs draw different nonces | assumed, named | 128 random bits from `node:crypto`; probability of a clash below n²/2^129 for n runs (section 5.6) |
+| NV, a value that `new` makes is none that the model's state has before the step, and none that the step made before it (also without a store). Nothing is asked about the values that left that state | assumed, named, for the default, `#` and a random UUID. For a function of the host's own (`fresh`): by construction for all that the runtime holds of the instance, since it looks for the value there and refuses the step (`runtime.new_not_fresh`; `runtime.not_opaque` for one that is no opaque value); assumed, named, for the two things that the model's state can have and the runtime does not hold (open item B19, f9-redelivery-proof.md 9.12): a copy by `dup` of a job that is over, on a port with `redeliver`; and the fields of a job whose `Ack` the broker does not know, where its record was made by an older version, with the default source, or by a program without `dead_letter` on the port, until the next message of its key, its dead letter, or 256 later records of the port | item5-proof.md 4.3, where Lemmas 11 and 12 use it, and which says apart what the proofs need, what the runtime refuses and what the host answers for. The default keeps more than NV: 122 random bits from `node:crypto`, so below N²/2^123 for the N values that an instance ever had; it is not looked for. That a host's `fresh` gives no value twice, and none that a peer sent before, is its duty to the peers (docs/spec.md); of the proofs, cutoff-proof.md asks it (H2), for all the instances. `fresh: "model"` and `{ avoid }` are for tests |
 | EA2, the network delivers each queue in order, within the declared losses | assumed, named | unchanged from 0.1 ("the network beyond the declared faults"); sequence numbers later (0.4, N6) |
 | EA3, a sender does not send the next message of a queue before the previous one is acknowledged, unless the contract is `order none` or has a `reorder` budget | assumed, named | new in item 1 (section 4.2); a sequence number per queue would make it monitored (0.4, N6) |
 | EA4, a peer ignores a message whose id it has already taken | assumed, named for peers outside VIZ; proven for VIZ peers in durable mode | Theorem 1 rests on it; without it, Theorem 1'; of an answer to the broker of a port with `redeliver`, A8 of f9-redelivery-proof.md says it |
@@ -1175,9 +1176,17 @@ for only by a reading less than p before the deadline; while the clock stands th
 one for each time that the clock moves, and log2 of the time it stands. The firing itself reads the clock again: a
 reading then below D, or below the instance's last instant, is the clock's error, and x is owed. (6) *Not marked:* a
 step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That
-timer fired and its step was refused: the host has its answer, and the timer fired again would be refused again, without
-end. (A payment made for another error arms it once more, since the state holds it as due; its step is refused once
-more.)
+timer fired and its step was refused: the host has its answer. A step that is refused for its own violation would be
+refused again, without end. One that a function of the host refused may be taken the next time. For a value of `fresh`
+that the instance holds already (`runtime.new_not_fresh`) the adapter fires the timer again after `retryDelay`. That is
+no mark: nothing else of the instance is left to do, and its state is the one before. The timer is held as any armed one
+is, one for each name, so a step that cancels it or sets it anew takes it away, and so do the payment of another error,
+which arms it itself, and the shutdown (rule S). And it has the generation of the try before, by which the runtime
+discards it once the step is taken, or another generation is armed. So the step is taken once at most, and made again only
+after a refusal, which changed nothing of the state: a run with the tries is one in which the timer fired at the last.
+Where `fresh` or an external throws, no rule here tries it again: open item B24 of f9-redelivery-proof.md, 9.12. (A
+payment made for another error arms the timer once more, since the state holds it as due, and so does the restart of the
+next run.)
 
 *What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
@@ -1675,7 +1684,8 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    violation (`ρ` chosen, as `E` ends there, with `G` empty on the step's queues: lemma F), so `ρ` followed by that step
    ends in the violation; the observation of `E` records the refusal at that point, as `viz run` records the violation.
    If `P` was proved, no such step exists. A refusal for the host's error (`runtime.no_adapter`,
-   `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery: T10), a thrown step (T9) and a refusal
+   `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery; of its own `fresh`, an error,
+   `runtime.not_opaque` or `runtime.new_not_fresh`: T10), a thrown step (T9) and a refusal
    outside the date ranges (T3, a breach) are not model violations: they change nothing of `α` and are no action of `ρ`.
    In a unit receipt, a delivery refused as a violation refuses the whole unit and commits none of it: the observation
    of `E` ends just before the unit, with the violation reported as the unit's, and the model's run from `α(K)` that
@@ -1822,7 +1832,7 @@ queue of `σ` is empty; and in each conversation of `σ` the peer's state is the
 - *The step itself* reads the component's part, the message, the instant and the external results, all as in `ρ`, and the
   room in the queues that it sends to. Those are empty in `σ`, so a send that had room in `ρ` has it in `σ`; a step that
   `ρ` refuses for any other cause is refused for it in `σ`.
-- *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state, so in no part of
+- *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state before that step, so in no part of
   the component's in `σ`. One place in `σ` may still hold it: the last message of a client (kept for rule 8 alone), where in
   `ρ` a later message, left out of `σ`, has replaced it, with the `dedup` record, the memo entry or the used key that
   lives as long as it. No step of `σ` reads that message, since `σ` has no `resend`. There `σ` gives the value another name

@@ -332,6 +332,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
 | `runtime.named_zones` | Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
+| `runtime.new_not_fresh` | The host's own source of values for 'new' (fresh) gave a value that the instance holds already, or that the step made. | `type` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.no_adapter` | The runtime has no implementation of an external predicate the handler calls. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |

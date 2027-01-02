@@ -487,7 +487,10 @@ async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<stri
     ["a RuntimeError with a where that no JSON has", () => Object.assign(new R.RuntimeError("s3cret"), { where: { toJSON() { throw new Error("s3cret"); } } })],
     ["a text", () => "s3cret"], ["a symbol", () => Symbol("s3cret")], ["null", () => null], ["undefined", () => undefined]];
   for (const cors of [false, true]) for (const durable of [false, true]) for (const heard of [false, true]) for (const avoid of [false, true]) {
-    let gives: () => string = () => "#f", ok: () => boolean = () => true;
+    // (none twice: a step that gets a value that its instance holds is refused)
+    let values = 0, ok: () => boolean = () => true;
+    const value = (): string => `#f${++values}`;
+    let gives: () => string = value;
     const told: unknown[] = [], seen: string[] = [], lines: string[] = [], timers: unknown[] = [], mode = `${durable ? "serveDurable" : "serveHttp"}${cors ? " with cors" : ""}${heard ? ", with onViolation" : ""}, ${avoid ? "fresh.avoid" : "fresh"}`;
     const host = { ...quiet, externals: { ok: () => ok() }, fresh: avoid ? { avoid: () => [gives()] } : () => gives(), ...(heard ? { onViolation: (_e: string, v: Any) => { seen.push(v.message); } } : {}) };
     const o = { peers: {}, ...(cors ? CORS : {}), onRequestError: (e: unknown) => { told.push(e); }, onError: (e: unknown) => { timers.push(e); } };
@@ -505,7 +508,7 @@ async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<stri
           gives = () => { asked++; throw made(); };
           const id = `${name}, ${by}`, r = by === "a unit" ? await ask(port, "POST", "/v0/e/cli", {}, `{"messages":[{"message":"M","id":"${id}","fields":{"n":1}}]}`) : await post(by === "a timer" ? 2 : 1, id);
           for (const t = Date.now(); by === "a timer" && !timers.length && !seen.length && Date.now() - t < 1000;) await new Promise((ok) => setTimeout(ok, 1));
-          gives = () => "#f";
+          gives = value;
           const right = by === "a timer" ? r.status === 200 : r.status === 500 && (none ? r.body.includes('"the step failed"') : r.body.includes('"violation":{"kind":"runtime_error"}'));
           if (!asked || !right || r.body.includes("s3cret")) bad.push(`${mode}: ${name} at ${by} is answered ${r.status} ${r.body}${asked ? "" : ", and fresh was not asked"}`);
           const its = [...(by === "a timer" ? timers : told).map(says), ...seen.map((x) => `seen ${x}`), ...lines, ...(by === "a timer" ? told : timers).map((x) => `elsewhere ${says(x)}`)];
@@ -525,7 +528,7 @@ async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<stri
       // what `fresh` threw in a step of another instance, made by an external, is not of the step that called it, refused for its own value
       told.length = seen.length = 0;
       let inner = "";
-      ok = () => { gives = () => { throw new Error("s3cret"); }; inner = h.runtime.receive("o", "cli", "M", [1], durable ? { id: "in", callers: true } : { id: "in" }).outcome; gives = () => "#f"; return true; };
+      ok = () => { gives = () => { throw new Error("s3cret"); }; inner = h.runtime.receive("o", "cli", "M", [1], durable ? { id: "in", callers: true } : { id: "in" }).outcome; gives = value; return true; };
       const r = await post(9, "outer");
       ok = () => true;
       if (inner !== "violation" || r.status !== 500 || !r.body.includes("runtime.out_of_range")) bad.push(`${mode}: a step whose external made another of ${inner} is answered ${r.status} ${r.body}`);

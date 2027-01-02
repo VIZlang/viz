@@ -524,11 +524,13 @@ step of an entry of any kind, and what an entry has beside its steps (`settles`,
 refused step changes nothing (the entry has no `after`). A **host refusal** is a refusal whose violation is not the step
 function's (case 8 of durable-proof.md 4.6; T10 and T3 of durable-l0.md, section 3), which the entry marks with `host`: a `runtime_error` with the code
 `runtime.no_adapter`, `runtime.adapter_not_boolean` or `runtime.impure_answer` (the host's external failed,
-`AnswerStop`, in `src/runtime/index.ts`), an error of a function of the host in the step (`fresh`), or an
+`AnswerStop`, in `src/runtime/index.ts`), an error of a function of the host in the step (`fresh`), a `runtime_error` with
+the code `runtime.new_not_fresh` or `runtime.not_opaque` (its `fresh` gave a value that the instance holds, or none that is
+opaque: item5-proof.md, 4.3; no message that came and no `new` of the model gives a typechecked program such a value), or an
 `outside_date_range` (the step outside the date clocks' ranges, recorded with its breach). Such a step has no answer the
 step function could replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`; it is checked as
-an invisible entry, by the closure and the entry's constraints only. The step function never gives these violations
-(their codes are the runtime's, `src/codes/runtime.ts`), so the two kinds of refusal are told apart by the entry alone. A refusal may have `steps` of its own too (a dead letter that the refused delivery showed): they are
+an invisible entry, by the closure and the entry's constraints only. The step function of the model never gives these
+violations (the codes are in `src/codes/runtime.ts`), so the two kinds of refusal are told apart by the entry alone. A refusal may have `steps` of its own too (a dead letter that the refused delivery showed): they are
 kept, and are checked as those of any entry, before what was refused.
 A delivery that reenters a running step (`runtime.reentrant_delivery`) has no entry: it is a no-step answer (3.6).
 An `outside_date_range` refusal carries a breach, so it also ends the prefix checked (Q10). The last entry is followed

@@ -5,6 +5,7 @@ export const RUNTIME = {
   "runtime.out_of_range": { rule: "spec.md#values", summary: "An integer assigned, stored or sent outside the range of its type." },
   "runtime.none_sent": { rule: "spec.md#values", summary: "A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read." },
   "runtime.not_opaque": { rule: "spec.md#values", summary: "A value that should be an opaque value received in a message is not." },
+  "runtime.new_not_fresh": { rule: "spec.md#generating-code-and-running-it", summary: "The host's own source of values for 'new' (fresh) gave a value that the instance holds already, or that the step made.", values: ["type"] },
   "runtime.date_out_of_range": { rule: "spec.md#dates-01", summary: "A date outside the range of its type." },
   "runtime.key_none": { rule: "spec.md#maps-sets-and-loops-01", summary: "The key of a map or the element of a set is none.", values: ["collection"] },
   "runtime.missing_entry": { rule: "spec.md#maps-sets-and-loops-01", summary: "A field of a map entry read or changed for a key the map has no entry for.", values: ["collection", "key"] },
