@@ -6267,7 +6267,7 @@ component C for W {
 type From = "before" | "attempt" | "fixed" | "owed";
 const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state" | "broker">, From> & { broker: From; "broker.told": From } = {
   inflight: "before", seen: "before", exch: "before", gen: "before", genTop: "before", due: "before", late: "owed", lagged: "before",
-  peer: "before", replies: "before", dropped: "before", rules: "fixed",
+  peer: "before", replies: "before", dropped: "before", lost: "before", rules: "fixed",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
   // the requests' records: no entry here has one, since this runtime refuses their ports until item 9's M3
   rr: "fixed",
@@ -6387,7 +6387,7 @@ service S {
   requires bank: Bank
   provides side: Side max 2
   external pure ok(r: K): bool
-  faults { redeliver on jobs }
+  faults { redeliver on jobs, loss 1 on jobs }
   time { timer lag 10ms }
   property answered: after cli?Ask respond cli!Ans within 100ms
   goal asked: reach cli?Ask
@@ -7110,7 +7110,7 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
   }
   // a timer the adapter fires: what onBreach or onViolation was told goes to no onError, though the hook is gone when the step
   // returns; without the hook it goes there (a breach in the durable adapter: to standard error)
-  const timed = await generatedFor(mod, load("contract Front {\n  message Go\n  message Fired\n  queue 4\n  protocol { initial I  I ? Go -> W  W ! Fired -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10ms }\n  external ok(): bool\n}\n",
+  const timed = await generatedFor(mod, load("contract Front {\n  message Go\n  message Fired\n  queue 4\n  protocol { initial I  I ? Go -> W  W ! Fired -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10ms }\n  external ok(): bool\n  faults { loss any on cli }\n}\n",
     "component C for S {\n  timer T\n  on cli?Go { start T after 1ms }\n  on T { if ok() { send cli!Fired } }\n}\n"), "hooks-timed");
   for (const how of ["serveHttp", "serveDurable"] as const) for (const [what, late, ok] of [["a breach", true, () => true], ["a refused step", false, undefined], ["a breach, and an error", true, () => { throw new Error("the lookup is down"); }]] as const) for (const has of [true, false]) {
     let now = 1000;
@@ -7194,7 +7194,7 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const lines: string[] = [], say = console.error, calls: string[] = [], ad: Record<string, unknown> = { peers: {}, onLost: () => { calls.push("lost"); } };
     console.error = (x: unknown) => { lines.push(String(x)); };
     try {
-      const { rt, close } = await madeAs(mod, "serveHttp", await generatedFor(mod, load("contract F {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: F }\n", "component C for S { on cli?Go { send cli!Ok } }\n"), "hooks-lost"), {}, ad);
+      const { rt, close } = await madeAs(mod, "serveHttp", await generatedFor(mod, load("contract F {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: F  faults { loss any on cli } }\n", "component C for S { on cli?Go { send cli!Ok } }\n"), "hooks-lost"), {}, ad);
       try { rt.receive("e", "cli", "Go", []); delete ad.onLost; await new Promise((r) => setTimeout(r, 5)); } finally { await close(); }
     } finally { console.error = say; }
     f.ok(!lines.length && !calls.length, `[${b}] serveHttp: an onLost taken away before its turn is not called, and no error (${JSON.stringify(lines)})`);
@@ -9746,7 +9746,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const LONG = 30_000;
   const g = await generatedFor(mod, load("contract Front {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 60000ms }\n}\n",
     "component C for S {\n  var n: int[0..9] = 0\n  timer T\n  on cli?Go { start T after 15ms }\n  on T { n = n + 1 }\n}\n"), "timers");
-  const out = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract Out {\n  message O\n  queue 4\n  protocol { initial I  I ! O -> I }\n}\nservice S { provides cli: F  provides out: Out }\n",
+  const out = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract Out {\n  message O\n  queue 4\n  protocol { initial I  I ! O -> I }\n}\nservice S { provides cli: F  provides out: Out  faults { loss any on out } }\n",
     "component C for S {\n  on cli?Go { send out!O }\n}\n"), "timers-out");
   const CLI = "contract Front {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\n", timerOf = (name: string, after: string, init = "0", top = "0..9", svc = "", on = "n = n + 1", v = "", go = "") => generatedFor(mod, load(`${v ? "type H = timeline\n" : ""}${CLI}service S {\n  provides cli: Front\n  time { timer lag 60000ms }\n${svc}}\n`,
     `component C for S {\n  var n: int[${top}] = ${init}\n${v}  timer T\n  on cli?Go { ${go}start T after ${after} }\n  on T { ${on} }\n}\n`), `timers-${name}`);
@@ -15077,6 +15077,8 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   };
   let n = 0;
   const kinds = new Set<string>(), looks = new Set<string>();
+  /** the text of a play in which no message was lost */
+  const unlost = (text: string): string => { const x = JSON.parse(text) as { reports: string[] }; return JSON.stringify({ ...x, reports: x.reports.filter((r) => !r.startsWith("message_lost: ")) }); };
   // an entry that makes no operation of the store and reads no clock is played with no error at all
   for (const e of owesEntries) {
     const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
@@ -15091,12 +15093,14 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(!want.error && !want.left.length && !want.wrong.length && !want.errors.length, `[${b}] ${e.name}, then ${how}: played with no error, everything is given (${want.error}; ${[...want.left, ...want.wrong, ...want.errors].join("; ")})`);
     for (let k = 1; k <= want.ops && !f.full; k++) {
       const got = play(e, close, k, at);
+      // (an answer `lost` that the store cut before its commit says nothing any more: the unit is handed again, and taken. It was not lost, so nobody is told of one)
+      const text = got.hands > want.hands && want.text.includes('"message_lost: ') ? unlost(want.text) : want.text;
       n++;
       (got.looked ? looks : kinds).add(got.failed);
       // (the error reaches the caller, but the stop record's, whose failure is a notice, and that of a start's look before its fence, which cuts
       // nothing: it is made again, item9-proof.md 3.13)
-      f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
-        `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
+      f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === text,
+        `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, text)})`);
     }
   }
   f.ok(n > 200 && ["read", "commit", "stops", "clock"].every((k) => kinds.has(k)), `[${b}] the store and the clock thrown at in every operation (${n}: ${[...kinds].join()})`);
@@ -21014,7 +21018,7 @@ MUTATIONS.push(
   { name: "trace-left-untold", what: "what a step takes off a queue is not in its entry", file: DUR,
     edits: [["...(keys.length ? { left: { keys,", "...(keys.length < 0 ? { left: { keys,"]] },
   { name: "trace-answered-untold", what: "a delivery that is answered with no step leaves nothing in the trace", file: DUR,
-    edits: [["none: (e, a) => { if (a.outcome !== \"deferred\") capOf(e).answered.push(a); }", "none: () => {}"]] },
+    edits: [["if (a.outcome !== \"deferred\") capOf(e).answered.push(a); counts(e, seen);", "counts(e, seen);"]] },
   { name: "trace-beyond-untold", what: "the copies past the budget are counted as those within it", file: DUR,
     edits: [["...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });", "} });"]] },
   { name: "trace-absent-is-taken", what: "an answer that the broker knows nothing of is settled as one that it took", file: DUR,
@@ -21084,7 +21088,7 @@ MUTATIONS.push(
   { name: "trace-sink-after-half-a-line", what: "a file of the host's that failed takes the next lines, after what it left", file: TRACE_TS, edits: [["      spoilt = { e };\n      if (to.cut)", "      if (to.cut)"]] },
   { name: "trace-sink-never-cut", what: "a file of the host's that can take off what it left is not asked to", file: TRACE_TS, edits: [["      if (to.cut) try { saidDone(to.cut(), true); spoilt = undefined; } catch { /* the first error is the one to tell */ }\n", ""]] },
   { name: "trace-sink-cut-unheard", what: "a file of the host's that could not take off what it left takes the next lines", file: TRACE_TS, edits: [["try { saidDone(to.cut(), true); spoilt = undefined; }", "try { spoilt = undefined; saidDone(to.cut(), true); }"]] },
-  { name: "trace-told-breach-forgotten", what: "a breach whose line the file did not take is in no later line", file: TRACE_TS, edits: [["        if (breach.length || more.length) this.owed.push({ x, seen: { breach, notes: more } });\n", "        if (more.length > 99) this.owed.push({ x, seen: { breach, notes: more } });\n"]] },
+  { name: "trace-told-breach-forgotten", what: "a breach whose line the file did not take is in no later line", file: TRACE_TS, edits: [["        if (breach.length || more.length) this.owed.push({ x, seen: { breach, notes: more, losses: [] } });\n", "        if (more.length > 99) this.owed.push({ x, seen: { breach, notes: more, losses: [] } });\n"]] },
   { name: "trace-message-breach-forgotten", what: "of a message, a breach whose line the file did not take is not kept for the next one", file: "runtime/index.ts", edits: [["this.tap?.ends(entity, this.seen(fresh), true);", "this.tap?.ends(entity, this.seen(fresh));"]] },
   { name: "trace-unit-breach-forgotten", what: "of a unit, a breach whose line the file did not take is not kept for the next one", file: "runtime/index.ts", edits: [["this.lines!.ends(entity, seen, true);", "this.lines!.ends(entity, seen);"]] },
   { name: "trace-owed-after-the-step", what: "a breach that waits for the file is written after the step that came after it", file: TRACE_TS, edits: [["    for (let o = this.owed[0]; o; o = this.owed[0]) { this.put(o.x, { kind: \"observation\" }, o.seen); this.owed.shift(); }\n    this.put(x, body, seen);\n", "    this.put(x, body, seen);\n    for (let o = this.owed[0]; o; o = this.owed[0]) { this.put(o.x, { kind: \"observation\" }, o.seen); this.owed.shift(); }\n"]] },

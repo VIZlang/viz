@@ -477,10 +477,10 @@ service S { provides jobs: D max 2  provides adm: A  external up(): bool  faults
 const I = "runtime/index.ts";
 const MUTATIONS: Mutation[] = ([
   ["an answer that is stale leaves its queue as one that counts", " || this.gaveUp(Number(a.off.slice(0, a.off.indexOf(\"|\"))), L.rest.get(a.off) ?? live.get(a.off))", ""],
-  ["a Nack before the last excuses the assumption, in the step", "if (kept.own || (last && [...", "if (kept.own || ([..."],
+  ["a Nack before the last excuses the assumption, in the step", "if ((kept.own && !this.hasFault(j, \"loss\")) || (last && [...", "if ((kept.own && !this.hasFault(j, \"loss\")) || ([..."],
   ["a Nack before the last excuses the assumption, with no order", "&& last && kept.on === a.d) {", "&& kept.on === a.d) {"],
   ["the last Nack excuses the Ack of an earlier delivery, with no order", "&& last && kept.on === a.d) {", "&& last) {"],
-  ["the last Nack does not excuse the assumption, in the step", "if (kept.own || (last && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;", "if (kept.own) return;"],
+  ["the last Nack does not excuse the assumption, in the step", "if ((kept.own && !this.hasFault(j, \"loss\")) || (last && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;", "if (kept.own) return;"],
   ["the last Nack does not excuse the assumption, with no order", "if (!this.inOrder(j) && last && kept.on === a.d) { saved(kept); delete kept.own; delete kept.on; } return;", "return;"],
   ["in order, a Nack after the Ack excuses the assumption", "if (!this.inOrder(j) && last", "if (last"],
   ["the next message shows an end wherever the runtime knows the places", "if (after!.some((e) => [...this.sem.ports[i].contract.trans.get(e)?.keys() ?? []].some((dm) => dm[0] === S)) || ", "if ("],
@@ -493,7 +493,7 @@ const MUTATIONS: Mutation[] = ([
   ["the broker's own timeout is not looked at", " || all.some((e) => this.peerEnds(i, e))) return", ") return"],
   ["what is on its way when a message comes is not looked at", "(inst.inflight.get(qk)?.length ?? 0) > left || ", ""],
   ["what a contract timeout took off is not looked at", "[...inst.broker!.ans.values()].some((x) => x.off === qk) || ", ""],
-  ["a send that did not come is not looked at", "    if (this.holes(L, i, Math.max(0, N - Math.max(x.d, x.came ?? 0)), false)) return undefined;\n    ", "    "],
+  ["a send that did not come is not looked at", "    if (this.holes(inst, i, Math.max(0, N - Math.max(x.d, x.came ?? 0)), false)) return undefined;\n    ", "    "],
   ["a next message with a later send shows it", "!arrival.was && !arrival.late) ended", "!arrival.was) ended"],
   ["a next message that was over once shows it", "!arrival.was && !arrival.late) ended", "!arrival.late) ended"],
   ["a next message with the same id shows it", "&& !twice && !arrival.was", "&& !arrival.was"],
@@ -512,9 +512,9 @@ const MUTATIONS: Mutation[] = ([
   ["L5, the condition of clause 2", "    if (all.some((x, n) => x.ack && x.h && !(this.inOrder(i) ? all.slice(0, n) : all).some((y) => !y.ack))) return \"presumed\";\n", ""],
   ["L5, clause 3", "if (!all.length || (this.inOrder(i) ? !all[0].h : all.some((x) => !x.h))) return null;\n    return (this.inOrder(i) ? all[0].ack : all.some((x) => x.ack)) ?", "if (!all.length || !all[0].h) return null;\n    return all[0].ack ?"],
   ["L5, clause 4", "this.answerSettles(entity, inst, s, j, qk, conv, ids, k, how, fresh);", "[...earlier.filter((x) => q[x].m === \"Nack\"), k].map((x) => this.answerSettles(entity, inst, s, j, qk, conv, ids, x, how, fresh)).some(Boolean);"],
-  ["a message that the next one replaced is given up, though more sends are missing than the loss allows", "else if (N !== undefined && !this.holes(L, i, lost, false)) {", "else if (N !== undefined) {"],
-  ["a message sent again, whose Nack was not known, is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note"],
-  ["the same, whose Ack was not known", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\""],
+  ["a message that the next one replaced is given up, though more sends are missing than the loss allows", "else if (N !== undefined && !this.holes(inst, i, lost, false)) {", "else if (N !== undefined) {"],
+  ["a message sent again, whose Nack was not known, is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(inst, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note"],
+  ["the same, whose Ack was not known", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes([...this.instances.values()].find((y) => y.broker === L)!, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\""],
 ] as [string, string, string][]).map(([name, from, to]) => ({ name, file: I, from, to } as Mutation));
 
 try {

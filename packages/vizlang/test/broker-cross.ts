@@ -59,14 +59,15 @@ export interface Ev { by: "job" | "go" | "letter"; n?: number; sends: string[] }
 export interface Out { bad: string | null; law?: string; log: string[]; kept: boolean; trace: Ev[] }
 
 /** the kinds of what the host is told, each with what has to be so at the broker */
-type Truth = { x: string; id: string | undefined; of: Enq[]; r: Told };
-interface Told { late: Set<string>; refused: Set<string>; notRun: Set<string>; twice: Set<string>; back: Set<string>; /** reported while the broker held a later one of the key */ later: Set<string> }
+type Truth = { x: string; id: string | undefined; of: Enq[]; r: Told; /** more was lost than the port's `loss` allows: sends that made no step, and answers that the broker refused */ beyond: boolean };
+interface Told { /** the answers that the broker refused, each */ lost: number; late: Set<string>; refused: Set<string>; notRun: Set<string>; twice: Set<string>; back: Set<string>; /** reported while the broker held a later one of the key */ later: Set<string> }
 const TRUE: Record<string, (t: Truth) => boolean> = {
   // (one that took the Ack and sends the message all the same breaks its rules in another way, which looks the same)
   answer_in_time: ({ id, r }) => r.back.has(id!) || r.late.has(id!) || r.refused.has(`Ack ${id}`),
   ack_refused: ({ id, r }) => r.refused.has(`Ack ${id}`),
   nack_refused: ({ id, r }) => r.refused.has(`Nack ${id}`),
   broker_sends_lost: ({ of }) => of.some((e) => e.empty > 0),
+  message_lost: ({ beyond }) => beyond,
   message_replaced: ({ of }) => of.some((e) => e.end === "dead" || e.end === "purged"),
   message_dropped: ({ of }) => of.some((e) => e.end === "purged"),
   acknowledged_again: ({ of }) => of.length > 1 || of.some((e) => e.empty > 0),
@@ -94,7 +95,7 @@ function share(mod: CrossMod, shape: Shape, rt: unknown): void {
 export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   const { shape } = run, N = shape.letter, gen = await program(shape, tmp);
   const log: string[] = [], told: string[] = [], hands: Hand[] = [], made = new Map<string, { msg: Msg; tries: number; came: number; inStep: boolean; mid: boolean; job: string; flew?: true }>(), enqs: Enq[] = [], trace: Ev[] = [], store = new mod.S.MemoryStore();
-  const r: Told = { late: new Set(), refused: new Set(), notRun: new Set(), twice: new Set(), back: new Set(), later: new Set() }, events = new Map<string, number>();
+  const r: Told = { lost: 0, late: new Set(), refused: new Set(), notRun: new Set(), twice: new Set(), back: new Set(), later: new Set() }, events = new Map<string, number>();
   let cur: Enq | null = null, endless = false, noticed = false, copies = 0, before = new Set<string>(), up = true, g = 0, kept = true, bad: string | null = null, law = "", loss = shape.fault === "loss" ? 1 : 0, waits: (() => boolean) | null = null;
   const fail = (l: string, what: string) => { if (!bad) { bad = what; law = l; } };
   /** With a `dup` and no order the broker can send the message again past a send that is on its way, and the later one can come first (9.4, "A hole"). Each later one needs a `dup`, and the port has one: so a send is
@@ -169,6 +170,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     // (no run of the model has a Nack of the last delivery that is lost and an Ack of it that is taken: 9.4, L5)
     if (h.msg === "Nack") e.nacked = h.about.d;
     r.refused.add(`${h.msg} ${e.id}`);
+    r.lost++;
     if (h.msg === "Ack" && m?.inStep) kept = false;
     return "kept";
   };
@@ -350,16 +352,16 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       for (const x of told) {
         const kind = /(?:^|: )(\w+): /.exec(x)?.[1] ?? "", id = /, id "(\w+)"/.exec(x)?.[1], of = enqs.filter((e) => e.id === id), test = TRUE[kind];
         // (the room of a proved program is that of a broker that keeps its duties: after a breach the queue may be full until its answers settle)
-        if (x === "violation" && !kept && told.slice(0, told.indexOf(x)).some((y) => /^(answer_in_time|ack_refused|nack_refused|broker_sends_lost|message_replaced|message_dropped|acknowledged_again): /.test(y))) continue;
+        if (x === "violation" && !kept && told.slice(0, told.indexOf(x)).some((y) => /^(answer_in_time|ack_refused|nack_refused|message_lost|broker_sends_lost|message_replaced|message_dropped|acknowledged_again): /.test(y))) continue;
         if (/is settled lost/.test(x)) { if (!r.refused.size) fail("c", `"${x.slice(0, 160)}", and the broker refused nothing`); } else if (!test) fail("c", `"${x.slice(0, 200)}" is of a kind that no broker here gives cause for`);
-        else if (!test({ x, id, of, r })) fail("c", `"${x.slice(0, 260)}" is not so`);
+        else if (!test({ x, id, of, r, beyond: r.lost > loss })) fail("c", `"${x.slice(0, 260)}" is not so`);
       }
       // (more of its sends made no step than the port's `loss` allows: the count of a later send (`passes`: of the second one), or the report, shows it, where no new enqueue can be taken for the one before, 9.6)
       if (loss < 0) kept = false;
       const shown = enqs.reduce((k, e) => k + e.shown, 0);
       if (shown > (shape.fault === "loss" ? 1 : 0)) { if (!(r.back.size && shape.fault === "dup") && enqs.every((e) => run.named || enqs.filter((x) => x.id === e.id).length === 1) && !enqs.some((e) => e.shown && told.slice(e.from).some((x) => x.includes(`id "${e.id}"`) && (!x.startsWith("'e': ") || /told before/.test(x))))) fail("e", `${shown} sends made no step, more than the port's loss allows, and the host is not told`); }
       if (kept) {
-        const breach = told.find((x) => !/^viz runtime:/.test(x) && /^(answer_in_time|ack_refused|nack_refused|broker_\w+|message_replaced|message_dropped|acknowledged_again|acknowledged_dead): /.test(x));
+        const breach = told.find((x) => !/^viz runtime:/.test(x) && /^(answer_in_time|ack_refused|nack_refused|message_lost|broker_\w+|message_replaced|message_dropped|acknowledged_again|acknowledged_dead): /.test(x));
         if (breach) fail("e", `the broker kept its duties, and "${breach.slice(0, 200)}" is told`);
         // (the two that 9.4 leaves open, B13 and HR8: the event has no place left, and the host is told so)
         else if (!told.some((x) => /'e': dead_letter_(after_ack|out_of_order): /.test(x)) && !modelHas(await semOf(mod, shape, tmp), shape, trace)) fail("e", `the broker kept its duties, and no run of the model has ${sayTrace(trace)}`);

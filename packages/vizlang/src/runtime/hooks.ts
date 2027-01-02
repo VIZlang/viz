@@ -65,13 +65,15 @@ export const toStderr = (make: () => string): void => { try { console.error(made
 /** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so an error of the runtime, whose message is escaped already, is given here as its text was before (`bare`). So is a text of the host in that form: what is made with this is escaped as a whole, by `plain` or by `line`
  *  (`shapeOf` of test/host-hooks.ts finds a call that is not within one) */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room, true)); } catch { return "a value whose description throws"; } };
+/** the start of a breach of a conversation, up to its key, and the key: a string, before the id and the count of the delivery; else all up to the last bracket */
+const OF_KEY = /^(\w+: .*? \(port '\w+', key )(?:"(?:[^"\\]|\\.)*"(?=(?:, id "(?:[^"\\]|\\.)*")?(?:, delivery \d+)?\))|.*(?=\)))/s;
 /**
- * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
- * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
+ * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. Two have a value of the program, a key, which may be
+ * personal data. A breach of a conversation names it by its key (`textOf` of the runtime): `key ...` is written there. And the lateness of the timer of a map's entry names the entry by its key. There the timer is written
  * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
  * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
  */
-export const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
+export const unkeyed = (text: string): string => text.replace(OF_KEY, "$1...").replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
 
 /** the timer or timeout `t`, as a line names it: the key of a map's entry, which may be personal data, is left out */
 const namedTimer = (t: { entity?: unknown; timer?: unknown; port?: unknown; msg?: unknown }): string => (t.timer !== undefined ? `timer '${String(t.timer)}' of '${String(t.entity)}'` : `timeout '${String(t.msg)}' of '${String(t.port)}' of '${String(t.entity)}'`);

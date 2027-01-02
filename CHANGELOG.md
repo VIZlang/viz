@@ -169,6 +169,10 @@ come for a service that is not `durable`, which it did not in 0.1.
 
 - **An error of your `schedule`, `unschedule` or `onBreach` after the step was taken no longer gives a 500.** The sender gets
   the answer of the step. `onRequestError` gets the error, with the first one as its `cause`.
+- **A lost message is a breach, `message_lost`, when the port has no `loss` in `faults`, or more are lost than it says.** `onBreach` is told, or else standard error, and `onLost` as before.
+  `viz check` did not cover a run with that loss. Nothing stops. Declare `loss` for the port and check the program again, or repair the peer.
+  If `peers` has no URL for a port, a message on it counts as delivered only when the answer to a request has it in `events`: the step of that request sent it on the same port, in the same conversation.
+  Your client has to read it there; an answer has no `events` with `authenticate`, `cors`, reads or senders, and the message is lost then, as is any other on such a port.
 - `onRequestError` gets each error of a function of the host, by default on standard error.
 - A refused step of a timer goes to `onError` as a `RefusedStep`. A clock that throws no longer ends the process: the timer is tried again.
 - `serveHttp` rejects when it cannot listen. In 0.1 the promise stayed open, and the error had no handler.
@@ -190,7 +194,7 @@ come for a service that is not `durable`, which it did not in 0.1.
 - **A delivery to an entity from inside a step of the same entity throws** `runtime.reentrant_delivery`. In 0.1 one of the two steps could be
   lost. Deliver after the call returns.
 - **Settle a message by `m.ref ?? m.id`.** A copy from a `dedup` record now has the id of the first message. `settle(entity, port, id, how)`
-  takes `"taken"` (the default) or `"lost"`.
+  takes `"taken"` (the default) or `"lost"`. A message settled as `"lost"` is a breach, `message_lost`, when that is more than the `loss` of the port allows. `onBreach` is told, and `settle` returns it.
 - **Each breach is told once**, so a second `tick` no longer gives it again. `tick` calls `onBreach` too, and then without a delivery. A step that throws after
   it found a breach throws a `StepError`, with the first error as its `cause`. A step outside the range of the dates, and two answers of a pure external under
   `checkPure`, are breaches too.

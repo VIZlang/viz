@@ -22,5 +22,22 @@ export type Handed = (entity: string, id: string) => boolean;
 /** that of a runtime, keyed by the options object it is made with */
 export const handedOf = new WeakMap<object, Handed>();
 
+/** the instance of a runtime whose step a request takes now, where the answer to that request has the events of the step and its sender reads them. No other step is one: a timer's, or one that the
+ *  host takes by a call of its own, meanwhile too */
+const answering = new WeakMap<object, string>();
+/** takes the step `entry` of `entity` for such a request; `runtime`: the `Runtime` that makes it (of a durable runtime its `inner`) */
+export function answeredWith<T>(runtime: object, entity: string, entry: () => T): T {
+  const was = answering.get(runtime);
+  answering.set(runtime, entity);
+  try { return entry(); } finally { if (was === undefined) answering.delete(runtime); else answering.set(runtime, was); }
+}
+export const isAnswering = (runtime: object, entity: string): boolean => answering.get(runtime) === entity;
+/** The messages that the answer to a request has, for its sender to read: the step that took the request sent them on the same port, in the same conversation. Where that port has no URL they are
+ *  not lost (docs/design/item2-proof.md 4.8). None on a port with `redeliver`, whose broker takes an answer to a delivery by that answer's own request. Of the durable runtime also each hand-off (`HandOff`)
+ *  all of whose messages are such ones, and were committed by this run */
+export const inAnswer = new WeakSet<object>();
+/** the hand-offs of those that the adapter answers as `lost` since their port has no URL: settled, but as no loss */
+export const readThere = new WeakSet<object>();
+
 /** the listener of a runtime, keyed by the options object it is made with */
 export const leftOf = new WeakMap<object, Left>();
