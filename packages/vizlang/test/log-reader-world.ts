@@ -181,6 +181,26 @@ service Posts { provides jobs: Entries  provides adm: Put dedup  requires mail: 
   on adm?Put(b) { send fax!Send(b)  send adm!Done }
 }`,
 };
+/** The same, where one message to a peer can be lost */
+export const LOSES: Source = { service: POSTS.service.replace("service Posts", "service Loses").replace("log on jobs }", "log on jobs, loss 1 on mail }"), component: POSTS.component.replace("component Post for Posts", "component Lost for Loses") };
+/** One port reads a log, another one is a broker's, which sends again what has no `Ack`, and a third one appends. While a job of the broker has no answer, each entry of the log is appended and told to the broker, in a message that is no answer, and
+ *  has its own `Ack`. The client ends the job, and one that is short ends at once */
+export const BOTH: Source = {
+  service: `${TYPES}
+${ENTRIES}
+${APPEND}
+contract Work { key m: MsgKey  message Job  message Short  message Note(b: Body)  message Ack  message Nack  queue 4  protocol { initial R  R ? Job -> W  R ? Short -> W  W ! Note -> W  W ! Ack -> D  W ! Nack -> R } }
+contract Cli { key m: MsgKey  message Tell(b: Body)  message End  message Done  queue 2  protocol { initial Idle  Idle ? Tell -> Wait  Idle ? End -> Wait  Wait ! Done -> Idle } }
+service Both2 { provides jobs: Entries  provides work: Work  provides cli: Cli  requires out: Append  faults { log on jobs, log on out, redeliver on work, dead_letter 3 on work, loss 2 on work } }`,
+  component: `component Two for Both2 per m: MsgKey {
+  on work?Job { }
+  on work?Short { send work!Ack }
+  on jobs?Entry(b) { send out[m]!Entry(b)  send work!Note(b)  send jobs!Ack }
+  on jobs?Truncated { send jobs!Ack }
+  on cli?Tell(b) { send out[m]!Entry(b)  send cli!Done }
+  on cli?End { send work!Ack  send cli!Done }
+}`,
+};
 /** A message of a client is told to a peer, which answers with one of its own. No log is here */
 export const PLAIN: Source = {
   service: `${TYPES}

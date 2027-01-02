@@ -351,8 +351,19 @@ const UNTOLD: Walk["first"] = [
   (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "unknown"); },
   (h) => { const [t] = h.asked.values(); h.now = t.at; return () => h.rt.timeout("e", t.port, t.msg, t.generation, t.key); },
 ];
+/** the `Ack` of a delivery is refused once another one of the message made a step that sent none, and which the broker gave no name: nobody can say then that it is of the same enqueue, so the message still has the mark of that `Ack` */
+const UNNAMED: Walk["first"] = [
+  (h) => { h.says.ack = true; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 1 }); },
+  (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "lost"); },
+  (h) => () => h.rt.deadLetter("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", reason: "purged" }),
+  (h) => { h.says.ack = true; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 1, enqueued: "e" }); },
+  (h) => { h.says.ack = h.says.nack = false; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 2 }); },
+  (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "lost"); },
+  (h) => () => h.rt.deadLetter("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 2, enqueued: "e" }),
+];
 const WALKS: Walk[] = [
   broker("a limit", "redeliver on jobs, dead_letter 2 on jobs"), broker("no limit", "redeliver on jobs"), broker("loss", "redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs"), broker("dup", "redeliver on jobs, dead_letter 2 on jobs, dup 1 on jobs"),
+  { ...broker("loss, and a delivery that has no name", "redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs"), first: UNNAMED },
   broker("no order", "redeliver on jobs, dead_letter 2 on jobs", { loose: true }), broker("a More before each answer", "redeliver on jobs, dead_letter 2 on jobs", { more: true }), broker("a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true }), broker("no order and a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true, loose: true }), { ...broker("a wait after the Ack", "redeliver on jobs, dead_letter 2 on jobs", { last: true }), first: UNTOLD },
   broker("dedup", "redeliver on jobs, dead_letter 2 on jobs", { dedup: true }, { ids: 3, records: 1 }),
   { name: "ports without a broker", src: PLAIN, keep: { ids: 4, records: 1 }, moves: (h, pick) => { const n = pick(8), does = pick(5); return does < 2 ? () => h.rt.receive("e", "a", "Inc", [n], { id: `i${n}` }) : does < 3 ? () => h.rt.receive("e", "p", "Q", [], { id: `q${n}`, key: `#${n}` }) : common(h, pick); } },
@@ -708,7 +719,7 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
   const did: string[] = [];
   /** `method` throws at its next call, once */
   const cut = (method: string, e: unknown = new Cut(FULL)) => { const was = on[method]; on[method] = function () { on[method] = was; did.push(method); throw e; }; };
-  const s = await mod.H.serveHttp(gen, { onNotice: () => {}, clock: () => now }, { peers: {}, retryDelay: 10, onError: (e: unknown) => { errors.push(e); }, onLost: (m: Any) => { lost.push(m.msg); } });
+  const s = await mod.H.serveHttp(gen, { onNotice: () => {}, onBreach: () => {}, clock: () => now }, { peers: {}, retryDelay: 10, onError: (e: unknown) => { errors.push(e); }, onLost: (m: Any) => { lost.push(m.msg); } });
   try {
     const rt = s.runtime, inst = () => rt.instances.get("e");
     // the settlement of the reply, with no peer to send it to, is lost inside the step; then the timer's step
@@ -751,7 +762,8 @@ export async function httpTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: strin
   return { bad: null, runs: 4 };
 }
 
-/** `serveHttp` with no peer URL, whose settlement throws each time (a getter of the host's `retention`), or once it is done (a hook): no promise is left to end the process, the host is told, and the message is settled once that can be */
+/** `serveHttp` with no peer URL, whose settlement throws each time (a getter of the host's `retention`), or once it is done (a hook): no promise is left to end the process, the host is told, and the message is settled once that can be.
+ *  The port has no `loss`, so a message that is lost is a breach, told once however often its settlement threw */
 export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
   const gen = await loadGenerated(load(PEERS[0], PEERS[1].replace(" send o!Out send o!Out", "")), tmp, "settle"), loose: unknown[] = [], said: string[] = [], tell = console.error, on = (e: unknown) => { loose.push(e); };
   const wait = (ms: number) => new Promise<void>((go) => { setTimeout(go, ms); }), ends = (p: Promise<void>) => { let over = false; return Promise.race([p.then(() => (over = true)), comes(() => over)]); };
@@ -766,7 +778,7 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
       let down = true, within = false, tries = 0;
       broken = how.includes("standard error");
       RegExp.prototype.test = how.includes("cannot be made") ? function (this: RegExp, x: string) { if (String(x).startsWith("viz runtime: the settlement")) throw new Cut(FULL); return test.call(this, x); } : test;
-      const lost: string[] = [], s = await mod.H.serveHttp(gen, { get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
+      const lost: string[] = [], beyond: string[] = [], s = await mod.H.serveHttp(gen, { onBreach: (_e: string, b: string[]) => { beyond.push(...b); }, get retention() { if (within && down) throw how.includes("StepError") ? new mod.R.StepError(["a breach"], new Error("no retention")) : new Error("no retention"); return undefined; }, clock: () => 1_000 }, { peers: {}, retryDelay: how.includes("long") ? 1 : 40, onLost: (m: Any) => { lost.push(m.id); } });
       const rt = s.runtime, inner = rt.settle, late = how.startsWith("a hook");
       rt.settle = function (...a: unknown[]) { tries++; within = !late; let r: unknown; try { r = inner.apply(rt, a); } finally { within = false; } if (late) throw new Error("the hook"); return r; };
       const flying = () => [...rt.instances.get("f").inflight.values()].flat() as string[], at = `serveHttp, a settlement that throws, ${how}: `;
@@ -795,7 +807,7 @@ export async function settleTorn(mod: Pick<CrossMod, "R"> & { H: Any }, tmp: str
         if (!(await ends(how.startsWith("the adapter") ? s.close() : s.idle()))) return { bad: `${at}${how.startsWith("the adapter") ? "close" : "idle"} does not end`, runs };
         await wait(1);
         const [left, losses, told] = how.startsWith("the adapter") ? [1, 1, "stays in flight"] : atOnce || how.includes("cannot be made") ? [0, atOnce ? 0 : 1, ""] : how.startsWith("the host") && !how.includes("puts back") ? [0, 0, "tried again"] : late ? [0, 1, "the hook"] : [0, 1, "tried again"];
-        if (loose.length || flying().length !== left || lost.length !== losses || !(said.at(-1) ?? "").includes(told as string) || (atOnce && said.length > 0) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
+        if (loose.length || flying().length !== left || lost.length !== losses || beyond.filter((b) => b.startsWith("message_lost: ")).length !== (left ? 0 : losses) || beyond.length > 1 || !(said.at(-1) ?? "").includes(told as string) || (atOnce && said.length > 0) || (late && tries !== 1)) return { bad: `${at}${tries} tries, ${loose.length} promises that nobody caught, ${lost.length} lost, ${beyond.length} breaches, ${flying().join()} in flight, told ${said.join("; ")}`, runs };
       } finally { down = false; await ends(s.close()); }
     }
   } finally { console.error = tell; RegExp.prototype.test = test; process.off("unhandledRejection", on); }

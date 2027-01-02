@@ -160,11 +160,21 @@ async function withNames(names: Readonly<Record<string, readonly string[] | Prom
   if (own !== undefined) os.networkInterfaces = (() => { if (!own) throw new Error("the system does not say it"); return { net: own.map((address) => ({ address })) }; }) as unknown as typeof os.networkInterfaces;
   try { await f(); } finally { [dns.lookup, os.networkInterfaces] = was; }
 }
-/** each turn of the run on the logs throws this, or the next `n` of them */
-async function withTurn(error: Error, f: () => Promise<void>, n = Infinity): Promise<void> {
+/** each turn of the run on the logs throws this, or the next `n` of them. `f` is given the third such error, the one that ends the run */
+async function withTurn(error: Error, f: (third: Promise<void>) => Promise<void>, n = Infinity): Promise<void> {
   const was = Logs.prototype.turn;
-  Logs.prototype.turn = function (this: Logs) { if (n-- > 0) throw error; return was.call(this); };
-  try { await f(); } finally { Logs.prototype.turn = was; }
+  let thrown = 0, ended!: () => void;
+  const third = new Promise<void>((ok) => { ended = ok; });
+  // (who waits for the third one goes on once the turn is over, with all that its error does)
+  Logs.prototype.turn = function (this: Logs) { if (n-- > 0) { if (++thrown === 3) ended(); throw error; } return was.call(this); };
+  try { await f(third); } finally { Logs.prototype.turn = was; }
+}
+/** while `f` runs no component listens before this has come: so the start that serves it is not through before either */
+async function withListening(once: Promise<void>, f: () => Promise<void>): Promise<void> {
+  const servers = http.Server.prototype as { listen?: http.Server["listen"] }, was = http.Server.prototype.listen;
+  servers.listen = function (this: http.Server, ...its: unknown[]) { void once.then(() => { (was as (...a: unknown[]) => void).apply(this, its); }); return this; } as http.Server["listen"];
+  // (it is one of net.Server, and that of the folder's lock stays as it is)
+  try { await f(); } finally { delete servers.listen; }
 }
 
 const RUNTIME = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "runtime"), FILES = { serve: path.join(RUNTIME, "log", "serve.ts"), calls: path.join(RUNTIME, "log", "calls.ts"), folder: path.join(RUNTIME, "store", "folder.ts") };
@@ -325,11 +335,19 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     // the second one is refused for its program: the first one has not begun
     await refused(dir, { shop, packer: { generated: await of("alone") } }, "runtime.store_other_program");
     s = await serve(dir, { shop, packer });
-    same(s.told.filter((n) => !/^shop: a hand-off/.test(n)), [], "what the start right after that refusal tells");
+    same([...s.told], [], "what the start right after that refusal tells");
     await s.close();
-    // an error of the logs while the components begin (the name of a host is looked up in a later turn of the event loop, and an address is not)
-    await withTurn(new Error("a turn that fails"), () => refusedAs(() => serve(dir, { shop, packer: { ...packer, host: "localhost" } }), /a turn that fails/));
+    // an error of the logs that ends the run while the components begin: none of them listens before it
+    await within(10_000, "a start whose logs fail", withTurn(new Error("a turn that fails"), (third) => withListening(third, () => refusedAs(() => serve(dir, { shop, packer }), /a turn that fails/))));
     same(stopped(dir), last(dir), "the stop record after an error at the start");
+    // the same with nobody who waits: either the start hears of it, or the service that it gave, which ends by itself and tells the host
+    await withTurn(new Error("a turn that fails"), async () => {
+      const told: string[] = [];
+      let its: FolderService | undefined;
+      const e = await caught(async () => { its = await serve(dir, { shop, packer }, { onNotice: (n) => { told.push(n); } }); }), end = its && await within(10_000, "the end of a service whose logs fail", its.ended);
+      must(its ? end?.why === "failed" && end.error.message === "a turn that fails" && told.some((n) => /the service has ended by itself \(failed\): a turn that fails/.test(n)) : e?.message === "a turn that fails", `of logs that fail as the service begins: ${J([e?.message, end, told])}`);
+    });
+    same(stopped(dir), last(dir), "the stop record after an error right after the start");
     // another run takes the folder between the look of this start and its fence (one that took the owner of the lock for dead)
     let later = false;
     const mine1 = last(dir) + 1, between = { ...packer, get unnamedCallers() {
@@ -338,8 +356,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     } }, lost = await caught(() => serve(dir, { shop, packer: between }));
     same([later, lost?.code], [true, "runtime.store_in_use"], `a start that lost the folder before its fence (${lost?.message})`);
     s = await serve(dir, { shop, packer });
-    // (that the answer at `cli` has found nobody is told at each start)
-    same([s.told.filter((n) => !/^shop: a hand-off/.test(n)), await packed(s)], [[], [["#a", "#lamp", 1]]], "the start after both");
+    same([[...s.told], await packed(s)], [[], [["#a", "#lamp", 1]]], "the start after both");
   },
 
   end: async ({ serve }) => {
@@ -620,16 +637,18 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
   upgrade: async (w) => { await words(w, true); await grows(w, true); },
 
   told: async ({ serve }) => {
-    // (nobody takes the answer at the port `cli`: its hand-off is lost, which the runtime of the component tells)
-    const dir = fresh(), shop = { ...await shopOf(), attempts: 1, retryDelay: 1 }, own: string[] = [];
-    let s = await serve(dir, { shop }, { create });
+    // (no port has a URL here. What `shop` sends its client is in the answer, and is no loss. What `again` sends, in a step on a message of the log, is in no answer: it is lost, which the runtime of the component tells)
+    const dir = fresh(), shop = { ...await shopOf(), attempts: 1, retryDelay: 1 }, own: string[] = [], found: string[] = [];
+    const again = { generated: await of("again"), logs: { orders: "orders" }, onBreach: (x: string, b: string[]) => { found.push(`${x}: ${b.map((t) => t.split(":")[0]).join()}`); } };
+    let s = await serve(dir, { shop, again }, { create });
     await place(s.components.shop!.url, "a", "#lamp", "1");
-    await until("the notice of the component", () => s.told.some((n) => /^shop: a hand-off of 'a' on 'cli'/.test(n)));
+    await until("the notice of the component", () => s.told.some((n) => /^again: a hand-off of 'a' on 'shop'/.test(n)));
     await s.close();
+    same([found, s.told.filter((n) => n.startsWith("shop: "))], [["a: message_lost"], []], "the loss, and what is told of the client's answer");
     const at = s.told.length;
-    s = await serve(dir, { shop: { ...shop, onNotice: (n: string) => { own.push(n); } } });
+    s = await serve(dir, { shop, again: { ...again, onNotice: (n: string) => { own.push(n); } } });
     await place(s.components.shop!.url, "b", "#lamp", "2");
-    await until("the notice at the component's own", () => own.some((n) => /^a hand-off of 'b' on 'cli'/.test(n)));
+    await until("the notice at the component's own", () => own.some((n) => /^a hand-off of 'b' on 'shop'/.test(n)));
     must(at > 0 && !s.told.some((n) => /hand-off/.test(n)), `told at both: ${J(s.told)}`);
     await s.close();
 
@@ -748,6 +767,7 @@ const MUTATIONS: { name: string; gate: string; what: string; from: string; to: s
   { name: "half-record", gate: "half", what: "a start that failed leaves no stop record", from: `held.abandon("the start failed");`, to: "held.close();" },
   { name: "half-fenced", gate: "half", what: "a fence that is refused is not heard", from: `if (held.fence() !== "ok") throw`, to: "if (held.fence() === undefined) throw" },
   { name: "half-early", gate: "half", what: "what ends the run as it starts is not heard", from: "if (early) throw", to: "if (false) throw" },
+  { name: "half-late", gate: "half", what: "what ends the run right after the start is not heard", from: "  end = finish;\n", to: "" },
   { name: "end-clock", gate: "end", what: "the clock is not put on record at the end", from: "try { logs.close(c); } catch", to: "try { logs.close({ stop: false }); } catch" },
   { name: "end-crash", gate: "end", what: "a close as at a crash puts the clock on record", from: "try { logs.close(c); } catch", to: "try { logs.close(); } catch" },
   { name: "end-half", gate: "end", what: "one adapter is not closed", from: "await Promise.all([...served.values()].map((s) => s.close(c)));\n  } }", to: "await Promise.all([...served.values()].slice(1).map((s) => s.close(c)));\n  } }" },

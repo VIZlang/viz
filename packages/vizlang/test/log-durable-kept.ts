@@ -6,11 +6,11 @@ import { Killed, type Program, type Setting, Wrong } from "./log-reader-world.js
 
 export interface Kept { name: string; /** it takes some seconds: where mutations are sought, it comes last */ long?: true; run(kit: DurableKit, p: { posts: Program; plain: Program; pair: Program; asks: Program }): void }
 const J = JSON.stringify, WAKE = 200, STORE = "7".repeat(32);
-const same = (got: unknown, want: unknown, what: string): void => { if (J(got) !== J(want)) throw new Wrong(`${what}: ${J(got)}, and not ${J(want)}`); };
-const put = (w: DurableWorld, key: string, ...bodies: string[]): void => { for (const b of bodies) w.logs.append("in", [{ log: "in", key: J(`#${key}`), body: ["Entry", `#${b}`] }] as never); };
+export const same = (got: unknown, want: unknown, what: string): void => { if (J(got) !== J(want)) throw new Wrong(`${what}: ${J(got)}, and not ${J(want)}`); };
+export const put = (w: DurableWorld, key: string, ...bodies: string[]): void => { for (const b of bodies) w.logs.append("in", [{ log: "in", key: J(`#${key}`), body: ["Entry", `#${b}`] }] as never); };
 
 interface Asked { at: number; x: string; kind: string; ok: boolean }
-class Host {
+export class Host {
   /** each commit that a component asked the store for, whether it found room, and when */
   readonly asked: Asked[] = [];
   /** whether the disk has room for it */
@@ -53,7 +53,7 @@ class Host {
     return o === "room" ? o : o.outcome;
   }
 }
-const open = (kit: DurableKit, programs: Program[], o: Setting = {}): { w: DurableWorld; h: Host } => { const w = kit.world!(programs, o).open() as DurableWorld; return { w, h: new Host(w) }; };
+export const open = (kit: DurableKit, programs: Program[], o: Setting = {}): { w: DurableWorld; h: Host } => { const w = kit.world!(programs, o).open() as DurableWorld; return { w, h: new Host(w) }; };
 /** the peer has answered for each of these, and the disk has no room to say so */
 const kept = (kit: DurableKit, programs: Program[], ...xs: string[]): { w: DurableWorld; h: Host } => {
   const its = open(kit, programs), { w, h } = its;
@@ -94,10 +94,12 @@ export const stories: Kept[] = [
   { name: "every answer that settles a message is kept, and told as what it is; one that settles nothing has nothing to write", run(kit, { posts }) {
     for (const [how, told] of [["taken", []], ["absent", []], ["lost", ["its unit"]], ["kept", ["its unit"]]] as const) {
       const { w, h } = open(kit, [posts]);
-      put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; h.answer(h.unit("a"), how); h.go(2_500);
-      same([h.tries(), w.notices, h.open("a")], ["a!, a!, a!", [], 1], `${how}: without room`);
+      w.breaches = []; put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; h.answer(h.unit("a"), how); h.go(2_500);
+      same([h.tries(), w.notices, w.breaches, h.open("a")], ["a!, a!, a!", [], [], 1], `${how}: without room`);
       h.room = () => true; h.go(1_000);
       same([h.tries(), w.notices.map((n) => n.split(": ")[1]!.slice(0, 8)), h.open("a"), h.units("a").length, w.its.get("posts")!.unknown.length], ["a", told, 0, 1, 0], `${how}: with room`);
+      // (the port has no `loss`, so the first message that is lost is a breach)
+      same(w.breaches.map((b) => b.split(": ")[1]), told.map(() => "message_lost"), `${how}: what is past the budget`);
     }
     for (const how of ["unknown", "unsent", "deferred"] as const) {
       const { w, h } = open(kit, [posts]);
@@ -117,7 +119,7 @@ export const stories: Kept[] = [
   } },
   { name: "a message that somebody else settles meanwhile waits for the disk no more: its answer is written by nobody, and a step that comes is tried at once. Of a unit that is settled in part the answer is for the rest", run(kit, { posts, plain, pair, asks }) {
     {
-      const { w, h } = kept(kit, [posts], "a"); h.go(500); h.tries(); h.room = () => true;
+      const { w, h } = kept(kit, [posts], "a"); w.breaches = []; h.go(500); h.tries(); h.room = () => true;
       h.try(() => { w.its.get("posts")!.dr.settleUnit("a", { unit: h.unit("a").unit, as: "lost", reason: "seen there", log: () => {} }); });
       same([h.tries(), h.threw, h.open("a")], ["a", [], 0], "the operator"); put(w, "b", "1"); h.go(); same(h.tries(), "b log", "who comes then"); h.go(2_000); same([h.tries(), h.open("b")], ["", 1], "and later");
     }
@@ -184,10 +186,10 @@ export const stories: Kept[] = [
   { name: "what an operator calls for, and a tick, waits in no line: on a full disk the caller is told that nothing was written, and that nobody tries it again; called again with room it is done", run(kit, { posts, asks }) {
     const told = "the disk has no room for a commit on 'a': nothing was written, and nobody tries it again. Make the call again once there is room";
     for (const as of ["taken", "lost"] as const) {
-      const { w, h } = open(kit, [posts]), settles = (): void => { h.try(() => { w.its.get("posts")!.dr.settleUnit("a", { unit: h.unit("a").unit, as, reason: "seen there", log: () => {} }); }); };
+      const { w, h } = open(kit, [posts]); w.breaches = []; const settles = (): void => { h.try(() => { w.its.get("posts")!.dr.settleUnit("a", { unit: h.unit("a").unit, as, reason: "seen there", log: () => {} }); }); };
       put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; settles(); same([h.tries(), h.threw.splice(0), h.open("a"), h.unit("a").live()], ["a!", [told], 1, true], `${as}, with no room: who asked, what the caller is told, what is in flight, and whether its attempt goes on`);
       h.go(3_000); h.room = () => true; h.go(10_000); same([h.tries(), h.open("a"), h.units("a").length], ["", 1, 1], `${as}, and nobody called again`);
-      settles(); same([h.tries(), h.threw, h.open("a")], ["a", [], 0], `${as}, called again with room`);
+      settles(); same([h.tries(), h.threw, h.open("a"), w.breaches.length], ["a", [], 0, as === "lost" ? 1 : 0], `${as}, called again with room`);
     }
     const { w, h } = open(kit, [asks]), ticks = (): void => { h.try(() => { w.its.get("asks")!.dr.tick("a"); }); };
     put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; w.now += 86_400_000;
@@ -220,7 +222,7 @@ export const stories: Kept[] = [
     same(w.notices.map((n) => n.split(": ").slice(-1)[0]), ["the disk is broken"], "what the host was told");
     h.room = () => true; h.try(() => { it.dr.wake("a"); }); h.answer(h.unit("a")); same([h.units("a").length, h.open("a")], [2, 0], "it is handed over again");
   } },
-  { name: "an error of the runtime itself, wherever it cuts an answer that waits for the disk, leaves no message to nobody", long: true, run(kit, { posts }) {
+  { name: "an error of the runtime itself, wherever it cuts an answer that waits for the disk, leaves no message to nobody, and one that was lost is told once if it was counted, and else not", long: true, run(kit, { posts }) {
     class Cut extends RangeError {}
     let armed = false, count = 0, at = Infinity, where = "";
     const undo: (() => void)[] = [];
@@ -234,10 +236,10 @@ export const stories: Kept[] = [
       }
     }
     /** the error at call `n`, in the try as the answer comes, in the next one, which finds no room either, or in the one that does; and then the host goes on, and has each message that it is asked for handed over again */
-    const run = (n: number, which: "first" | "second" | "third"): number => {
+    const run = (n: number, which: "first" | "second" | "third", how: "taken" | "lost" = "taken"): number => {
       const { w, h } = open(kit, [posts]), it = w.its.get("posts")!, on = (is: string, f: () => void): void => { if (is !== which) { f(); return; } count = 0; at = n; armed = true; try { f(); } finally { armed = false; } };
-      put(w, "a", "1"); put(w, "b", "1"); h.go(); h.room = () => false;
-      on("first", () => { h.answer(h.unit("a")); });
+      w.breaches = []; put(w, "a", "1"); put(w, "b", "1"); h.go(); h.room = () => false;
+      on("first", () => { h.answer(h.unit("a"), how); });
       h.answer(h.unit("b"));
       for (const which of ["second", "third"]) { const to = w.now + 1_000; h.go(999); h.room = () => which === "third"; w.now = to; on(which, () => { h.try(() => w.logs.turn()); }); }
       const calls = count;
@@ -248,13 +250,16 @@ export const stories: Kept[] = [
       }
       const had = h.units("a").length, left = h.open("a") + h.open("b");
       if (left || had > 2) throw new Wrong(`cut at call ${n} of the ${which} try, ${where}: ${left} in flight for ever, and the peer had ${had} of one`);
+      it.dr.exportTrace();
+      const lost = it.lines.filter((l) => (JSON.parse(l) as { losses?: unknown }).losses).length;
+      if (lost > 1 || w.breaches.length !== lost || (n === Infinity && lost !== (how === "lost" ? 1 : 0))) throw new Wrong(`cut at call ${n} of the ${which} try, ${where}: ${lost} counted as lost, and the host was told: ${J(w.breaches)}`);
       return calls;
     };
     try {
-      for (const which of ["first", "second", "third"] as const) {
-        const calls = run(Infinity, which);
+      for (const [which, how] of [["first", "taken"], ["second", "taken"], ["third", "taken"], ["third", "lost"]] as const) {
+        const calls = run(Infinity, which, how);
         if (calls < 60) throw new Wrong(`the ${which} try makes ${calls} calls`);
-        for (let n = 1; n <= calls; n++) run(n, which);
+        for (let n = 1; n <= calls; n++) run(n, which, how);
       }
     } finally { for (const f of undo) f(); }
   } },

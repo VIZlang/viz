@@ -6,6 +6,7 @@
 //   trips     the same with one call that throws, of those that the reader makes to the store, to a clock and to its host. --trips N: about so many runs of each (60), 0 for every call
 //   own       what only this runtime has to do with a log: log-durable-own.ts
 //   kept      what a hand-over has to write while the disk is full: log-durable-kept.ts
+//   lost      what of it is a message that was lost (docs/design/item2-proof.md 4.8): log-durable-lost.ts
 //   turns     the stories of log-reader-turns.ts
 //   both      random runs, and the actions that the model took beside them in `viz run`: --count N of them
 //   tsx test/log-durable.ts [section...] [--mutations [the beginning of a name, with a space in it]]
@@ -17,19 +18,21 @@ import * as reader from "../src/runtime/log/reader.js";
 import * as rules from "../src/runtime/log/rules.js";
 import * as runtime from "../src/runtime/index.js";
 import * as durable from "../src/runtime/durable/index.js";
+import * as left from "../src/runtime/left.js";
 import * as trace from "../src/runtime/trace.js";
 import * as store from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { forth } from "./log-reader-both.js";
 import { stories as kept } from "./log-durable-kept.js";
+import { lost } from "./log-durable-lost.js";
 import { own } from "./log-durable-own.js";
 import { stories } from "./log-reader-turns.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Mutation, eachMutant } from "./mutant.js";
-import { ALL, ASKS, COPY, type Kit, LATE, PAIR, PLAIN, POSTS, type Program, SINK, type Setting, SOME, type Source, TIMED, script } from "./log-reader-world.js";
+import { ALL, ASKS, BOTH, COPY, type Kit, LATE, LOSES, PAIR, PLAIN, POSTS, type Program, SINK, type Setting, SOME, type Source, TIMED, script } from "./log-reader-world.js";
 
 const worlds = (k: DurableKit): DurableKit => { const kit: DurableKit = { ...k, world: (p, o) => new DurableWorld(kit, p, o) }; return kit; };
-const KIT = worlds({ reader, rules, native, runtime, store, durable, trace });
+const KIT = worlds({ reader, rules, native, runtime, store, durable, trace, left });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-log-durable-"));
 let failed = 0;
 const number = (name: string, or: number): number => { const i = process.argv.indexOf(name); return i < 0 ? or : Number(process.argv[i + 1]); }, count = number("--count", 60);
@@ -45,6 +48,7 @@ const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
 const asks = await program(ASKS, "asks", { jobs: "in" }, { out: "out" });
 const posts = await program(POSTS, "posts", { jobs: "in" }, {}), plain = await program(PLAIN, "plain", {}, {}), pair = await program(PAIR, "pair", {}, {});
+const loses = await program(LOSES, "loses", { jobs: "in" }, {}), two = await program(BOTH, "two", { jobs: "in" }, { out: "out" });
 const some = await program(SOME, "some", { jobs: "in" }, { out: "out", tries: "tries" });
 const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
@@ -101,6 +105,15 @@ const mutations: Mutation[] = [
   { name: "kept: what somebody else settled stays in the line", file: D, from: "p.line.free(); this.logs!.run.gone(p.line.who); p.line = undefined;", to: "p.line.free(); p.line = undefined;" },
   { name: "kept: a unit is held, and has no place in the line", file: D, from: "line: Pub[\"line\"] = { who, free: () => {} };", to: "line: Pub[\"line\"] = { who, free: this.holdUnit(p, p.unit, true) };", also: [["    line.free = this.holdUnit(p, p.unit, true);\n", ""]] },
   { name: "kept: all the answers of an instance have one place", file: D, from: "this.nameOf(x, \"queue\", p.qk), line:", to: "this.nameOf(x, \"queue\", p.queue.port), line:", also: [["this.nameOf(x, \"queue\", o.pub.qk)", "this.nameOf(x, \"queue\", o.pub.queue.port)"]] },
+  { name: "lost: what a try without room had counted stands for the next one", file: D, from: "        this.importFrom(x, D, P, true); // (a settlement reads no rule of a zone: 3.7)\n        const ids", to: "        if (!this.inner.exportInstance(x)?.lost) this.importFrom(x, D, P, true);\n        const ids" },
+  { name: "lost: a loss past the budget is told at each try", file: D, from: "      if (!o.owes) return new NoRoom(x);", to: "      if (o.breach.length) this.opts.onBreach?.(x, o.breach);\n      if (!o.owes) return new NoRoom(x);" },
+  { name: "lost: that a person says so is in no entry of the trace", file: D, from: "owes: true, losses: cap.losses, breach:", to: "owes: true, breach:" },
+  { name: "lost: that the client read it is known at the first try alone", file: D, from: "readThere.has(p.h)", to: "readThere.delete(p.h)" },
+  { name: "lost: what a request reads is looked for where its step appends too", file: D, from: "of sent.entries()) { const reader", to: "of (o.sent ?? []).entries()) { const reader" },
+  { name: "lost: what a step on a message of a log sends is taken for what a client reads", file: I, from: "if (act.type === \"deliver\" && qk === this.qkey(i, key) && !toBroker && hold.reader) inAnswer.set(o, hold.reader);", to: "if (act.type === \"deliver\" && (this.fromLog(i) || (qk === this.qkey(i, key) && !toBroker && hold.reader))) inAnswer.set(o, hold.reader ?? {});" },
+  { name: "lost: a message that a log gives again is a send that was lost", file: I, from: "    if (log) {\n", to: "    if (log) {\n      if (log.held) this.spends(inst, fresh, i, key, opts.id, 1);\n" },
+  { name: "lost: a mark of a log is a message that was lost", file: I, from: "    if (log) {\n", to: "    if (log) {\n      if (msg === \"Truncated\") this.spends(inst, fresh, i, key, opts.id, 1);\n" },
+  { name: "lost: with the `Ack` to a log the job of a broker is over too", file: I, from: "    if (!x) return false;\n    if (x.no !== undefined", to: "    if (!x) return false;\n    if (this.native) return true;\n    if (x.no !== undefined" },
   { name: "trace: an entry of a message of a log need not say from where it is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind !== \"log\" && e.log !== undefined) return" },
   { name: "trace: any entry may say from where in a log a message is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind === \"log\" && e.log === undefined) return" },
   { name: "trace: what was appended is in no step", file: I, from: "          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });\n", to: "" },
@@ -134,6 +147,7 @@ function short(kit: DurableKit): string | null {
   const keeps = (long: boolean): string | null => { for (const s of kept) if (!s.long !== long) { const why = bad(() => { s.run(kit, { posts, plain, pair, asks }); }); if (why) return `kept, ${s.name}: ${why}`; } return null; };
   const first = keeps(false);
   if (first) return first;
+  for (const s of lost) { const why = bad(() => { s.run(kit, { copy, plain, pair, asks, loses, two }); }); if (why) return `lost, ${s.name}: ${why}`; }
   for (const programs of [[copy, sink], [all, sink]]) {
     const why = bad(() => {
       const base = run(programs, {}, kit), seen = new Map<string, number>();
@@ -170,6 +184,11 @@ try {
     for (const s of kept) { const why = bad(() => { s.run(KIT, { posts, plain, pair, asks }); }); ok(why === null, `${s.name}: ${why}`); }
     console.log(`kept: ${kept.length} stories, ${took(t0)}`);
   }
+  if (only("lost")) {
+    const t0 = performance.now();
+    for (const s of lost) { const why = bad(() => { s.run(KIT, { copy, plain, pair, asks, loses, two }); }); ok(why === null, `${s.name}: ${why}`); }
+    console.log(`lost: ${lost.length} stories, ${took(t0)}`);
+  }
   if (only("both")) {
     const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, sets = [[copy, sink], [all, sink], [some, sink], [copy, all, sink], [copy]];
     for (let seed = 0; seed < count && failed < 5; seed++) { const why = bad(() => { forth(KIT, sets[seed % sets.length]!, seed, met); }); ok(why === null, `seed ${seed}: ${why}`); }
@@ -182,7 +201,7 @@ try {
     await eachMutant(mutations.filter((m) => !names.length || names.some((n) => m.name.startsWith(n))), async (m, _c, load) => {
       const mutant = worlds({
         reader: await load(R) as DurableKit["reader"], rules: await load("runtime/log/rules.ts") as DurableKit["rules"], native: await load("runtime/log/native.ts") as DurableKit["native"], runtime: await load(I) as DurableKit["runtime"],
-        store: await load("runtime/store/index.ts") as DurableKit["store"], durable: await load(D) as DurableKit["durable"], trace: await load(T) as DurableKit["trace"],
+        store: await load("runtime/store/index.ts") as DurableKit["store"], durable: await load(D) as DurableKit["durable"], trace: await load(T) as DurableKit["trace"], left: await load("runtime/left.ts") as DurableKit["left"],
       }), t1 = performance.now(), found = short(mutant);
       ok(found !== null, `mutation '${m.name}' is not found`);
       if (found) console.log(`mutation '${m.name}' (${took(t1)}): ${found.replace(/\s+/g, " ").slice(0, 220)}`);

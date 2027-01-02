@@ -16,6 +16,7 @@ import * as reader from "../src/runtime/log/reader.js";
 import * as rules from "../src/runtime/log/rules.js";
 import * as runtime from "../src/runtime/index.js";
 import * as durable from "../src/runtime/durable/index.js";
+import * as left from "../src/runtime/left.js";
 import * as trace from "../src/runtime/trace.js";
 import * as store from "../src/runtime/store/index.js";
 import type { Json } from "../src/runtime/store/canonical.js";
@@ -29,7 +30,7 @@ import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { ALL, COPY, type Program, SINK, type Setting, type Source, script, sorted } from "./log-reader-world.js";
 
-const KIT: DurableKit = { reader, rules, native, runtime, store, durable, trace };
+const KIT: DurableKit = { reader, rules, native, runtime, store, durable, trace, left };
 const argOf = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
 const number = (name: string, or: number): number => Number(argOf(name) ?? or), took = (t0: number): string => `${((performance.now() - t0) / 1000).toFixed(1)} s`;
 const J = JSON.stringify;
@@ -147,7 +148,7 @@ try {
     ok(none === null, `the short gate without a mutation: ${none}`);
     await eachMutant(mutations, async (m, _c, load) => {
       const of = async <T>(file: string): Promise<T> => await load(file) as T;
-      const kit: DurableKit = { reader: await of(`runtime/log/reader.ts`), rules: await of("runtime/log/rules.ts"), native: await of("runtime/log/native.ts"), runtime: await of("runtime/index.ts"), store: await of("runtime/store/index.ts"), durable: await of(D), trace: await of("runtime/trace.ts") };
+      const kit: DurableKit = { reader: await of(`runtime/log/reader.ts`), rules: await of("runtime/log/rules.ts"), native: await of("runtime/log/native.ts"), runtime: await of("runtime/index.ts"), store: await of("runtime/store/index.ts"), durable: await of(D), trace: await of("runtime/trace.ts"), left: await of("runtime/left.ts") };
       const found = await short(kit, (await of<{ openComponents: typeof openComponents }>(F)).openComponents);
       ok(found !== null, `mutation '${m.name}' is not found`);
       if (found) console.log(`mutation '${m.name}': ${found.replace(/\s+/g, " ").slice(0, 220)}`);

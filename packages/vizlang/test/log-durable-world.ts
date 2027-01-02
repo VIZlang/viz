@@ -3,6 +3,7 @@
 //
 // The book asks the same of each commit, and has it from the trace alone: what the entry says that the step read and made is what the model makes of it.
 import type * as DurableModule from "../src/runtime/durable/index.js";
+import type * as LeftModule from "../src/runtime/left.js";
 import type * as TraceModule from "../src/runtime/trace.js";
 import type { Delivery } from "../src/runtime/index.js";
 import type { MemoryStore, OutboxEntry, StateRecord, Txn } from "../src/runtime/store/index.js";
@@ -12,7 +13,7 @@ import { type Action, Semantics, type State, entryTimersOf } from "../src/run/st
 import { DslComponent } from "../src/check/impl.js";
 import { type Kit, Killed, type Program, type Served, type Setting, World, Wrong, conversations } from "./log-reader-world.js";
 
-export interface DurableKit extends Kit { durable: typeof DurableModule; trace: typeof TraceModule }
+export interface DurableKit extends Kit { durable: typeof DurableModule; trace: typeof TraceModule; left: typeof LeftModule }
 type Timer = Parameters<NonNullable<DurableModule.DurableOptions["schedule"]>>[0];
 const J = JSON.stringify;
 interface Its { dr: DurableModule.DurableRuntime; timers: Map<string, Timer>; units: DurableModule.HandOff[]; owed: Set<string>; /** those whose outcome the runtime says it does not know */ unknown: DurableModule.HandOff[]; lines: string[] }

@@ -351,7 +351,8 @@ console.log("[A4, a pure external answering two ways: each mismatch once]");
 }
 
 /** a timer and a contract timeout, `timer` and `timeout` after the message that starts both, whose steps read a
- *  timeline's counter and ask a pure external, in the range of a date clock */
+ *  timeline's counter and ask a pure external, in the range of a date clock. (No bank is there: what is sent to it is lost,
+ *  and the service says that it may be) */
 const paths = (timer: string, timeout: string): [string, string] => [`
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
 type H = timeline
@@ -372,6 +373,7 @@ service S {
   provides cli: Front
   requires bank: Bank
   external pure ok(r: Res): bool
+  faults { loss any on bank }
   time { timer lag 10ms }
 }
 `, `
@@ -941,7 +943,7 @@ service S { provides cli: Front }
     ]), `from schedule, a stale firing is discarded and a current one refused (${log.join(" | ")})`);
   }
   {
-    // serveHttp, a port with no peer URL: the loss is reported after the hand-off, so onLost may deliver a fallback to
+    // serveHttp, a port with no peer URL, whose messages may be lost: the loss is reported after the hand-off, so onLost may deliver a fallback to
     // the same entity; an onLost that throws leaves no unhandled rejection
     const gLost = await gen(`
 contract Front {
@@ -951,7 +953,7 @@ contract Front {
   queue 1
   protocol { initial I  I ? Go -> I  I ! Ack -> I  I ? Fallback -> I }
 }
-service S { provides cli: Front }
+service S { provides cli: Front  faults { loss any on cli } }
 `, `
 component C for S {
   var n: int[0..3] = 0
