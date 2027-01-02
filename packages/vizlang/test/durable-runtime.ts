@@ -263,6 +263,7 @@ import crypto from "node:crypto";
 import vm from "node:vm";
 import ts from "typescript";
 import http from "node:http";
+import type net from "node:net";
 import { Emu } from "./durable-engine-fs.js";
 import { checkNames } from "./names.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
@@ -2091,8 +2092,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["filter((k) => !same(k, e) && !(", "filter((k) => !("]] },
   { name: "restart-cut-unowed", what: "rule O: a publisher a copies of the host cuts at the restart leaves its unit owed to nobody", file: DUR,
     edits: [["if (!s.handed && !this.cuts(e, x) &&", "if (!s.handed && !this.cuts(e, x) && !this.starting &&"], ["  private frame: Frame | null = null;\n", "  private frame: Frame | null = null;\n  private starting = false;\n"], ["    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n", "    this.starting = true;\n    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n    this.starting = false;\n"]] },
+  // (two things leave a unit with the transport that has it: `waits`, which this check sets, and `given`, which holds from the transport's return on. Either is enough here, so this takes out both)
   { name: "check-error-cuts-attempt", what: "a check after a hand-off that cannot read ends an attempt whose answer is still to come: the unit is handed twice", file: DUR,
-    edits: [["        } else if (open()) s.waits = true;\n", "        } else if (open()) { /* nothing */ }\n"]] },
+    edits: [["        } else if (open()) s.waits = true;\n", "        } else if (open()) { /* nothing */ }\n"], ["          if (s.given && p.got !== p.token) p.handing = false;\n          else {", "          {"]] },
   { name: "count-handed-owed", what: "rule O: a publisher that goes on after its count's report threw, and hands the next unit, owed as well", file: DUR,
     edits: [["            s.handed = true; // (the publisher that goes on says for itself)\n", ""]] },
   { name: "http-several-first", what: "rule H: of several errors that go with one, the adapter writes the first", file: ERRORS,
@@ -2412,7 +2414,7 @@ const MUTATIONS: Mutation[] = [
   { name: "breach-hook-unreadable-cuts", what: "rule H: an onBreach that cannot be read cuts the payment and the hand-offs", file: DUR,
     edits: [["    for (const b of P.breaches) {\n      if (this.stopped || m.quarantined) return;", "    if (this.opts.onBreach) for (const b of P.breaches) {\n      if (this.stopped || m.quarantined) return;"]] },
   { name: "overtaken-wake-cleared", what: "11.5: an attempt reported after a later one of its queue takes that one's wake back, and leaves its hold", file: HTTP,
-    edits: [["if ((waits.get(q)?.turn ?? 0) > turn) return;", "if ((waits.get(q)?.turn ?? 0) > turn) { for (const w of wakes) clearTimeout(w); return; }"]] },
+    edits: [["if ((waits.get(q)?.turn ?? 0) > turn) return;", "if ((waits.get(q)?.turn ?? 0) > turn) { for (const w of wakes) clearTimeout(w.timer); return; }"]] },
   { name: "class-externals-lost", what: "externals that are the static methods of a class are not read", file: "runtime/hooks.ts",
     edits: [["(k === \"counters\" || k === \"externals\" ? typeof its", "(k === \"counters\" ? typeof its"]] },
   { name: "unknown-hook-by-name", what: "onUnknown taken from the options by its name in brackets, and called apart from them", file: DUR,
@@ -9043,6 +9045,25 @@ const endsWithin = async (p: Promise<unknown>, ms: number): Promise<boolean> => 
   let h: NodeJS.Timeout | undefined;
   try { return await Promise.race([p.then(() => true), new Promise<boolean>((r) => { h = setTimeout(r, ms, false); })]); } finally { clearTimeout(h); }
 };
+/** What a try of a hand-off waits for before the first byte of its request goes: the turn in which the tries begin (they begin after the one that hands the unit), its socket, and the connection of a new one. Between two of them
+ *  nothing changes for it, so what comes anywhere before one is as what comes right before that one */
+type Before = "its turn" | "its socket" | "its connection" | "the socket of its next try";
+/** Has `act` come right before the try to `url` has what it waits for: of the first request, or, for its next try, of the second, which takes the socket of the first as it is. `handed` is to be called in the turn that hands the unit, and `end` at the end */
+const rightBefore = (at: Before, url: string, act: () => void): { handed: () => void; came: () => boolean; end: () => void } => {
+  const real = http.request as (...a: unknown[]) => http.ClientRequest, on = http as { request: unknown };
+  let came = false, made = 0;
+  const now = () => { if (!came) { came = true; act(); } };
+  on.request = (...a: unknown[]) => {
+    const q = real(...a);
+    if (!String(a[0]).startsWith(url) || ++made !== (at === "the socket of its next try" ? 2 : 1)) return q;
+    // (each is heard here before the adapter hears it; the next try's socket is the one of the first, connected already)
+    q.once("socket", (s: net.Socket) => {
+      if (at === "its connection") { if (s.connecting) s.once("connect", now); } else if (s.connecting === (at === "its socket")) now();
+    });
+    return q;
+  };
+  return { handed: () => { if (at === "its turn") now(); }, came: () => came, end: () => { on.request = real; } };
+};
 /** Whether a hand-off of `s` is in the pause before its next try: its sender has read the answer to the one before, and has set what ends the
  *  pause (`HandOff.ended`, set for that time alone). That its peer has the request says less: the answer may be on its way */
 const inPause = (s: HttpT.DurableHttp): boolean => pubsOf<{ h?: DurT.HandOff }>(s.runtime).some(([, , p]) => p.h?.ended !== undefined);
@@ -9135,14 +9156,23 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise((r) => setTimeout(r, 800));
     await A.idle();
     f.ok(first && prox.reqs.length === n0 + 1, `[${b}] after the run stops, no further try of a hand-off is sent (${prox.reqs.length - n0} tries)`);
-    // and in the turn in which the try's bytes would go to the socket: a run that stops while the try waits for its socket sends nothing
-    {
-      const n1 = prox.reqs.length, C = await serve(impl, { ...optsA(1), store: backendOf(mod, b).forRun() });
-      C.runtime.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
-      C.runtime.stop();
-      await new Promise((q) => { setTimeout(q, 200); });
-      f.ok(prox.reqs.length === n1, `[${b}] a run that stops while a try waits for its socket sends no byte of it (${prox.reqs.length - n1} requests)`);
-      await C.close({ stop: false });
+    // and in the turn in which the try's bytes would go to the socket: a run that stops, or an adapter that closes, while the try waits for anything before them sends no byte of it
+    for (const at of ["its turn", "its socket", "its connection", "the socket of its next try"] as const) for (const what of ["a run that stops", "an adapter that closes"] as const) {
+      // (a peer that counts what it reads, a part of a request too: a new one each time, so the connection of the first try is new)
+      const socks: net.Socket[] = [], read = () => socks.reduce((n, s) => n + s.bytesRead, 0);
+      const peer = http.createServer((q, res) => { q.resume(); q.on("end", () => { res.writeHead(409, { "content-type": "application/json", "viz-store": "SR", "viz-generation": "1" }); res.end("{}"); }); }).on("connection", (s: net.Socket) => { socks.push(s); });
+      await new Promise<void>((ok) => peer.listen(0, "127.0.0.1", ok));
+      const url = `http://127.0.0.1:${(peer.address() as { port: number }).port}`, C = await serve(impl, { ...optsA(1), store: backendOf(mod, b).forRun(), peers: { cli: cli.url, log: url } });
+      let was = 0;
+      const w = rightBefore(at, url, () => { was = read(); if (what === "a run that stops") C.runtime.stop(); else void C.close({ stop: false }); });
+      try {
+        C.runtime.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
+        w.handed();
+        const came = await until(w.came);
+        await C.idle();
+        await new Promise((q) => { setTimeout(q, 20); });
+        f.ok(came && read() === was && (was > 0) === (at === "the socket of its next try") && (at !== "its turn" || !socks.length), `[${b}] ${what} while a try waits for ${at} sends no byte of it (${came ? `${read() - was} bytes after it, ${was} before` : "it never waited for that"}; ${socks.length} connections)`);
+      } finally { w.end(); await C.close({ stop: false }); peer.closeAllConnections(); await new Promise((ok) => { peer.close(ok); }); }
     }
     // a unit every try of which a VIZ receiver answered without taking it: lost, and the answering store's generation taken
     prox.mode = { status: 409, headers: { "viz-store": "SZ", "viz-generation": "7" } };
@@ -14454,19 +14484,28 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
   }
   // over HTTP: no request of the unit is written after such a commit was applied, whatever its attempt was waiting for; when it was
   // not, the attempt goes on and its answer settles the unit, with no copy
-  for (const how of ["applied", "not applied"] as const) for (const at of ["its socket", "its next try", "its answer"] as const) {
+  for (const how of ["applied", "not applied"] as const) for (const at of ["its turn", "its socket", "its connection", "the socket of its next try", "its next try", "its answer"] as const) {
+    const first = at === "its turn" || at === "its socket" || at === "its connection";
     const be = backendOf(mod, b), { be: one, t } = failing(be), fake = await fakeServer(), told: string[] = [], real = console.error;
     let held: http.ServerResponse | undefined;
     const ok = (res: http.ServerResponse) => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); };
-    fake.by.set("x", (q, res) => { if (q.n > 1 || at === "its socket") ok(res); else if (at === "its answer") held = res; else { res.writeHead(400, { "content-type": "application/json" }); res.end("{}"); } });
+    fake.by.set("x", (q, res) => { if (q.n > 1 || first) ok(res); else if (at === "its answer") held = res; else { res.writeHead(400, { "content-type": "application/json" }); res.end("{}"); } });
     console.error = () => {};
+    let key = "", n = 0, e: unknown, w: ReturnType<typeof rightBefore> | undefined;
     try {
       const s = await mod.H.serveDurable(tight, { store: one.forRun(), generation: 1, peers: { log: fake.url, be: fake.url, cli: fake.url }, peerAuth: "none", onNotice: () => {}, onBreach: (_x, br) => { told.push(...br); }, clock: () => 1000, retryDelay: 60, attempts: 3 });
+      const settles = () => {
+        const D = be.now().read("x");
+        key = D.state!.man.live.find((q) => q.kind === "outbox")!.key;
+        n = fake.reqs.length;
+        t.bad = how;
+        e = tryIt(() => s.runtime.settleUnit("x", cmd(undefined, "lost", { unit: nameIn(be.now(), D.records.get(key) as StoreT.OutboxEntry) })));
+      };
+      if (at !== "its next try" && at !== "its answer") w = rightBefore(at, fake.url, settles);
       s.runtime.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
-      if (at !== "its socket") await until(() => (at === "its next try" ? inPause(s) : fake.reqs.length === 1));
-      const D = be.now().read("x"), key = D.state!.man.live.find((q) => q.kind === "outbox")!.key, unit = nameIn(be.now(), D.records.get(key) as StoreT.OutboxEntry), n = fake.reqs.length;
-      t.bad = how;
-      const e = tryIt(() => s.runtime.settleUnit("x", cmd(undefined, "lost", { unit })));
+      w?.handed();
+      await until(() => (w ? w.came() : at === "its next try" ? inPause(s) : fake.reqs.length === 1));
+      if (!w) settles();
       if (held) ok(held);
       const goes = b === "memory" && how === "not applied", open = () => (be.now().read("x").state?.man.live ?? []).some((q) => q.key === key && q.kind === "outbox" && q.status === "unsettled");
       if (goes) await until(() => !open()); else await new Promise((q) => { setTimeout(q, 200); });
@@ -14475,7 +14514,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const r2 = runOf(roomy, be, 2);
       r2.dr.start();
       f.ok(/EIO/.test(String(e)) && sent === (goes && at !== "its answer" ? 1 : 0) && !told.length && r2.handed.length === (how === "applied" || goes ? 0 : 1), `[${b}] serveDurable, a settlement as lost whose commit throws, ${how}, while the attempt waits for ${at}: ${goes ? "it goes on, and its answer settles the unit" : "no request of it is written"} (${String(e)}; ${sent} requests after it; ${told.length} findings; the next run hands ${r2.handed.length})`);
-    } finally { console.error = real; await fake.close(); }
+    } finally { w?.end(); console.error = real; await fake.close(); }
   }
   // the pause that a deferral asks for ends once the attempt is over: `idle` does not wait for the rest of it
   for (const answer of ["deferred for an hour", "refused, its next try an hour later"] as const) for (const what of ["then settled by the operator", "then of a run that stopped", "settled by the operator before that answer"] as const) {
