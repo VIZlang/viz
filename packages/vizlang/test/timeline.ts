@@ -9,6 +9,7 @@ import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
 import { Semantics } from "../src/run/step.js";
 import { BadMessage, Runtime } from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { rng } from "./differential/generate-timed.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -216,6 +217,59 @@ console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]")
     return got === "received; rejected window; violation queue_full; 1 in flight" ? null : got;
   };
   { const bad = inRuntime(Runtime); line(bad === null, `${held}${bad ? `: ${bad}` : ""}`); }
+  // the id of a message rejected so is kept on a `requires` port: its network copy is discarded (rule 3), in the model and in the runtime,
+  // also when another message came between and the counter is back
+  const NODE = (type: string, field: string) => `${type}
+contract Client { message Go  message Seen  message Fin  protocol { initial I  I ? Go -> W  W ! Seen -> D  W ! Fin -> D } }
+contract Node { message Ask  message Tip(h: ${field})  message End  message More  message Rep
+  protocol { initial B0  B0 ? Ask -> B1  B1 ! Tip -> B2  B2 ! End -> B3  B1 ! End -> B4  B4 ! Tip -> B5  B5 ? More -> B6  B6 ! Rep -> B7 } }
+service S { provides cli: Client  requires node: Node  property more: after node!More respond node?Rep  ${field.startsWith("time") ? "time { timer lag 1ms }" : ""}  goal go: reach node!Ask  faults { dup 1 on node } }`;
+  const TIP = "component C for S { var ended: bool = false  on cli?Go { send node!Ask }  on node?Tip(h) { if ended { send node!More } }  on node?End { ended = true  send cli!Seen }  on node?Rep { } }";
+  const DAY = 86_400_000, FIRST = Date.UTC(2027, 0, 1);
+  // each: the program, the value sent, and the reading (of the counter or the clock, in ms) at Go, at Tip, and from End on; the reason; and whether viz run has `late`, or shows the rejection by its text
+  const kept: Record<string, { svc: string; value: unknown; at: [number, number, number]; reason: string; act: object; late: object }> = {
+    "a timeline value": { svc: NODE("type Height = timeline back 2 max 1", "Height[0..1]"), value: 10, at: [10, 11, 10], reason: "window", act: { values: [null] }, late: { late: true } },
+    "an instant": { svc: NODE("", "time[0ms..5ms]"), value: 20, at: [10, 10, 20], reason: "late", act: { values: [null] }, late: { late: true } },
+    "a date": { svc: NODE("type Day = date 1d in @2027-01-01 .. @2027-01-10 zone +00:00", "Day[1..1]"), value: "2027-01-03", at: [FIRST, FIRST, FIRST + DAY], reason: "window", act: { values: ["2027-01-03"] }, late: {} },
+  };
+  const keeps = async (R: typeof Runtime, name: string): Promise<string | null> => {
+    const k = kept[name]!;
+    let h = k.at[0];
+    const rt = new R(await loadGenerated(load(k.svc, TIP), dir, `kept-${Object.keys(kept).indexOf(name)}`), { counters: { Height: () => h }, clock: () => h, schedule: () => {}, output: () => {} });
+    const says = (d: ReturnType<Runtime["receive"]>) => `${d.outcome}${d.reason ? ` ${d.reason}` : ""} [${d.events.map((e) => e.msg).join()}] sends ${d.sent.map((o) => o.msg).join()}`;
+    const got = [says(rt.receive("e", "cli", "Go", [], { id: "g" }))];
+    h = k.at[1]; got.push(says(rt.receive("e", "node", "Tip", [k.value], { id: "t" })));
+    h = k.at[2]; got.push(says(rt.receive("e", "node", "End", [], { id: "x" })), says(rt.receive("e", "node", "Tip", [k.value], { id: "t" })));
+    const want = ["received [Go,Ask] sends Ask", `rejected ${k.reason} [] sends `, "received [End,Seen] sends Seen", "discarded [] sends "];
+    return got.join("; ") === want.join("; ") ? null : got.join("; ");
+  };
+  for (const [name, k] of Object.entries(kept)) {
+    const r = check(k.svc, TIP), pre = [{ type: "env_send", port: "cli", msg: "Go", values: [] }, { type: "deliver", port: "cli" }, { type: "env_receive", port: "node" }];
+    line(r.result === "proved", `the copy of a rejected message, ${name}: the checker says ${r.result === "error" ? errs(r) : `${r.result}, ${r.states} states`}`);
+    const x = runComponent(k.svc, TIP, { trace: [...pre, { type: "env_send", port: "node", msg: "Tip", ...k.act }, { type: "dup", port: "node", queue: "to_component", index: 0 },
+      { type: "deliver", port: "node", ...k.late }, { type: "deliver", port: "node" }].map((act) => ({ act })) } as never) as unknown as Run;
+    const last = (x.steps ?? []).slice(-2).map((s) => s.action).join(" | ");
+    line(/runtime rejects node\?Tip.* \| .*discard/.test(last), `the same, viz run: ${last || x.message}`);
+    const bad = await keeps(Runtime, name);
+    line(bad === null, `the same, the runtime rejects it, takes End, and discards the copy${bad ? `: ${bad}` : ""}`);
+  }
+  {
+    // the retry, within its window: over `receive` and over HTTP; with a new id it is taken
+    let h = 9;
+    const g = await loadGenerated(load(asks(), ASKS), dir, "asks"), rt = new Runtime(g, { counters: { H: () => h }, output: () => {} });
+    rt.receive("e", "cli", "Go", [], { id: "1" });
+    const one = rt.receive("e", "q", "Resp", [0], { id: "r" });
+    h = 0;
+    const two = rt.receive("e", "q", "Resp", [0], { id: "r" }), three = rt.receive("e", "q", "Resp", [0], { id: "s" }), got = `${one.outcome} ${one.reason}; ${two.outcome}, sends ${two.sent.length}; ${three.outcome}, sends ${three.sent.map((o) => o.msg).join()}`;
+    line(got === "rejected window; discarded, sends 0; received, sends Done", `a reply rejected for its window is discarded when it comes again with the same id, and taken with a new one: ${got}`);
+    h = 9;
+    const srv = await serveHttp(g, { counters: { H: () => h } }, { peers: {}, attempts: 1 });
+    const post = async (at: string, id: string, body: object) => { const r = await fetch(`${srv.url}/v0/e/${at}`, { method: "POST", headers: { "message-id": id }, body: JSON.stringify(body) }), b = await r.json() as { outcome: string }; return `${r.status} ${b.outcome}`; };
+    const over = [await post("cli/Go", "1", {}), await post("q/Resp", "r", { h: 0 })];
+    h = 0; over.push(await post("q/Resp", "r", { h: 0 }), await post("q/Resp", "s", { h: 0 }));
+    await srv.close();
+    line(over.join("; ") === "200 received; 409 rejected; 200 discarded; 200 received", `the same over HTTP: ${over.join("; ")}`);
+  }
   for (const [name, [, , want]] of Object.entries(programs)) { const got = verdict(check, name); line(got === want, `${name}: ${got}`); }
   for (const [name, f] of Object.entries(runs)) { const bad = f(runComponent); line(bad === null, `${name}${bad ? `: ${bad}` : ""}`); }
   const S = "run/step.ts" as const;
@@ -226,11 +280,12 @@ console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]")
     { name: "a copy outside its window is answered from its record", file: S, from: "if (a.late && lineFields && !isRR(p)) return", to: "if (false) return", by: "a copy outside its window is rejected before its record is looked up" },
     { name: "no message is rejected for its window: the queue", file: S, from: ' || f.type.k === "timeline")) out.push({ ...a, late: true }', to: ")) out.push({ ...a, late: true }", by: "a client that goes on after a rejected message, with an answer on its way" },
     { name: "the runtime rejects before the step", file: "runtime/index.ts", from: "          outside = true;\n          break;\n", to: "          this.turnAway(inst, i, key, [{ msg, copy: false }]);\n          return { outcome: \"rejected\", reason: \"window\", events: [], sent: [] };\n", by: held },
+    { name: "the id of a message outside its window is not kept", file: "runtime/index.ts", from: "    if (!att.committed) alone(", to: "    if (outside) forget();\n    if (!att.committed) alone(", by: "a timeline value" },
     { name: "the text of an instant for a timeline value", file: "run/render.ts", from: '"a timeline value is outside its window at arrival"', to: '"an instant is outside its window after arrival"', by: "viz run rejects a reply whose value is outside its window, and says so" },
   ];
   await eachMutant(M, async (m, mutated, loadFile) => {
     const by = (m as (typeof M)[number]).by, r = (await loadFile("check/oracle.ts")) as { runComponent: typeof runComponent };
-    const bad = by === held ? inRuntime(((await loadFile("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime) : programs[by] ? (verdict(mutated, by) === programs[by][2] ? null : verdict(mutated, by)) : runs[by]!(r.runComponent);
+    const bad = kept[by] ? await keeps(((await loadFile("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime, by) : by === held ? inRuntime(((await loadFile("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime) : programs[by] ? (verdict(mutated, by) === programs[by][2] ? null : verdict(mutated, by)) : runs[by]!(r.runComponent);
     line(bad !== null, `mutation, ${m.name}: ${bad === null ? "NOT FOUND" : `fails '${by}'`}`);
   }, true);
   fs.rmSync(dir, { recursive: true, force: true });
