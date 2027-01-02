@@ -18,11 +18,11 @@ export interface Placed { now?: string[]; after?: string[] }
  *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled; `c`:
  *  what the message is (`contentOf`); `late`: it came first with a later send than the first, so it may be one that ran before and was forgotten; `was`: a
  *  message with its id was over before; `own`: a step that took a delivery of it sent its `Ack` (1; 2: and a message with its id was over before, so a
- *  report has to name the enqueue), and `on`: that delivery; `no`: the last delivery, whose `Nack` the broker refused; `came`: the greatest count of a send
+ *  report has to name the enqueue), and `on`: that delivery. With a `loss` on the port it is the last delivery, until its `Ack` is counted as lost; `no`: the last delivery, whose `Nack` the broker refused, and `nack`: that `Nack`, by what the transport calls it; `came`: the greatest count of a send
  *  that came and was not run, since the message was over at the broker; `out`: the broker did not know a `Nack` before the last one, so it does not have the message: the `Ack`s that can be why, by what the transport calls them;
  *  `gaps`: the counts below the greatest that have not come and that nothing has counted as lost, where such a send may still come (`Runtime.sendsPass`): the last `dup` of them at most;
  *  `upto`: what was on its way to the broker when the step of the last delivery ended, all of which the broker has passed once it sends the message again (9.4, "The room") */
-export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; came?: number; gaps?: Gaps; out?: string[] }
+export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; nack?: string; came?: number; gaps?: Gaps; out?: string[] }
 /** Counts of sends, each pair from..to */
 export type Gaps = [from: number, to: number][];
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
@@ -48,10 +48,12 @@ export const lostOf = (gaps: Gaps, last: number, dup: number): { lost: number; g
 export const notCome = (x: { d?: number; came?: number; gaps?: Gaps }, N: number): number => (x.gaps ?? []).reduce((n, [a, b]) => n + (b - a + 1), Math.max(0, N - Math.max(x.d ?? 0, x.came ?? 0)));
 /** Whether a report is to come that counts the sends of the message `x`, which is over: of one that is `presumed`, or whose dead letter was inferred where the next message did not count them */
 export const toReport = (x: Over): boolean => x.how === "presumed" || x.inferred === 2;
+/** A `Nack` that settled as lost while an `Ack` of its message was before it: what the transport calls it, and the delivery that it is about */
+export type Behind = [id: string, d: number];
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
  *  message of the peer, or a later answer that settled, says that the peer has passed it. `h`: it settled as `unknown`, and waits for the word of another (L5). `had`: a later one was refused, or a later `Nack` taken, so it did not end the message. `in`: the
  *  step that took the delivery sent it, so a proof assumes that it comes in time (`answer_in_time`) */
-export interface Answered extends Named { ack: boolean; off?: string; h?: 1; had?: 1; in?: 1 }
+export interface Answered extends Named { ack: boolean; off?: string; h?: 1; had?: 1; in?: 1; /** an `Ack` that its step sent after the `Nack` of the last delivery: a broker that took that one has the `Ack` as a stale one */ aft?: 1; /** of an `Ack` of a later step, in order: the `Nack`s behind it that settled as lost */ lb?: Behind[]; /** an `Ack` that was counted as lost before it had a word, and the delivery that showed it, by its count (0: the report) */ sp?: number }
 
 export interface Ledger {
   /** by queue: the message that the broker holds */
@@ -63,8 +65,6 @@ export interface Ledger {
   /** the messages that are over, by port, id, enqueue and content: with an `Ack` that settled as taken, and in another way */
   done: Map<string, Over>;
   dead: Map<string, Over>;
-  /** the sends that reached no step, by the place of the `loss` budget that they spend */
-  holes: Map<number, number>;
   /** the breaches told, by their identity (PO11) */
   told: Set<string>;
   /** the conversations that nothing but the broker is in (9.3), by queue: no step on another key reads them */
@@ -80,16 +80,16 @@ export interface Ledger {
 }
 export interface LedgerData {
   ledger: 1; kept: [string, Kept][]; work: [string, Named][]; ans: [string, Answered][]; done: [string, Over][]; dead: [string, Over][];
-  holes: [number, number][]; told: string[]; rest: [string, Conv][]; past?: [string, string[]][]; at: number; seq?: number; from?: 0;
+  told: string[]; rest: [string, Conv][]; past?: [string, string[]][]; at: number; seq?: number; from?: 0;
 }
 /** Each port of an instance keeps this many messages of each of the two kinds that are over; the oldest goes */
 export const OVER_KEEP = 256;
 /** An instance keeps the identities of this many breaches of its brokers */
 export const TOLD_KEEP = 256;
 
-export const newLedger = (): Ledger => ({ kept: new Map(), work: new Map(), ans: new Map(), done: new Map(), dead: new Map(), holes: new Map(), told: new Set(), rest: new Map(), past: new Map(), at: 0, seq: 0 });
-export const ledgerData = (l: Ledger): LedgerData => ({ ledger: 1, kept: [...l.kept], work: [...l.work], ans: [...l.ans], done: [...l.done], dead: [...l.dead], holes: [...l.holes], told: [...l.told], rest: [...l.rest], ...(l.past.size ? { past: [...l.past] } : {}), at: l.at, seq: l.seq, ...(l.from !== undefined ? { from: l.from } : {}) });
-export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), work: new Map(d.work), ans: new Map(d.ans), done: new Map(d.done), dead: new Map(d.dead), holes: new Map(d.holes), told: new Set(d.told), rest: new Map(d.rest), past: new Map(d.past ?? []), at: d.at, seq: d.seq ?? 0, ...(d.from !== undefined ? { from: d.from } : {}) });
+export const newLedger = (): Ledger => ({ kept: new Map(), work: new Map(), ans: new Map(), done: new Map(), dead: new Map(), told: new Set(), rest: new Map(), past: new Map(), at: 0, seq: 0 });
+export const ledgerData = (l: Ledger): LedgerData => ({ ledger: 1, kept: [...l.kept], work: [...l.work], ans: [...l.ans], done: [...l.done], dead: [...l.dead], told: [...l.told], rest: [...l.rest], ...(l.past.size ? { past: [...l.past] } : {}), at: l.at, seq: l.seq, ...(l.from !== undefined ? { from: l.from } : {}) });
+export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), work: new Map(d.work), ans: new Map(d.ans), done: new Map(d.done), dead: new Map(d.dead), told: new Set(d.told), rest: new Map(d.rest), past: new Map(d.past ?? []), at: d.at, seq: d.seq ?? 0, ...(d.from !== undefined ? { from: d.from } : {}) });
 
 /** What a message is, for the ledger to tell when its broker uses one id for two: its queue (the port and the key), its name and its fields */
 export const contentOf = (qk: string, msg: string, fields: readonly unknown[]): string => crypto.createHash("sha256").update(JSON.stringify([qk, msg, fields])).digest("base64").slice(0, 22);

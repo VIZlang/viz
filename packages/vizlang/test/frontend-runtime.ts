@@ -1282,7 +1282,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "the sender is checked before the message's form", file: DUR, from: "    for (const m of msgs) this.inner.message(port, m.msg, m.values);\n", to: "" },
   { gate: "stored", name: "the breach of a sender is told to no one", file: DUR, from: "if (own.breach.length) this.guard({ first: null, x }", to: "if (false) this.guard({ first: null, x }" },
   { gate: "stored", name: "a sender asked about in a step takes the step's reports", file: DUR, from: "finally { if (going) this.cap.set(x, going); else this.cap.delete(x); }", to: "finally { this.cap.delete(x); }" },
-  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) })],", to: "...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(o) })]," },
+  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) }))],", to: "...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(o) }))]," },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;

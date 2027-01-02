@@ -95,8 +95,7 @@ export interface TraceEntry {
   counted?: { key: string; id: string }[];
   beyond?: { id: string; copies: number };
   /** the losses that this commit counted against the `loss` budgets (D-FT-10): a message of the component settled `lost` (`n` is 1), or the sends of a
-   *  broker's message that reached no step (`id` is that message). `over`: how many of them are past the budget; `finding` is then the id of their breach.
-   *  (Of form 1, and written by no version yet) */
+   *  broker's message that reached no step (`id` is that message). `over`: how many of them are past the budget; `finding` is then the id of their breach. */
   losses?: { port: string; key?: Value; id?: string; n: number; over?: number; finding?: string }[];
   /** of the kind `log`, a step whose message comes from the log of a port with `log on`: the port, the name of the log, where the message is in it (the life of the log, its layout, the
    *  piece and the offset), and whether it was given again after a hold, or stands for records that are gone. (Of form 1, and written by no version yet) */
@@ -148,8 +147,12 @@ export const violationOf = (v: { kind: string; code?: string }): TraceViolation 
   ...JSON.parse(JSON.stringify(v)) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
 });
 
-/** What an entry of the runtime has found so far, for its breaches and its notices: two lists that only grow while it goes on */
-export interface Seen { breach: readonly string[]; notes: readonly string[] }
+/** A loss as the runtime counts it (`TraceEntry.losses`) */
+export type Loss = Omit<NonNullable<TraceEntry["losses"]>[number], "finding">;
+/** The losses `its` of an entry whose breaches have the id `finding` (none: an attempt before, which made no step, told them) */
+export const lossesOf = (its: readonly Loss[], finding: string | undefined): Pick<TraceEntry, "losses"> => (its.length ? { losses: its.map((l) => ({ ...l, ...(l.over && finding !== undefined ? { finding } : {}) })) } : {});
+/** What an entry of the runtime has found so far, for its breaches and its notices, and the losses that it counted: lists that only grow while it goes on */
+export interface Seen { breach: readonly string[]; notes: readonly string[]; losses: readonly Loss[] }
 /** What keeps a trace is told, by the in-process runtime, of each thing that it does, before the host is given anything of it. One that throws leaves that thing undone. */
 export interface Tap {
   /** a step that is made, or one that is refused (its outcome is `violation`). `left`: the messages that it took off their queues */
@@ -164,11 +167,11 @@ export interface Tap {
 /** The internal channel of the durable runtime: what it registers under the options object that it makes the in-process runtime with */
 export const tapOf = new WeakMap<object, Tap>();
 /** What the steps of a unit told, kept until the unit is taken or refused whole */
-export interface Kept { steps: TraceStep[]; answered: TraceAnswered[]; left: string[]; breach: string[]; notes: string[] }
+export interface Kept { steps: TraceStep[]; answered: TraceAnswered[]; left: string[]; breach: string[]; notes: string[]; losses: Loss[] }
 /** a tap that keeps what it is told */
 export function keeping(): { kept: Kept; tap: Tap } {
-  const kept: Kept = { steps: [], answered: [], left: [], breach: [], notes: [] }, news = new News();
-  const add = (s: Seen) => { const n = news.of(s); kept.breach.push(...n.breach); kept.notes.push(...n.notes); news.had(s); };
+  const kept: Kept = { steps: [], answered: [], left: [], breach: [], notes: [], losses: [] }, news = new News();
+  const add = (s: Seen) => { const n = news.of(s); kept.breach.push(...n.breach); kept.notes.push(...n.notes); kept.losses.push(...n.losses); news.had(s); };
   return { kept, tap: {
     step: (_x, st, left, seen) => { kept.steps.push(st); kept.left.push(...left); add(seen); },
     none: (_x, a, _o, seen) => { kept.answered.push(a); add(seen); },
@@ -177,9 +180,9 @@ export function keeping(): { kept: Kept; tap: Tap } {
 }
 /** Of what each entry of the runtime has found (known by its list of breaches, which it has for as long as it goes on), that which no line has yet */
 class News {
-  private readonly at = new WeakMap<readonly string[], { b: number; n: number }>();
-  of({ breach, notes }: Seen): { breach: string[]; notes: string[] } { const { b, n } = this.at.get(breach) ?? { b: 0, n: 0 }; return { breach: breach.slice(b), notes: notes.slice(n) }; }
-  had({ breach, notes }: Seen): void { this.at.set(breach, { b: breach.length, n: notes.length }); }
+  private readonly at = new WeakMap<readonly string[], { b: number; n: number; l: number }>();
+  of({ breach, notes, losses }: Seen): { breach: string[]; notes: string[]; losses: Loss[] } { const { b, n, l } = this.at.get(breach) ?? { b: 0, n: 0, l: 0 }; return { breach: breach.slice(b), notes: notes.slice(n), losses: losses.slice(l) }; }
+  had({ breach, notes, losses }: Seen): void { this.at.set(breach, { b: breach.length, n: notes.length, l: losses.length }); }
 }
 /** What a sink of the host answered: it says that its line is written, or its file synced, by returning, and the runtime goes on upon that word. So one that gives a promise has not
  *  said it, and is refused. `unheard`: the promise is heard here, since one that rejects with nobody to hear it ends the process */
@@ -207,17 +210,17 @@ export class TraceLines implements Tap {
     else this.write(x, { kind: st.act.type === "deliver" ? "delivery" : st.act.type === "redeliver" ? "dead_letter" : st.act.type, steps: [st], ...leftOf(left) }, seen);
   }
   refused(x: string, steps: TraceStep[], violation: TraceViolation, seen: Seen): void { this.write(x, { kind: "refusal", refusal: { steps: steps.map(({ after: _a, ...st }) => st), violation } }, seen); }
-  unit(x: string, k: Kept): void { this.write(x, { kind: "unit", steps: k.steps, ...(k.answered.length ? { answered: k.answered } : {}), ...leftOf(k.left) }, { breach: k.breach, notes: k.notes }); }
+  unit(x: string, k: Kept): void { this.write(x, { kind: "unit", steps: k.steps, ...(k.answered.length ? { answered: k.answered } : {}), ...leftOf(k.left) }, { breach: k.breach, notes: k.notes, losses: k.losses }); }
   none(x: string, a: TraceAnswered, { report, bare }: { report: boolean; bare: boolean }, seen: Seen): void { if (!bare) this.write(x, { kind: report ? "dead_letter" : "delivery", answered: [a] }, seen); }
   settled(x: string, { port, id, how }: { port: string; id: string; how: "taken" | "lost" | "unknown" }, left: readonly string[], seen: Seen): void { this.write(x, { kind: "settlement", settles: { queue: { port }, ids: [id], how }, ...leftOf(left) }, seen); }
   ends(x: string, seen: Seen, told = false): void {
-    const { breach, notes } = this.news.of(seen);
-    if (!breach.length && !notes.length) return;
+    const { breach, notes, losses } = this.news.of(seen);
+    if (!breach.length && !notes.length && !losses.length) return;
     try { this.write(x, { kind: "observation" }, seen); } catch (e) {
       if (told) {
-        // (a breach is told once. A notice is told at each attempt of the message that it is of, and is kept once)
+        // (a breach is told once. A notice is told at each attempt of the message that it is of, and is kept once. An attempt that was undone counted no loss)
         const more = notes.filter((n) => !this.owed.some((o) => o.x === x && o.seen.notes.includes(n)));
-        if (breach.length || more.length) this.owed.push({ x, seen: { breach, notes: more } });
+        if (breach.length || more.length) this.owed.push({ x, seen: { breach, notes: more, losses: [] } });
         this.news.had(seen);
       }
       throw e;
@@ -229,8 +232,8 @@ export class TraceLines implements Tap {
     this.put(x, body, seen);
   }
   private put(x: string, body: Partial<TraceEntry>, seen: Seen): void {
-    const { breach, notes } = this.news.of(seen), at = this.chain.get(x) ?? { v: 0, h: null }, c = `${this.run}.${++this.count}`;
-    const e = { form: FORM, x, v: at.v + 1, c, g: 0, hprev: at.h, ...body, ...(breach.length ? { breach: [{ id: c, breach }] } : {}), ...(notes.length ? { notes } : {}) } as unknown as Json;
+    const { breach, notes, losses } = this.news.of(seen), at = this.chain.get(x) ?? { v: 0, h: null }, c = `${this.run}.${++this.count}`;
+    const e = { form: FORM, x, v: at.v + 1, c, g: 0, hprev: at.h, ...body, ...lossesOf(losses, breach.length ? c : undefined), ...(breach.length ? { breach: [{ id: c, breach }] } : {}), ...(notes.length ? { notes } : {}) } as unknown as Json;
     const hstate = sha256(e);
     this.out(canonical({ ...(e as Record<string, Json>), hstate }));
     this.chain.set(x, { v: at.v + 1, h: hstate });

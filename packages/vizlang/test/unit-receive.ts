@@ -59,7 +59,7 @@ const FIELDS: Record<string, ["own" | "shared" | "passed on", why: string]> = {
   owners: ["shared", "the names of each instance key: a claim is seen by every entry from the moment that it is made, and a unit that is refused gives its own back"],
   lines: ["shared", "what writes the trace: no step of a unit does"],
   asked: ["shared", "the key that an adapter asked the host for in this turn: it is used once"],
-  identities: ["shared", "by the attempt's own list: of no use after it"], notes: ["shared", "the same"],
+  identities: ["shared", "by the attempt's own list: of no use after it"], notes: ["shared", "the same"], losses: ["shared", "the same"], unconfirmed: ["shared", "the same"],
   starts: ["shared", "worked out from the contracts, once"], turns: ["shared", "the same"], pumps: ["shared", "the same"],
   noted: ["shared", "how many messages each notice was due for: one that was told is not told again"],
 };

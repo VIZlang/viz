@@ -22,5 +22,19 @@ export type Handed = (entity: string, id: string) => boolean;
 /** that of a runtime, keyed by the options object it is made with */
 export const handedOf = new WeakMap<object, Handed>();
 
+/** A request whose answer has the events of the step that takes it, for its sender to read. `unread`: it ended with no answer, and will never have one */
+export interface Reader { unread?: true }
+const READER = Symbol("reader");
+/** The options `o` of the entry that takes the request of `reader` (none: nobody reads what its step sends). The mark is on the options and nowhere else, so a message that the host gives the same instance meanwhile, from a hook say, is of
+ *  no request; and it goes with a copy of them, which a host makes that has put a function of its own before the entry */
+export function readBy<T extends object>(reader: Reader | undefined, o: T): T { return reader ? Object.assign(o, { [READER]: reader }) : o; }
+export const readerOf = (o: object): Reader | undefined => (o as { [READER]?: Reader })[READER];
+/** The messages that the answer to a request has, for its sender to read: the step that took the request sent them on the same port, in the same conversation. Where that port has no URL they are
+ *  not lost (docs/design/item2-proof.md 4.8). No `Ack` and no `Nack` to a broker is one, which takes it by its own request alone. Of the durable runtime also each hand-off (`HandOff`)
+ *  all of whose messages are such ones, and were committed by this run: but for those of a request that is `unread` */
+export const inAnswer = new WeakMap<object, Reader>();
+/** the hand-offs of those that the adapter answers as `lost` since their port has no URL: settled, but as no loss */
+export const readThere = new WeakSet<object>();
+
 /** the listener of a runtime, keyed by the options object it is made with */
 export const leftOf = new WeakMap<object, Left>();
