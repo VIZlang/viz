@@ -3,14 +3,18 @@
 // viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // viz openapi [--adapter NAME] [--out FILE] <service.viz> <component.viz>   -> OpenAPI 3.1 description (JSON)
-// Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
+// viz trace check [--instance NAME] [--witness FILE] [--limit N] <service.viz> <component.viz> <trace>...   -> JSON report on stdout
+// Exit codes: 0 proved (check), stopped (run) or accepted (trace check), 1 violation or rejected, 2 error (syntax or type error, unreadable file, bad
 // trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker, or a module viz gen refuses).
 import fs from "node:fs";
+import path from "node:path";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { MAX_WORKERS } from "./check/par.js";
 import type { BrokersMode } from "./check/brokers.js";
 import { check, generate, runComponent } from "./check/oracle.js";
 import { jsonLines, pieces, safe, textLines } from "./text.js";
+import { DEFAULT_TRACE_LIMIT } from "./trace/index.js";
+import { traceCheck } from "./trace/command.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]
@@ -20,6 +24,8 @@ const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--wo
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz openapi [--adapter serveHttp | serveDurable] [--out FILE] [--json | --text]
                  <service.viz> <component.viz>
+       viz trace check [--instance NAME] [--witness FILE] [--limit N] [--text]
+                 <service.viz> <component.viz> <trace>...
        viz --help
        viz --version
 
@@ -103,14 +109,31 @@ data ("x-viz-rules"). --adapter names the adapter that serves it (default
 serveDurable for a service declared 'durable', else serveHttp); a service that
 the adapter does not start is an error ("code": "gen.openapi_not_served").
 
-Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
-error, unreadable file, bad trace, usage, or an output that could not be written in
-full, whatever the result: a full disk, or a reader that closes the pipe before the
-end, such as "head"), 3 inconclusive (a limit was met: the state budget, the runs
-of one step, the 12 external results of a run, or another that "reason" names),
-4 internal error (a bug in the checker: "result": "internal_error" on stdout,
-details on stderr; or viz gen refusing a module its validator rejects:
-"result": "refused", nothing written).
+viz trace check says whether a trace that a runtime wrote is a run of the model:
+whether the component, with peers and a network that keep to the contracts, may do
+what each entry says. <trace> is a file, or a folder of them (*.viztrace); all the
+files of a store together are its trace, in any order. The result is "accepted";
+"rejected", with the first entry of each instance that no run explains; "malformed",
+when a line is damaged or an entry is missing; or "inconclusive", when not every entry
+was checked: at a breach of the assumptions that the runtime noted, say, the check of
+an instance stops, and the report says where.
+  --instance NAME  check this instance of the trace alone
+  --witness FILE   write the run that explains the instance to FILE, in the form
+                   that viz run --trace takes; with --instance when the trace has
+                   more than one
+  --limit N        how many states of one conversation, or ways to share the
+                   faults, may explain the trace at once (default ${DEFAULT_TRACE_LIMIT}). One
+                   that needs more is "inconclusive"
+
+Exit codes: 0 proved (check), stopped (run) or accepted (trace check), 1 violation
+or rejected, 2 error (syntax or type error, unreadable file, bad or malformed trace,
+usage, or an output that could not be written in full, whatever the result: a full
+disk, or a reader that closes the pipe before the end, such as "head"), 3
+inconclusive (a limit was met: the state budget, the runs of one step, the 12
+external results of a run, the states of a trace, or another that "reason" or
+"code" names; or a trace that was not checked to its end), 4 internal error (a bug in the checker: "result":
+"internal_error" on stdout, details on stderr; or viz gen refusing a module its
+validator rejects: "result": "refused", nothing written).
 Every JSON output has "version", the version of viz that printed it, and every
 error, limit, warning and stop has "code", a stable name (docs/codes.md); only
 "internal_error" has none. --text prints the same result as text for people.
@@ -230,7 +253,7 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
 }
 
 /** The exit code of each result. */
-const EXIT = { proved: 0, stopped: 0, violation: 1, error: 2, inconclusive: 3 } as const;
+const EXIT = { proved: 0, stopped: 0, accepted: 0, violation: 1, rejected: 1, error: 2, malformed: 2, inconclusive: 3 } as const;
 
 /** `run` arguments: options may come before, between or after the two files. */
 function runArgs(args: string[]): { files: string[]; trace?: string; seed?: number; steps?: number; maxStates?: number } {
@@ -281,7 +304,7 @@ function traceSteps(file: string): unknown[] {
 }
 
 /** The options that take their value as the next argument (`--out FILE`): that value is never a flag. */
-const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--brokers", "--trace", "--seed", "--steps", "--out", "--runtime", "--adapter"]);
+const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--brokers", "--trace", "--seed", "--steps", "--out", "--runtime", "--adapter", "--instance", "--witness", "--limit"]);
 
 /** `--text` anywhere among the options, found before any of them is read, so that an error about an earlier
  *  argument is printed in the mode asked for; with `--json` too (viz gen), the mode stays JSON. */
@@ -316,23 +339,53 @@ function writeArgs(args: string[], own: string[]): { files: string[]; json: bool
   return { files, json, out: more["--out"], more };
 }
 
+/** Writes a file that an option names */
+function writeFile(out: string, text: string): void {
+  try { fs.writeFileSync(out, text); } catch (e) {
+    const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
+    emit({ result: "file_error", message, file: out, code: "file.unwritable" });
+    console.error(`viz: ${safe(message)}`);
+    throw new Exit(2);
+  }
+}
+
 /** Writes the text of such a command to the file `out`, or prints it; with --json or --text, prints the result that `result` makes (design
  *  2.1), given the file when there is one */
 function written(text: string, out: string | undefined, json: boolean, result: (given?: { file: string }) => object): void {
-  if (out !== undefined) {
-    try { fs.writeFileSync(out, text); } catch (e) {
-      const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
-      emit({ result: "file_error", message, file: out, code: "file.unwritable" });
-      console.error(`viz: ${safe(message)}`);
-      throw new Exit(2);
-    }
-  }
+  if (out !== undefined) writeFile(out, text);
   if (json || textMode) emit(result(out === undefined ? undefined : { file: out }));
   else if (out === undefined) print(text);
 }
 
+/** `trace check` arguments: options may come before, between or after the files */
+function traceArgs(args: string[]): { files: string[]; instance?: string; witness?: string; limit?: number } {
+  const files: string[] = [], got: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i], name = ["--instance", "--witness", "--limit"].find((n) => a === n || a.startsWith(`${n}=`));
+    if (name !== undefined) {
+      const v = a === name ? args[++i] : a.slice(name.length + 1);
+      // (the name of an instance is any text that its host gave, and may be empty)
+      if (v === undefined || (v === "" && name !== "--instance")) usage(`${name} needs a value`, "usage.bad_value");
+      got[name] = v;
+    } else if (a === "--text") textMode = true;
+    else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
+    else files.push(a);
+  }
+  const limit = got["--limit"];
+  if (limit !== undefined && (!/^[1-9][0-9]*$/.test(limit) || !Number.isSafeInteger(Number(limit)))) usage(`--limit needs a positive whole number, got '${limit}'`, "usage.bad_value");
+  if (files.length < 3) usage(undefined, "usage.arguments");
+  return { files, instance: got["--instance"], witness: got["--witness"], ...(limit !== undefined ? { limit: Number(limit) } : {}) };
+}
+/** The files of a trace: a folder stands for those in it that a runtime names (`traceFiles`) */
+function traceFilesAt(p: string): string[] {
+  let names: string[] = [];
+  try { if (!fs.statSync(p).isDirectory()) return [p]; names = fs.readdirSync(p).filter((n) => n.endsWith(".viztrace")).sort(); } catch { return [p]; } // (`read` says why)
+  if (!names.length) usage(`the folder '${p}' has no file whose name ends in .viztrace`, "usage.bad_value");
+  return names.map((n) => path.join(p, n));
+}
+
 async function main(cmd: string | undefined, args: string[]): Promise<number> {
-  if (cmd === "check" || cmd === "run" || cmd === "gen" || cmd === "openapi") textMode = textAsked(args);
+  if (cmd === "check" || cmd === "run" || cmd === "gen" || cmd === "openapi" || cmd === "trace") textMode = textAsked(args);
   if (cmd === "check") {
     const { files: [svc, comp], maxStates, timing, engine, workers, accelerate, brokers } = checkArgs(args);
     // with --workers, `check` gives the workers the two texts read here
@@ -373,6 +426,15 @@ async function main(cmd: string | undefined, args: string[]): Promise<number> {
     }
     written(r.document, out, json, (given) => ({ result: "described", code: "gen.described", adapter: r.adapter, ...(given === undefined ? { document: r.document } : given) }));
     return 0;
+  }
+  if (cmd === "trace") {
+    const [what, ...rest] = args;
+    if (what !== "check") usage(what === undefined ? "viz trace needs a command: check" : `unknown command 'trace ${what}'`, "usage.unknown_command", { command: what === undefined ? "trace" : `trace ${what}` });
+    const { files: [svc, comp, ...given], instance, witness: out, limit } = traceArgs(rest);
+    const { report, witness } = traceCheck(read(svc), read(comp), given.flatMap(traceFilesAt).map((name) => ({ name, text: read(name) })), { instance, limit, witness: out !== undefined });
+    if (out !== undefined && witness) writeFile(out, `${JSON.stringify(witness)}\n`);
+    emit(report);
+    return EXIT[report.result];
   }
   if ((cmd === "--help" || cmd === "-h" || cmd === "help") && args.length === 0) {
     print(`${USAGE}\n`);

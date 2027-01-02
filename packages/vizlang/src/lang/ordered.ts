@@ -128,5 +128,5 @@ export function shownValue(v: unknown): string {
     const j = JSON.stringify(v);
     if (j !== undefined) return j.replace(ACTS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   } catch { /* below */ }
-  return typeof v === "bigint" ? `${v}n` : `a ${typeof v}`;
+  return typeof v === "bigint" ? `${v}n` : v === undefined ? "undefined" : `a ${typeof v}`;
 }

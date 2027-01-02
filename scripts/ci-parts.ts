@@ -13,8 +13,9 @@
 // The tests of the brokers came after that (2026-12-28): the 180 mutations of test/f9-runtime.ts take 68 minutes on a laptop, those of
 // test/broker-units.ts 17, so the first is split too, and the others are beside its parts. Two days later (2026-12-30) the mutations of
 // test/broker-units.ts took 50 minutes there, and the part `general` 55, of a run of 77: so that test is split in four, and the longest
-// tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. Each run of a
-// part ends with the time of each test, to choose the numbers and the lists again.
+// tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. The three runs of
+// test/trace-witness.ts take four minutes on a laptop (2027-01-01). Each run of a part ends with the time of each test, to
+// choose the numbers and the lists again.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -37,6 +38,8 @@ export const BESIDE: Readonly<Record<string, readonly string[]>> = {
   "f9-runtime-2": ["test/broker-ledger.ts", "test/brokers-orbit.ts"],
   "f9-runtime-3": ["test/broker-answers.ts", "test/broker-small.ts", "test/broker-closed.ts", "test/broker-lemma-c.ts"],
   "f9-runtime-4": ["test/broker-lemmas.ts", "test/brokers-native.ts", "test/store-folder.ts"],
+  "f9-runtime-5": ["test/trace-check.ts"],
+  "broker-units-1": ["test/trace-runtime.ts", "test/trace-witness.ts", "test/trace-cli.ts", "test/trace-damage.ts"],
   "broker-units-2": ["test/request-faults.ts", "test/host-hooks.ts"],
   "broker-units-3": ["test/timeline-zones.ts", "test/frontend-durable.ts", "test/frontend-http.ts", "test/http-sender.ts"],
   "broker-units-4": ["test/parallel.ts", "test/encode-timed.ts"],

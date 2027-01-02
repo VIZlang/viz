@@ -13015,6 +13015,8 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
     wrongs("the script", scenario, t.lines, [
       ["form", "no header", (ls) => ls.slice(1), /header/], ["form", "the header of another form", (ls) => { ls[0]["viz-trace"] = 2; }, /header/],
       ["form", "an entry of a later form", (ls) => { on(ls, "x", 2).form = 2; }, /of the form 2: this version reads the form 1/], ["form", "an entry with no form", (ls) => { delete on(ls, "x", 2).form; }, /of no number/],
+      ["form", "an entry with no generation", (ls) => { delete on(ls, "x", 2).g; }, /is not an entry$/], ["form", "an entry whose generation is an object", (ls) => { on(ls, "x", 2).g = {}; }, /is not an entry$/],
+      ["form", "an entry with no hash of its state", (ls) => { delete last(ls, "x").hstate; }, /is not an entry$/], ["form", "an entry whose link is a number", (ls) => { on(ls, "x", 2).hprev = 7; }, /is not an entry$/],
       ["form", "a kind that it does not know", (ls) => { on(ls, "x", 2).kind = "merge"; }, /the kind "merge", which this version does not know/],
       ["form", "a trace that starts in the middle", (ls) => { Object.assign(on(ls, "x", 1), { kind: "start", instance: {} }); }, /starts in the middle, which this version does not check/],
       ["form", "a step on a port that the service does not have", (ls) => { on(ls, "x", 1).steps[0].act.port = "other"; }, /^the port 'other'/], ["form", "a delivery with no message", (ls) => { delete on(ls, "x", 1).steps[0].message; }, /^a delivery with no message/],
@@ -21405,6 +21407,8 @@ MUTATIONS.push(
   { name: "trace-w8-any", what: "W8: one id of a breach may have two contents", file: TRACE_TS, edits: [["if (had !== undefined && had !== t) return { ok: false, rule: \"W8\"", "if (had === \"\") return { ok: false, rule: \"W8\""]] },
   // what a reader of this version does not know (2.6)
   { name: "trace-reads-any-form", what: "an entry of another form is read as one of this", file: TRACE_TS, edits: [["if (e.form !== FORM) return", "if (e.form === undefined) return"]] },
+  { name: "trace-reads-no-generation", what: "an entry with no generation is read", file: TRACE_TS, edits: [["|| !Number.isSafeInteger(e.g) || typeof e.hstate", "|| typeof e.hstate"]] },
+  { name: "trace-reads-any-link", what: "an entry whose link and whose hash are of any kind is read", file: TRACE_TS, edits: [[" || typeof e.hstate !== \"string\" || (e.hprev !== null && typeof e.hprev !== \"string\"))", ")"]] },
   { name: "trace-reads-any-kind", what: "a kind that the reader does not know is read as one that it knows", file: TRACE_TS, edits: [["if (!KINDS.has(e.kind)) return", "if (!e.kind) return"]] },
   { name: "trace-start-unnamed", what: "a trace that starts in the middle is told as of a kind that is not known", file: TRACE_TS, edits: [["  if (e.kind === \"start\") return \"the trace of this instance starts in the middle, which this version does not check\";\n", ""]] },
   { name: "trace-reads-any-act", what: "an act that the reader does not know is read", file: TRACE_TS, edits: [["if (!ACTS.has(s.act?.type)) return", "if (!s.act) return"]] },
@@ -21520,6 +21524,8 @@ OWN_GATE["trace-form"] = {
   "W7 refuses a rejection for a reason that the gate does not give (": ["trace-w7-reason"],
   "W8 refuses one id of a breach with two contents (": ["trace-w8-any"],
   "form refuses an entry of a later form (": ["trace-reads-any-form"],
+  "form refuses an entry with no generation (": ["trace-reads-no-generation"],
+  "form refuses an entry with no hash of its state (": ["trace-reads-any-link"],
   "form refuses a kind that it does not know (": ["trace-reads-any-kind"],
   "form refuses a trace that starts in the middle (": ["trace-start-unnamed"],
   "form refuses a step on a port that the service does not have (": ["trace-reads-any-port"],

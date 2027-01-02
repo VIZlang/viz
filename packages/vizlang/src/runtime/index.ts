@@ -66,7 +66,7 @@ import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHos
 import { bare } from "./store/plain.js";
 import type { Json } from "./store/canonical.js";
 import { VERSION } from "../version.js";
-import { TraceLines, componentPart, headerOf, keeping, saidDone, tapOf, violationOf, type Kept as Told, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
+import { TraceLines, componentPart, headerOf, keeping, retentionOf, saidDone, tapOf, violationOf, type Kept as Told, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
 export { traceFile, traceFiles, type EntryKind, type TraceAct, type TraceAnswered, type TraceEntry, type TraceHeader, type TraceMessage, type TraceReply, type TraceSent, type TraceSink, type TraceStep, type TraceViolation } from "./trace.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
 
@@ -1088,7 +1088,7 @@ export class Runtime {
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
     const tap = tapOf.get(opts), trace = this.opts.trace;
-    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
+    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: retentionOf(this.opts.retention) }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
@@ -1119,7 +1119,11 @@ export class Runtime {
       // this step's are restored after it, as after an adapter's answer (`apply`)
       ...(gen ? { fresh: (type: string, n: number) => {
         const made = this.made, current = this.current;
-        try { return (made[n] ??= gen(type, made, current!)); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
+        let v: unknown;
+        try { v = made[n] ?? gen(type, made, current!); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
+        // (a host without types may give anything: a null that is kept would be a variable with no value, one that is sent the program's own error, and a text that an external is asked about would go to it: no `new` of the model gives one)
+        if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`the host's 'fresh' gave ${shownValue(v)} for a value of ${type}, and an opaque value is a text that starts with '#'`, undefined, { code: "runtime.not_opaque" });
+        return (made[n] = v);
       } } : {}),
       keepRecords: true,
     });

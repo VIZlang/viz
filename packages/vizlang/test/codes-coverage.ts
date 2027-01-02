@@ -18,7 +18,11 @@ import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { traceCheck } from "../src/trace/command.js";
+import { checkTrace } from "../src/trace/index.js";
+import type { TraceEntry } from "../src/trace/form.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import { chained, given, settlement, text, type Given } from "./trace-writer.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -46,6 +50,7 @@ const REGISTRY = CODES as Record<string, CodeInfo>;
 const UNREACHABLE: Record<string, string> = {
   "gen.named_zones": "retired: viz gen takes a program with named zones (item 4, M4)",
   "runtime.named_zones": "retired: the runtime takes a program with named zones (item 4, M4)",
+  "trace.replay": "a fault of viz trace check itself: the run that its search found is not one of the trace; test/trace-check.ts raises it with a mutated search, and test/trace-witness.ts (3) with runs of other traces",
 };
 
 const raised = new Set<string>();
@@ -1015,6 +1020,41 @@ console.log("[viz run: stops and trace errors]");
   const reads = comp(h("d = now(Day)"), "  var d: Day");
   run("trace.start", clocked, reads, { start: "not a start", trace: [] }, "error");
   run("trace.decimals", clocked, reads, { start: 1e-101, trace: [] }, "error");
+  // viz trace check: a trace made by hand, and changes of it
+  {
+    const s = `contract C { message Buy(b: bool)  message Ok  message No  queue 1  protocol { initial I  I ? Buy -> W  W ! Ok -> I  W ! No -> I } }
+contract L { message Note  queue 2  protocol { initial I  I ! Note -> I } }
+service S { provides c: C  provides l: L  faults { loss 1 }  time { timer lag 0ms }  property calm: at_most 1 c!Ok }`;
+    const c = "component X for S { var sold: bool = false  timer late  on c?Buy(b) { sold = true  send l!Note  if b { send c!Ok } else { start late after 5ms } }  on late { send c!No } }", pair = load(s, c);
+    const buy = (b: boolean, id: string): Given => ({ port: "c", msg: "Buy", values: [b], id });
+    const trace = (code: string, list: Given[], change: (es: TraceEntry[]) => TraceEntry[] | void, limit?: number) => {
+      const es = given(pair, list), r = checkTrace(pair.service, pair.component, [{ name: "t", text: text(chained(change(es) ?? es)) }], { limit });
+      const why = r.rejected?.[0] ?? r.inconclusive?.[0], stop = r.stopped?.[0];
+      expect(code, `viz trace check (${r.result})`, why ?? stop, why?.message ?? stop?.texts.join() ?? "");
+    };
+    const about = (e: TraceEntry, more: object): TraceEntry => { const { steps: _, ...rest } = e; return { ...rest, ...more } as TraceEntry; };
+    const one = [buy(true, "m1")], timed: Given[] = [buy(false, "m1"), { ms: 5 }, { timer: "late" }];
+    trace("trace.step", one, (es) => { es[0].steps![0].events.pop(); es[0].steps![0].sent = []; });
+    trace("trace.state", one, (es) => { es[0].steps![0].after!.v.sold = false; });
+    trace("trace.message", [buy(true, "m1"), buy(true, "m1")], () => {});
+    // (the client buys again once it has the answer, which then was not lost)
+    trace("trace.settlement", [buy(true, "m1"), buy(false, "m2")], (es) => [...es, settlement(es, "o2", "lost")]);
+    trace("trace.copies", one, (es) => [...es, about(es[0], { kind: "observation", counted: [{ id: "o1" }] })]);
+    // (the one loss that there is, for the note and for the answer)
+    trace("trace.faults", one, (es) => [es[0], ...["o1", "o2"].map((id) => settlement(es, id, "lost"))]);
+    trace("trace.time", timed, (es) => { es[1].steps![0].now = 9; });
+    trace("trace.refusal", [buy(true, "m1"), buy(true, "m2")], (es) => { es[1].refusal!.violation.property = "other"; es[1].refusal!.steps[0].violation = es[1].refusal!.violation; });
+    trace("trace.newer_form", one, (es) => { (es[0] as { form: number }).form = 2; });
+    trace("trace.starts_later", one, (es) => [about(es[0], { kind: "start" }), ...es]);
+    trace("trace.partly_checked", [buy(true, "m1"), buy(false, "m2")], (es) => { es[1].breach = [{ id: "b1", breach: ["a breach"] }]; });
+    trace("trace.nothing_checked", one, (es) => { es[0].breach = [{ id: "b1", breach: ["a breach"] }]; });
+    trace("trace.not_kept", one, (es) => { (es[0] as { short?: boolean }).short = true; });
+    trace("limit.trace_states", timed, () => {}, 1);
+    const files = [{ name: "t", text: text(given(pair, one)) }], cli = (code: string, name: string, fs: typeof files, o: object = {}) => expect(code, `viz trace check, ${name}`, traceCheck(s, c, fs, o).report as { code?: unknown });
+    cli("trace.malformed", "a line that is not an entry", [{ name: "t", text: `${files[0].text}x\n` }]);
+    cli("trace.other_program", "another program", files);
+    cli("trace.no_instance", "an instance that it does not name", [{ name: "t", text: "" }], { instance: "one" });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -9,8 +9,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 import { checkNames } from "./names.js";
 
-type SourceFile = "check/e4.ts" | "check/bdd.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/dbm.ts" | "check/impl.ts" | "check/lines.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/undo.ts" | "runtime/trace.ts" | "runtime/http.ts" | "runtime/http-store.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "check/two-loops.ts" | "check/par.ts" | "check/brokers.ts" | "check/broker-orbit.ts" | "check/waiting.ts" | "runtime/http-frontend.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts" | "runtime/wire.ts" | "openapi/index.ts" | "openapi/document.ts" | "openapi/dates.ts" | "openapi/answers.ts" | "check/instances.ts" | "check/standing.ts";
+type SourceFile = "check/e4.ts" | "check/bdd.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/dbm.ts" | "check/impl.ts" | "check/lines.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/trace.ts" | "runtime/undo.ts" | "runtime/http.ts" | "runtime/http-store.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "check/two-loops.ts" | "check/par.ts" | "check/brokers.ts" | "check/broker-orbit.ts" | "check/waiting.ts" | "runtime/http-frontend.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts" | "runtime/wire.ts" | "openapi/index.ts" | "openapi/document.ts" | "openapi/dates.ts" | "openapi/answers.ts" | "trace/check.ts" | "trace/form.ts" | "trace/index.ts" | "trace/says.ts" | "trace/sets.ts" | "trace/witness.ts" | "check/instances.ts" | "check/standing.ts";
 export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][]; /** the copy is searched with `--workers` */ workers?: true }
+
+/** The mutations whose names have `only` in them, and of these part `part` of `parts`. A choice that has none finds nothing, and is an error */
+export function chosen<T extends { name: string }>(mutations: readonly T[], only?: string, part = 1, parts = 1): T[] {
+  const out = mutations.filter((m, k) => (!only || m.name.includes(only)) && k % parts === part - 1);
+  if (!out.length) throw new Error(`no mutation is chosen${only ? ` by '${only}'` : ""}${parts !== 1 ? ` in part ${part}/${parts}` : ""}`);
+  return out;
+}
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
  *  and the directory of the copy; the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts); without `checker`, `check` is not loaded, and is null.

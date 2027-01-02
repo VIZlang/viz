@@ -257,6 +257,8 @@ come for a service that is not `durable`, which it did not in 0.1.
 **Tools**
 
 - **`viz openapi`** prints the OpenAPI 3.1 description of a service. [Spec](docs/spec.md#describing-the-service-openapi).
+- **`viz trace check`** reads the trace of a run, and says whether it is a run of the model that `viz check` proved, or which entry is the first that no run explains.
+  [Spec](docs/spec.md#checking-a-trace).
 - `--text` prints a result for people. `viz gen --json` puts the module in an object. `viz run --max-states`.
 
 ### Changed

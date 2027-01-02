@@ -307,6 +307,8 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   over already. The adapter applies them by the receipt, to that delivery and to no other, and says what the broker said: 200, it took it; 200 with `{"outcome": "unknown"}`, it does not have that
   message any more; 410, it has it and refuses the answer, for example since the lease was lost. In process these are `taken`, `unknown` and `lost` of `runtime.settle`. **Say `unknown` only where the broker does not have the message.** For an expired receipt of one that it still holds the answer is 410: after `unknown` the runtime can take the next sends for late ones and not run them, and the job is lost. **`lost` says that no try of the answer was taken, or will be:** never settle so an answer whose try ran out of time or whose connection broke, but send it again until the broker says one of the three. If the broker had taken that `Ack`, the runtime
   holds a message that is done for one that is still there, and the next message of the key can make a dead letter of it, which is false. The runtime cannot see an adapter that applies an answer to another message, which is then lost. So check yours: the same `Ack` sent twice has to give `unknown` the second time, and leave the next message of the key in its place; the `Nack` of delivery 1, sent again while delivery 2 is out, has to leave delivery 2 as it is (410, since the broker still has the message); and with a message sent again under its old id, the `Ack` of the first enqueue has to give `unknown`, and leave the second.
+- *A message that is not an `Ack` or a `Nack`, and that the broker refuses, is lost*: a 4xx settles it so (also a 410), for example since the time of the delivery was over. It is not so for the two answers: after a refused `Nack` the broker sends the message again, as after one that it takes, and the time of an `Ack` of a later step may be over. So a port
+  on which the component sends such a message, and whose broker may refuse it, declares `loss`; without it `viz check` has no run in which it is lost, and `viz trace check` rejects a trace where it was.
 - *A message that is not an `Ack` or a `Nack` may come twice*, with the same `Message-Id`. Ignore the second one and say so with `copies`; else the runtime counts it, and tells a breach where it comes before a later message of its step.
 - *Before a version adds `redeliver` to a port that is in use, let its queue to the broker run empty.* What an earlier version left there goes to the adapter as it was written: the messages of one step in one request (`POST {base}/v0/{entity}/{port}`), and an answer in it has no `Answers-*`. An adapter that cannot wait for that takes such a request in one commit, or refuses all of it.
 - *Before the `dead_letter`, the `dup`, the `loss` or the order of such a port changes, let the broker's queue run empty.* The state that a program takes over (`runtime.importInstance`) can have messages that the broker sent under the old declaration, and the runtime judges what comes by the new one. So the host can be told a breach that the broker did not make.
@@ -834,6 +836,10 @@ component C for S {
   - `A precedes each B within D`: each B at most D after the latest A since the previous B.
   - `after S for D: never E` (or `at_most N E`): while at most D has passed since the latest S.
   - `at_most N E within D`: no N + 1 E in any window of length D.
+
+  `viz check` looks at every instant of every run. At run time `after A respond B within D` is looked at when the
+  instance makes a step or gets a `tick`: the next of them reports a D that has passed, and until one comes nothing
+  does.
 - **Delivery takes any time**: there is no bound on the network. A deadline that involves a peer is met with a
   timer or a timeout.
 
@@ -1767,7 +1773,7 @@ given another meaning. A guard that no program reaches, a bug of the checker if 
 and, when its message has parts a program may need, `values` (for example `{"contract": "D"}`). An error may have
 `fix`, `{"text"}` and, only when the fix is certain, `"edit": {"line", "column", "length", "text"}`: replace `length`
 code units at that place with `text`. A runtime error has `code` and `values` after the keys above; an
-`inconclusive` result has `code` (`limit.*`) after `max_states`; the warnings have `warning_codes`, one
+`inconclusive` result has `code` (`limit.*`) after `max_states` (that of `viz trace check` has one for each instance); the warnings have `warning_codes`, one
 `{"code", "values"}` for each text of `warnings`, in the same order. The codes add keys; no key above changes.
 
 A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, and a file that cannot be read or
@@ -1784,7 +1790,7 @@ well, and 1 that the component has a violation. In two cases nothing tells the c
 - *A stdout that is closed from the start* (`>&-`). The command finds the null device in its place, as with `> /dev/null`, where nobody wants the output, and
   nothing tells the two apart. It prints nothing.
 
-`--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen` and `viz openapi`) prints the same result as
+`--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen`, `viz openapi` and `viz trace check`) prints the same result as
 text for people, with the same exit code; the JSON stays the default.
 
 ## Running a component
@@ -2030,6 +2036,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
   then made as any delivery's: a message with a value of type `time` or a timeline value is checked against its window
   at each attempt, and one whose window has passed by then is rejected (`late` or `window`).
+- **Ids.** `receive(entity, port, msg, values, { id })`: an `id` names one message for as long as the instance is there: a sender gives another message another id, also where the two are of two conversations of a port. The runtime tells a copy by its port and its id, so of a sender that gives one id to two messages it may
+  take the second for a copy of the first: it is discarded, answered as the first was, or refused as a copy too many, and `viz trace check` rejects the trace of such a run where it is none of the model. A message without an id is no copy of any.
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). **Two instances never have one key**: an entry (a message, a read, a tick) for an entity
@@ -2174,6 +2182,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
+- Incoming: `Message-Id` names one message, for as long as the instance is there: a client that sends another message gives it another one, on any port.
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
   and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`.
   Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered; a value written in another form (`12.5`, `"12.5"` and `"12.50"`, or `"2027-01-02"` and `"2027-01-02T00:00"`) is the same content. A request that is no message of the port is 400, under a key already used too. `Message-Id`, where a request has that alone (an empty one is none), does the same on
@@ -2643,6 +2652,49 @@ void service.ended.then(() => { clearTimeout(timer); });
   of the entry before it, so that one that is missing is seen, and one in another's place. In process `hstate` is the SHA-256 of the entry itself, so that one that was changed is seen too. In a store it is that of the state which the step left there: it says nothing of the other fields of its line, and a change of those is seen only where the steps are then none of the component. A later version may add a field that changes nothing of what is read from the others; whatever else it changes takes a new number, and a reader refuses a number, or a kind of entry, that it does not know. The fields are in section 2.2 of the document.
 - **What it costs.** With a trace a step took a tenth to a sixth more processor time, its exports included, on a small service whose entries have 500 bytes; without, nothing that could be measured. The numbers are in section 5 of the document.
 - **With no `trace`** nothing of this is written and nothing waits for an export. The steps that a store took so cannot be held against the component later, and each record says so (`short`). What an earlier run wrote with a trace, and did not export, stays in the store all the same, and takes its room there. To have that room back, run with `trace` again and export until there is no `more`: each instance that is not `skipped` then lets its own go within the next two steps that it takes (the first one notes the export in the store), and one that takes none keeps them. So give `trace` at the first start of a store whose run is to be checked.
+
+### Checking a trace
+
+`viz trace check [--instance NAME] [--witness FILE] [--limit N] [--text] <service> <component> <trace>...` (0.2) says whether a trace is the record of a run of the model. What `viz check` proves, it proves of the runs of the model, so of a trace
+that is one the proof holds: no property that was proved is broken in what the trace records. A fault of the runtime, of the generated code, or of a host that calls them in a way that the contracts do not allow, can give a trace that is none. `<trace>` is a file, or a folder, which stands for its files `*.viztrace`. All
+the files of a store are given together, in any order. The two other files are those that the running module was generated from.
+
+```sh
+viz trace check service.viz component.viz traces/
+```
+
+A trace says what the component did, and a little of what the others did: that a message arrived, that one was taken or lost. The command looks, for each instance on its own, for what the peers and the network may have done between the entries (sent, taken, lost, copied, overtaken, and sent again by a broker), by the contracts and within the `faults`
+of the service. When it has found such a run it plays it again with the rules of `viz run`, step by step, and compares each step with its entry. It says `accepted` only after that, so the search need not be trusted.
+
+| `result` | exit code | what it means |
+|---|---|---|
+| `accepted` | 0 | each instance has a run of the model that does what its entries say, one after the other, from the first to the last |
+| `rejected` | 1 | there is none: `rejected` has, for each such instance, the first entry that no run explains together with those before it |
+| `malformed` | 2 | a line is damaged, an entry is missing or was changed, two entries claim one place, or one settles a message that no step sent or that was settled before: the files are not a trace that a runtime wrote. `malformed` has the `rule` (`form`, or one of W1, W2, W3, W6 and W8 of section 2.4 of docs/design/item2-proof.md), and the `file`, the `line`, the `instance` and the `entry` when they are known. This is asked of all the entries, also of those after a breach |
+| `inconclusive` | 3 | not every entry is explained, and of none it is said that no run explains it. An instance is explained up to an entry where the runtime noted a breach, or where the run ends at a violation (`trace.partly_checked`; "Up to where", below). Or nothing is said of an instance: more than `--limit N` states of one conversation, or ways to share the faults, explain its trace at some entry (`limit.trace_states`; default 20,000), or its run has more moves back of a timeline than that, beyond one for each reading, or the trace has what this version does not read, or nothing of it was checked (`trace.nothing_checked`): it has no entry, or its first one records a breach |
+| `error` | 2 | a syntax or type error in the two programs, a trace of another program (`trace.other_program`: its header has the hashes of the service and of the component), or no such instance (`trace.no_instance`) |
+
+- **The report** has `format` (`viz-trace-check/1`; the number changes when a key changes its meaning or goes), `result`, the numbers of `files`, `instances` and `entries`, `accepted`, the number of instances that a run explains as a whole, and `unchecked`, how many entries were not checked in the instances that are explained up to some entry (`stopped`, below), which is not there when there is none. Each item of `rejected` has the `instance`, the `entry` (its place in the instance, from 1), the `commit` and the `kind` of the
+  entry, the `step` of it when it has several, a `code` ([codes.md](codes.md)) and a `message`; `expected`, what the model has there, and `found`, what the entry has, when the two can be set side by side; and `states`, up to three of the states that the peers and the queues may have been in before it. An item of `inconclusive` has the `instance`, the `entry`, `code`
+  and `message`. Each list has at most ten items, and `more_rejected`, `more_inconclusive` or `more_stopped` counts the others. When one instance is rejected, so is the trace, also if another is inconclusive or is explained up to some entry only.
+- **Up to where.** The entries of an instance are checked up to the first one where the runtime noted a `breach`: a peer, or the network, did what the contracts do not allow, and of what comes after nothing was proved. They are also checked only up to a dead letter that breaks a property, and up to an answer that came too late for a property with
+  `respond within`, since the run of the model ends at its violation. The trace is then `inconclusive`, with the exit code 3: the entries before that one are explained, and of the others nothing is said. `stopped` lists these instances with the `entry`, the `code` (`trace.partly_checked`), `why` (`breach`, `dead_letter` or `late_response`), the `texts` that the runtime noted or the properties, and `unchecked`, how many entries there are from that one on. The first line of `--text` says it of the first of them.
+  It is so also where that entry is the last one. The step of an entry with a breach is not compared. That of a dead letter that breaks a property is, but the run has no state after it, of which the rest of the entry could be asked. To see whether the rest of a service is in order, look at `accepted`, or check one instance (`--instance`).
+- **Rejected, and no breach yet.** The runtime notes a breach where it sees one, which may be later than the trace shows it, or never. With `dup 1` and `loss 1` on a port, a request that was lost and that the peer answers all the same had a copy; when the runtime then hands the next request again after a crash, that is a
+  second copy. The trace is `rejected` there, since the network did what the service does not declare, and the runtime has its breach for the next copy. So `rejected` speaks of the whole run, its network and its peers: it need not be the component that is wrong.
+- **After a crash.** The last line of a file that a crash cut was never used, and is left out: `cut` names such files, and `empty` those that have no entry. Where files were put together as one, such a line is the one before the next header. An entry that is in the files twice counts once: it is the same line, after a crash or after a plain stop between two exports. A line at the same place that says something else is `malformed`. An end that is missing is not seen today: when the last entries of an instance are in none of the files, the trace is the record of a shorter run, and is checked as one. So before you take `accepted` for the whole run, export until `exportTrace()` says that there is no `more`, and look at its `skipped`: it names the instances that it could not read, of which entries may be in the store only.
+- **What it does not check.** That the peers are in such states as the run has: they are other programs, with traces of their own. That an external answered rightly: the answers are taken as the trace has them. The time in which nothing happens: a `respond within` is looked at when the next step comes, and a deadline that passes with no step after it is in no trace. The order of the
+  entries of two instances, and the steps that have no entry (a read, a delivery that made no step).
+- **What an entry may say either way.** The rest of an entry is compared with the run or with the other entries, but for a few words that bind nothing: the key of a message on a port without keys, or on one whose key is that of the instance (`per`), which the runtime does not read; how often a broker says that it sent a message, and how it names an enqueue; what the runtime knew and when (`inferred`, and whether an answer was `stale`);
+  the notes and the readings that no step used. Of a refusal that no step of the model gives, the words of the step bind nothing either, but the trace is rejected where there can be none: an error of the host's own (`host`) in a program without an external and without `new`,
+  a step outside the range of the dates whose instant is in it, and a copy past the `dup` of its port (`copy`) of a message that did not come before: none of that id on its port, or one with another name, other values or another key, as from a sender that gives one id to two messages. They are listed in section 3.1 of the document, with the reasons. That an id comes again is no fault by itself either: the trace is accepted where a run of the model has the message twice, also where the durable runtime would note a breach.
+- **Another program.** The header has a hash of the service, and one of the component's name, variables, timers, clocks and timelines. What its handlers do is in neither, nor are the first values of its variables. So a trace of a component that differs in those alone is not refused as `trace.other_program`. It is checked, and is `rejected` at the first step that the given component makes in another way.
+- **The run.** `--witness FILE` writes the run that was found, `{"instance", "steps"}`: `viz run --trace FILE service.viz component.viz` takes it, and shows each state between the entries. Of an instance in `stopped` it is the run of the entries that were checked. It is one of the runs that explain the trace, and the peers may have done otherwise.
+- **Any file.** What is given as a trace may be any text: a line that is no entry, or a part of one that is not what it is in form 1, is `malformed`, with the part. A line has at most 100 lists and objects, one in another; a runtime writes 9 at most.
+- **Cost.** Half a ms to three ms for each entry on a laptop, for a service with a few conversations at once: one to five minutes for a trace of 100,000 entries. Two of that length, 45 and 49 MB of text, took 52 and 143 seconds, and 900 MB of memory each, since the files are read whole and the run is kept until it has been played. The time for an entry does not grow with the
+  length of the trace. It grows with what may be on its way at once: a port with `order none` and a long queue takes the longest. `--instance` checks one instance alone.
+
+### The conformance suite
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

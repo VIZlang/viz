@@ -50,11 +50,53 @@ function searched(s: Obj): string[] {
   return out;
 }
 
+/** where the check of an instance stops, as the first line has it and as its own line has it */
+const STOPS: Record<string, [at: string, what: string]> = {
+  breach: ["the breach", "the runtime noted a breach of the assumptions"], dead_letter: ["the dead letter", "a dead letter breaks a property, and the run of the model ends with it"], late_response: ["the late answer", "an answer is late, which breaks a property, and the run of the model ends before it"],
+};
+/** The report of viz trace check, as lines. */
+function traceReport(r: Obj): string[] {
+  const count = (n: unknown, what: string, many = `${what}s`) => `${str(n)} ${n === 1 ? what : many}`, out: string[] = [];
+  const more = (n: unknown, what: string) => { if (n !== undefined) out.push(`  and ${count(n, "more instance")} ${what}`); };
+  const named = (o: Obj) => (o.instance === "" ? '""' : str(o.instance)), texts = (o: Obj) => list(o.texts).map(str).join("; ");
+  const at = (o: Obj) => (o.instance === undefined ? "  the trace" : `  ${named(o)}${o.entry === undefined ? "" : `, entry ${str(o.entry)}`}`);
+  const m = r.malformed as Obj | undefined;
+  if (m) {
+    const where = [m.file !== undefined ? `${str(m.file)}${m.line !== undefined ? `:${str(m.line)}` : ""}` : "", m.instance !== undefined ? `${str(m.instance)}${m.entry !== undefined ? `, entry ${str(m.entry)}` : ""}` : ""].filter((x) => x);
+    return [`malformed${coded(r)}: ${str(m.message)}`, `  rule ${str(m.rule)}${where.length ? ` at ${where.join(", ")}` : ""}`];
+  }
+  // (the first one that stopped is told at once, and how many more: each has a line of its own below)
+  const stops = list(r.stopped), first = stops[0] as Obj | undefined, others = stops.length - 1 + (typeof r.more_stopped === "number" ? r.more_stopped : 0);
+  const upTo = first ? `; ${named(first)} is explained up to ${STOPS[String(first.why)]?.[0] ?? str(first.why)} of entry ${str(first.entry)} (${texts(first)})${others ? `, and ${others} more up to such an entry` : ""}` : "";
+  out.push(`${str(r.result)}: ${r.accepted === r.instances ? "" : `${str(r.accepted)} of `}${count(r.instances, "instance")} explained${first ? " as a whole" : ""}, ${count(r.entries, "entry", "entries")} in ${count(r.files, "file")}${r.unchecked !== undefined ? `, of which ${str(r.unchecked)} ${r.unchecked === 1 ? "was" : "were"} not checked` : ""}${upTo}`);
+  for (const x of list(r.rejected)) {
+    const o = x as Obj;
+    out.push(`${at(o)} (${str(o.kind)}${o.step !== undefined ? `, step ${str(o.step)}` : ""})${coded(o)}: ${str(o.message)}`);
+    if (o.expected !== undefined) out.push(`    the model: ${str(o.expected)}`);
+    if (o.found !== undefined) out.push(`    the entry: ${str(o.found)}`);
+    for (const s of list(o.states)) {
+      const c = s as Obj, flight = (k: string) => (list(c[k]).length ? list(c[k]).map(str).join(", ") : "nothing"), faults = c.faults_used as Obj | undefined;
+      out.push(`    before it, perhaps: ${str(c.conversation)} in ${str(c.peer)}, on its way to the component ${flight("to_component")}, from it ${flight("from_component")}${faults ? `, after ${Object.entries(faults).map(([k, n]) => `${str(k)} ${str(n)}`).join(", ")}` : ""}`);
+    }
+    if (o.more_states !== undefined) out.push(`    (${count(o.more_states, "more state")})`);
+    for (const n of list(o.notes)) out.push(`    the runtime noted: ${str(n)}`);
+  }
+  more(r.more_rejected, "rejected");
+  for (const x of list(r.inconclusive)) out.push(`${at(x as Obj)}${coded(x as Obj)}: ${str((x as Obj).message)}`);
+  more(r.more_inconclusive, "inconclusive");
+  for (const x of stops) { const o = x as Obj; out.push(`${at(o)}${coded(o)}: ${STOPS[String(o.why)]?.[1] ?? str(o.why)} (${texts(o)}); from there on ${count(o.unchecked, "entry is", "entries are")} not checked`); }
+  more(r.more_stopped, "explained up to such an entry");
+  for (const f of list(r.cut)) out.push(`  ${str(f)}: its last line is cut, and was not read`);
+  for (const f of list(r.empty)) out.push(`  ${str(f)}: it has no entries`);
+  return out;
+}
+
 /** The text of any object a command prints. */
 export const renderText = (r: Obj): string => textLines(r).join("\n");
 
 /** Its lines, or groups of them. */
 export function textLines(r: Obj): string[] {
+  if (typeof r.format === "string" && r.format.startsWith("viz-trace-check/")) return traceReport(r);
   const out: string[] = [];
   switch (r.result) {
     case "proved":
