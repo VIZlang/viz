@@ -2187,6 +2187,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   message can come again, with the next value of `fresh`. The step of a timer or of a contract's timeout has no sender: after a
   refusal for a value that is there `serveHttp` and `serveDurable` fire it again, with the same generation, after a pause of `retryDelay` (200 ms by default, at
   least 1 ms), and so on while `fresh` gives a value that is there, until the timer is cancelled or set anew, or the adapter closes. So it is taken once at most.
+  `serveFolder` does as `serveDurable`, also where that step had to wait for room in a log or on the disk before it was refused. A message of a log comes again after any refusal, both of these among them: after the `retryDelay` of its
+  port, with what is behind it of its key waiting for it, and the host is told (`log_stalled`).
   Each try runs the handler again, and asks the externals that it calls again, as a message that comes again does. `onViolation` hears of each
   refusal; where there is none, `onError` or standard error has the first, and every 32nd after it. A host that calls `fire` or `timeout` itself
   has the refusal as its answer, and can make the same call again. Where `fresh` or an external *throws* in such a step, the host is told, and

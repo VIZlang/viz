@@ -120,6 +120,22 @@ service Asks { provides jobs: Entries  requires bank: Bank max 2  requires out: 
   on bank?Unknown { send out[m]!Gap }
 }`,
 };
+/** Each entry is appended under a new name: at once, by a timer where it has a w, or by the timeout of a contract where it has an n */
+export const NAMES: Source = {
+  service: ASKS.service.replace("service Asks", "service Names").replace("requires out: Append", "requires out: Append\n  external pay(b: Body): bool\n  external slow(b: Body): bool"),
+  component: `component Name for Names per m: MsgKey {
+  var kept: Body
+  timer later
+  on jobs?Entry(b) {
+    kept = b
+    if slow(b) { start later after 5s } else { if pay(b) { send out[m]!Entry(new) } else { send bank[m]!Debit }  send jobs!Ack }
+  }
+  on jobs?Truncated { send jobs!Ack }
+  on later { send out[m]!Entry(new)  send jobs!Ack }
+  on bank?Debited { }
+  on bank?Unknown { send out[m]!Entry(new) }
+}`,
+};
 /** Each entry has a time until which it can be taken, and it comes one hour before that at the earliest */
 export const TIMED: Source = {
   service: `${TYPES}

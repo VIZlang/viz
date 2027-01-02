@@ -1,8 +1,9 @@
 // What only the durable runtime has to do with a log (test/log-durable.ts): each in a small story.
+import { Host } from "./log-durable-kept.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Program, type Setting, Wrong } from "./log-reader-world.js";
 
-export interface Own { name: string; run(kit: DurableKit, p: { copy: Program; all: Program; sink: Program; asks: Program }): void }
+export interface Own { name: string; run(kit: DurableKit, p: { copy: Program; all: Program; sink: Program; asks: Program; names: Program }): void }
 const J = JSON.stringify;
 const same = (got: unknown, want: unknown, what: string): void => { if (J(got) !== J(want)) throw new Wrong(`${what}: ${J(got)}, and not ${J(want)}`); };
 const why = (f: () => unknown): string => { try { return J(f()); } catch (e) { return `${(e as Error).constructor.name}: ${(e as Error).message}`; } };
@@ -10,6 +11,13 @@ const open = (kit: DurableKit, programs: Program[], o: Setting = {}): DurableWor
 const put = (w: DurableWorld, key: string, ...bodies: string[]): void => { for (const b of bodies) w.logs.append("in", [{ log: "in", key: J(`#${key}`), body: ["Entry", `#${b}`] }] as never); };
 /** turns until nobody has anything to do now, or for so long */
 const turns = (w: DurableWorld, ms = 0): void => { for (let n = 0, to = w.now + ms; n < 5_000; n++) { const t = w.logs.turn(); w.mail(); if (t.did) continue; if (t.at === undefined || t.at > to) { w.now = to; return; } w.now = Math.max(w.now, t.at); } throw new Wrong("the turns do not end"); };
+/** a run whose host gives the values of `new`: so many of the next ones are `wrong`, or an error where that is `throws`, and each other one is a new name */
+const naming = (kit: DurableKit, names: Program): { w: DurableWorld; h: Host; its: { wrong: string; next: number }; out(): string[] } => {
+  const w = kit.world!([names], {}) as DurableWorld, its = { wrong: "", next: 0 };
+  let n = 0;
+  w.blind = true; w.gives = () => { if (its.next-- <= 0) return `#name-${++n}`; if (its.wrong === "throws") throw new Error("no name is left"); return its.wrong; }; w.open();
+  return { w, h: new Host(w), its, out: () => [...w.store.log("out")!.pieces[0]!.records.from(0)].map((e) => `${(JSON.parse(e.key) as string).slice(1)} ${(w.store.body("out", e.at) as string[])[1]}`) };
+};
 const given = (w: DurableWorld): string[] => w.order.map((t) => t.split(" ").slice(2).join(" "));
 
 export const own: Own[] = [
@@ -164,6 +172,31 @@ export const own: Own[] = [
       w.open(); put(w, "a", "0", "1"); turns(w); const got = [exports(), exports()]; put(w, "a", "2"); turns(w); got.push(exports()); w.stop(); w.open(); got.push(exports());
       const no = "the trace's file takes no more lines", cut = how === "it is cut";
       same([got, has(w)], cut ? [["the disk is full", "4", "2", "2"], "new 0 1 2 new 2"] : [["the disk is full", no, no, "6"], `new 0 ${at === "a line" ? "half" : "1"} new 0 1 2`], `the file fails at ${at}, and ${how}`); w.end();
+    }
+  } },
+  { name: "a step on a message of a log that the host's `fresh` has refused, by a value that the instance holds or by none that is opaque, leaves nothing: its message comes again after the pause of its port, with the next value, what is behind it of its key waits, and the other keys go on", run(kit, { names }) {
+    for (const [wrong, code] of [["#0", "new_not_fresh"], ["none", "not_opaque"]] as const) {
+      const { w, h, its, out } = naming(kit, names), { dr } = w.its.get("names")!, told = `a step of 'a' on a message of the log of 'jobs': the step was refused: runtime_error [runtime.${code}]`;
+      put(w, "a", "0"); h.go(); its.wrong = wrong; its.next = 1; put(w, "a", "1", "2"); h.go(); put(w, "b", "0"); h.go(1_500);
+      same([out(), w.notices], [["a #name-1", "b #name-2"], [told]], `${code}, once: before the pause is over`); h.go(1_000);
+      same([out().slice(2), w.notices.length, w.logs.stalled()], [["a #name-3", "a #name-4"], 1, []], `${code}, once: after it`);
+      if (wrong !== "none") its.wrong = "#2"; its.next = Infinity; put(w, "a", "3", "4"); h.go(9_000); const [s, ...more] = w.logs.stalled();
+      same([out().length, w.notices.length, s?.why, s?.times, more], [4, 2, "refused", 5, []], `${code}, for good`); its.next = 0; h.go(2_000);
+      same([out().slice(4), w.logs.stalled(), h.threw], [["a #name-5", "a #name-6"], [], []], `${code}, and then a new one`);
+      dr.exportTrace(); same(w.formed("names", w.lines("names")), "ok", "the trace");
+    }
+  } },
+  { name: "RD6: the step of a timer, and that of a timeout of a contract, that waited for room and is refused then: its host has it again where he would fire it again, for a value of `fresh` that the instance holds and for an error of the clock; for another reason he has it at the next start", run(kit, { names }) {
+    for (const [body, what] of [["w", "later"], ["n", "Unknown"]] as const) for (const [why, at] of [["", ""], ["#", "runtime_error [runtime.new_not_fresh]"], ["none", "runtime_error [runtime.not_opaque]"], ["throws", "runtime_error"], ["clock", "the clock is gone"]] as const) {
+      const { w, h, its, out } = naming(kit, names), s = w.served[0]!, armed = (): string[] => [...w.its.get("names")!.timers.values()].map((t) => ("timer" in t ? t.timer : t.msg));
+      put(w, "a", body); h.go(); w.now += 5_000; h.room = () => false;
+      same([armed(), h.try(() => w.timers(s, "a")), armed(), out()], [[what], true, [], []], `${what}: it is fired, and there is no room for what it makes with the first name`);
+      its.wrong = why === "#" ? `#${body}` : why; its.next = why && why !== "clock" ? 1 : 0; h.room = () => true; if (why === "clock") w.noClock = 1; h.go(1_500);
+      const again = why === "#" || why === "clock";
+      same([out(), armed(), w.notices.map((n) => n.split(": ").at(-1)), h.threw], [why ? [] : ["a #name-2"], again ? [what] : [], why ? [at] : [], []], `${what}, ${why || "a new name"}: once there is room`);
+      if (!why) continue;
+      if (!again) { for (const { dr } of w.its.values()) dr.stop(); w.logs.stop(); w.open(); }
+      same([armed(), h.try(() => w.timers(s, "a")), out()], [[what], true, ["a #name-2"]], `${what}, ${why}: ${again ? "its host fires it again" : "the next start"}`);
     }
   } },
   { name: "a unit that is refused with no line: one that found no room in a log, and in process one whose line the file does not take", run(kit, { copy }) {

@@ -1184,6 +1184,8 @@ is, one for each name, so a step that cancels it or sets it anew takes it away, 
 which arms it itself, and the shutdown (rule S). And it has the generation of the try before, by which the runtime
 discards it once the step is taken, or another generation is armed. So the step is taken once at most, and made again only
 after a refusal, which changed nothing of the state: a run with the tries is one in which the timer fired at the last.
+Where the step had waited for room in a log, or on the disk, and is refused so in a turn of the logs, its host holds no
+timer any more. There x is marked, and the payment gives it back (log-proof.md 6, RD6).
 Where `fresh` or an external throws, no rule here tries it again: open item B24 of f9-redelivery-proof.md, 9.12. (A
 payment made for another error arms the timer once more, since the state holds it as due, and so does the restart of the
 next run.)

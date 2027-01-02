@@ -804,6 +804,13 @@ Theorem 1 holds of a reader that does nothing. What is asked of this one:
   *keep* a place of p, since the component goes on working on what it was given, waits while fewer places would be left
   than there are steps of p that wait for room since before it. Each of those needs a place when its turn comes. Those
   that the *disk* had no room for wait in the same line, and have their tries in the order that is given below.
+  *Who has a step that is refused when its turn comes?* The one who would have it without the wait. A message of the log
+  is the reader's: nothing of its step was kept, so `next` names it again, after the pause of its port. A request was
+  answered `deferred`, and its sender has it. The step of a timer, or of a contract's timeout, was fired by a host that
+  holds it no more. Where that host would fire it again he is given it again (rule O, durable-proof.md 3.9), as a timer
+  that is due: after an error of the store or of the clock, and after a value of `fresh` that the instance holds
+  (`runtime.new_not_fresh`). After any other refusal he is told, and the next start gives it, as without the wait
+  (B24 of f9-redelivery-proof.md, 9.12). And a turn that an error cuts before the step was made leaves it in the line.
 
 **Theorem 2.** (a) If the component ends with an `Ack` whatever it is given of k, then each message of seq_G(k) is
 done at last. (b) Nothing of another key can prevent that: it costs a turn, a place of `max`, or room in a log. (c)

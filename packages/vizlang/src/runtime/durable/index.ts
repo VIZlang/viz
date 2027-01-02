@@ -1433,11 +1433,16 @@ export class DurableRuntime {
 
   /** the name of a step of `x` that no one sends again, among those that wait for room */
   private nameOf(x: string, ...of: (Value | undefined)[]): string { return canonical([this.logs?.served.component ?? null, x, ...of.map((v) => v ?? null)] as Json); }
-  /** RD6: the step of a timer. One that finds no room keeps its place, and is made again when there is some: until then it is late, and its generation says whether it is still due */
+  /** RD6: the step of a timer, or of a timeout of a contract. One that finds no room keeps its place, and is made again when there is some: until then it is late, and its generation says whether it is
+   *  still due. Its host has fired it, and holds it no more. So a try that is refused leaves it as one that its host made would: where he fires it again, he is given it again (rule O), and that is
+   *  after an error of the store or of the clock (`alone`), and after a value of `fresh` that the instance holds. After any other refusal he was told, and the next start gives it */
   private orLater(x: string, who: string, step: () => Delivery): Delivery {
     try { return step(); } catch (e) {
       if (!isA(e, NoRoom)) throw e;
-      this.reader!.waits(who, () => { this.alone(x, who, `a timer of '${x}' that waited for room`, () => this.orLater(x, who, step)); });
+      this.reader!.waits(who, () => {
+        const d = this.alone(x, who, `a timer of '${x}' that waited for room`, () => this.orLater(x, who, step));
+        if (typeof d === "object" && d.violation?.code === "runtime.new_not_fresh" && !this.owing(x)) this.owe(x);
+      });
       return { outcome: "deferred", reason: "room", events: [], sent: [] };
     }
   }

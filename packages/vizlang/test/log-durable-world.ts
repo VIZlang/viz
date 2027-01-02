@@ -39,6 +39,10 @@ export class DurableWorld extends World {
   lies = false;
   /** nobody has the book of what was done before */
   blind = false;
+  /** where the host has a source of its own for the values of `new`: given before the run begins, and what it gives is not what the model does (`blind`) */
+  gives: ((type: string) => string) | undefined;
+  /** so many of the next readings of the runtime's clock throw */
+  noClock = 0;
   breach: ((x: string, failed: string[]) => void) | undefined;
   /** the file that a run writes the trace of a component to, which has these lines, where it is one that can fail */
   file: ((lines: string[]) => TraceModule.TraceSink) | undefined;
@@ -71,7 +75,7 @@ export class DurableWorld extends World {
       const key = (t: Timer): string => J([t.entity, "timer" in t ? t.timer : [t.port, t.msg], t.key ?? null, t.generation]), bad = (why: string): void => { this.wrong ??= `${name}: ${why}`; };
       this.its.set(name, it);
       it.dr = new kit.durable.DurableRuntime(prog.generated, {
-        store, generation: this.g, clock: () => this.now, fresh: "model", copies: () => this.copies, binds: () => this.binds,
+        store, generation: this.g, clock: () => { if (this.noClock > 0) { this.noClock--; throw new Error("the clock is gone"); } return this.now; }, fresh: this.gives ?? "model", copies: () => this.copies, binds: () => this.binds,
         externals: { pay: (b: Value) => this.answer("pay", String(b)), slow: (b: Value) => this.answer("slow", String(b)) },
         schedule: (t) => { it.timers.set(key(t), t); }, unschedule: (t) => { it.timers.delete(key(t)); }, transport: (h) => { it.units.push(h); }, onOwed: (x) => { it.owed.add(x); }, onUnknown: (_x, h) => { it.unknown.push(h); },
         onBreach: (x, b) => { if (this.breaches) this.breaches.push(`${x}: ${b.join(", ")}`); else bad(`${x}: ${b.join(", ")}`); }, onStoreBreach: (x, b) => { if (this.breach) this.breach(x, b.failed); else bad(`${x}: ${b.failed.join("; ")}`); }, onNotice: (n) => { this.notices.push(n); },
