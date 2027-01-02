@@ -220,6 +220,12 @@ Then nothing leaves for its age. To set the clock right is not enough, and with 
 either: the time of a log never goes back, so for the log these messages stay as old as the wrong clock made them. Give
 it its `age` again when the readers have done them.
 
+**If the disk is full,** the service goes on, and so does what it has to do by itself once there is room: each step and
+each word of a peer that waits for it. What *you* call for does not wait, and nobody tries it again. `service.remove`, and
+of a component's `runtime` `settleUnit` and `stopRuns`, throw, and say what is not written; an `append` answers
+`outcome: "full"`. A start can be refused for it too, one that changes the limits of a log for example, and says how much
+room it needs. Make room on the disk, and then do it again: what was done before stays done.
+
 To look for yourself, ask the log: `service.logs.orders.report()`. For each component that reads it you find
 
 - `left` and `first`: how much it has not done, and the first message of that;

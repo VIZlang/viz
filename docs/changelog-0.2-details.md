@@ -11,6 +11,9 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   them all. The host is told what was made, which group is behind, which step waits for room and which message for a place, what left unread, what does not go on, which log the disk may have damaged, which
   address that came after the start closes a circle, and what cut a turn of the logs (`onNotice`), and has each log in `service.logs`. What a component
   tells, and has no hook of its own for, a breach on standard error too, has its name before it.
+  While the disk is full, the steps that wait for room and the answers of peers that are not written yet stand in one line, which asks the disk at most twice a second; a peer's answer is kept until it
+  is written, so its message does not go a second time (docs/design/0.4-log.md, OL-23 and OL-24). A `settleUnit`, a `tick` or an `operatorStop` that finds no room says that nobody tries it again, and to
+  make the call again once there is room; the last one says which stop records are written, and has the error of the disk as its `cause`.
   `test/log-bind.ts` has each refusal of the binding beside the nearest one that is bound; `test/log-host.ts` runs the host's side on the reference store and on the engine; `test/log-serve.ts` runs real
   folders, and kills the process while orders come in; `test/log-programs.ts` has five small programs on a log, each proved, with what is wrong about the nearest wrong ones. Each rule of the three
   modules is taken out by a mutation that its gate finds. The guide is docs/guide/logs.md, and its example examples/order-log, which `test/examples/order-log.ts` runs with kills. That two components do together

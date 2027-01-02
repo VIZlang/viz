@@ -2020,7 +2020,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const read = (state: string) => (f: string) => (f.endsWith("boot_id") ? "b\n" : `7 (a) b (c)) ${state} ${[...Array(18).keys()].join(" ")} 4242 1 2`);
     same([procOf(7, read("S")), procOf(7, read("Z")), procOf(7, () => { throw new Error("no"); })], [{ id: "b:4242", gone: false }, { id: "b:4242", gone: true }, undefined], "what Linux says of a process");
   },
-  /** OL: the stop record of a run that was killed, by the operator, on the run that serves */
+  /** OL: the stop record of a run that was killed, by the operator, on the run that serves; and on a full disk: who calls is told which are written, and that the call is to be made again */
   operator: async (w) => {
     const dir = fresh(), a = await w.serve(dir);
     await add(a.url, "e", "1");
@@ -2031,6 +2031,19 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     try { b.runtime.stopRuns([1, 2], o); } catch (x) { e = x; }
     must(e && !fs.existsSync(path.join(dir, "STOP-1")), "the stop record of the run that serves is written");
     same([b.runtime.stopRuns([1], o), said.length], [{ written: [1], already: [] }, 1], "the operator's stop record");
+    await b.close({ stop: false });
+    for (let g = 3; g < 6; g++) await (await w.serve(dir)).close({ stop: false });
+    const c = await w.serve(dir), there = (): string => [2, 3, 4, 5].filter((g) => fs.existsSync(path.join(dir, `STOP-${g}`))).join(), stops = (...of: number[]): unknown => { try { return c.runtime.stopRuns(of, o); } catch (x) { return (x as Error).message; } };
+    const full = (f: unknown): never => { throw Object.assign(new Error(`ENOSPC: no space left on device, '${path.basename(String(f))}'`), { code: "ENOSPC", syscall: "open" }); };
+    const no = (g: number, more = ""): string => `operatorStop: the disk has no room for the stop record of run ${g}, and it is not written${more}. Nobody tries it again. Make room on the disk, and call it again: it goes on with what is left`;
+    await patched("openSync", (real) => ((f: string, ...rest: unknown[]) => (/-STOP-[24]$/.test(String(f)) ? full(f) : (real as (...a: unknown[]) => number)(f, ...rest))) as typeof fs.openSync, async () => {
+      same([stops(2), there()], [no(2), ""], "a full disk");
+      same([stops(3, 4), there()], [no(4, ". Written are those of run 3"), "3"], "a disk that is full at the second one");
+    });
+    same([await add(c.url, "e", "2"), there()], [got(2), "3"], "the service goes on, and nobody tries it again");
+    same([stops(2, 3, 4), there()], [{ written: [2, 4], already: [3] }, "2,3,4"], "called again with room");
+    // (an error once the record has its name: what it says is not that there is none)
+    await patched("linkSync", (real) => ((a: string, b: string) => { real(a, b); if (/STOP-5$/.test(b)) full(b); }) as typeof fs.linkSync, async () => { same([stops(5), there()], ["ENOSPC: no space left on device, 'STOP-5'", "2,3,4,5"], "a full disk behind the record"); });
   },
   /** the trace of a run in files (docs/design/item2-proof.md, 2.3): whatever step of the file system a run is killed after, or in the middle of, the files and the store have together each thing that a client was answered, and
    *  the next run puts what no file has into a file of its own */
@@ -2461,6 +2474,9 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a full disk is told at each step", gate: "components", edits: [{ from: "if (now === this.full) return;", to: "if (!now && now === this.full) return;" }] },
   { name: "the bodies are not written again", gate: "components", edits: [{ from: "    if (r === \"ok\") this.tend();\n", to: "" }] },
   { name: "the bodies are written again by one frame", gate: "components", edits: [{ from: "if (r === \"more\") this.tend();", to: "if (r === \"more\") return;" }] },
+  { name: "a stop record that the disk has no room for is taken for written", gate: "operator", edits: [{ file: "durable/index.ts", from: "      if (![\"ENOSPC\", \"EDQUOT\"].includes((e as", to: "      if (have) continue;\n      if (![\"ENOSPC\", \"EDQUOT\"].includes((e as" }] },
+  { name: "who writes stop records on a full disk is not told which are written", gate: "operator", edits: [{ file: "durable/index.ts", from: "${written.length ? `. Written are", to: "${written.length < 0 ? `. Written are" }] },
+  { name: "a stop record that is there is told as not written", gate: "operator", edits: [{ file: "durable/index.ts", from: " || store.stops().stopped.includes(g)) throw e;", to: ") throw e;" }] },
   { name: "the operator ends the run that serves", gate: "operator", edits: [{ file: "durable/index.ts", from: "generations.find((g) => g >= this.g)", to: "generations.find((g) => g > this.g)" }] },
   { name: "a line of the trace is not synced", gate: "trace", edits: [{ file: "trace.ts", from: "sync(): void { this.sure(() => { fs.fsyncSync(this.fd); }); this.synced = this.end; }", to: "sync(): void { this.synced = this.end; }" }] },
   { name: "a line that a full disk cut stays in the file of the trace", gate: "trace", edits: [{ file: "trace.ts", from: "try { fs.ftruncateSync(this.fd, this.synced); } catch { this.broken = e ?? new Error(\"unknown\"); }", to: "" }] },

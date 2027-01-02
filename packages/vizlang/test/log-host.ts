@@ -241,6 +241,16 @@ async function starts(H: Hosting): Promise<string | null> {
     if (J([...got, await put(), f.store.times().clock!.now]) !== J(["full", true, "appended", f.now])) return `a start on a full disk: ${J(got)}, ${J(f.store.times())}`;
     h.close();
   }
+  // other limits for two logs, and room for the first frame alone, or for none: the start is refused, names the log, and changes nothing of it; the next start, with room, goes on with what is left
+  for (const had of [0, 1]) {
+    let left = had;
+    const f = new Folder(binding), as = (s: MemoryStore) => butFor(s, { change: ((...a: Parameters<MemoryStore["change"]>) => (left-- > 0 ? s.change(...a) : "full")) as never }), other: Asks = { ...asks, create: false, logs: { orders: { age: 2 * HOUR }, sent: { age: 3 * HOUR } } }, ages = () => J(["orders", "sent"].map((n) => f.log(n).limits.age ?? 0));
+    start(H, f, asks).h.close();
+    const e = await caught(() => start(H, f, other, { as })), is = ages();
+    if (codeOf(e) !== "runtime.store_unusable" || e!.coded!.values!.why !== "the disk is full" || !new RegExp(`its disk has no room for what this start writes of the log ${had ? "sent" : "orders"}, which takes \\d+ KB\\. Nothing that was there is lost, and the next start goes on with it$`).test(e!.message) || is !== J([(1 + had) * HOUR, 0])) return `other limits on a disk with room for ${had} of 2 frames: ${e?.message ?? "the start is made"}; ${is}`;
+    start(H, f, other).h.close();
+    if (ages() !== J([2 * HOUR, 3 * HOUR])) return `the next start, with room, leaves the limits ${ages()}`;
+  }
   // (the disk is full, and no log at all: what it needs is said)
   const g = new Folder(binding), full = new Proxy(g.store, { get: (s, p) => (p === "change" ? () => "full" : typeof s[p as "id"] === "function" ? s[p as "id"].bind(s) : s[p as "id"]) }), no = await caught(() => new H.Host({ folder: "data", store: full, generation: g.gen, had: [], asks, now: () => g.now }));
   if (codeOf(no) !== "runtime.store_unusable" || !/of the log \w+, which takes \d+ KB\. /.test(no!.message)) return `a start on a full disk: ${codeOf(no)}: ${no?.message}`;

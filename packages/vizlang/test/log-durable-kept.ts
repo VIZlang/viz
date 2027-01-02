@@ -181,6 +181,19 @@ export const stories: Kept[] = [
       h2.answer(h2.unit("a")); same([h2.open("a"), h2.threw], [0, []], `${what}: and then it is settled`);
     }
   } },
+  { name: "what an operator calls for, and a tick, waits in no line: on a full disk the caller is told that nothing was written, and that nobody tries it again; called again with room it is done", run(kit, { posts, asks }) {
+    const told = "the disk has no room for a commit on 'a': nothing was written, and nobody tries it again. Make the call again once there is room";
+    for (const as of ["taken", "lost"] as const) {
+      const { w, h } = open(kit, [posts]), settles = (): void => { h.try(() => { w.its.get("posts")!.dr.settleUnit("a", { unit: h.unit("a").unit, as, reason: "seen there", log: () => {} }); }); };
+      put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; settles(); same([h.tries(), h.threw.splice(0), h.open("a"), h.unit("a").live()], ["a!", [told], 1, true], `${as}, with no room: who asked, what the caller is told, what is in flight, and whether its attempt goes on`);
+      h.go(3_000); h.room = () => true; h.go(10_000); same([h.tries(), h.open("a"), h.units("a").length], ["", 1, 1], `${as}, and nobody called again`);
+      settles(); same([h.tries(), h.threw, h.open("a")], ["a", [], 0], `${as}, called again with room`);
+    }
+    const { w, h } = open(kit, [asks]), ticks = (): void => { h.try(() => { w.its.get("asks")!.dr.tick("a"); }); };
+    put(w, "a", "1"); h.go(); h.tries(); h.room = () => false; w.now += 86_400_000;
+    ticks(); same([h.tries(), h.threw.splice(0)], ["a observation!", [told]], "a tick, with no room"); h.go(3_000); same(h.tries(), "", "and nobody called again");
+    ticks(); same([h.tries(), h.threw], ["a observation!", [told]], "the next tick asks again");
+  } },
   { name: "the count of a copy waits in the same line: no wake asks the disk for it, and with room it is counted once, and the message goes once", run(kit, { posts }) {
     const { w, h } = open(kit, [posts]), it = w.its.get("posts")!;
     w.copies = true; w.breaches = []; put(w, "a", "1"); put(w, "b", "1"); h.go(); h.tries(); h.room = () => false;

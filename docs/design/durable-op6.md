@@ -844,7 +844,8 @@ still holds the tombstone (Claim C). Two events show that, and nothing else does
   has made sure that their processes have ended (killed, or the machine stopped). **OL (named, like O2 (b)): an
   operator writes `STOP-g` only after the process of run `g` has ended.** The command is logged, the lifts are
   counted in the monitors, and every breach report lists the operator's stop records, so a false assertion is
-  visible. It is the same assertion as decision O2 (b) for holds, and one command serves both.
+  visible. It is the same assertion as decision O2 (b) for holds, and one command serves both. Where the disk has no room
+  for a record, the command ends there, and says which records it has written: given again, it writes the others.
 
 What does not lift, each with the run of the bounded check that shows why (section 8):
 - **Time.** A tombstone that expires after a delay, or after some commits, is a bound on pauses: the old run's answer
@@ -1551,7 +1552,10 @@ so (`HandOff.ended`), and does not wait for the rest of the pause, which a defer
 in a turn of the event loop after the entry that ended the attempt has returned: a transport may wake the instance there, and within the entry that
 wake would find a publisher just freed, and hand the next unit before the publisher that goes on hands it too. When the settlement's commit
 throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
-3.9), and then goes on as if the command had not been given. What the run keeps of a unit
+3.9), and then goes on as if the command had not been given. On a full disk, in a folder with a log, the commit is answered
+`full`: nothing was written, the attempt goes on, and the error says so. The command waits in no line (durable-proof.md 3.9),
+since the operator's word is of the moment at which it is given: the unit may be answered, or handed again, before there is
+room. So it is given again. What the run keeps of a unit
 is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
 unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
 assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of

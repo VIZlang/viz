@@ -1012,6 +1012,9 @@ what the receiver answered is still known, and the runtime acts on it as soon as
   the peer, a timeout, the operator. Where another error of the store, or one of the runtime itself, cuts its try, it
   leaves too, and what is said above of such an error holds, as if it had cut the answer as it came: the outcome is
   unknown and the host is asked for the next hand-off, or `x` is owed. The next one in the line has its turn at once.
+- *What somebody calls for waits in no line:* the operator's `settleUnit`, and a `tick` that has something to write. The
+  call throws, and its error says that nothing was written and that nobody tries it again. The operator gives the command
+  again once there is room, and the next tick finds the same again.
 - *A run that ends meanwhile loses nothing.* The unit is unsettled on record, so the next run hands it again. It is a
   copy, and to a receiver that acts on copies it is counted as one first, with the count that is on the disk: within the
   port's `dup`, or told as beyond it. So for each end of a run the peer has the message at most once more.
@@ -1022,8 +1025,9 @@ between them. (Shown before this was so: the answer was given up, and the unit h
 as long as the disk was full. A VIZ receiver had 800 requests for 50 messages in seven seconds. Any other had each
 message twice, once there was room, and the host was told of a breach, a copy beyond the port's `dup`, that the runtime
 alone had made.) Checked by `test/log-durable-kept.ts`: who tries and when, each kind of answer, all that can come
-between two tries, a unit that is settled in part, a stop and a kill meanwhile, and an error of the runtime at each
-internal call of three tries: as the answer comes, in the line without room, and in the line with it.
+between two tries, a unit that is settled in part, a stop and a kill meanwhile, what an operator is told and that nobody
+tries the command again, and an error of the runtime at each internal call of three tries: as the answer comes, in the
+line without room, and in the line with it.
 
 *Where an error goes.* One of the store or of the clock is thrown by the entry it cut, and `x` is marked. One of the
 host's callbacks in lines 4 to 6 is an error of the host (rule H): it cuts nothing else, a timer or a breach it refused

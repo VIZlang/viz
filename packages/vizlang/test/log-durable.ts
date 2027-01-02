@@ -90,6 +90,7 @@ const mutations: Mutation[] = [
   { name: "kept: the message goes again instead of its answer", file: D, from: "if (p.late?.token === p.token) {", to: "if (p.late?.token === -1) {" },
   { name: "kept: a settlement does not wait in the line", file: D, from: "step: \"settlement\", owes: true, pub: p, entry:", to: "step: \"settlement\", owes: true, entry:" },
   { name: "kept: nor does the count of a copy", file: D, from: "step: \"observation\", owes: true, pub: p, breach:", to: "step: \"observation\", owes: true, breach:" },
+  { name: "kept: on a full disk an operator, or who calls tick, is told that it is tried again", file: D, from: "and ${o.pub ? \"it is tried again\" : ", to: "and ${o.owes ? \"it is tried again\" : " },
   { name: "kept: the count of a copy that finds no room is an error of the wake", file: D, from: "          if (p.full) return; // (it waits for the disk)\n", to: "" },
   { name: "kept: a count that is written by now waits for the disk for ever", file: D, from: "      p.told = undefined;\n      p.late = p.full = undefined;", to: "      p.told = undefined;\n      p.late = undefined;" },
   { name: "kept: what was refused once is taken to be so at each later try", file: D, from: "      line.free();\n      p.full = undefined;", to: "      line.free();", also: [["p.late = p.full = undefined;\n        D = u", "p.late = undefined;\n        D = u"]] },

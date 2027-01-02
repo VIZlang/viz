@@ -553,7 +553,13 @@ export function operatorStop(store: Store, generations: readonly number[], o: { 
     if (have.has(g)) { already.push(g); continue; }
     // logged first: a command whose record is written is never missing from the log
     hear(o.log(`OL: the operator asserts that the process of run ${g} has ended, and writes STOP-${g} (${o.reason}; ${at})`), rejected("log", []));
-    store.stop(g, { operator: true, reason: o.reason, at });
+    try {
+      store.stop(g, { operator: true, reason: o.reason, at });
+    } catch (e) {
+      // (the disk is full. Where the record is there all the same, the error is of what came after it)
+      if (!["ENOSPC", "EDQUOT"].includes((e as { code?: string } | undefined)?.code ?? "") || store.stops().stopped.includes(g)) throw e;
+      throw new Error(plain(`operatorStop: the disk has no room for the stop record of run ${g}, and it is not written${written.length ? `. Written are those of run ${written.join(", run ")}` : ""}. Nobody tries it again. Make room on the disk, and call it again: it goes on with what is left`), { cause: e });
+    }
     written.push(g);
   }
   return { written, already };
@@ -1129,12 +1135,12 @@ export class DurableRuntime {
    *  (that no receiver took it and none will, an attempt under way included): for a unit no answer settles (Lemma U). The
    *  runtime cannot check the assertion. It throws, with nothing changed, for a unit not at the head, with no reason, when `log`
    *  throws (one line, before the commit), when a callback of the host has the unit handed or the run stopped before the commit, when
-   *  two heads have the name (a collision of the hash in it),
+   *  two heads have the name (a collision of the hash in it), when the disk of a store with a log is full (nobody tries it again),
    *  and as `lost` while an earlier run with no stop record may still hand the unit (`operatorStop` writes one, OL). Then the
    *  next unit of the queue is handed */
   settleUnit(entity: string, o: UnitSettlement): void { this.drive(entity, this.operatorSteps(entity, o)); }
   /** OL, the operator's command (`operatorStop`), on this run's store: the stop records of earlier runs whose processes have ended,
-   *  which one that was killed did not write. Never of this run, or of a later one */
+   *  which one that was killed did not write. Never of this run, or of a later one. On a full disk it throws, and says which are written: called again, it writes the others */
   stopRuns(generations: readonly number[], o: { reason: string; log: (line: string) => void; at?: string }): { written: number[]; already: number[] } {
     const not = generations.find((g) => g >= this.g);
     if (not !== undefined) throw new Error(`stopRuns: generation ${not} is ${not === this.g ? "this run, which has not ended" : "above this run's"}: nothing is written`);
@@ -3051,7 +3057,8 @@ export class DurableRuntime {
     o.still?.();
     const noRoom = (): Error => {
       if (!o.owes) return new NoRoom(x);
-      const e = new Error(plain(`the disk has no room for a commit on '${x}': nothing was changed, and it is tried again`));
+      // (what a unit has to have written waits in the line. What was called for is its caller's to call for again: the operator's `settleUnit`, and a `tick`)
+      const e = new Error(plain(`the disk has no room for a commit on '${x}': nothing was written, and ${o.pub ? "it is tried again" : "nobody tries it again. Make the call again once there is room"}`));
       // (before the host is told, who may enter from there)
       if (o.pub && this.reader) this.inLine(x, o.pub);
       this.storeError(e);
