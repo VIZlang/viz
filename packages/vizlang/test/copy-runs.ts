@@ -5,7 +5,7 @@
 //   3. The durable runtime tells a copy farther behind than Lemma CP allows, and none of these. What it forgot past the id horizon (Lemma CP3) makes it tell nothing that a run has.
 //   4. The bounds of the lemmas against every run of small contracts: no copy is farther behind, and one is as far.
 // The judge is a search of every run of the step function: the client sends the messages in the order of their first takes, when it likes.
-//   tsx test/copy-runs.ts [--mutations]   (a judge with one of its rules undone: each must be noticed)
+//   tsx test/copy-runs.ts [--mutations]   (a judge with one of its rules undone, and a durable runtime that gives no answer to a copy: each must be noticed)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,11 +23,12 @@ type State = { v: Record<string, unknown>; ci: Queue[]; cv?: { k: string; ci: Qu
 /** a message that comes, on a keyed port with its key; or what is due (`isDue`): the component's timer (`FIRE`, no port), or a timeout of the contract */
 type In = [port: string, msg: string, values: string[], id: string, key?: string];
 const FIRE: In = ["", "t", [], ""], isDue = (x: In) => x[3] === "";
-/** what a take, or a timer's step, gave: the variable `n`, the outcome, the answers that the host gave, and the values of the component's answer */
+/** what a take, or a timer's step, gave: the variable `n`, the outcome, the answers that the host gave, and the messages that the component sent, each with its port, name, key and values (one that `new` made by its number in the run: each runtime makes its own) */
 interface Seen { n: unknown; outcome: string; asked: boolean[]; sent: string[] }
-/** the rules of the judge that a mutation can undo */
-interface Judge { copies: boolean; memo: boolean; values: boolean }
-const RULES: Judge = { copies: true, memo: true, values: true };
+/** the rules of the judge that a mutation can undo; `answers`: that the durable runtime of `play` answers a copy */
+interface Judge { copies: boolean; memo: boolean; values: boolean; answers: boolean }
+const RULES: Judge = { copies: true, memo: true, values: true, answers: true };
+let mute = false;
 let nodes = 0;
 /** Whether some run of the step function takes `order` and gives `seen`. `anew`: a copy that ran the handler may be a message that the client sent anew. A value `^k` of a message is the
  *  one that the component sent at the take `k`: in the run it is the client that says which value it sends, and the take `k` must then give it */
@@ -84,22 +85,25 @@ const ok = (good: boolean, what: string) => { n++; if (!good) bad++; if (!good |
 async function play(name: string, svc: string, comp: string, order: In[], answers: (v: string, nth: number) => boolean, more: { idHorizon?: number } = {}): Promise<{ sem: Sem; seen: Seen[]; told: string[]; same: boolean }> {
   const pair = load(svc, comp), gen = await loadGenerated(pair, tmp, name.replace(/\W+/g, "-").slice(0, 50)), told: string[] = [];
   const run = (durable: boolean): Seen[] => {
-    const nth = new Map<string, number>(), sent: { id: string; ref?: string; port: string; values: string[] }[] = [];
-    let asked: boolean[] = [], now = 1000, generation = 0;
+    const nth = new Map<string, number>(), sent: { id: string; ref?: string; port: string; msg: string; key?: string; values: string[] }[] = [];
+    const given = new Set(order.flatMap((x) => [...x[2], x[4]])), made: string[] = [], named = (v: string) => { if (given.has(v)) return v; if (!made.includes(v)) made.push(v); return `new ${made.indexOf(v)}`; };
+    let asked: boolean[] = [], now = 1000, generation = 0, copy = false;
     const base = { clock: () => now, schedule: (t: { generation: number }) => { generation = t.generation; }, onNotice: () => {}, externals: { ok: (v: unknown) => { const k = nth.get(v as string) ?? 0, a = answers(v as string, k); nth.set(v as string, k + 1); asked.push(a); return a; } } };
-    const rt = durable ? new DurableRuntime(gen, { ...base, store: new MemoryStore(), generation: 1, copies: () => false, idHorizon: more.idHorizon, transport: (h) => { sent.push(...(h.messages as never[])); h.done("taken"); }, onBreach: (_x, b) => { told.push(...b); } })
+    const rt = durable ? new DurableRuntime(gen, { ...base, store: new MemoryStore(), generation: 1, copies: () => false, idHorizon: more.idHorizon, transport: (h) => { if (!(mute && copy)) sent.push(...(h.messages as never[])); h.done("taken"); }, onBreach: (_x, b) => { told.push(...b); } })
       : new Runtime(gen, { ...base, output: (m) => { sent.push(m as never); }, onBreach: () => {} });
     if (rt instanceof DurableRuntime) rt.start();
     const gave: string[][] = [];
-    return order.map((x) => {
+    return order.map((x, at) => {
       const [port, msg, values, id, key] = x;
+      copy = !isDue(x) && order.findIndex((y) => y[0] === port && y[3] === id) < at;
       asked = []; sent.length = 0;
       if (isDue(x)) now += 6000;
       const d = isDue(x) ? (port ? rt.timeout("x", port, msg, generation, key) : rt.fire("x", msg, generation)) : rt.receive("x", port, msg, values.map((v) => (v.startsWith("^") ? gave[Number(v.slice(1))]![0]! : v)), { id, ...(key === undefined ? {} : { key }), ...(durable ? { ack: () => {} } : {}) } as never);
       gave.push(sent.flatMap((m) => m.values));
+      const out = sent.map((m) => JSON.stringify([m.port, m.msg, m.key ?? null, m.values.map(named)]));
       if (rt instanceof Runtime) for (const m of [...sent]) rt.settle("x", m.port, m.ref ?? m.id);
       const s = rt instanceof DurableRuntime ? rt.payload("x")!.inst!.state : rt.exportInstance("x")!.state;
-      return { n: (s as unknown as State).v.n, outcome: d.outcome, asked, sent: [] };
+      return { n: (s as unknown as State).v.n, outcome: d.outcome, asked, sent: out };
     });
   };
   const seen = run(false), other = run(true);
@@ -126,6 +130,7 @@ const CASES: { what: string; svc: string; comp: string; order: In[]; x: string; 
 ];
 async function cases(rules = RULES, say = true): Promise<number> {
   const was = bad;
+  mute = !rules.answers;
   for (const c of CASES) {
     const r = await play(c.what, c.svc, c.comp, c.order, again(c.x)), fair = await play(c.what, c.svc, c.comp, c.order, () => true), pre = say ? "" : "  ";
     ok(r.same && fair.same && !r.told.length && !fair.told.length, `${pre}${c.what}: both runtimes do the same, and tell nothing (${r.told.join("; ")})`);
@@ -247,9 +252,9 @@ try {
   if (!MUTATE) { await cases(); await sequences(); await farthest(); console.log(bad ? `\n${bad} of ${n} FAILED` : `\nall ${n} checks passed (${nodes} states of the search)`); }
   else {
     let missed = 0;
-    for (const [what, rules] of [["no copy is made", { copies: false }], ["the memo forgets each answer at once", { memo: false }], ["a value may be any other than the one that came", { values: false }]] as [string, Partial<Judge>][]) {
+    for (const [what, rules] of [["the judge where no copy is made", { copies: false }], ["the judge where the memo forgets each answer at once", { memo: false }], ["the judge where a value may be any other than the one that came", { values: false }], ["a durable runtime that gives no answer to a copy", { answers: false }]] as [string, Partial<Judge>][]) {
       const got = await cases({ ...RULES, ...rules }, false);
-      console.log(`  ${got ? "ok  " : "FAIL"} the judge where ${what}: ${got} checks fail`); if (!got) missed++;
+      console.log(`  ${got ? "ok  " : "FAIL"} ${what}: ${got} checks fail`); if (!got) missed++;
     }
     bad = missed; console.log(missed ? `\n${missed} FAILED` : "\neach is noticed");
   }

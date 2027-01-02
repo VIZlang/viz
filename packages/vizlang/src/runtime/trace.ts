@@ -539,10 +539,10 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
           if (s.outcome === "discarded" && !a.has(id) && !redelivers(p.name) && !(sem.kind[pi] === "exchange" && !p.provided))
             return fail("W4", e, `'${id}' discarded on '${p.name}' with no delivery of it before`);
           if (s.outcome === "replayed" && !t.has(id) && !redelivers(p.name)) return fail("W4", e, `'${id}' replayed on '${p.name}' with no delivery of it taken before`);
-          // (a copy is no message of its queue: Lemma CP of durable-proof.md 4.7; one that was turned away before is not behind those taken since)
+          // (a copy is no message of its queue: Lemma CP of durable-proof.md 4.7; one that was turned away before is not behind those taken since. The runtime notes that it was turned away unless the port has its id on record then, in whatever conversation)
           const name = `${conv}\u0000${id}`;
           if (s.outcome === "received" && !again) { near.set(conv, behind(near.get(conv) ?? [], id, copyReach(sem, pi, forgets(p.name)), away.delete(name))); }
-          else if ((s.outcome === "rejected" || s.outcome === "refused") && !t.has(id)) away.add(name);
+          else if ((s.outcome === "rejected" || s.outcome === "refused") && !again) away.add(name);
           if (s.outcome === "rejected" || s.outcome === "refused") seenOf(p.name).turned++;
           // (a requires port and one with `dedup` number a message that they reject too)
           if (s.outcome === "received" || ((s.outcome === "rejected" || s.outcome === "refused") && (!p.provided || p.dedup))) sees(p.name, id);

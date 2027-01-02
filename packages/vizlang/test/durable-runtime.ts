@@ -13161,6 +13161,12 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await small("a copy behind one whose id has gone", ...keyed("a.P1 b.P2 b.P3 b.P4 b.P5 a.P6 a.P1 a.P7 a.P6"), [], { idHorizon: 4 });
     await small("a copy where a message turned away was forgotten", ...keyed("a.S1 a.D2 a.D3 a.D4 a.D5 a.D6 a.P7 a.P8 a.P9 a.P7"), [], { idHorizon: 4 });
     await small("a copy out of place on a keyed port", ...keyed("b.P2 b.P3 a.P1 a.P4 a.P5 a.P1"), [["W4", "a copy as far with no breach, where nothing was forgotten", (ls) => { delete on(ls, "x", 6).breach; }, /behind more later messages/]]);
+    // (an id is the port's: a copy of it in another conversation is out of place there, and is no later message of that queue)
+    await small("a copy behind one that came in another conversation", ...keyed("a.P1 b.P2 b.P3 b.P1 b.P2"), [["W4", "an id taken in one conversation and again in another, with no breach", (ls) => { delete on(ls, "x", 4).breach; }, /^'P1' received again on 'cli', taken before/]]);
+    // (whether a message is turned away as a new one is by what the port has on record then: an id that it forgot is none of it, and one that another conversation took is)
+    await small("a copy behind one that was turned away once its id had gone", "contract Api { message P  message C  queue 1  protocol { initial I  I ? P -> O  O ? C -> I } }\nservice S { provides cli: Api  faults { dup 3 on cli } }", "component C for S { on cli?P { } on cli?C { } }",
+      (dr) => { for (const id of ["P0", "C1", "P2", "P0", "C3", "P0", "C3"]) give(dr, id[0], id); }, [], { idHorizon: 2 });
+    await small("a copy out of place behind one whose id another conversation had", ...keyed("a.D1 b.S0 b.D1 b.P2 b.P3 b.P4 b.P5 b.D1 b.P3"), [["W4", "such a copy behind one that was turned away while its id was on record", (ls) => { delete on(ls, "x", 9).breach; }, /^'P3' received again on 'cli', taken before, and behind more later messages/]], { idHorizon: 4 });
     const record: [string, string] = ["contract Api { message Go  message Ok  queue 2  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S { provides cli: Api dedup }", "component C for S { on cli?Go { send cli!Ok } }"];
     await small("an id that left with its record", ...record, (dr, hands) => { for (const id of "abca") { give(dr, "Go", id); hands.shift()!.done("taken"); } }, [where("its record is kept", { recordHorizon: 3 }), where("it is kept, and its record is not", { idHorizon: 3 })], { idHorizon: 1, recordHorizon: 1 });
     // (in process too an id is new only once it has gone with its record, and a port with no count of records keeps its last 64)
@@ -21568,6 +21574,7 @@ MUTATIONS.push(
   { name: "trace-unit-refusal-told", what: "the host is told of a violation that the trace has no line of", file: "runtime/index.ts", edits: [["if (!t.step && !(threw && violation && t.refused === violation)) t.tell(met);", "if (!t.step) t.tell(met);"]] },
   { name: "trace-w4-last-only", what: "W4: a copy is taken behind no later message", file: TRACE_TS, edits: [["behind(near.get(conv) ?? [], id, copyReach(", "behind([], id, copyReach("]] },
   { name: "trace-w4-away-counted", what: "W4: a message that was turned away counts as a later one", file: TRACE_TS, edits: [["copyReach(sem, pi, forgets(p.name)), away.delete(name))", "copyReach(sem, pi, forgets(p.name)), false)"]] },
+  { name: "trace-w4-away-by-taken", what: "W4: a message that is turned away is noted so unless its conversation ever took it", file: TRACE_TS, edits: [["s.outcome === \"refused\") && !again) away.add(name);", "s.outcome === \"refused\") && !t.has(id)) away.add(name);"]] },
   { name: "trace-w4-forgot-ids", what: "W4: that the runtime forgot the id of a message that it took counts for nothing", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "s.turned > keeps.ids &&"]] },
   { name: "trace-w4-forgot-turned", what: "W4: that the runtime forgot a message that it turned away counts for nothing", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "s.n > keeps.ids &&"]] },
   { name: "trace-w4-forgot-always", what: "W4: the runtime may have forgotten a message from the start", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "!!s &&"]] },
@@ -21684,7 +21691,11 @@ OWN_GATE["trace-form"] = {
   "W4 refuses an id that is taken again where it is kept, and its record is not (": ["trace-w4-record-alone", "trace-w4-in-process-ids"],
   "the trace of a record that went for that of a rejected request is well formed: ": ["trace-w4-rejected-request-unrecorded"],
   "the trace of a record past the 64 that are kept is well formed: ": ["trace-w4-no-count"],
-  "the trace of a runtime that has forgotten an id is well formed when the id is taken again": ["trace-w4-rejected-unnumbered", "trace-w4-ids-of-a-conversation", "trace-w5-first-answers"],
+  "the trace of a runtime that has forgotten an id is well formed when the id is taken again": ["trace-w4-rejected-unnumbered", "trace-w5-first-answers"],
+  "the trace of a copy behind one that was turned away once its id had gone is well formed: ": ["trace-w4-away-by-taken"],
+  "W4 refuses such a copy behind one that was turned away while its id was on record (": ["trace-w4-away-by-taken"],
+  "the trace of a copy behind one that came in another conversation is well formed: ": ["trace-w4-ids-of-a-conversation"],
+  "W4 refuses an id taken in one conversation and again in another, with no breach (": ["trace-w4-ids-of-a-conversation"],
   "W6 refuses a settlement of a message that its own entry sends (": ["trace-w6-own-message"],
   "W7 refuses an answer that adds a record (": ["trace-w7-records-any"],
   "the trace of a message that another one replaced, and that comes again is well formed: ": ["trace-w7-no-record-back"],
