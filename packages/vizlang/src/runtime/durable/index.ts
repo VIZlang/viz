@@ -709,10 +709,14 @@ interface Pub {
   /** something threw out of the whole attempt, or out of its answer (the stack was full, say): its outcome is unknown, and the next turn of the publisher says so and frees it. (Set by
    *  an assignment alone, which needs no stack.) It is for what no `catch` within the attempt has ended: those free it at once, and know more, that nothing was handed, or that the host is told now */
   cut?: true;
+  /** the last attempt whose unit the host, or the adapter, was asked to hand again (`onUnknown`, `onDeferred`). Of one that was let go and is not this one, nobody has the unit. (Set by an assignment too) */
+  asked?: number;
+  /** the last attempt that its transport gave an answer to, whatever became of the answer. (Set by an assignment too: an error may come before it is kept) */
+  got?: number;
 }
 
 /** One turn of a publisher: whether it handed its unit, or another says for it; its attempt (`by`, the publisher that made it, and `token`); and `more`, whether the queue goes on after it (`step`: `publishUnit`'s) */
-interface Publishing { handed: boolean; by?: Pub; token?: number; /** the unit is on its way, and its answer is still to come */ waits?: true; more?: { step?: number } }
+interface Publishing { handed: boolean; by?: Pub; token?: number; /** the transport was called with the unit, and has returned: it has it, and only its answer ends the attempt */ given?: true; /** the unit is on its way, and its answer is still to come */ waits?: true; more?: { step?: number } }
 
 /** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
  *  to be one that settles the unit. */
@@ -855,7 +859,7 @@ export class DurableRuntime {
   private readonly held = new Map<string, { over: boolean }>();
   /** (the window whose release was cut is over all the same) */
   private holding(x: string): boolean { const h = this.held.get(x); return h !== undefined && !h.over; }
-  private readonly waiting = new Map<string, (() => Gen<void>)[]>();
+  private readonly waiting = new Map<string, { p: Pub; token: number; go: () => Gen<void> }[]>();
   /** the inputs past their take point (`takesBegun`) */
   private takes = 0;
   /** the answers of this run's steps, each with the id of the commit that recorded its step (`commitOf`) */
@@ -1351,8 +1355,8 @@ export class DurableRuntime {
         // (a notice of an error that can hold no other is a call of the host too)
         const last = over(e);
         if (last !== e) { frame.kept.push(e); this.whole(x, last, frame, outer); }
-        // (rule O: an error of the runtime itself that cut a firing or a wake, a payment, or any entry from its commit on: what is committed may owe the host something then. One mark an entry is enough)
-        if (on && (frame.due || (this.mems.get(x)?.owes ?? "nothing") !== "nothing") && (frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k)))) && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x);
+        // (rule O: an error of the runtime itself that cut a firing or a wake, a payment, or any entry from its commit on: what is committed may owe the host something then. And one that leaves answers that waited for its window: its next entry settles them. One mark an entry is enough)
+        if (on && (frame.due || (this.mems.get(x)?.owes ?? "nothing") !== "nothing" || !this.holding(x) && !!this.waiting.get(x)?.length) && (frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k)))) && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x);
         throw last;
       } finally { this.frame = mine; going = outer; }
       if (r.done) return r.value;
@@ -3234,8 +3238,8 @@ export class DurableRuntime {
       if (this.stopped || this.mem(x).quarantined || this.holding(x)) break;
       const w = this.waiting.get(x);
       if (!w?.length) { this.waiting.delete(x); break; }
-      const f = w.shift()!;
-      yield* this.guardSteps(errs, f());
+      const { p, token, go } = w.shift()!;
+      try { yield* go(); } catch (e) { if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); this.keep(errs, e); }
     }
     this.rethrow(errs);
   }
@@ -3251,7 +3255,11 @@ export class DurableRuntime {
         // (its unit is in flight and no answer is to come: an error of a host, told once the attempt is made, cuts nothing)
         // (that of its own publisher: each round of the loop may have another, where the one before was let go)
         const p = s.by;
-        if (p && s.token === p.token && p.busy && !s.waits) p.cut = true;
+        if (p && s.token === p.token && !s.waits) {
+          // (the transport has the unit, and has given no answer: the attempt goes on, and its answer is heard. Cut, its unit would be handed again beside it)
+          if (s.given && p.got !== p.token) p.handing = false;
+          else { if (p.busy) p.cut = true; this.cutAnswer(x, p, p.token, e); }
+        }
         if (!s.handed && !this.cuts(e, x) && this.mem(x).owes !== "all") this.owe(x);
         if (!s.more) { if (errs.first) this.keep(errs, e); else throw e; }
         else this.keep(errs, e);
@@ -3406,7 +3414,7 @@ export class DurableRuntime {
         ...(p.away ? { away: { ...p.away, seen: p.away.seen.map((a) => ({ ...a })) } } : {}),
         live: () => this.goesOn(x, p, token),
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
-        done: (how, from, seen, bare) => { try { this.answered(x, p, token, how, from, seen, bare); } catch (e) { if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e; } },
+        done: (how, from, seen, bare) => { if (p.token === token) p.got = token; try { this.answered(x, p, token, how, from, seen, bare); } catch (e) { if (!p.handing) { if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); } throw e; } }, // (one that waits for the check after its hand-off is heard there)
       };
       p.h = h;
       p.hold = undefined;
@@ -3416,12 +3424,12 @@ export class DurableRuntime {
       // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
       // thrown once the attempt is settled (rule H: the transport's error is the first of this attempt, before an
       // onUnknown's; a peer's own stop or store breach thrown through a transport is a host error, not this run's)
-      let threw = false, back = false;
+      let threw = false;
       const keys = u.keys;
       s.handed = true;
-      this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); back = true; } catch (e) { threw = true; throw e; } }));
+      this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); s.given = true; } catch (e) { threw = true; throw e; } }));
       // (something was thrown before the transport was called: no answer comes. A stop and a quarantine hand nothing on purpose)
-      if (!back && !this.stopped && !m.quarantined) threw = true;
+      if (!s.given && !this.stopped && !m.quarantined) threw = true;
       for (const k of keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
       // line 5: the check after every send. (OU: once a command given from the hand-off itself has settled the unit, the
@@ -3434,7 +3442,7 @@ export class DurableRuntime {
         // not settled, so the outcome is unknown, and the publisher is free: the attempt is heard as any other (Q16), and
         // reported `unknown` (its error after the store's, rule H)
         p.handing = false;
-        const over = open() && (p.answer !== undefined || threw);
+        const over = open() && (p.got === token || threw);
         if (over) {
           for (const k of keys) m.unknown.add(k);
           this.hear(p, p.from, p.bare ?? p.from === undefined);
@@ -3442,7 +3450,7 @@ export class DurableRuntime {
         } else if (open()) s.waits = true;
         else p.busy = false; // (the attempt was over by then, by the operator or as the transport was told: no answer is to come)
         this.keep(errs, e);
-        if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));
+        if (over) this.guard(errs, () => this.askAgain(x, p, h, token));
         this.rethrow(errs);
         return;
       }
@@ -3454,7 +3462,8 @@ export class DurableRuntime {
         this.rethrow(errs);
         return;
       }
-      const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
+      // (an answer that an error cut before it was kept, and whose transport kept the error: it is not known)
+      const how = p.answer ?? (threw || p.got === token ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
       if (how === undefined) { // line 6: wait for the transport
         s.waits = true;
         // (it was told within the hand-off that the attempt is over, or waits to be told: it may give no answer, so the queue goes on here)
@@ -3487,6 +3496,19 @@ export class DurableRuntime {
     const hold = { keys: [...keys], steps };
     p.hold = hold;
     return () => { if (p.hold === hold) p.hold = undefined; };
+  }
+
+  /** reports the unit of `h`, the attempt `token` of `p`, as one whose outcome is unknown: the host, or the adapter, hands it again */
+  private askAgain(x: string, p: Pub, h: HandOff, token: number): void {
+    this.opts.onUnknown?.(x, h);
+    p.asked = token;
+  }
+
+  /** `e` cut the answer to the attempt `token` of `p`: what is owed then. (Who calls it has marked the publisher, `cut`, by an assignment: where this call fails too, the next wake or step of x hands the unit again.) An error of the runtime itself may come after the publisher was let go and before the next try of its unit was asked for: nobody
+   *  has the unit then, so x is owed it (rule O) */
+  private cutAnswer(x: string, p: Pub, token: number, e: unknown): void {
+    if (p.token !== token || !p.busy && p.asked === token) return;
+    if (ownError(e) && !this.owing(x)) this.owe(x);
   }
 
   /** frees the publisher `p`, for the attempt that holds it: while one is counted or handed (`handing`), no other takes it */
@@ -3675,7 +3697,7 @@ export class DurableRuntime {
     const go = () => this.settleSteps(x, p, token, how, by, also, nak);
     if (this.holding(x)) { // the instance's window is held: the settlement waits for it
       if (!this.waiting.has(x)) this.waiting.set(x, []);
-      this.waiting.get(x)!.push(go);
+      this.waiting.get(x)!.push({ p, token, go });
       return;
     }
     this.drive(x, go());
@@ -3698,15 +3720,8 @@ export class DurableRuntime {
         this.free(p);
       }
       this.keep(errs, e);
-      // (an error of the runtime itself as the host is told of a unit that is in flight with no attempt under way: the host's pause for it may not have begun, or the unit be held for that
-      // with nobody to let it go. So it is held no more, and x is owed: rule O)
-      const unheld = (o: unknown) => {
-        if (committed || p.token !== token || !ownError(o)) return;
-        p.hold = undefined;
-        if (!this.owing(x)) this.owe(x);
-      };
-      if (mine && !committed && h) try { this.opts.onUnknown?.(x, h); } catch (o) { unheld(o); this.keep(errs, o); }
-      else unheld(e);
+      // (an error of the runtime itself may cut the asking too, where one of the host cut the settlement before it: the rule is asked for each)
+      if (mine && !committed && h) try { this.askAgain(x, p, h, token); } catch (o) { this.cutAnswer(x, p, token, o); this.keep(errs, o); }
       // (an error of the host before the commit, an onUnknown that threw: what x owes is given all the same, below)
       if (committed || this.frame!.own.has(e)) this.rethrow(errs);
     }
@@ -3729,7 +3744,7 @@ export class DurableRuntime {
       // (3.5) nothing left this run. Of a unit that no earlier attempt can have sent, the next hand-off is the first; of another, what was counted for this one stands
       p.busy = false;
       if (p.first) { p.unsent = { keys: p.unit, away: lastAway(p) ?? (p.away && null) }; p.unit = []; p.heard = undefined; } else p.counted = { keys: [...p.unit] };
-      if (p.h) this.opts.onUnknown?.(x, p.h);
+      if (p.h) this.askAgain(x, p, p.h, token);
       return;
     }
     // F9': an answer that its broker cannot apply, as it does not have the message any more, was taken as far as the queue is concerned
@@ -3758,6 +3773,7 @@ export class DurableRuntime {
       if (p.h && tell) {
         const release = this.holdUnit(p, p.unit);
         try { tell.call(this.opts, x, p.h, release); } catch (e) { release(); throw e; }
+        p.asked = token;
       }
       return;
     }
@@ -3775,7 +3791,7 @@ export class DurableRuntime {
       // at the next wake (never settled `lost`)
       for (const k of p.unit) m.unknown.add(k);
       p.busy = false;
-      if (p.h) this.opts.onUnknown?.(x, p.h);
+      if (p.h) this.askAgain(x, p, p.h, token);
       return;
     }
     const [release, cap, waited] = this.entered(x);
@@ -3858,7 +3874,7 @@ export class DurableRuntime {
       // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
       if (late !== undefined) { giveNotice(this.opts, late); }
       try {
-        if (h && !m.quarantined) this.opts.onUnknown?.(x, h);
+        if (h && !m.quarantined) this.askAgain(x, p, h, token);
       } finally {
         // (the host may have settled the unit from that notice, by the last message of its queue: what the adapter counted for this report goes too, as nothing is in flight)
         if (!m.pubs.has(p.qk)) this.emptied?.(x, p.queue);
