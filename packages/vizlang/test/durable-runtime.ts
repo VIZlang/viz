@@ -1872,7 +1872,7 @@ const MUTATIONS: Mutation[] = [
   { name: "owes-read-unmarked", what: "rule O: a read of the store that throws leaves the instance owing nothing (the timer whose firing met it is lost)", file: DUR,
     edits: [["return this.ofStore(x, () => this.store.read(x)); }", "return this.store.read(x); }"]] },
   { name: "owes-commit-unmarked", what: "rule O: a commit of the store that throws leaves the instance owing nothing", file: DUR,
-    edits: [["const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));", "const res = this.store.commit(x, v, this.g, T);"]] },
+    edits: [["res = this.ofStore(x, () => (part ? this.reader!.commit(T, did!, o.who, commit) : commit()));", "res = part ? this.reader!.commit(T, did!, o.who, commit) : commit();"]] },
   { name: "owes-log-hand-unmarked", what: "rule O: a log that cannot be read for the next message of a key leaves the instance owing nothing", file: DUR,
     edits: [["this.ofStore(x, () => this.reader!.hand(port, key))", "this.reader!.hand(port, key)"]] },
   { name: "owes-log-part-unmarked", what: "rule O: a log, or the clock, that cannot be read for its part of a commit leaves the instance owing nothing", file: DUR,

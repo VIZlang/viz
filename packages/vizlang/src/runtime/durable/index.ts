@@ -3048,7 +3048,7 @@ export class DurableRuntime {
     if (!P.inst && inst) this.unsure.add(x);
     m.doubt = true; // (if it throws)
     if (this.frame) this.frame.due = true;
-    const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));
+    const commit = (): CommitResult => this.store.commit(x, v, this.g, T), res = this.ofStore(x, () => (part ? this.reader!.commit(T, did!, o.who, commit) : commit()));
     m.doubt = false;
     this.opts.observe?.({ t: "commit", x, result: res, T });
     if (res === "fenced") {

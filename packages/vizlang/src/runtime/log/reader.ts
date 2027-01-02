@@ -5,7 +5,8 @@
 //   RD1, RD2   `hand` names what is next, and `Runtime.take` makes the step: where the port has no place, or a value is not in its window, none is made
 //   RD3, RD4   the runtime takes each answer before the commit, so what a message has become is read from the state (`did`), and not from what was sent
 //   RD5        each key that has something waits in one line (`Line`), and what has a time comes back into it then
-//   RD6        a step that found no room keeps its place among those that wait (`Logs.waiting`), at every log that it asked, and at its port. Whoever needs neither of them goes on
+//   RD6        a step that found no room keeps its place among those that wait (`Logs.waiting`), at every log that it asked, and at its port. Whoever needs neither of them goes on. Those that the
+//              disk had no room for try it in their order, and not each of them by itself (`Logs.atDisk`)
 //   RD7        nothing leaves by age before the time is on record, or in the same frame, and with it each time that the store was not open (`Logs.tidy`)
 //
 // Nothing that is here is on record. After a crash all of it is made again from the logs: what is not done, what is held, and from when on.
@@ -15,7 +16,7 @@ import { canonical, type Json } from "../store/canonical.js";
 import { checkLog, partOf, sizeOf } from "../store/logs.js";
 import { plain } from "../store/plain.js";
 import type { StepSpec } from "../store/rule.js";
-import type { Change, Clock, Closing, CommitId, CommitResult, FrameName, Group, Id, Key, Log, LogState, Position, Snapshot, Store } from "../store/types.js";
+import type { Change, Clock, Closing, CommitId, CommitResult, FrameName, Group, Id, Key, Log, LogState, Position, Snapshot, Store, Txn } from "../store/types.js";
 import type { Later } from "./native.js";
 import { Heap } from "./heap.js";
 import { type Append, type Full, type Took, beat, done, due, floor, next, opened, pass, retain, step } from "./rules.js";
@@ -33,6 +34,8 @@ export function textRefused(v: string, most: number): string | null {
 const PORTION = 256;
 /** ms: how long nothing is tried again that the disk had no room for */
 const PAUSE = 1000;
+/** bytes: what a step asks of the disk is counted in blocks of so many. So one that asks for a little less than an older one, or whose numbers have a digit less by now, does not go before it */
+const BLOCK = 4096;
 /** ms: how far the clock of the host can be ahead of the one for durations before the time of the store goes there */
 const AHEAD = 60_000;
 
@@ -252,9 +255,13 @@ export class Reader {
   /** whether a log has had a frame since the rules were asked: then they are asked again, and the step is not made again */
   moved(part: Part): boolean { return !!part.logs?.some(({ part: p }) => this.store.log(p.log)?.seen !== p.seen); }
 
+  /** The commit of a step: the store is asked for it (`f`), with what it writes (`T`), or it is "full" without that, where the step has to wait behind others for the disk. `who`: as in `part` */
+  commit(T: Txn, did: Did, who: string | undefined, f: () => CommitResult): CommitResult {
+    return this.logs.write(T, who, did.ends.some((e) => e.read), f);
+  }
   /** What the store answered to the commit. After "ok" everybody hears what is new, and what is wrong with the logs is the answer: nothing, if all is well. `D`: `x` as the store has it now */
   after(x: string, res: CommitResult, part: Part, did?: Did, D?: Snapshot): string[] {
-    if (res === "full") this.logs.noDisk(part, did);
+    if (res === "full") this.logs.noDisk(did);
     if (res !== "ok") return [];
     this.logs.made(part, () => {
       for (const { port, key, as } of did?.ends ?? []) {
@@ -304,7 +311,7 @@ export class Reader {
       if (r.outcome === "deferred" && r.reason === "place") { line.park(x, k, this.logs.since(who) ?? now); return true; }
       if (r.outcome === "deferred" && n) {
         // (a value whose window is over for good: a marker takes its place. Else it waits until it is in it; where nobody can say when, it is asked again after a while)
-        if (!r.over) { line.hold(k, n, now + (r.in ?? again)); this.logs.tell(line.counts(k, n, "window", now, now + (r.in ?? 0))); } else if (!this.logs.change(line.of.log, (log) => pass(log, line.on(this.store)!.group, k))) line.hold(k, n, now + PAUSE);
+        if (!r.over) { line.hold(k, n, now + (r.in ?? again)); this.logs.tell(line.counts(k, n, "window", now, now + (r.in ?? 0))); } else if (!this.logs.marks(line.of.log, (log) => pass(log, line.on(this.store)!.group, k))) line.hold(k, n, now + PAUSE);
       }
     } else line.place(this.store, k, now);
     line.unpark(x, k);
@@ -327,9 +334,10 @@ export function doubts(store: LogStore): { log: string; why: string }[] {
   const of = new Map((store.doubted?.() ?? []).map(({ log, why }) => [log, why]));
   return store.logs().flatMap((log) => { const why = of.get(log) ?? found(checkLog(log, store.log(log))); return why === undefined ? [] : [{ log, why }]; });
 }
-/** A step, or an append from outside, that found no room. `logs`: those that it waits for. `seen`: the count of each when it was last asked. `from`: not before this time. `at`: the places of the instance on the
+/** A step, or an append from outside, that found no room. `logs`: those that it waits for. `seen`: the count of each when it was last asked. `from`: not before this time. `disk`: it waits for
+ *  the disk, and was to write so many blocks at its last try: what it asks for may be something else the next time, since its handler is run anew, so this orders the tries (`atDisk`), and nothing else rests on it. `at`: the places of the instance on the
  *  port of its message, of which it will need one; `of`: that message, by its key; `since`: when it first had to wait, for room or for a place. `free`: it waits for no log, but until more of these are free than there are older ones in this line that need one, since it would keep its own; so many are */
-interface Waiting { logs: readonly string[]; rows: readonly Took[]; appends: readonly Append[]; seen: Map<string, number>; from?: number; at?: string; of?: { line: Line; key: Key }; since: number; free?: number; again: () => void; still?: true }
+interface Waiting { logs: readonly string[]; rows: readonly Took[]; appends: readonly Append[]; seen: Map<string, number>; from?: number; disk?: number; at?: string; of?: { line: Line; key: Key }; since: number; free?: number; again: () => void; still?: true }
 /** a key whose step waits. `older`: as in `Delayed` */
 interface Delay extends Pick<Delayed, "since" | "places" | "for"> { line: Line; key: Key; older?: Waiting }
 
@@ -341,6 +349,14 @@ export class Logs {
   /** the steps that wait for room, by their names, the one that has waited longest first (RD6) */
   private readonly waiting = new Map<string, Waiting>();
   private refused: Omit<Waiting, "again" | "since"> | undefined;
+  /** The steps that wait for the disk try it in rounds (`atDisk`): when this one begins, and whether the smallest had no room in it */
+  private round = { from: 0, none: false };
+  /** a step that waited for the disk has its try now */
+  private trying = false;
+  /** before this time no marker is asked for: the disk had no room for the last one */
+  private unmarked = 0;
+  /** what was last refused for want of room on the disk had so many blocks */
+  private size = 0;
   /** the last frame of each log that this run knows of */
   private readonly frames = new Map<string, FrameName>();
   /** the lines whose floor can go on */
@@ -422,7 +438,7 @@ export class Logs {
   private asIs({ line, key, older, ...its }: Delay): Delayed[] {
     const now = this.time(), { component } = line.reader.c, message = (of: { line: Line; key: Key }): { at: Position; mark?: true } | undefined => { const on = of.line.on(this.store), n = on && next(on.log, on.group, of.key, now); return n && { at: n.at, ...(n.mark && { mark: true }) }; };
     const n = message({ line, key }), first = older && message(older.of!);
-    return n ? [{ ...(component !== undefined && { component }), port: line.port, log: line.of.log, key, ...n, ...its, ...(first && { older: { ...first, logs: older.from === undefined ? older.logs : [] } }) }] : [];
+    return n ? [{ ...(component !== undefined && { component }), port: line.port, log: line.of.log, key, ...n, ...its, ...(first && { older: { ...first, logs: (older.disk ?? older.from) === undefined ? older.logs : [] } }) }] : [];
   }
   /** the steps that wait for room to append to a log, and the appends from outside that do, and since when the one that has waited longest, for a report */
   queued(log: string): { count: number; since?: number } { const its = [...this.waiting.values()].filter((w) => w.logs.includes(log)).map((w) => w.since); return { count: its.length, ...(its.length && { since: Math.min(...its) }) }; }
@@ -505,14 +521,40 @@ export class Logs {
     return { clock, ...(name !== undefined && { who: name }), logs: [...r.changes].map(([log, changes]) => partOf(log, logs.get(log), changes, who)) };
   }
   /** the disk had no room for a commit */
-  noDisk(part: Part, did?: Did): void {
-    this.refused = { logs: [...new Set(did?.appends.map((a) => a.log))], rows: [], appends: [], seen: new Map(), from: part.clock.now + PAUSE };
+  noDisk(did?: Did): void { this.refused = this.forDisk(did?.appends ?? []); }
+  private forDisk(appends: readonly { log: string }[]): NonNullable<Logs["refused"]> { return { logs: [...new Set(appends.map((a) => a.log))], rows: [], appends: [], seen: new Map(), disk: this.size }; }
+  /** Something is to be written for the step `who`: by `f`, or not at all, where others wait for the disk and it is not its turn. So no step on a message that comes to wait later goes before one that asks for no more. `line`: this holds for it
+   *  from the first time on; else it does once it waits. So a timer tries at once when it is due; and a step without a name, on a message that came by a port, does so always. (What it asks for is counted only when it is refused) */
+  write(what: unknown, who: string | undefined, line: boolean, f: () => CommitResult): CommitResult {
+    const res = !this.trying && who !== undefined && (line || this.waiting.has(who)) && this.forIt() ? "full" : f();
+    if (res !== "full") return res;
+    this.size = Math.ceil(JSON.stringify(what).length / BLOCK);
+    if (!this.trying && !this.forIt()) this.nextRound();
+    return res;
+  }
+  /** whether a step waits for the disk */
+  private forIt(): boolean { for (const w of this.waiting.values()) if (w.disk !== undefined) return true; return false; }
+  private nextRound(): void { this.round = { from: this.time() + PAUSE, none: false }; }
+  /** Whose try at the disk it is, or when the next round begins. In each round the smallest tries, if it asks for less than each that is older, and then the oldest; and a second after that had no room the next one begins. So a full disk
+   *  is asked twice in a second, however many wait. Who finds room is followed at once by the next one. Those that ask for less go first, since a write that finds no room uses up what there is; but for no more than a second, so the oldest
+   *  has its try however many of them come. (Where an older one waits at a log that it appends to, its try ends there, and the disk is not asked) */
+  private atDisk(now: number): { who?: string; small?: boolean; at: number } {
+    const { from, none } = this.round;
+    let oldest: string | undefined, smallest: string | undefined, least = Infinity;
+    for (const [who, { disk }] of this.waiting) {
+      if (disk === undefined) continue;
+      if (oldest === undefined) oldest = who; else if (disk < least) smallest = who;
+      least = Math.min(least, disk);
+      if (now < from || none || now >= from + PAUSE) break;
+    }
+    if (oldest === undefined) return { at: Infinity };
+    return now < from ? { at: from } : { who: smallest ?? oldest, small: smallest !== undefined, at: now };
   }
   waits(who: string, again: () => void, its?: Pick<Waiting, "at" | "of" | "since">): void {
     const w = this.refused, had = this.waiting.get(who);
     if (!w) throw new Error(plain(`${who} waits for room, and was not refused`));
     this.refused = undefined;
-    if (had) Object.assign(had, { from: undefined, free: undefined, ...w, again, still: true }); else this.waiting.set(who, { ...w, since: this.time(), ...its, again });
+    if (had) Object.assign(had, { from: undefined, disk: undefined, free: undefined, ...w, again, still: true }); else this.waiting.set(who, { ...w, since: this.time(), ...its, again });
     this.o.wake?.();
   }
   /** how many of the places `at` are free now */
@@ -564,6 +606,14 @@ export class Logs {
     if (changes && !changes.length) return undefined;
     return this.frame(c, clock, changes && partOf(name!, log, changes, { gen: this.g, c }));
   }
+  /** The marker for a message whose window is over. There can be one to make for each of many keys: so where the disk has no room for one, no other is asked for in the next second */
+  marks(name: string, f: (log: Log) => Change[]): boolean {
+    const now = this.time();
+    if (now < this.unmarked) return false;
+    const r = this.put(name, f);
+    if (r === "full") this.unmarked = now + PAUSE;
+    return r === "ok";
+  }
   private frame(c: CommitId, clock: Clock, p?: ReturnType<typeof partOf>, who?: string): CommitResult {
     const res = this.store.change(this.g, { c, clock, ...(p && { log: p.part }) });
     if (res === "ok") try { this.made({ clock, ...(who !== undefined && { who }), ...(p && { logs: [p] }) }); } catch (e) { this.cut ??= { e }; } else if (res === "full") this.refuse(clock);
@@ -585,9 +635,9 @@ export class Logs {
       if ("stale" in part) throw new Error("an append from outside ends nothing");
       const p = part.logs![0];
       if (!p) return [];
-      if (this.frame(c, clock, p, name) === "ok") return p.logged.at.map((a) => a.at);
+      if (this.write(p.part, then && name, true, () => this.frame(c, clock, p, name)) === "ok") return p.logged.at.map((a) => a.at);
       if (this.over) return "full";
-      this.refused = { logs: [log], rows: [], appends: [], seen: new Map(), from: now + PAUSE };
+      this.refused = this.forDisk([{ log }]);
     }
     if (then) this.waits(name, () => { const at = this.append(log, records, then, name); if (at !== "full") then(at); });
     return "full";
@@ -620,6 +670,7 @@ export class Logs {
     const or = (t: number | undefined): void => { if (t !== undefined && t > now && t < at) at = t; };
     for (const l of this.lines) or(l.soonest());
     for (const w of this.waiting.values()) or(w.from);
+    or(this.atDisk(now).at);
     for (const t of tidy) or(Math.max(t, this.rest));
     return at;
   }
@@ -642,16 +693,18 @@ export class Logs {
   }
   /** the step that has waited longest of those that have room now: none for which an older one waits, at whatever log of it; and the one that waits for a place, when it has one beside those of the older ones */
   private room(now: number): boolean {
-    const older = new Set<string>(), need = new Map<string, number>();
+    const older = new Set<string>(), need = new Map<string, number>(), disk = this.atDisk(now);
     for (const [who, w] of this.waiting) {
-      const before = need.get(w.at!) ?? 0, goes = w.free !== undefined ? w.free > before : !w.logs.some((l) => older.has(l)) && (w.from === undefined ? this.fits(w) : w.from <= now);
+      const before = need.get(w.at!) ?? 0, goes = w.disk !== undefined ? who === disk.who : w.free !== undefined ? w.free > before : !w.logs.some((l) => older.has(l)) && (w.from === undefined ? this.fits(w) : w.from <= now);
       for (const l of w.logs) older.add(l);
       if (w.at !== undefined) need.set(w.at, before + 1);
       if (!goes) continue;
       w.still = undefined;
+      this.trying = w.disk !== undefined;
       // (made, or not to be made any more; or refused again, and then it has its old place)
       // (one that was cut keeps its place too, and is made again after a while: nobody else knows of it)
-      try { w.again(); } catch (e) { Object.assign(w, { still: true, from: now + PAUSE }); throw e; } finally { if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who); }
+      try { w.again(); } catch (e) { Object.assign(w, { still: true, from: now + PAUSE, disk: undefined }); throw e; } finally { this.trying = false; if (this.waiting.get(who) === w && !w.still) this.waiting.delete(who); }
+      if (who === disk.who && w.still && w.disk !== undefined) if (disk.small) this.round.none = true; else this.nextRound();
       return true;
     }
     return false;
