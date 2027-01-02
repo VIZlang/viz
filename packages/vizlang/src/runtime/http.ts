@@ -1537,7 +1537,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const wakes = new Set<ReturnType<typeof setTimeout>>();
+  const wakes = new Set<{ timer?: ReturnType<typeof setTimeout> }>();
   /** `peerAuth`, read once the runtime is made (its ports are the service's) */
   let auth: Auth = { mode: "default", peers: new Map(), ports: new Map() };
   /** a notice of the adapter (durable-op6.md 11): to `onNotice`, or else to standard error; one that throws, or returns
@@ -1746,7 +1746,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
     const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
-    const run = (async () => {
+    // (the tries begin in a turn of their own, and only once this function has done all else: an error before that sent nothing, and the runtime hears it as the transport's)
+    let begins = false;
+    const run = Promise.resolve().then(async () => {
+      if (!begins) return;
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
@@ -1877,15 +1880,15 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       // a stale generation, at any try, makes the outcome unknown
       // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
       done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
-    })().catch((e) => {
+    }).catch((e) => {
       // (the unit is handed again after `retryDelay`, and may throw so each time)
       const q = queueOf(h);
       if (!threw.has(q)) threw.set(q, { unit: h.unit, n: new Map() });
       if (tellsNth(threw.get(q)!.n, e)) failed(e);
       if (!closed) done("unknown");
-    }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
+    }).finally(() => { sending.delete(run); }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
     sending.add(run);
-    void run.finally(() => sending.delete(run));
+    begins = true;
   };
 
   /** an error of the clock for a timer once the adapter is closed, which that reading may have done: it is told nowhere. For
@@ -1968,42 +1971,51 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const cutBefore = (entity: string, e: unknown) => { if (errorsOf(e).some(ownError) && !runtime.owing(entity)) runtime.owe(entity); };
   const rewake = (entity: string) => {
     if (closed || runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
-    again.add(entity);
     wake(entity, retryDelay, () => { again.delete(entity); });
+    again.add(entity); // (after it: where it cannot be planned, the next mark plans it)
   };
   const wake = (entity: string, ms: number, before: () => void): (() => void) => {
-    let last: NodeJS.Timeout | undefined;
+    const its: { timer?: ReturnType<typeof setTimeout> } = {};
     const part = (left: number) => {
       if (closed) return;
       const step = Math.min(MAX_WAIT, left);
-      const h = setTimeout(() => {
-        wakes.delete(h);
+      its.timer = setTimeout(() => {
         if (closed) return;
         if (left - step > 0) { part(left - step); return; }
+        wakes.delete(its);
         before();
         const where = `a wake of '${entity}'`;
         try { during(where, () => { runtime.wake(entity); }); } catch (e) { cutBefore(entity, e); tell(where, e); }
       }, step);
-      wakes.add(last = h);
     };
+    // (kept before it is planned: no timer lives that the close, or a later wait of its queue, does not know)
+    wakes.add(its);
     part(ms);
-    return () => { if (last !== undefined) { clearTimeout(last); wakes.delete(last); } };
+    return () => { clearTimeout(its.timer); wakes.delete(its); };
   };
   // 11.5: a unit that stays in flight is held, and one wake of its queue is to come, which releases it: the last attempt
   // moves it to its own wait after itself (what an earlier attempt asked for is taken back, its hold with it), so that
-  // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's
+  // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's.
+  // (Except where an error of the runtime itself cuts the answer before its wait is planned: the unit is held by nothing then, and rule O's wake hands it, after `retryDelay`)
   const waits = new Map<string, { turn: number; end: () => void }>();
   /** the hand-offs in their order: an attempt may be reported after a later one of its queue (the host has the unit handed
    *  again from the notice of the earlier one's answer, and that hand-off is refused at once) */
   const turnOf = new WeakMap<HandOff, number>();
   let turns = 0;
-  const wait = (h: HandOff, ms: number, release: () => void) => {
-    const q = queueOf(h), turn = turnOf.get(h)!;
-    // (the later attempt's wait stands: this one has no hold left)
-    if ((waits.get(q)?.turn ?? 0) > turn) return;
-    waits.get(q)?.end();
-    const stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
-    waits.set(q, { turn, end: () => { stop(); release(); } });
+  const wait = (h: HandOff, ms: number, hold: () => () => void) => {
+    let stop = () => {}, release = () => {};
+    try {
+      release = hold(); // (here, so that no error comes between the hold and what lets it go)
+      const q = queueOf(h), turn = turnOf.get(h)!;
+      // (the later attempt's wait stands: this one has no hold left)
+      if ((waits.get(q)?.turn ?? 0) > turn) return;
+      waits.get(q)?.end();
+      waits.set(q, { turn, end: () => { stop(); release(); } });
+      stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
+    } catch (e) { // (rule O: an error of the runtime itself, and no wake is to come that releases the unit: the instance is owed, and the wake that pays it finds no hold)
+      release();
+      throw e;
+    }
   };
 
   let restarting = false;
@@ -2033,10 +2045,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     onUnknown: (x: string, h: HandOff) => {
       recall(h);
       const l = lasting.get(h);
-      if (l === undefined) wait(h, retryDelay, h.hold(true));
+      if (l === undefined) wait(h, retryDelay, () => h.hold(true));
       else if (l !== "held") {
         const { ms, tell } = backoff(h, l.why);
-        wait(h, ms, h.hold());
+        wait(h, ms, () => h.hold());
         if (tell !== undefined) notice(tell);
       }
       opts.onUnknown?.(x, h);
@@ -2049,7 +2061,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // item 9 (item9-proof.md 3.13)
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
-    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
+    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, () => release); opts.onDeferred?.(x, h, release); },
   }), {
     ...internal,
     // (each conversation whose unit was deferred or refused, or threw, and was settled another way, would leave its counts, and its wait until that passed. The wait's wake was
@@ -2079,7 +2091,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     pauses.cut();
     for (const h of timers.values()) clearTimeout(h);
     timers.clear();
-    for (const h of wakes) clearTimeout(h);
+    for (const w of wakes) clearTimeout(w.timer);
     wakes.clear();
   };
   // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One that has

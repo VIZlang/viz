@@ -449,6 +449,206 @@ export async function stackTorn(src: string, tmp: string, depths = DEPTHS): Prom
   return { bad: bads.length ? `${bads.length} of ${runs}: ${bads.sort()[0]}` : null, runs };
 }
 
+const WAITS = ["contract D { message Go queue 2 protocol { initial I I ? Go -> I } } contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires n: N }", "component C for S { on a?Go { send n!Did } }"] as const;
+/** `serveDurable`: an answer that settles nothing and leaves its unit to a later try: no connection (`unsent`), no answer (`unknown`), a deferral, and a refusal after an attempt that may have arrived (`lost`). An error of the runtime itself comes at each
+ *  internal call of such an answer, and at the one after it too (`row`): while the publisher is let go, while the unit is held, and while the next try is planned. No other entry comes, and each unit is taken, once. Where the next try was asked for before the error, nothing is owed.
+ *  A receiver that asks for a long wait (`held`): no timer is left but those of the units that wait still. A receiver that is slow (`handed`), and the error at each call of the step from its hand-off on: no unit is on its way twice at one time.
+ *  And an error at each call of the mark itself: the next mark has the instance woken */
+export async function waitTorn(mod: Pick<CrossMod, "R" | "D"> & { H: Any; S: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...WAITS), tmp, "waits"), back: (() => void)[] = [], tell = console.error, seen = new Map<string, number>(), got = new Map<string, number>(), owed = new Map<string, number>(), asked = new Set<string>(), flying = new Map<string, number>(), twice = new Set<string>(), long = new Set<unknown>(), own: Record<string, () => void> = {}, timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  let armed = false, inside = false, count = 0, at = 0, row = 1, where = "", its = "", after = false, moves = 0, runs = 0;
+  const apart = <T>(f: () => T): T => { const was = inside; inside = true; try { return f(); } finally { inside = was; } };
+  const wrap = (x: Any, name: string, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+    if (k === "constructor" || typeof f !== "function") return;
+    back.push(() => { Object.defineProperty(x, k, d); });
+    Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) {
+      if (armed && !inside) { inside = true; const hit = ++count >= at; if (hit) { if (!where) after = asked.has(its); where ||= `${name}.${k}`; armed = count < at + row - 1; } inside = false; if (hit) throw new Cut(FULL); }
+      return Reflect.apply(f, this, a) as unknown;
+    } });
+  };
+  const kept = new mod.S.MemoryStore(), store = new Proxy(kept, { get: (_o, k) => { const f = kept[k]; return typeof f !== "function" ? f : (...a: unknown[]) => { const was = inside; inside = true; try { return f.apply(kept, a); } finally { inside = was; } }; } });
+  // (the peer hangs up on the first try of an instance, or defers it, as its name says; for `unsent` it is not there)
+  let peer: http.Server, port = 0;
+  const up = async () => {
+    peer = http.createServer((q, r) => { q.resume(); q.on("end", () => {
+      const e = q.url!.split("/")[2], n = (seen.get(e) ?? 0) + 1;
+      moves++; seen.set(e, n);
+      if (e.startsWith("handed")) {
+        const now = (flying.get(e) ?? 0) + 1;
+        flying.set(e, now);
+        if (now > 1) twice.add(e);
+        timers.set(() => { flying.set(e, flying.get(e)! - 1); moves++; got.set(e, (got.get(e) ?? 0) + 1); r.writeHead(200, { "content-type": "application/json" }).end("{\"outcome\":\"received\"}"); }, 60);
+        return;
+      }
+      if (n === 1 && /^(unknown|lost)/.test(e)) { q.socket.destroy(); return; }
+      if (n === 2 && e.startsWith("lost")) { r.writeHead(404).end("no"); return; }
+      if (n === 1 && /^(deferred|held)/.test(e)) { r.writeHead(503, { "content-type": "application/json", "viz-store": "other", "viz-generation": "1", "retry-after": e.startsWith("held") ? "600" : "0" }).end("{\"outcome\":\"deferred\"}"); return; }
+      got.set(e, (got.get(e) ?? 0) + 1); r.writeHead(200, { "content-type": "application/json" }).end("{\"outcome\":\"received\"}");
+    }); });
+    await new Promise<void>((go) => { peer.listen(port, "127.0.0.1", go); });
+    port = (peer.address() as { port: number }).port;
+  }, down = () => new Promise<void>((go) => { peer.closeAllConnections(); peer.close(() => { setTimeout(go, 50); }); });
+  await up();
+  const s = await mod.H.serveDurable(gen, { store, generation: 1, peerAuth: "none", peers: { n: `http://127.0.0.1:${port}` }, retryDelay: 5, attempts: 1, onNotice: () => {}, onError: () => {}, onBreach: () => {}, onUnknown: (x: string) => { apart(() => asked.add(x)); }, onDeferred: (x: string) => { apart(() => asked.add(x)); }, onOwed: (x: string) => { apart(() => owed.set(x, (owed.get(x) ?? 0) + 1)); } }), rt = s.runtime;
+  console.error = () => {};
+  try {
+    const names = new Map<string, { kind: string; n: number; how?: string; calls?: number; where?: string; after?: boolean }>(), { answered } = rt;
+    rt.answered = function (...a: unknown[]) {
+      const mine = names.get(String(a[0]));
+      // (the first attempt of `lost` is the one that may have arrived)
+      if (!mine || mine.calls !== undefined || (mine.kind === "lost" && a[3] === "unknown")) return answered.apply(rt, a);
+      its = String(a[0]); asked.delete(its); count = 0; at = mine.n; where = ""; after = false; armed = true;
+      try { return answered.apply(rt, a); } finally { armed = false; mine.calls = count; mine.where = where; mine.after = after; mine.how = String(a[3]); moves++; }
+    };
+    const play = async (kind: string, es: string[]) => {
+      if (kind === "unsent") await down();
+      for (const e of es) rt.receive(e, "a", "Go", [], { id: e });
+      await comes(() => es.every((e) => names.get(e)?.calls !== undefined), () => moves);
+      if (kind === "unsent") await up();
+      await comes(() => es.filter((e) => got.get(e)).length + (kind === "held" ? long.size : 0) >= es.length, () => moves);
+      await new Promise((go) => { setTimeout(go, 30); });
+      // (one that is held waits still: its timer is there, below)
+      return es.filter((e) => (got.get(e) !== 1 && !(kind === "held" && !got.has(e))) || (owed.get(e) ?? 0) > (names.get(e)!.after ? 0 : 1));
+    };
+    for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
+    for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
+    for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
+    wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
+    for (const k of ["then", "catch", "finally"]) wrap(Promise.prototype, "Promise", k);
+    // (and, in a build that calls `vizCut` as each function of the adapter begins, there too: `CUTS` of test/broker-units.ts)
+    (globalThis as Any).vizCut = (k: string) => { if (!armed || inside) return; if (!own[k]) { own[k] = () => {}; wrap(own, "serveDurable", k); } own[k]!(); };
+    // (the timers of a long wait, from the time that they are planned until they are taken back)
+    globalThis.setTimeout = Object.assign((f: () => void, ms?: number, ...a: unknown[]) => { const h = timers.set(f, ms, ...a); if (ms !== undefined && ms > 500_000 && ms < 700_000) long.add(h); return h; }, timers.set) as typeof setTimeout;
+    globalThis.clearTimeout = ((h: Any) => { long.delete(h); timers.clear(h); }) as typeof clearTimeout;
+    for (const kind of ["unsent", "unknown", "deferred", "lost", "held"]) for (row = 1; row <= (kind === "held" ? 1 : 2); row++) {
+      const of = (n: number) => `${kind}${n}x${row}`;
+      names.set(of(0), { kind, n: Infinity });
+      const no = await play(kind, [of(0)]), calls = names.get(of(0))!.calls!, es = Array.from({ length: calls }, (_x, n) => of(n + 1)), what = kind === "held" ? "deferred" : kind;
+      if (no.length || calls < 20) return { bad: `serveDurable, an answer '${kind}' with no cut: ${calls} calls, and its unit is taken ${got.get(of(0)) ?? 0} times`, runs };
+      es.forEach((e, n) => names.set(e, { kind, n: n + 1 }));
+      const left = await play(kind, es), not = [of(0), ...es].filter((e) => names.get(e)!.how !== what);
+      runs += es.length;
+      if (not.length) return { bad: `serveDurable, an answer '${kind}': ${not.length} are '${names.get(not[0])!.how}'`, runs };
+      if (left.length) return { bad: `serveDurable, an answer '${kind}' cut at each of ${calls} internal calls, ${row} in a row: ${left.length} units are not handed again, or are owed for nothing, cut at ${left.map((e) => `${names.get(e)!.where} (${e}: taken ${got.get(e) ?? 0}, owed ${owed.get(e) ?? 0})`).join(", ")}`, runs };
+      const wait = [of(0), ...es].filter((e) => !got.has(e)).length;
+      // (a unit that was cut, and is taken since, has its timer until that answer is settled: the peer has counted it before)
+      if (kind === "held") await comes(() => long.size === wait, () => moves);
+      if (kind === "held" && (long.size !== wait || !wait || wait > es.length / 2)) return { bad: `serveDurable, a receiver that asks for a long wait: ${long.size} timers for ${wait} units that wait`, runs };
+    }
+    // a step cut from its hand-off on
+    const { effect } = rt;
+    rt.effect = function (...a: unknown[]) {
+      const mine = names.get(String(a[0]));
+      if (!mine || mine.kind !== "handed" || a[1] !== "handoff" || mine.calls !== undefined) return effect.apply(rt, a);
+      count = 0; at = mine.n; row = 1; where = ""; armed = true; mine.calls = 0;
+      return effect.apply(rt, a);
+    };
+    const step = (e: string, n: number) => { const mine = { kind: "handed", n } as { kind: string; n: number; calls?: number; where?: string }; names.set(e, mine); try { rt.receive(e, "a", "Go", [], { id: e }); } catch { /* the step's own error */ } armed = false; mine.calls = count; mine.where = where; };
+    step("handed0", Infinity);
+    const steps = Array.from({ length: names.get("handed0")!.calls! }, (_x, n) => `handed${n + 1}`);
+    steps.forEach((e, n) => { step(e, n + 1); });
+    runs += steps.length;
+    await comes(() => ["handed0", ...steps].every((e) => got.get(e)), () => moves);
+    const wrong = ["handed0", ...steps].filter((e) => got.get(e) !== 1);
+    if (steps.length < 50 || twice.size || wrong.length) return { bad: `serveDurable, a step cut at each of ${steps.length} internal calls from its hand-off on: ${twice.size} units are on their way twice at one time, ${wrong.length} are not taken once, cut at ${[...twice, ...wrong].map((e) => `${names.get(e)!.where} (${e}: taken ${got.get(e) ?? 0})`).join(", ")}`, runs };
+    if (!await Promise.race([s.idle().then(() => true), new Promise((go) => { timers.set(go, 20_000, false); })])) return { bad: "serveDurable, steps cut from their hand-off on: a hand-off that was not made is waited for", runs };
+    // the mark itself, cut, and then the next one
+    const { wake } = rt, woken = new Set<string>();
+    rt.wake = function (e: string) { woken.add(e); moves++; return wake.call(rt, e); };
+    const mark = (e: string, n: number) => { count = 0; at = n; row = 1; where = ""; armed = true; try { rt.owe(e); } catch { /* its host goes on */ } armed = false; return count; };
+    const marks = Array.from({ length: mark("mark0", Infinity) }, (_x, n) => `mark${n + 1}`);
+    for (const [n, e] of marks.entries()) { mark(e, n + 1); rt.owe(e); }
+    runs += marks.length;
+    if (marks.length < 5 || !await comes(() => marks.every((e) => woken.has(e)), () => moves)) return { bad: `serveDurable, a mark cut at each of ${marks.length} internal calls, and then another: ${marks.filter((e) => !woken.has(e)).join(", ")} not woken`, runs };
+    await s.close();
+    if (long.size) return { bad: `serveDurable, closed: ${long.size} timers live`, runs };
+  } finally { armed = false; for (const f of back.reverse()) f(); delete (globalThis as Any).vizCut; globalThis.setTimeout = timers.set; globalThis.clearTimeout = timers.clear; console.error = tell; await s.close(); await down(); }
+  return { bad: null, runs };
+}
+
+const ANSWERS = ["contract D { message Go message Both message Ext queue 9 protocol { initial I I ? Go -> I I ? Both -> I I ? Ext -> I } } contract N { message Did queue 9 protocol { initial I I ? Did -> I } } service S { provides a: D requires n: N requires m: N external ok(): bool }", "component C for S { on a?Go { send n!Did } on a?Both { send n!Did send m!Did } on a?Ext { if ok() { send m!Did } } }"] as const;
+/** The durable runtime alone, with a host that wakes an instance for each `onUnknown`, `onDeferred` and `onOwed`. An error of the runtime itself comes at each internal call from the moment the transport has a unit, or answers, until the entry ends:
+ *  a step hands a unit, and no answer comes yet; the transport answers within the hand-off, and keeps the error that it gets, and the store may fail at the read after it; and an answer, or two, come while a message has the window, whose external then throws, so that the message commits nothing;
+ *  and an answer comes in a turn of its own: also one whose settlement a function of the host cuts first, and one whose unit the transport holds, which no wake hands until it lets go.
+ *  Each unit that is not settled has then an attempt with no answer, or its next try was asked for, or the instance is owed; no unit is handed while an attempt of it has no answer; and in the end each is settled. With a second error at the next internal call the instance may be owed nothing: then its next wake hands the unit again */
+export async function answerTorn(mod: Pick<CrossMod, "R" | "D"> & { S: Any }, tmp: string): Promise<{ bad: string | null; runs: number }> {
+  const gen = await loadGenerated(load(...ANSWERS), tmp, "answers") as never, back: (() => void)[] = [], tell = console.error;
+  let armed = false, inside = false, count = 0, at = 0, row = 1, where = "", runs = 0;
+  const apart = <T>(f: () => T): T => { const was = inside; inside = true; try { return f(); } finally { inside = was; } };
+  const wrap = (x: Any, name: string, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(x, k)!, f = d.value as Any;
+    if (k === "constructor" || typeof f !== "function") return;
+    back.push(() => { Object.defineProperty(x, k, d); });
+    Object.defineProperty(x, k, { ...d, value: function (this: unknown, ...a: unknown[]) { if (armed && !inside && ++count >= at && count < at + row) { where ||= `${name}.${k}`; throw new Cut(FULL); } return Reflect.apply(f, this, a) as unknown; } });
+  };
+  const arm = () => { count = 0; armed = true; }, quiet = (f: () => void) => { try { f(); } catch { /* told, and not the end of it */ } };
+  interface Attempt { h: DurT.HandOff; unit: string; said: boolean }
+  /** one run: what its stage does, with the error at call `n`. How many calls there are, and what is wrong after it */
+  const run = (stage: string, how: string, n: number): { calls: number; bad: string | null } => {
+    const tries: Attempt[] = [], asked = new Set<string>(), twice: string[] = [], breaches: string[] = [], kept = new mod.S.MemoryStore();
+    let owed = 0, id = 0, fails = false, throws = false, letGo: (() => void) | undefined, within: ((a: Attempt) => void) | undefined, ok: (() => boolean) | undefined;
+    at = n; where = "";
+    const unitOf = (h: DurT.HandOff) => h.keys.join(), out = () => tries.filter((a) => !a.said);
+    const store = new Proxy(kept, { get: (_o, k) => { const f = kept[k]; return typeof f !== "function" ? f : (...a: unknown[]) => apart(() => { if (fails && k === "read") { fails = false; throw new Error("the store cannot be read"); } return f.apply(kept, a); }); } });
+    const rt = new mod.D.DurableRuntime(gen, { store, generation: 1, clock: () => 0, externals: { ok: () => ok!() }, onNotice: () => {}, onViolation: () => {}, onLost: () => {}, onBreach: (_x: string, b: string[]) => { breaches.push(...b); }, onOwed: () => { owed++; },
+      binds: () => { if (throws) { throws = false; throw new Error("the host's binds"); } return false; },
+      onUnknown: (_x: string, h: DurT.HandOff) => { apart(() => asked.add(unitOf(h))); }, onDeferred: (_x: string, h: DurT.HandOff, release: () => void) => { apart(() => { asked.add(unitOf(h)); release(); }); },
+      transport: (h: DurT.HandOff) => { const a = apart(() => { const unit = unitOf(h), b = { h, unit, said: false }; if (out().some((o) => o.unit === unit)) twice.push(unit); tries.push(b); return b; }), f = within; within = undefined; f?.(a); } } as never);
+    // (as `serveDurable` does: the error of an answer is told, and kept from the runtime)
+    const say = (a: Attempt, what: string) => { a.said = true; quiet(() => { a.h.done(what as never); }); };
+    const go = (m: string) => { quiet(() => { rt.receive("e", "a", m, [], { id: `i${++id}`, ack: () => {} } as never); }); };
+    const left = (): string[] => ((rt as Any).readOf("e").state?.man.live ?? []).filter((e: Any) => e.kind === "outbox" && e.status === "unsettled").map((e: Any) => e.key as string);
+    rt.start();
+    if (stage === "a step hands it, with no answer yet") { within = arm; go("Go"); }
+    else if (stage.startsWith("its hand-off answers it")) { within = (a) => { arm(); say(a, how); fails = stage.endsWith("fails"); }; go("Go"); fails = false; }
+    else if (stage.startsWith("an answer in a turn of its own")) { go("Go"); const a = out()[0]!; throws = stage.endsWith("throws first"); arm(); say(a, how); throws = false; }
+    else if (stage === "one whose unit the transport holds") { go("Go"); const a = out()[0]!; letGo = a.h.hold(); arm(); say(a, how); }
+    else {
+      go(stage === "two that wait for the window" ? "Both" : "Go");
+      const all = out();
+      ok = () => { arm(); for (const a of all) say(a, how); throw new Error("the host's external"); };
+      go("Ext");
+    }
+    armed = false;
+    const calls = count, on = `${stage}, '${how}', cut at ${where || "nothing"} (${n}${row > 1 ? ", and at the next call" : ""})`;
+    const nobody = left().filter((u) => !owed && !asked.has(u) && !out().some((a) => a.unit === u));
+    if (nobody.length && row === 1) return { calls, bad: `${on}: a unit is left with no attempt, no next try and nothing owed` };
+    if (owed > 1) return { calls, bad: `${on}: the instance is owed ${owed} times` };
+    if (nobody.length) owed = 1; // (the next wake, whoever asks for it)
+    if (letGo) { // (no wake hands it)
+      for (let k = 0; k < 2; k++) quiet(() => { rt.wake("e"); });
+      if (tries.length > 1) return { calls, bad: `${on}: a unit is handed again while its transport holds it` };
+      letGo();
+    }
+    // the host goes on: a wake for what was asked for and owed, and each attempt is taken. (First the wake: the attempt with no answer yet is on its way then)
+    for (let k = 0; k < 12 && (owed || asked.size || out().length); k++) {
+      if (owed || asked.size) { owed = 0; asked.clear(); quiet(() => { rt.wake("e"); }); } else say(out()[0]!, "taken");
+    }
+    if (twice.length) return { calls, bad: `${on}: a unit is handed while an attempt of it is on its way` };
+    if (stage.startsWith("a step") && breaches.length) return { calls, bad: `${on}: the host is told of a copy, and there is none: ${breaches[0]}` };
+    if (left().length) return { calls, bad: `${on}: a unit is never settled` };
+    return { calls, bad: null };
+  };
+  for (const [C, name] of [[mod.D.DurableRuntime, "DurableRuntime"], [mod.R.Runtime, "Runtime"]] as const) for (const k of Object.getOwnPropertyNames(C.prototype)) wrap(C.prototype, name, k);
+  for (const k of ["get", "set", "delete", "has"]) wrap(Map.prototype, "Map", k);
+  for (const k of ["add", "delete", "has"]) wrap(Set.prototype, "Set", k);
+  for (const k of ["push", "shift"]) wrap(Array.prototype, "Array", k);
+  wrap(JSON, "JSON", "parse"); wrap(JSON, "JSON", "stringify");
+  console.error = () => {};
+  try {
+    // (two that settle their units make thousands of calls: each third)
+    for (const [stage, how, every, errors] of [["a step hands it, with no answer yet", "taken", 1], ["its hand-off answers it", "unsent", 1], ["its hand-off answers it", "unknown", 1], ["its hand-off answers it", "deferred", 1], ["its hand-off answers it, and a read fails", "taken", 1], ["one that waits for the window", "unsent", 1], ["two that wait for the window", "unknown", 1], ["two that wait for the window", "taken", 3],
+      ["an answer in a turn of its own, and the host throws first", "taken", 1], ["one whose unit the transport holds", "unknown", 1], ["an answer in a turn of its own", "unknown", 1, 2], ["an answer in a turn of its own", "unsent", 1, 2], ["its hand-off answers it", "unknown", 1, 2], ["one that waits for the window", "unsent", 1, 2]] as [string, string, number, number?][]) {
+      row = errors ?? 1;
+      const { calls, bad } = run(stage, how, Infinity);
+      if (bad || calls < 20) return { bad: `${stage}, '${how}', with no cut: ${calls} calls, ${bad ?? "too few"}`, runs };
+      for (let n = 1; n <= calls; n += every) { runs++; const r = run(stage, how, n); if (r.bad) return { bad: r.bad, runs }; }
+    }
+  } finally { armed = false; for (const f of back.reverse()) f(); console.error = tell; }
+  return { bad: null, runs };
+}
+
 const PEERS = ["type Id = opaque contract D { message Inc message Done queue 2 protocol { initial I I ? Inc -> W W ! Done -> I } } contract P { key k: Id message Q message R queue 1 protocol { initial I I ? Q -> A A ! R -> E } } contract O { key exchange message Out message Late queue 9 protocol { initial I I ? Out -> A A ? Out -> A A after 5ms ! Late -> E } } service S { provides a: D dedup provides p: P max 3 requires o: O time { timer lag 1ms } }",
   "component C for S { on a?Inc { send a!Done send o!Out send o!Out } on p[k]?Q { send p[k]!R } on o?Late { } }"] as const;
 /** What a step leaves behind. A getter of the host's options, read while a step is written, delivers to another instance and then throws: no id is given twice. And what a step takes away is held by nothing of the instance, whether the step was done or undone */
