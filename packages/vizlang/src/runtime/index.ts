@@ -66,7 +66,7 @@ import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHos
 import { bare } from "./store/plain.js";
 import type { Json } from "./store/canonical.js";
 import { VERSION } from "../version.js";
-import { TraceLines, componentPart, headerOf, keeping, saidDone, tapOf, violationOf, type Kept as Told, type Loss, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
+import { HOST, TraceLines, componentPart, headerOf, keeping, saidDone, tapOf, violationOf, type Kept as Told, type Loss, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
 export { traceFile, traceFiles, type EntryKind, type TraceAct, type TraceAnswered, type TraceEntry, type TraceHeader, type TraceMessage, type TraceReply, type TraceSent, type TraceSink, type TraceStep, type TraceViolation } from "./trace.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
 
@@ -2485,7 +2485,7 @@ export class Runtime {
       if (!isA(e, AnswerStop)) { const threw = this.threwIn(made); throw threw ? threw.e : e; }
       if (!isA(e.cause, RuntimeErr)) throw e.cause;
       const v: Violation = { kind: "runtime_error", message: describeThrown(e.cause), ...errorCode(codedOf(e.cause)) };
-      if (ofHost(e.cause)) refusing.add(v);
+      if (ofHost(e.cause) || HOST.has(v.code ?? "")) refusing.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       this.traces(entity, inst, hold, fresh, { outcome: "violation", violation: v });
@@ -2526,6 +2526,7 @@ export class Runtime {
       const copy = copyOf.get(this.opts)?.(entity);
       if (copy !== undefined) v.copy = copy;
       if (threw) refusing.add(v);
+      if (HOST.has(v.code ?? "")) refusing.add(v); // (a value of `fresh` that `new` cannot be)
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       if (trace && r.calls) trace.calls = r.calls;

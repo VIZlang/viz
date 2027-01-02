@@ -143,7 +143,7 @@ export function componentPart(s: State, sem: Semantics): Json {
 
 /** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives. (The last two codes are of a value of the host's own `fresh`, where a `new` of the model gives
  *  an opaque value that its state does not have) */
-const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer", "runtime.new_not_fresh", "runtime.not_opaque"]);
+export const HOST: ReadonlySet<string> = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer", "runtime.new_not_fresh", "runtime.not_opaque"]);
 export const violationOf = (v: { kind: string; code?: string }): TraceViolation => ({
   ...JSON.parse(JSON.stringify(v)) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
 });

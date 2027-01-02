@@ -180,7 +180,8 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   The `breach` in an answer no longer has what a `pure` external answered under `checkPure`: it says that it gave two answers, and `onBreach` has the values.
   A body whose reading fails in the engine (longer than its longest text, under a large `maxBody`) is answered 400 `"the body could not be read"`.
 - **An error that an external let through could be told to nobody.** Without `authenticate` or `cors`, a request's step refused for a `RuntimeError` that an external predicate let through was answered 500 `violation`, and a host with
-  no `onViolation` heard nothing of it. Now `onRequestError` is told, once, with a `RefusedStep` (its message has the kind and the code only), by default standard error, as with `authenticate` or `cors`.
+  no `onViolation` heard nothing of it. Now `onRequestError` is told, once, with a `RefusedStep` (its message has the kind and the code only), by default standard error, as with `authenticate` or `cors`. So is a step that is refused for what a function of the host gave and did not throw:
+  an external that is missing, returns what is no boolean or answers in two ways under `checkPure`, and a value of `fresh` that `new` cannot be.
 - **An error that `fresh` threw could be told to nobody.** With neither `onViolation`, `authenticate` nor `cors`, a request's step refused for it was answered 500 `violation`, and the host heard nothing. `onRequestError` is told, once, as for an
   external. `onViolation` has the text of what was thrown, also of a string or a symbol, and a thrown `null` is told as `null`; before, the text was missing or was that of an error of the runtime. A `RuntimeError` with a `message` or a `where` that JSON cannot
   write was answered `"outcome": "error"` by `serveDurable` and told twice; it is a `violation` as the others, 500 as before, and told once.

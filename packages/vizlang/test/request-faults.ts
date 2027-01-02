@@ -525,6 +525,17 @@ async function madeValues(tmp: string, R: Any, H: Any, Store: Any): Promise<stri
       const nothing = await post(9, "undefined");
       ok = () => true;
       if (nothing.status !== 500 || !nothing.body.includes('"the step failed"') || told.length !== 1 || lines.length || !says(told[0]).endsWith("undefined")) bad.push(`${mode}: an external that throws undefined is answered ${nothing.status} ${nothing.body}, and told as ${JSON.stringify([...told.map(says), ...lines])}`);
+      // a step refused for what a function of the host gave, and did not throw: an external no boolean, `fresh` a value that the instance holds
+      for (const [code, n] of [["runtime.adapter_not_boolean", 9], ...(avoid ? [] : [["runtime.new_not_fresh", 1]])] as [string, number][]) {
+        gives = () => "#held";
+        if (n === 1) await post(n, "held");
+        ok = (() => "yes") as never;
+        told.length = seen.length = lines.length = 0;
+        const r = await post(n, code), its = [...told.map((e: Any) => `${e instanceof H.RefusedStep} ${e.violation?.code}`), ...seen.map(() => "seen"), ...lines];
+        gives = value;
+        ok = () => true;
+        if (r.status !== 500 || !r.body.includes(code) || its.length !== 1 || its[0] !== (heard ? "seen" : `true ${code}`)) bad.push(`${mode}: a step refused with ${code} is answered ${r.status} ${r.body}, and told as ${JSON.stringify(its)}`);
+      }
       // what `fresh` threw in a step of another instance, made by an external, is not of the step that called it, refused for its own value
       told.length = seen.length = 0;
       let inner = "";
@@ -626,6 +637,8 @@ const MUTATIONS: Mutation[] = [
   { name: "serveDurable gives the text of the engine at the names of the fields", file: HTTP, from: "values = fieldsOf(p, port, msg, body); } catch (e) { unread(e); return; }", to: "values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the names of the fields is answered 400 .*s3cret/ },
   { name: "serveDurable gives the text of the engine at the fields of a unit", file: HTTP, from: "try { msgs = messagesOf(p, port, body); } catch (e) { unread(e); return; }", to: "try { msgs = messagesOf(p, port, body); } catch (e) { reply(400, { error: describeThrown(e) }); return; }", fails: /^serveDurable: an error of the engine at the fields of a unit is answered 400 .*s3cret/ },
   { name: "a step refused for what fresh threw is told to nobody", file: RUN, from: "      if (threw) refusing.add(v);\n", to: "", fails: /^serveHttp, fresh: an Error at a message is told as \[\], not/ },
+  { name: "a step refused for what an external gave is told to nobody", file: RUN, from: 'if (ofHost(e.cause) || HOST.has(v.code ?? "")) refusing', to: "if (ofHost(e.cause)) refusing", fails: /^serveHttp, fresh: a step refused with runtime.adapter_not_boolean is answered 500 .*, and told as \[\]$/ },
+  { name: "a step refused for a value that fresh gave is told to nobody", file: RUN, from: '      if (HOST.has(v.code ?? "")) refusing.add(v); // (a value of `fresh` that `new` cannot be)\n', to: "", fails: /^serveHttp, fresh: a step refused with runtime.new_not_fresh is answered 500 .*, and told as \[\]$/ },
   { name: "what fresh threw is read by its message alone", file: RUN, from: "r.message = describeThrown(threw.e); ", to: "", fails: /^serveHttp, fresh: a text at a message is told as \["refused undefined"\]/ },
   { name: "a where of what fresh threw is the component's", file: RUN, from: " r.where = undefined; }", to: " }", fails: /^serveDurable, fresh: a RuntimeError with a where that no JSON has at a message is answered 500 .*the step failed/ },
   { name: "an undefined that fresh or an external threw is no error to serveDurable", file: DUR, from: "const e = u === undefined ? new Error(\"the step threw undefined\") : u;", to: "const e = u;", fails: /^serveDurable, fresh: undefined at a message is told as/ },
