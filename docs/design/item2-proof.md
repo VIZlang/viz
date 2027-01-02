@@ -148,14 +148,14 @@ the same entry is the same bytes everywhere). Its fields:
 | `form` | 1, the number of the form of the entry (2.6) |
 | `x`, `v`, `c`, `g` | the instance, the version the commit wrote, its commit id, the generation of its run |
 | `hprev`, `hstate` | as in the commit record (durable-proof.md 2.1), with I2-F5's fix (`hprev` is the `hstate` of the commit that wrote the state record read): the chain the checker verifies (W2, section 2.4) |
-| `kind` | what the commit is of: `delivery`, `unit`, `dead_letter`, `timer`, `timeout`, `settlement`, `observation`, `refusal`; `start` and `log` are reserved (2.6) |
+| `kind` | what the commit is of: `delivery`, `unit`, `dead_letter`, `timer`, `timeout`, `settlement`, `observation`, `refusal`, `log`; `start` is reserved (2.6) |
 | `steps` | one step for each step of the model that the commit keeps, in order, whatever the kind (R1 below); their fields are in the next table |
 | `answered` | the deliveries of its input that made no step of the model: a copy that the response index or the broker's ledger answered, a report of the broker that changes nothing of the component. Each has its `port`, `key`, `id`, `outcome`, and the `reason` or the `code`. They bind nothing |
 | `settles` | the messages that it settles by a word from outside the instance: their `queue`, the outbox `keys` (none in the log of the in-process runtime), the `ids` (a copy's `ref`), and `how`: `taken`, `lost`, or `unknown`, for an answer to a broker that does not have the message any more (rule 11 of f9-redelivery-proof.md, or a count that was behind), for a message that `serveHttp` gives up as it closes while a try of it may be taken, and for one on a port with no URL that the answer to a request has (4.8). `operator` (the `unit`, the `reason`, the instant `at`) says that the word is a person's; `rejected` and `unread` say what the receiver did with them as the transport has it, and bind nothing |
 | `left` | the messages that it took off their queues with no word of a transport: their outbox `keys` and `ids`. A lazy receipt, or a late `Ack` that the broker passed |
 | `counted`, `beyond` | the copies the commit counted before a hand-off again (Theorem 1'): each copy's outbox `key` and message `id`; and, where they go past the `dup` budget or are out of place, the `id` of that finding and the number of `copies` past it |
 | `losses` | the losses that the commit counted against the `loss` budgets (Q12): the `port`, `key`, and the `id` of the message; `n`, 1 for a message of the component settled `lost` or an answer that a broker refused, and for a message of a broker the number of its sends that reached no step; `over`, how many of them are past the budget, and then `finding`, the id of their breach (4.8) |
-| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone. No version writes it yet |
+| `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone (each is `true`, or is not there). Where the step is refused the entry is a `refusal`, and has no place: the message comes again |
 | `readings` | for `observation`: the counters' readings the monitors kept (`observeLines`), and the ledgers' changes: data of the monitors, which bind no counter of the model (3.1) |
 | `refusal` | for `refusal`: `steps`, what was tried and is not kept, each with no `after` (the state is the one before), the last one with the outcome `violation`; and the `violation` (`kind`, `property`, and for a `runtime_error` its `message`, `where`, `code`, `values`; `copy`, the id of a copy that no `dup` is left for; `host`, when no step of the model gives it, 3.2) |
 | `breach` | the breaches the commit recorded, each with its id (PO11 restated) |
@@ -333,6 +333,11 @@ and the entry; it says the log or the store is damaged, not that the run left th
   runtime keeps the id for as long as the record. The runtime keeps the last `records` records of the port besides those that the model keeps and those that Lemma D2 of durable-l0.md names, and which ones these are is not in the trace (3.1): so there W4 takes an id again from where its record *may* have gone, which is after `records` further messages with a record on its port
   and more than `ids` ids (a copy whose record alone has gone is not run: Q10, and L0-F29 for the runtime in process). What it does not see there is an id that is taken again although its record was still there, past so many messages (section 9, "An id that is taken again while its record is kept"). A port with request clauses has `dedup`, and a
   request that it rejects has a record too.
+  *A message from a log* has no id: its log and its place name it. A port reads one log, in all entries of the store.
+  For each key of an instance each place is after the one before it: in a later life of the log, or in a later layout of
+  the same life, or in the same piece at a greater offset. With `held` it is the same place as the one before it, and
+  without `held` it never is. A place that is further on than it was is seen at the next message of its key, and not
+  in the last entry of a key: how far a key has come is in the log of the store, and not in the trace.
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with (a message that is taken again, as W4 allows, has a new record, with the replies of that take); on a port with `redeliver` one `Ack` more may be among them, since the record takes the late `Ack` of its
   message (rule 12 of f9-redelivery-proof.md).
@@ -358,7 +363,9 @@ and the entry; it says the log or the store is damaged, not that the run left th
 - **W8, breaches.** Each breach id appears with one content.
 
 Before any of them, an entry that this version cannot read is no entry of a well-formed log (2.6): a `form`, a `kind`, an
-act or an outcome that it does not know, a `start`, a `short` one. Nor is a line that is damaged: one with a field that these rules read and that is not what it is in form 1 (a list that is no list, a number that is no whole one), a step on a port that the service does not have, a delivery with no message. It is refused under `form`, by the name of the field, since the rules below would skip it or stop with an error of their own.
+act or an outcome that it does not know, a `start`, a `short` one. Nor is a line that is damaged: one with a field that these rules read and that is not what it is in form 1 (a list that is no list, a number that is no whole one), a step on a port that the service does not have, a delivery with no message,
+a message from a log on a port that reads none, or one whose entry has any other step than its one delivery on that
+port (of `Truncated` with a `mark`, and of another message without). It is refused under `form`, by the name of the field, since the rules below would skip it or stop with an error of their own.
 
 **Lemma W' (the runtime writes well-formed logs).** Under SA1 to SA4, every log the durable runtime and its exporter
 write passes W1 to W8, where no run that exported nothing kept fewer ids or records than the headers say (section 9, "The horizons of a run that exported nothing"). *Proof.* W1: an entry is a function of its record (2.2), and records are insert-only (2.1). W2:
@@ -367,7 +374,11 @@ record's own commit entry of `live` left empty (I2-F5's fix), which is the input
 record computed its `hstate` (`prepare` in `src/runtime/store/rule.ts`); the record read is the one written (SA3). W2's
 head: the state record is the one the last commit wrote, and the same input gives its `hstate`. W3: SA2g. W4: the
 runtime takes an id once while it has it (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4). It gives a port's ids their numbers in the order of its steps, each of which has its entry, and lets go of the oldest past the horizon, so the checker's count is the runtime's; on a `dedup` port an id goes with its record at the earliest, and that is
-one of the last `records` of the port until so many messages more have one. The exception is a
+one of the last `records` of the port until so many messages more have one.
+A log gives a key the first of its messages that is not done, and those that are done are all before it (Lemma 2 of
+log-proof.md; their order is that of Lemma 1 of 0.4-log.md). While an instance holds a message its key is given no
+other, and that one with `held`. And a port that reads a log goes over to no other one while its instances are there
+(`runtime.log_group`, in the spec and in 4.4 of 0.4-log.md). The exception is a
 `provides` port without `dedup`, where a copy runs the handler and the runtime looks for its id in `near`, recording
 the breach when it is not there, unless the port's order allows it and the commit that first took the id, which the
 response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
@@ -403,8 +414,10 @@ The runtime itself reads back `first` alone, which an entry may lack, so a store
 
 **Reserved in form 1.** The kind `start`, with `instance`: the whole instance as it was at its version, with which the
 trace of an instance begins when the trace was turned on after its first step. No version writes it yet; a reader of 0.2.0 that finds one says that the trace starts
-in the middle, which it does not check, and not that it does not know the word. The kind `log`, with the field `log`, for a port at a log:
-a message that a step appends to a log is in its `sent` as any, and has no outbox entry.
+in the middle, which it does not check, and not that it does not know the word.
+
+**A port at a log.** A message that a step appends to a log is in its `sent` as any, and has no outbox entry: the commit of the step puts it there, so no settlement of it is waited for
+(W6 passes over it). What a component answers to a log (its `Ack`) is in the `events` alone: the same commit has taken it.
 
 ## 3. PO4: trace checking
 
@@ -1045,6 +1058,28 @@ taken. Until then the run reports it once as a unit that is handed again beyond 
 Open item, older than this count, with its solution: on a port with no URL such a unit settles as `unknown`, by the input
 that its commit record has. `test/unit-http.ts` (`homeless`, and `unheard` for an answer that nobody can have) has each row of the table over HTTP on both hosts.
 
+**A loss that waits for the disk.** In a folder with a log a full disk does not end the run, and the answer of a transport
+is kept until there is room (durable-proof.md 3.9). Each try makes the settlement anew, from the instance as the store has
+it, and nothing is left of a try that found no room. So the loss is counted by the commit that writes it: once, against
+what is left of the `loss` by then, and `message_lost` and `losses` come with that commit and no earlier. The same holds
+for a step that shows a loss and finds no room.
+- *Another one settles the message meanwhile.* Then nobody writes the answer, and what that one says counts: a later
+  message of the peer and a contract timeout count nothing, and the word of a person counts if it is `lost`. Of a unit
+  that is settled in part, the rest counts.
+- *An answer to a request had the message.* That is a mark on the hand-off, and the try that writes the answer has the same
+  hand-off: the message settles as `unknown` then too.
+- *The run ends before there is room.* The answer goes with it, and so does the mark. The next run does not know whether
+  the message was handed to somebody, so it counts nothing and tells of no loss (Lemma U), also where there was one. On a
+  port with no URL the unit then stays in flight, as in the open item above.
+
+**A port at a log.** Its messages are in no count, and no `loss` can be declared for it. What a step appends, and its
+`Ack` or `Nack` to a log, is taken by the commit of that step: it is on no queue, and no transport has a word to say of
+it. Such an `Ack` ends no job of a broker, so a message beside it that a broker refuses is a loss as any other. What a log
+gives again is no send that reached no step: a log counts no sends. A `Truncated`, in the place of messages that left the
+log by its age or for its room, is a message of the contract and no loss. And nobody reads in an answer what a step on a
+message of a log sends, so on a port with no URL it is lost. `test/log-durable.ts` (`lost`) has a story for each of these,
+and for each way of a loss that waits for the disk.
+
 **Who is told.** A settlement finds a loss, so the result of no step has the breach. `onBreach` is told, in the durable
 mode with its id. A host with no `onBreach` reads it on standard error under both adapters, and `Runtime.settle`
 returns it to a host that settles by itself (docs/spec.md, "Breaches").
@@ -1187,7 +1222,7 @@ these rest):
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
 | G10 | the trace checker: (i) the log of every run of G1, G1' and G9 accepted (Corollary 4.1), its witness replayed by `viz run`; (ii) every mutated log (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; (iii) the bounded check PO4-B (7.3) | PO4 |
-| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`) | PO4 |
+| G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`). With a log: each part of what an entry says of it, damaged, and a place that no run can have; an export that stops at its limit between two of its steps, a file that fails at one, and a unit that is refused with no line (`test/log-durable.ts`) | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
 ### 7.2 The mutations

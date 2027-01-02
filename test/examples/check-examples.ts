@@ -34,6 +34,9 @@ const EXPECTED: Expect[] = [
   { service: "prorated-refund/service.viz", component: "prorated-refund/component-ceil-extra-day.viz", result: "violation", kind: "property", property: "refund_cap", states: 409 },
   { service: "daily-cutoff/service.viz", component: "daily-cutoff/component.viz", result: "proved", states: 1143 },
   { service: "daily-cutoff/service.viz", component: "daily-cutoff/component-next-van.viz", result: "violation", kind: "property", property: "promise", states: 1096 },
+  { service: "order-log/shop/service.viz", component: "order-log/shop/component.viz", result: "proved", states: 12 },
+  { service: "order-log/parcels/service.viz", component: "order-log/parcels/component.viz", result: "proved", states: 24009 },
+  { service: "order-log/parcels/service.viz", component: "order-log/parcels/component-ack-anyway.viz", result: "violation", kind: "property", property: "packed_first", states: 3 },
   // only the named zone shows the defect: with vans 24 hours apart the same component is right
   { service: "daily-cutoff/service.viz", component: "daily-cutoff/component-next-van.viz", change: ["zone Europe/Paris", "zone +01:00"], result: "proved", states: 1111 },
 ];

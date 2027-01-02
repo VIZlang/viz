@@ -559,7 +559,7 @@ class Later extends Counted {
   static old(s: Later): Later { const o = new Later(); Object.assign(o, { of: s.of, knows: false }); return o; }
   private known(D: Snapshot): Snapshot { if (!this.knows || !D.state) return D; const { needs: _, ...payload } = D.state.payload as Record<string, Json>; return { ...D, state: { ...D.state, payload } }; }
   override read(x: string) { return this.known(super.read(x)); }
-  override get look(): Store["look"] { const l = super.look; return l && (() => { const at = l(); return { list: () => at.list(), read: (x) => this.known(at.read(x)) }; }); }
+  override get look(): Store["look"] { const l = super.look; return l && (() => { const at = l(); return { id: () => at.id(), list: () => at.list(), read: (x) => this.known(at.read(x)) }; }); }
   override commit(x: string, expect: number, g: number, T: Txn) { return super.commit(x, expect, g, this.needs === undefined ? T : { ...T, state: { ...T.state, payload: { ...(T.state.payload as object), needs: this.needs } as Json } }); }
 }
 /** item9-proof.md 3.14: a payload that names a member this version does not know */

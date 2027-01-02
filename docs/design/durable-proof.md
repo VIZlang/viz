@@ -992,6 +992,49 @@ would go off at once, be refused again, and find the mark an error had made agai
 hand-off, say: without end, and without a pause.) Nothing is lost: the mark stays until an entry pays. A request, and
 a firing whose step is taken, are the instance's work and no retry: they pay, and a timer due goes off once for each.
 
+*A full disk, in a folder with a log.* There the store answers `full` and the run goes on (log-store.md, section 6).
+This is of a log alone: without one a full disk ends the run, that of `serveDurable` too, and the next run goes on from
+what is on record. Two commits are for a unit, and have nobody who sends them again: the settlement, once its receiver
+has answered, and the count of its copies, before it is handed again (3.5). `full` says that nothing was written. So
+what the receiver answered is still known, and the runtime acts on it as soon as it can, and on nothing else.
+
+- *What is kept is the answer, and not the commit that was made of it.* The unit stays in flight, and nobody hands it
+  again. Each later try judges the answer by what is on record then, as the first one did: which entries of the unit
+  are unsettled, R3's fence, the binding of the port (durable-op6.md 11.2), D-FT-1. So an answer of a receiver's run
+  that is stale by then settles nothing: the outcome is unknown, and the unit is handed again, as if the answer had come
+  then. An attempt ends by its answer, so a later one of the same attempt is not heard, as at any time.
+- *Each answer that settles a unit is kept:* `taken`, `lost`, `absent` and `kept`. The others have nothing to write:
+  `unknown`, `unsent` and `deferred` leave the unit in flight, and `fenced` ends the run. No answer has a message of the
+  peer in it. What the peer says next is a message with a step of its own, for which there is no room either: it is
+  `deferred` (503), nothing of it is kept, and the peer sends it again.
+- *It waits in the line of the steps that the disk had no room for* (log-proof.md 6), with one place for each queue, and
+  so does the count of copies. The unit is held there, so no wake hands it or asks the disk. A step taken on `x` tries
+  it once at its end, and not in its turn: that step has just found room. `x` is marked and the host is told (`onOwed`)
+  as with an error of the store, and the wake that follows gives the timers and the breaches, which need no room. But it
+  is a wait and no error: the entry that met it goes on, and throws nothing for it.
+- *It leaves the line* once it is written, and once somebody else has settled the unit: the step of a later message of
+  the peer, a timeout, the operator. Where another error of the store, or one of the runtime itself, cuts its try, it
+  leaves too, and what is said above of such an error holds, as if it had cut the answer as it came: the outcome is
+  unknown and the host is asked for the next hand-off, or `x` is owed. The next one in the line has its turn at once.
+- *A message that was lost is counted once,* by the commit that writes it, and the breach `message_lost` is told then: a try
+  without room leaves no count, and tells nothing (item2-proof.md 4.8, "A loss that waits for the disk").
+- *What somebody calls for waits in no line:* the operator's `settleUnit`, and a `tick` that has something to write. The
+  call throws, and its error says that nothing was written and that nobody tries it again. The operator gives the command
+  again once there is room, and the next tick finds the same again.
+- *A run that ends meanwhile loses nothing.* The unit is unsettled on record, so the next run hands it again. It is a
+  copy, and to a receiver that acts on copies it is counted as one first, with the count that is on the disk: within the
+  port's `dup`, or told as beyond it. So for each end of a run the peer has the message at most once more.
+
+The next unit of the queue waits until the commit is written, as it must. Once there is room that takes at most a
+second, until somebody in the line asks again, and then the commits of those before it in the line, with no pause
+between them. (Shown before this was so: the answer was given up, and the unit handed again after each `retryDelay` for
+as long as the disk was full. A VIZ receiver had 800 requests for 50 messages in seven seconds. Any other had each
+message twice, once there was room, and the host was told of a breach, a copy beyond the port's `dup`, that the runtime
+alone had made.) Checked by `test/log-durable-kept.ts`: who tries and when, each kind of answer, all that can come
+between two tries, a unit that is settled in part, a stop and a kill meanwhile, what an operator is told and that nobody
+tries the command again, and an error of the runtime at each internal call of three tries: as the answer comes, in the
+line without room, and in the line with it, there also of a message that was lost.
+
 *Where an error goes.* One of the store or of the clock is thrown by the entry it cut, and `x` is marked. One of the
 host's callbacks in lines 4 to 6 is an error of the host (rule H): it cuts nothing else, a timer or a breach it refused
 is not marked again (the host has its error), and the first is thrown at the end. *An entry loses no error.* Each one it
@@ -1068,9 +1111,10 @@ The host has one duty: each time it is told, it wakes the instance once, later (
 on: a wake inside another's window finds the instance held), whatever other entry it expects, since that one may not pay
 (a firing whose step is refused, as said above). A wake that such an error cuts tells it again. The HTTP adapter does so
 after `retryDelay`, again while the store (or what cut the publisher) goes on throwing, one such wake per instance at a
-time: so, while the run acts on `x`, a unit in the store has an attempt in flight, a wake to come, or a hold the host
-was told of. At the restart an error of the store or of the clock on one instance, once every instance has passed its
-check, is such an error too: that one stays owed, the others are paid, and the adapter serves.
+time: so, while the run acts on `x`, a unit in the store has an attempt in flight, a wake to come, a hold the host
+was told of, or a place in the line of a full disk. At the restart an error of the store or of the clock on one
+instance, once every instance has passed its check, is such an error too: that one stays owed, the others are paid, and
+the adapter serves.
 
 *Why it is right.* (1) *Nothing due is left out.* Each of the three is read from the state line 2 or a publisher
 checked, and not from the memory of the entry that was cut; an entry that throws before its commit changed nothing, and
@@ -1143,6 +1187,8 @@ is, one for each name, so a step that cancels it or sets it anew takes it away, 
 which arms it itself, and the shutdown (rule S). And it has the generation of the try before, by which the runtime
 discards it once the step is taken, or another generation is armed. So the step is taken once at most, and made again only
 after a refusal, which changed nothing of the state: a run with the tries is one in which the timer fired at the last.
+Where the step had waited for room in a log, or on the disk, and is refused so in a turn of the logs, its host holds no
+timer any more. There x is marked, and the payment gives it back (log-proof.md 6, RD6).
 Where `fresh` or an external throws, no rule here tries it again: open item B24 of f9-redelivery-proof.md, 9.12. (A
 payment made for another error arms the timer once more, since the state holds it as due, and so does the restart of the
 next run.)
@@ -2392,7 +2438,8 @@ as it was. durable-op6.md 4.5.) SA1 and SA2 hold in the process by this structur
    report). An `OPEN` frame starts a run; a `COMMIT` with the nonce of a run older than the last `OPEN` is a second
    writer: stop and report. With fencing (durable-op6.md 4.4), each segment is read up to its seal, a frame beyond it
    is void (a notice), a `COMMIT` must carry its segment's generation, and nothing is truncated: a torn tail is
-   classified as below and left outside the seal.
+   classified as below and left outside the seal. (A store with logs may cut off what is behind a seal when the disk is
+   full, once the seal is durable: log-store.md, section 6.)
 3. At the first frame that is incomplete or whose hash fails (the steps below describe the layout without fencing;
    with fencing nothing is truncated and the side file is linked, not renamed: 6.7, facts 1 and 6, and durable-op6.md 4.4):
    - if a valid frame follows it, in its segment or a later one, it is **damage inside the log**: stop and report (a
@@ -2558,7 +2605,8 @@ index, which is what the engine serves. Six facts, each a property of the code:
    every recovery classifies the side files again and quarantines their instances, so the quarantine outlives the
    compaction that deletes the segment; a header that does not hold, over bytes not zero where a crash leaves none,
    is damage and stops recovery (a crash never cuts a header, 6.3: it leaves a header whole, or zeros). Every seal is
-   `fdatasync`ed before the next is appended, so a crash tears at most the last frame. Nothing is truncated.
+   `fdatasync`ed before the next is appended, so a crash tears at most the last frame. Nothing
+   within a seal is truncated, and what is behind one only on a full disk, in a store with logs (log-store.md, section 6).
 
 **The crash points**, as G4 enumerates them (before every file operation of two runs, of their fences, compactions,
 stop records, clean stop and lock, and inside recovery itself):
