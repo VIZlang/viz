@@ -33,7 +33,7 @@ export function answeredWith<T>(runtime: object, entity: string, entry: () => T)
 }
 export const isAnswering = (runtime: object, entity: string): boolean => answering.get(runtime) === entity;
 /** The messages that the answer to a request has, for its sender to read: the step that took the request sent them on the same port, in the same conversation. Where that port has no URL they are
- *  not lost (docs/design/item2-proof.md 4.8). None on a port with `redeliver`, whose broker takes an answer to a delivery by that answer's own request. Of the durable runtime also each hand-off (`HandOff`)
+ *  not lost (docs/design/item2-proof.md 4.8). No `Ack` and no `Nack` to a broker is one, which takes it by its own request alone. Of the durable runtime also each hand-off (`HandOff`)
  *  all of whose messages are such ones, and were committed by this run */
 export const inAnswer = new WeakSet<object>();
 /** the hand-offs of those that the adapter answers as `lost` since their port has no URL: settled, but as no loss */

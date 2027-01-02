@@ -502,7 +502,7 @@ async function overHttp(mod: Mod): Promise<string | null> {
       if (how !== "long" && !(await comes(() => !left(), () => got.length))) return `over HTTP, ${how}: ${left()} messages are left`;
       for (const t = Date.now(); left(); await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 600_000) return `over HTTP, ${how}: ${left()} messages are left`;
     } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
-    const kinds = told.map((t) => (t.includes("a copy out of place") ? "out of place" : /is settled lost/.test(t) ? "lost" : t.split(":")[0])), want = how === "cut" ? ["out of place"] : how === "refuses" ? ["lost", "lost", "lost", "ack_refused"] : [];
+    const kinds = told.map((t) => (t.includes("a copy out of place") ? "out of place" : /is settled lost/.test(t) ? "lost" : t.split(":")[0])), want = how === "cut" ? ["out of place"] : how === "refuses" ? ["lost", "message_lost", "lost", "lost", "ack_refused"] : [];
     if (kinds.join() !== want.join()) return `over HTTP, ${how}: the host is told ${told.join(" | ") || "nothing"}`;
     if (got.join() !== [...(how === "cut" ? ["More"] : []), ...all.map((x) => x.split("(")[0])].join()) return `over HTTP, ${how}: the broker got ${got.join()}`;
   }

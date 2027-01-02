@@ -2494,8 +2494,9 @@ export class Runtime {
       // F1: a replay's copy has the id of the reply it repeats, and an identity of its own to be settled by: a late
       // settlement of the original changes nothing of the copy
       if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;
-      if (act.type === "deliver" && qk === this.qkey(i, key) && !this.redelivers(j) && isAnswering(this.self(), entity)) inAnswer.add(o);
-      if (this.redelivers(j) && (om.m === "Ack" || om.m === "Nack")) {
+      const toBroker = this.redelivers(j) && (om.m === "Ack" || om.m === "Nack");
+      if (act.type === "deliver" && qk === this.qkey(i, key) && !toBroker && isAnswering(this.self(), entity)) inAnswer.add(o);
+      if (toBroker) {
         const a = inst.broker!.work.get(qk) ?? { d: 1 };
         o.answers = { ...(a.id !== undefined ? { id: a.id } : {}), ...(a.enq !== undefined ? { enqueued: a.enq } : {}), ...(a.rec !== undefined ? { receipt: a.rec } : {}), delivery: a.d, stale: !!om.g };
         if (!om.g) {
@@ -3480,17 +3481,26 @@ export class Runtime {
         if (kept.on === a.d) { delete kept.own; delete kept.on; }
         if (!a.aft && a.sp === undefined) this.loses(inst, i, key, "Ack", { id: a.id, d: a.d }, id, fresh);
       } else if (this.spends(inst, fresh, i, key, id, 1)) this.tell(inst, fresh, "ack_refused", i, key, { id: a.id, d: a.d }, "the broker holds the message, and did not take its Ack, which the step sent that took the delivery; the port has no 'loss'");
-    } else if (a.d >= (this.brokerOf(i)!.deadLetter ?? Infinity)) saved(inst.broker!.kept.get(qk)!).no = a.d;
+    } else if (a.d >= (this.brokerOf(i)!.deadLetter ?? Infinity)) { const x = saved(inst.broker!.kept.get(qk)!); x.no = a.d; x.nack = id; }
   }
-  private nackRefused(inst: Instance, i: number, key: Value | undefined, id: string | undefined, d: number, fresh: string[]): void {
+  /** `who`: the `Nack` itself, which answered the delivery `d` of the message `id` */
+  private nackRefused(inst: Instance, i: number, key: Value | undefined, id: string | undefined, d: number, who: string, fresh: string[]): void {
     if (this.unconfirmed.has(fresh)) return;
-    if (this.hasFault(i, "loss")) this.loses(inst, i, key, "Nack", { id, d }, `${id ?? ""}#${d}`, fresh);
-    else if (this.spends(inst, fresh, i, key, id, 1)) this.tell(inst, fresh, "nack_refused", i, key, { id, d }, "the Nack of the last delivery was settled as lost, and the Ack of that same delivery as taken; the port has no 'loss'");
+    if (this.hasFault(i, "loss")) this.loses(inst, i, key, "Nack", { id, d }, who, fresh);
+    else if (this.spends(inst, fresh, i, key, who, 1)) this.tell(inst, fresh, "nack_refused", i, key, { id, d }, "the Nack of the last delivery was settled as lost, and the Ack of that same delivery as taken; the port has no 'loss'");
+  }
+  /** Whether the broker may have been done with the message that it holds for the conversation `qk` before the one at `at` of the queue `ids` came, which is no answer: by an answer that came first and has no word yet, by the `Nack` of the last
+   *  delivery, also one that it refused, or, for a `dup`, past what was on its way after that delivery. Such a message is stale, and is taken with no effect (rule 8 of f9-redelivery-proof.md): that it was refused shows no loss */
+  private doneBefore(entity: string, inst: Instance, i: number, qk: string, ids: readonly string[], at: number): boolean {
+    const x = inst.broker!.kept.get(qk), N = this.brokerOf(i)!.deadLetter, last = (d: number) => N !== undefined && d >= N;
+    if (!x) return false;
+    if (x.no !== undefined || (last(x.d ?? Infinity) && this.hasFault(i, "dup"))) return true;
+    return [...inst.broker!.ans].some(([y, a]) => (a.ack || last(a.d)) && !a.had && a.sp === undefined && this.isHeld(x, a) && (a.off === qk || (this.handed(entity, y) && ids.slice(0, this.inOrder(i) ? at : undefined).includes(y))));
   }
   /** The broker took the `Ack` `a`, of the last delivery: it is told of a `Nack` of the same delivery that it had refused, and those that have not settled are kept, to be told of then */
   private nacksLeft(inst: Instance, i: number, qk: string, kept: Kept, key: Value | undefined, id: string, a: Answered, fresh: string[]): Pick<Over, "w"> {
     if (this.hasFault(i, "dup")) return {};
-    if (kept.no === a.d) { this.nackRefused(inst, i, key, a.id, a.d, fresh); return {}; }
+    if (kept.no === a.d) { this.nackRefused(inst, i, key, a.id, a.d, kept.nack!, fresh); return {}; }
     if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};
     const ids = [...inst.broker!.ans].filter(([x, y]) => x !== id && !y.ack && !y.h && y.d === a.d && this.isHeld(kept, y)).map(([x]) => x);
     return ids.length ? { w: { q: qk, d: a.d, ids } } : {};
@@ -3500,7 +3510,7 @@ export class Runtime {
     for (const [k, x] of inst.broker!.done) if (x.w?.ids.includes(id)) {
       const { q, d } = x.w;
       delete saved(x).w;
-      if (how === "lost") this.nackRefused(inst, i, this.keyIn(inst, i, q), (JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0], d, fresh);
+      if (how === "lost") this.nackRefused(inst, i, this.keyIn(inst, i, q), (JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0], d, id, fresh);
       return;
     }
   }
@@ -4551,8 +4561,8 @@ export class Runtime {
         // place without it has taken another of its kind already)
         inst.peer.set(qk, this.peerNorm(j, { ...was, log }, was.cfg.map(without(some)), fol?.map(without(false))));
       }
-      // (a replay's copy is none of the model's messages: its receiver ignores it)
-      if (how === "lost" && !this.unconfirmed.has(fresh) && !q[k]?.d && !this.redelivers(j)) this.loses(inst, j, this.sem.kind[j] === "keyed" ? conv as Value : undefined, q[k].m, { id }, id, fresh);
+      // (a replay's copy is none of the model's messages: its receiver ignores it. An answer to a broker is counted by what it was about: `refused`)
+      if (how === "lost" && !this.unconfirmed.has(fresh) && !q[k]?.d && (!this.redelivers(j) || (q[k].m !== "Ack" && q[k].m !== "Nack" && !q[k].g && !this.doneBefore(entity, inst, j, qk, ids, k)))) this.loses(inst, j, this.sem.kind[j] === "keyed" ? conv as Value : undefined, q[k].m, { id }, id, fresh);
       const last = !!inst.broker && this.redelivers(j) && this.answerSettles(entity, inst, s, j, qk, conv, ids, k, how, fresh);
       const gone: string[] = [];
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { this.leaves(inst, j, qk, q, ids, ids[x]); q.splice(x, 1); gone.push(...ids.splice(x, 1)); }

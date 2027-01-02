@@ -84,6 +84,8 @@ interface Host {
   unit?(): Promise<number>;
   /** in process only: the stored instance, and one put in its place */
   data?(): InstanceData;
+  /** in process only: what the trace has in `losses`: a message of the component, or what the broker calls one of its own */
+  lost?(): string[];
   put?(d: InstanceData): void;
   /** the run ends, and the next one on what it stored has another version of the program */
   becomes?(p: Program): Promise<void>;
@@ -104,10 +106,10 @@ const OURS: Under = { Runtime, DurableRuntime, MemoryStore, Engine, serveHttp, s
 const ABOUT = /: (message_not_run|message_run_as_copy|dead_letter_after_ack|dead_letter_again|dead_letter_out_of_order|dead_letter_inferred|acknowledged_dead|answer_in_time|broker_sends_lost|broker_sends|broker_places|message_id_reused|message_replaced|message_dropped|acknowledged_again|ack_refused|nack_refused|report_before_upgrade): |broke the property/;
 async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Promise<Host> {
   const notices: string[] = [], onNotice = (text: string) => { if (ABOUT.test(text)) notices.push(text); };
-  const breaches: string[] = [], violations: string[] = [], answers: Answer[] = [];
+  const breaches: string[] = [], violations: string[] = [], answers: Answer[] = [], lines: string[] = [];
   let gen = await generated(p), clock = 1000;
   const opts = {
-    ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onNotice, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); } }),
+    ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onNotice, trace: (l: string) => { lines.push(l); }, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); } }),
     output: (o: Outbound) => {
       went.set(o.ref ?? o.id, o.msg);
       if (o.port === "jobs") answers.push({ id: o.ref ?? o.id, msg: o.msg, key: o.key as string, of: o.answers?.id, enq: o.answers?.enqueued, ...(o.answers?.receipt !== undefined ? { rec: o.answers.receipt } : {}), nth: o.answers && String(o.answers.delivery), stale: o.answers && String(o.answers.stale), places: heads(o.places) });
@@ -146,6 +148,7 @@ async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Pr
     async settle(how = "taken") { const a = answers.shift(); if (!a) throw new Error("no answer to settle"); rt.settle("e", "jobs", a.id, how as never); again(); },
     async places() { const x = rt.places("e", "jobs"); return `${x.places}; at=${x.at}`; },
     data: () => JSON.parse(JSON.stringify(rt.exportInstance("e"))),
+    lost: () => lines.flatMap((l) => ((JSON.parse(l) as { losses?: { id?: string }[] }).losses ?? []).map((x) => went.get(x.id!) ?? x.id ?? "?")),
     put(d) { rt = new R(gen, opts as never); rt.importInstance("e", d); },
     async becomes(other) { gen = await generated(other); again(true); },
     async expire() {
@@ -1470,6 +1473,39 @@ const scripts: Script[] = [
     next = "ack"; await h.send("j1", { n: 1 });
     for (const msg of order) { h.answers.sort((a) => (a.msg === msg ? -1 : 1)); await h.settle(msg === "Ack" ? "taken" : "lost"); }
     is([kinds(h), h.breaches.every((b) => b.includes('id "j1"') && b.includes('key "#k"') && b.includes("delivery 1"))], [told ? "nack_refused" : "", true], "what the host is told");
+    is(h.lost!(), what.includes("`dup`") ? [] : ["Nack"], "what is lost, in the trace");
+  } })),
+  // A message beside the answers that the broker refuses (docs/design/item2-proof.md 4.8): a loss, but where the broker may have been done with the job before it came. Each move is a delivery with what its step does, a later step (`go`), the
+  // component's timeout, or a message with its word; `http`: the word is told over HTTP too, where nothing is handed before what is in front of it has its word, so more is known there
+  ...([
+    ["the port has no `loss`", { more: true }, N2, ["j1 1", "More lost", "Ack taken"], "message_lost", true],
+    ["the port has one `loss`, and two are refused", { more: true }, `${N2}, loss 1 on jobs`, ["j1 1", "More lost", "Ack taken", "j2 1", "More lost"], "message_lost", true],
+    ["the queues keep no order, and its Ack has no word yet", { more: true, loose: true }, N2, ["j1 1", "More lost"], "", "message_lost"],
+    ["the same, once the Ack was refused", { more: true, loose: true }, `${N2}, loss 1 on jobs`, ["j1 1", "Ack lost", "More lost"], "message_lost"],
+    ["the port has a `dup`, and that was the last delivery", { more: true }, `${N1}, dup 1 on jobs`, ["j1 1", "More lost"], "", ""],
+    ["the same before the last one", { more: true }, `${N2}, dup 1 on jobs`, ["j1 1", "More lost"], "message_lost", true],
+    ["the Nack of the last delivery is before it, with no word yet", { back: "P", regret: true, both: true, mid: true }, N1, ["j1 1", "More lost"], ""],
+    ["the same, and the broker took that Nack", { back: "P", regret: true, both: true, mid: true }, N1, ["j1 1", "Nack taken", "More lost"], "", ""],
+    ["the same, and the broker refused it, its time being over", { back: "P", regret: true, both: true, mid: true }, N1, ["j1 1", "Nack lost", "More lost"], "", ""],
+    ["the Nack before it is not of the last delivery", { back: "P", regret: true, both: true, mid: true }, N2, ["j1 1", "More lost"], "message_lost"],
+    ["an Ack of a later step is before it, with no word yet", { more: true }, N3, ["j1 1 later", "go", "j1 2", "More lost"], ""],
+    ["the same, and the broker still had the job after that Ack", { more: true }, `${N3}, loss 1 on jobs`, ["j1 1 later", "go", "j1 2", "Ack2 lost", "More lost"], "message_lost"],
+    ["the same, and a timeout took that Ack off its queue", { more: true, fin: "P", late: true }, N3, ["j1 1 later", "go", "timeout", "j1 2", "More lost"], ""],
+    ["an Ack that was counted is before it", { more: true }, `${N3}, loss 1 on jobs`, ["j1 1", "More taken", "j1 2", "More lost"], "message_lost"],
+    ["the Ack before it is that of another job", { more: true }, `${N3}, dup 1 on jobs`, ["j1 1", "More taken", "j2 1", "More lost"], "message_lost"],
+  ] as [string, Partial<Program>, string, string[], string, (true | string)?][]).map(([what, o, faults, moves, want, http]): Script => ({ name: `L5: a message beside the Ack is refused: ${what}`, p: { faults, max: 4, ...o }, async run(h, is) {
+    // (the durable runtime of this host takes 1000 tries to give up a message that is no answer: test/unit-http.ts has it)
+    if (h.fences || (!h.data && http === undefined)) return;
+    for (const move of moves) {
+      const [a, b, c] = move.split(" ");
+      if (a === "go") { next = "ack"; await h.go(); } else if (a === "timeout") await h.expire!();
+      else if (a.startsWith("j")) { next = c === "later" ? "later" : "ack"; await h.send(a, { n: Number(b) }); } else {
+        const of = h.answers.filter((x) => x.msg === a.replace(/\d$/, ""))[a.endsWith("2") ? 1 : 0];
+        h.answers.splice(h.answers.indexOf(of), 1); h.answers.unshift(of);
+        await h.settle(b as How);
+      }
+    }
+    is(kinds(h), !h.data && typeof http === "string" ? http : want, "what the host is told");
   } })),
   { name: "L5: a retry of a delivery whose Nack was refused makes no step, so it has no Ack of its own", p: { faults: N1, back: "P", regret: true }, async run(h, is) {
     if (!h.data) return;
@@ -2425,6 +2461,15 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a Nack that was refused after the Ack was taken is not told", "return ids.length ? {", "return ids.length > 99 ? {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the Ack settles first"),
   m("L5: a refused Nack is told with `dup`, the Ack first", "fresh: string[]): Pick<Over, \"w\"> {\n    if (this.hasFault(i, \"dup\")) return {};", "fresh: string[]): Pick<Over, \"w\"> {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the port"),
   m("L5: a refused answer is told with `dup`", "if (this.unconfirmed.has(fresh) || this.hasFault(i, \"dup\")) return;", "if (this.unconfirmed.has(fresh)) return;", I, "ack_refused: not on a port with `dup`"),
+  ...([["it is counted nowhere", "(!this.redelivers(j) || (q[k].m !== \"Ack\"", "(!this.redelivers(j) || (q[k].m === \"?\"", "the port has no"], ["it counts also where the broker took the last Nack before it", " && !q[k].g && !this.doneBefore(", " && !this.doneBefore(", "the same, and the broker took that Nack"],
+    ["it counts also where the broker refused that Nack", "if (x.no !== undefined || (last(", "if ((last(", "the same, and the broker refused it"], ["it counts also on a port with `dup`", "if (x.no !== undefined || (last(x.d ?? Infinity) && this.hasFault(i, \"dup\"))) return true;", "if (x.no !== undefined) return true;", "the port has a"],
+    ["with `dup` it counts nowhere", "(last(x.d ?? Infinity) && this.hasFault(i, \"dup\"))", "this.hasFault(i, \"dup\")", "the same before the last one"], ["any answer before it counts as an end", "(a.ack || last(a.d)) && !a.had && a.sp === undefined", "!a.had && a.sp === undefined", "the Nack before it is not"],
+    ["an Ack counts as an end, though the broker had the job after it", "&& !a.had && a.sp === undefined && this.isHeld(x, a)", "&& a.sp === undefined && this.isHeld(x, a)", "the same, and the broker still"], ["so does one that was counted as lost", "&& !a.had && a.sp === undefined && this.isHeld(x, a)", "&& !a.had && this.isHeld(x, a)", "an Ack that was counted"],
+    ["so does one of another job", "a.sp === undefined && this.isHeld(x, a) &&", "a.sp === undefined &&", "the Ack before it is"], ["one that left its queue does not", "&& (a.off === qk || (this.handed(entity, y) && ids", "&& ((this.handed(entity, y) && ids", "the same, and a timeout"],
+    ["one that was not handed over does", "(a.off === qk || (this.handed(entity, y) && ids.slice(", "(a.off === qk || (ids.slice(", "the queues keep no order"], ["one that comes after it does, in order", "ids.slice(0, this.inOrder(i) ? at : undefined)", "ids.slice(0)", "the port has no"],
+    ["one that comes after it does not, with no order", "ids.slice(0, this.inOrder(i) ? at : undefined)", "ids.slice(0, at)", "the queues keep no order"]] as const).map(([what, from, to, by]) => m(`L5, a message beside the Ack: ${what}`, from, to, I, `L5: a message beside the Ack is refused: ${by}`)),
+  m("L5: a refused Nack that settles first is in the trace by the name of its job", "a.id, a.d, kept.nack!, fresh)", "a.id, a.d, a.id ?? \"\", fresh)", I, "L5: the Nack of a delivery is refused and its Ack is taken: the refusal"),
+  m("L5: so is one that settles after the Ack", "[0], d, id, fresh);", "[0], d, String(d), fresh);", I, "L5: the Nack of a delivery is refused and its Ack is taken: the Ack settles first"),
   m("L5: a refused Nack of another delivery is told", "if (kept.no === a.d) {", "if (kept.no !== undefined) {", I, "L5: the Nack of a delivery is refused, since"),
   m("L5: a refused Nack of another delivery is told, the Ack first", "!y.h && y.d === a.d && this.isHeld", "!y.h && this.isHeld", I, "L5: the Nack of a delivery is refused, since"),
   m("9.4: answer_in_time is named of the last delivery alone", "    if (!kept || !this.isHeld(kept, a)) return;\n    const last", "    if (!kept || (N !== undefined && a.d < N) || !this.isHeld(kept, a)) return;\n    const last", I, "9.4: answer_in_time: the Ack of the step that took a delivery before"),
@@ -2452,7 +2497,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.6: an enqueue that ended comes back", "(dead.how === \"dead\" || dead.how === \"dropped\") && sameEnqueue", "dead.how === \"dropped\" && sameEnqueue", I, "9.6: a message that is held comes with a smaller count, and the identity"),
   m("9.7: an answer has no receipt", "...(a.rec !== undefined ? { receipt: a.rec } : {}), delivery", "delivery", I, "9.7: an answer gives back the receipt"),
   m("9.7: the receipt does not go over HTTP", "{ \"answers-receipt\": o.answers.receipt }", "{}", "runtime/broker.ts"),
-  m("L5: a refused Nack of a delivery before the last is told", "else if (a.d >= (this.brokerOf(i)!.deadLetter ?? Infinity)) saved(inst", "else saved(inst", I, "L5: the Nack of a delivery before the last"),
+  m("L5: a refused Nack of a delivery before the last is told", "else if (a.d >= (this.brokerOf(i)!.deadLetter ?? Infinity)) { const x = saved(inst", "else { const x = saved(inst", I, "L5: the Nack of a delivery before the last"),
   m("L5: a refused Nack of a delivery before the last is told, the Ack first", "    if (a.d < (this.brokerOf(i)!.deadLetter ?? Infinity)) return {};\n", "", I, "L5: the Nack of a delivery before the last"),
   m("9.4: answer_in_time: a Nack before the last excuses the Ack of its step", "(last && [...L.ans.values()]", "([...L.ans.values()]", I, "9.4: answer_in_time: the Ack followed a Nack"),
   m("9.5: a send that came and did not run counts as lost", "if (d !== undefined) this.cameToo(i, dead!, d);", "", I, "9.5: the sends that came after the end"),

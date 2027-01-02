@@ -18,11 +18,11 @@ export interface Placed { now?: string[]; after?: string[] }
  *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled; `c`:
  *  what the message is (`contentOf`); `late`: it came first with a later send than the first, so it may be one that ran before and was forgotten; `was`: a
  *  message with its id was over before; `own`: a step that took a delivery of it sent its `Ack` (1; 2: and a message with its id was over before, so a
- *  report has to name the enqueue), and `on`: that delivery. With a `loss` on the port it is the last delivery, until its `Ack` is counted as lost; `no`: the last delivery, whose `Nack` the broker refused; `came`: the greatest count of a send
+ *  report has to name the enqueue), and `on`: that delivery. With a `loss` on the port it is the last delivery, until its `Ack` is counted as lost; `no`: the last delivery, whose `Nack` the broker refused, and `nack`: that `Nack`, by what the transport calls it; `came`: the greatest count of a send
  *  that came and was not run, since the message was over at the broker; `out`: the broker did not know a `Nack` before the last one, so it does not have the message: the `Ack`s that can be why, by what the transport calls them;
  *  `gaps`: the counts below the greatest that have not come and that nothing has counted as lost, where such a send may still come (`Runtime.sendsPass`): the last `dup` of them at most;
  *  `upto`: what was on its way to the broker when the step of the last delivery ended, all of which the broker has passed once it sends the message again (9.4, "The room") */
-export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; came?: number; gaps?: Gaps; out?: string[] }
+export interface Kept extends Placed { upto?: string[]; id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number; nack?: string; came?: number; gaps?: Gaps; out?: string[] }
 /** Counts of sends, each pair from..to */
 export type Gaps = [from: number, to: number][];
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to

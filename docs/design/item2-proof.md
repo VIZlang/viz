@@ -915,7 +915,8 @@ Copies under Theorem 1' are monitored since M4b-2, and losses since M6d (Q12 (a)
 `serveHttp` of a message (`onLost`), and neither compared it with `loss` (finding I2-F4). Both still tell it, each loss.
 
 **The count of losses, `L`.** There is one count for each `loss` budget. A port is in at most one. It has:
-- a message of the component that settled `lost`, but for those below;
+- a message of the component that settled `lost`, but for those below. On a port with `redeliver` too, where it is no
+  answer to the broker: the `lose` of a message beside the `Ack` spends a `loss` as any other;
 - on a port with `redeliver` and no `dup`, of the answers to the broker these two by their own word. An `Ack` in time (one of the
   step that took the delivery) which the broker refused, also one that a `dedup` record gives again: it ends the
   message, and no run has it lost without a `loss`. And a `Nack` of the last delivery that was refused, once the `Ack`
@@ -931,9 +932,12 @@ Copies under Theorem 1' are monitored since M4b-2, and losses since M6d (Q12 (a)
 
 Not in it is what some run of the model has without a `lose` that spends: a message that its receiver rejected in a unit
 that it took (rule 2: the peer ignores it); a copy that a replay sent again (a receiver ignores it, taken or not), but
-for an `Ack`, above; a stale answer to a broker (rule 8 of f9-redelivery-proof.md 1: taken with no effect), and an `Ack`
-that its step sent after a `Nack` of the last delivery, which is stale where the broker took that `Nack`; a late `Ack`
-(rule 9 there: its `lose` spends nothing); a `Nack` before the last delivery; and what a contract timeout discarded.
+for an `Ack`, above; what is stale at a broker (rule 8 of f9-redelivery-proof.md 1: taken with no effect), and an `Ack`
+that its step sent after a `Nack` of the last delivery, which is stale where the broker took that `Nack`; a message
+beside the answers that the broker may have had only once it was done with its job: behind an `Ack` or the `Nack` of the
+last delivery, or, where the port keeps no order, beside an `Ack` with no word yet, or after the last delivery where the
+port has a `dup`; a late `Ack` (rule 9 there: its `lose` spends nothing); a `Nack` before the last delivery; and what
+a contract timeout discarded.
 
 A breach is told when `L` is greater than `loss`, and for a port with no budget at the first loss. That is EA2 broken:
 no run of the model has that loss. The entry of the trace has the losses that its commit counted, in `losses`.
@@ -1002,7 +1006,7 @@ step sends the `Ack`, with `dead_letter` 3, 4 and none, on a port with `loss 1` 
 plainest client works so: it sends a request, and reads in `events` of the answer what the step sent. So not each
 message of such a port is lost. The adapter says when it takes a step for such a request (`answeredWith`), and the
 runtime marks the messages that the step then sends on the port of the request, in its conversation (`inAnswer`,
-src/runtime/left.ts). Where the answer has them, the message settles as `unknown`: the peer may have read it, a run of
+src/runtime/left.ts), on a port with `redeliver` too, but for an `Ack` and a `Nack`. Where the answer has them, the message settles as `unknown`: the peer may have read it, a run of
 the model in which it took it explains all that follows, and nothing is counted (`L` stays a lower bound). Each other
 message of the port settles as `lost`, and counts:
 
@@ -1033,6 +1037,17 @@ solution: count the two budgets together. With `a` the `Ack`s
 in time that were refused, `l` the other losses, and `c` the copies that are counted against `dup`, some run of the
 model explains what was seen if and only if `l <= loss`, `c <= dup` and `l + c + a <= loss + dup`. Its proof obligation:
 that no other rule ties an `Ack` to one of the two.
+
+A message beside the answers stays out of the count in two cases where its loss is known in the end: an `Ack` that could
+have ended its job had no word when the broker refused the message, and turns out to be lost too; or its job was
+reported as a dead letter before its word came. Open item, with its solution: the record of that `Ack` names such
+messages, as it does a `Nack` behind it, and they count with the word `lost`; and at the report each message still on
+its way, which no answer before it can have made stale, is marked as one whose refusal is a loss.
+
+One more is for a transport of the host's own alone, which says of a later message that it was taken, and then of an
+earlier one of the same queue that it was lost. In order the first word settles both, so the second finds nothing, and
+is not counted. Both adapters hand over one message of a queue at a time. Open item, with its solution: the id of a
+message that left its queue so is kept until its own word comes, as that of an answer to a broker is.
 
 **Why there is no count of unknown outcomes.** D-FT-10 has a second count, `U`: the requests whose outcome is not known
 and that the sender *gave up*. With it the budget would be "unconfirmed" where `L + U` is greater than `loss`. One sender

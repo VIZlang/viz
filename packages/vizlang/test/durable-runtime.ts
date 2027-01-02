@@ -14065,7 +14065,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const r2: ReturnType<typeof runOf> = runOf(g, be, 2, { copies: () => { if (cut) { cut = false; throw new Error("copies is down"); } return true; }, onBreach: (_x, br, _d, id) => { r2.told.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); if (how === "the command given from the report of the restart") give(); } });
     tryIt(() => r2.dr.start());
     if (lazy) { e = tryIt(() => r2.dr.receive("x", "be", "Rep", [], { id: "rep", ack: () => {} })); go(r2.dr, "a2"); } else give();
-    const told = r2.told.length, dup = JSON.stringify(r2.dr.payload("x")?.mon.dup);
+    const told = r2.told.filter((t) => t.breach.some((q) => /handed again on/.test(q))).length, dup = JSON.stringify(r2.dr.payload("x")?.mon.dup);
     f.ok(e === undefined && r2.handed.length === 1 && !r2.handed[0]!.again && told === (how === "the command given from the report of the restart" ? 1 : 0) && openOf(be.now(), "x") === 1, `[${b}] ${how} settles the unit an earlier run handed: the next, handed by none, is no copy (${String(e)}; ${r2.handed.map((h) => `${idsOf(h).join()} ${h.again}`).join()}; ${openOf(be.now(), "x")} unsettled; ${dup} spent; ${JSON.stringify(r2.told)})`);
   }
   // a host that has the unit handed from the log of the command: what the operator asserted is of before that hand-off
@@ -16055,7 +16055,8 @@ function nestedRuns(mod: Mod, f: Fails, b: Backend, gen: RtT.Generated): void {
 }
 
 async function gateNested(mod: Mod, f: Fails, b: Backend): Promise<void> {
-  const gen = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
+  // (its network loses what it likes: the port declares it, so that a loss is no breach, and the plays are about the errors)
+  const gen = await generatedFor(mod, load(NEST_SVC.replace("  faults { ", "  faults { loss any on cli, loss any on log, loss any on aud, loss any on bank, "), NEST_COMP), "nested-lossy");
   nestedRuns(mod, f, b, gen);
   const SEEDS = (quick ? 1 : 10) * (b === "memory" ? 320 : 60), XS = ["x", "y", "z"];
   const tally = { entries: 0, errors: 0, deepest: 0, paused: 0, bySteps: 0, wakes: 0, quarantined: 0, stopped: 0 }, nestedAt = new Map<string, number>(), through = new Map<string, number>(), threw = new Map<string, number>();

@@ -65,15 +65,23 @@ export const toStderr = (make: () => string): void => { try { console.error(made
 /** A thrown value as text, for a report, which never throws. The report is escaped once, as it is written (`line`), so an error of the runtime, whose message is escaped already, is given here as its text was before (`bare`). So is a text of the host in that form: what is made with this is escaped as a whole, by `plain` or by `line`
  *  (`shapeOf` of test/host-hooks.ts finds a call that is not within one) */
 export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room, true)); } catch { return "a value whose description throws"; } };
-/** the start of a breach of a conversation, up to its key, and the key: a string, before the id and the count of the delivery; else all up to the last bracket */
-const OF_KEY = /^(\w+: .*? \(port '\w+', key )(?:"(?:[^"\\]|\\.)*"(?=(?:, id "(?:[^"\\]|\\.)*")?(?:, delivery \d+)?\))|.*(?=\)))/s;
+/** what a breach of a conversation says before its key; and a key that is a string, before the id and the count of the delivery */
+const AT_KEY = / \(port '\w+', key /, STRING_KEY = /^"(?:[^"\\]|\\.)*"(?=(?:, id "(?:[^"\\]|\\.)*")?(?:, delivery \d+)?\))/s;
+/** the text of a breach with the key of its conversation left out: the first that it has, which is a string, or else all up to the last bracket. Who sends a request chooses its key, which may be long
+ *  and have that text in it many times. So each part is looked for from one place alone, and the time grows with the length and no faster (one expression for all of it would try every such place, and read on from each) */
+function keyless(text: string): string {
+  const from = /^\w+: /.exec(text)?.[0].length, met = from === undefined ? null : AT_KEY.exec(text.slice(from));
+  if (from === undefined || !met) return text;
+  const at = from + met.index + met[0].length, key = STRING_KEY.exec(text.slice(at)), end = key ? at + key[0].length : text.lastIndexOf(")");
+  return end < at ? text : `${text.slice(0, at)}...${text.slice(end)}`;
+}
 /**
  * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. Two have a value of the program, a key, which may be
  * personal data. A breach of a conversation names it by its key (`textOf` of the runtime): `key ...` is written there. And the lateness of the timer of a map's entry names the entry by its key. There the timer is written
  * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
  * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
  */
-export const unkeyed = (text: string): string => text.replace(OF_KEY, "$1...").replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
+export const unkeyed = (text: string): string => keyless(text).replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
 
 /** the timer or timeout `t`, as a line names it: the key of a map's entry, which may be personal data, is left out */
 const namedTimer = (t: { entity?: unknown; timer?: unknown; port?: unknown; msg?: unknown }): string => (t.timer !== undefined ? `timer '${String(t.timer)}' of '${String(t.entity)}'` : `timeout '${String(t.msg)}' of '${String(t.port)}' of '${String(t.entity)}'`);
