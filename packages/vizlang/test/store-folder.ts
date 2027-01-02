@@ -30,6 +30,8 @@ const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 async function until(f: () => boolean, what: string, ms = 20000): Promise<void> { for (const t = Date.now(); !f(); await wait(10)) if (Date.now() - t > ms) throw new Error(what); }
 class Fail extends Error {}
 function must(ok: unknown, what: string): asserts ok { if (!ok) throw new Fail(what); }
+/** how many notices there are; where that is another number, what they say, since the number alone does not tell which one is too many */
+const toldTimes = (told: string[], n: number, what: string) => { must(told.length === n, `${what}: ${told.length}, not ${n}: ${told.join(" | ")}`); };
 const same = (a: unknown, b: unknown, what: string) => { must(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)}, not ${JSON.stringify(b)}`); };
 
 let made = 0;
@@ -305,13 +307,13 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const its = await w.serve(one, { replaces: s.stored }, code);
     same(w.notices.filter((n) => n.includes("goes on from")), [], "what is told before a step");
     await add(its.url, "e", "2"); await add(its.url, "e", "3");
-    same(w.notices.filter((n) => n.includes("goes on from")).length, 1, "the notices that the state is of another program now");
+    toldTimes(w.notices.filter((n) => n.includes("goes on from")), 1, "the notices that the state is of another program now");
     // (a host that takes a step as it is told)
     const two = fresh(), o1 = await w.serve(two, {}, old);
     await add(o1.url, "e", "1"); await o1.idle(); await wait(50); await o1.close();
     const told: string[] = [], nests = await w.serve(two, { replaces: s.stored, onNotice: (n: string) => { told.push(n); if (told.length < 5 && n.includes("goes on from")) nests.runtime.receive("other", "cli", "Add", [1], { id: `n${told.length}` }); } }, code);
     await add(nests.url, "e", "2");
-    same(told.filter((n) => n.includes("goes on from")).length, 1, "the same notices, to a host that takes a step as it is told");
+    toldTimes(told.filter((n) => n.includes("goes on from")), 1, "the same notices, to a host that takes a step as it is told");
     // (and where a full stack cuts the call that tells it, the next step does)
     const three = fresh(), o2 = await w.serve(three, {}, old), heard: string[] = [];
     await add(o2.url, "e", "1"); await o2.idle(); await wait(50); await o2.close();
@@ -386,7 +388,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const cutAt = path.join(cutOff, last(cutOff));
     fs.writeFileSync(cutAt, fs.readFileSync(cutAt).subarray(0, -1));
     await (await w.serve(cutOff)).close();
-    same(w.notices.filter((n) => n.includes("within a record") && n.includes(path.basename(cutAt))).length, 1, "the notices of a log that ends within a frame");
+    toldTimes(w.notices.filter((n) => n.includes("within a record") && n.includes(path.basename(cutAt))), 1, "the notices of a log that ends within a frame");
     // a lock file that cannot be read: the store is sound, so nobody is sent to a copy. Without that one file it is served
     const locked = fresh(), l = await w.serve(locked);
     await add(l.url, "e", "1"); await l.close();
@@ -943,7 +945,8 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     w.code.folder.COMPACT.floor = 100_000;
     try {
       for (const which of [/BASE-/, /log-/]) {
-        const dir = fresh(), a = await w.serve(dir, { horizon: 2 }), fds = new Set<number>();
+        // (its own notices: a run that was left open on another folder writes its files anew when it has had its turn, and meets the full disk of this one)
+        const dir = fresh(), told: string[] = [], a = await w.serve(dir, { horizon: 2, onNotice: (n: string) => { told.push(n); } }), fds = new Set<number>();
         let full = true, tries = 0;
         await patched("openSync", (real) => ((f: string, ...rest: unknown[]) => { const fd = (real as (...a: unknown[]) => number)(f, ...rest); fds.delete(fd); if (/^tmp-/.test(path.basename(f)) && which.test(path.basename(f)) && rest[0] === "wx") fds.add(fd); return fd; }) as typeof fs.openSync,
           () => patched("writeSync", (real) => ((fd: number, b: Uint8Array, at = 0, n = b.length, ...rest: unknown[]) => {
@@ -952,15 +955,16 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
           }) as typeof fs.writeSync, async () => {
             for (let i = 1; i <= 90; i++) same(await add(a.url, "e", `m${i}`), got(i), `a step with no room for ${which}`);
             must(tries >= 2 && tries <= 40, `a compaction with no room is tried ${tries} times in 90 steps`);
-            same(w.notices.filter((n) => n.includes("written anew")).length, 1, "the notices of it");
+            toldTimes(told.filter((n) => n.includes("written anew")), 1, `the notices of it, with no room for ${which}`);
             same(fs.readdirSync(dir).filter((n) => /^tmp-|^BASE-/.test(n) && fs.existsSync(path.join(dir, n))), [], "what it leaves");
             full = false;
             for (let i = 91; i <= 150; i++) same(await add(a.url, "e", `m${i}`), got(i), "a step once there is room");
           }));
-        must(fs.readdirSync(dir).some((n) => n.startsWith("BASE-")) && w.notices.some((n) => n.includes("there is room again")), "it is not made once there is room");
+        must(fs.readdirSync(dir).some((n) => n.startsWith("BASE-")) && told.some((n) => n.includes("there is room again")), `it is not made once there is room: ${told.join(" | ")}`);
         await a.close();
-        same(await add((await w.serve(dir)).url, "e", "m150"), got(150, true), "the next run");
-        w.notices.length = 0;
+        const next = await w.serve(dir);
+        same(await add(next.url, "e", "m150"), got(150, true), "the next run");
+        await next.close();
       }
       // a start on a disk that a file of a killed run fills
       const dir = fresh();
@@ -998,7 +1002,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         w.notices.length = 0;
         await go(b, 260);
         const base = /BASE-\d+/.exec(w.notices.find((x) => x.includes("the file BASE-")) ?? "")?.[0];
-        same(w.notices.filter((x) => x.includes(`the file ${base} `)).length, 1, "the notices of a snapshot that is held");
+        toldTimes(w.notices.filter((x) => x.includes(`the file ${base} `)), 1, "the notices of a snapshot that is held");
         await b.close();
         same(await add((await w.serve(dir, { horizon: 2 })).url, "e", "m260"), got(260, true), "a start while every file is held");
         hold = null;
@@ -1249,7 +1253,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       const d = fresh(), told = w.notices.length;
       durable.clear();
       const r = await under(() => { if (there) fs.mkdirSync(d); durable.set(d, false); fails = { call, code }; return start(d).finally(() => { fails = undefined; }); });
-      same([r, fs.existsSync(d), w.notices.slice(told).filter((n) => n.includes("loss of power")).length], [want, there, want === "1" ? 1 : 0], `${code} at ${call} of the parent of a folder ${there ? "that was there" : "that the start made"}: the start, whether the folder is there, the notices`);
+      same([r, fs.existsSync(d), w.notices.slice(told).filter((n) => n.includes("loss of power")).length], [want, there, want === "1" ? 1 : 0], `${code} at ${call} of the parent of a folder ${there ? "that was there" : "that the start made"}: the start, whether the folder is there, the notices: ${w.notices.slice(told).join(" | ")}`);
     }
     // a volume of its own, by its device: what its parent answers says nothing of it
     for (const [call, code] of [["fsync", "EINVAL"], ["open", "EACCES"], ["fsync", "EIO"]]) {
@@ -1257,7 +1261,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       durable.clear();
       const r = await under(() => patched("statSync", (real) => ((f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint && f === path.dirname(d) ? Object.assign(s, { dev: s.dev + 1n }) : s; }) as unknown as typeof fs.statSync,
         () => { fs.mkdirSync(d); fails = { call, code }; return start(d).finally(() => { fails = undefined; }); }));
-      same([r, w.notices.slice(told).filter((n) => n.includes("loss of power")).length], ["1", 0], `${code} at ${call} of the parent of a volume: the start, the notices`);
+      same([r, w.notices.slice(told).filter((n) => n.includes("loss of power")).length], ["1", 0], `${code} at ${call} of the parent of a volume: the start, the notices: ${w.notices.slice(told).join(" | ")}`);
     }
     // the folder that this start made is another's now, as it is to be taken away again: that one stays
     const d = fresh();
@@ -1365,7 +1369,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         const text = how?.error ? `${how.error.message}${how.error.cause === undefined ? "" : `: ${(how.error.cause as Error).message}`}` : "";
         must(how?.why === why && says.test(text), `${name}: ended says ${how?.why}, ${JSON.stringify(text)}`);
         same([how?.error?.code, how?.error?.coded?.values], [code, code === undefined ? undefined : { folder: dir, ...(code === TAKEN || code === ENDED ? { generation: says.source.includes("generation 3") ? 3 : 2 } : {}) }], `${name}: the code, and its values`);
-        same([s.server.listening, w.notices.slice(told).filter((n) => n.includes("ended by itself")).length], [false, why === "closed" ? 0 : 1], `${name}: whether it serves still, and the notices of an end by itself`);
+        same([s.server.listening, w.notices.slice(told).filter((n) => n.includes("ended by itself")).length], [false, why === "closed" ? 0 : 1], `${name}: whether it serves still, and the notices of an end by itself: ${w.notices.slice(told).join(" | ")}`);
         same(uncaught.map(String), [], `${name}: the errors that nobody caught`);
         if (name.startsWith("close, ")) must(said.slice(at).some((l) => l.includes("EIO")), `${name}: the error is told nowhere`);
         if (typeof after === "function") after();
@@ -1492,7 +1496,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       w.notices.length = 0;
       const c = await w.serve(at), told = w.notices.filter((n) => n.includes("within a record"));
       same([await add(c.url, "e", "2"), await add(c.url, "e", "3")], [got(2, true), got(3)], "the run after it");
-      same(told.length, room ? 0 : 1, `the notices of a log whose last write was cut, with ${room ? "" : "no "}room for the stop record`);
+      toldTimes(told, room ? 0 : 1, `the notices of a log whose last write was cut, with ${room ? "" : "no "}room for the stop record`);
       must(told.every((n) => n.includes("a disk that was full") && n.includes("nothing is lost") && !n.includes("put back")), `the notice is ${told.join()}`);
     }
   },
