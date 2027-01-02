@@ -7,7 +7,10 @@
 // prefix, and every one alone left out), and the bytes a file was given since its last `fdatasync` are kept at the
 // granularity of 512-byte sectors: the file's length after the crash is its durable length or the end of any sector of
 // the new bytes, and each sector below that length holds its new bytes or zeros (any subset of the sectors, up to a
-// bound; beyond it, a prefix of them). The engine never writes a byte twice, so the new bytes are a suffix.
+// bound; beyond it, a prefix of them). The engine never writes a byte twice, so the new bytes are a suffix. A file that was
+// cut (`cut`) has after a crash what it could have without the cut, whole or cut off at the end of any sector behind the
+// place, or at the place itself: no sync is asked of the engine for it, and none makes it more than possible before the
+// next one of that file. Such a file is never written again: an append to it is an error of the engine, and is thrown.
 //
 // Interleaving (G8): an actor is a deterministic function of the results of its file operations. ActorFS runs it on
 // the shared directory up to a budget of operations and then stops it (PAUSE); to resume it, it runs again from the
@@ -17,7 +20,8 @@ import type { EngineFS } from "../src/runtime/store/engine/index.js";
 export const SECTOR = 512;
 const err = (code: string, what: string) => Object.assign(new Error(`${code}: ${what}`), { code });
 
-interface Inode { data: Buffer; dur: Buffer; nlink: number }
+/** `was`: what the file had before it was cut, if that is not synced yet; null: it is */
+interface Inode { data: Buffer; dur: Buffer; nlink: number; was?: Buffer | null }
 type DirOp = { t: "set"; name: string; ino: number } | { t: "del"; name: string } | { t: "mv"; from: string; to: string; ino: number };
 
 export interface OpEvent { op: string; arg: string; bytes?: Uint8Array; /** an append: the file's length after it */ end?: number }
@@ -30,6 +34,10 @@ export class Emu implements EngineFS {
   private fds = new Map<number, number>();
   private nextIno = 1;
   private nextFd = 3;
+  /** the bytes that the disk has for files: an append beyond it writes what fits, and a new file is not made (`ENOSPC`) */
+  room = Infinity;
+  /** an older run may be alive: it writes to a file that a later one has cut, behind the seal. No crash images are made then */
+  older = false;
   /** called before every operation (G4 takes its crash images there) */
   before?: (e: OpEvent) => void;
   /** called after every operation that returned */
@@ -43,13 +51,19 @@ export class Emu implements EngineFS {
   }
   private ino(name: string): number { const i = this.dir.get(name); if (i === undefined) throw err("ENOENT", name); return i; }
   private node(fd: number): Inode { const i = this.fds.get(fd); if (i === undefined) throw err("EBADF", String(fd)); return this.inodes.get(i)!; }
+  /** the bytes of the files that have a name, or are open */
+  used(): number { const open = new Set(this.fds.values()); return [...this.inodes].reduce((a, [i, n]) => a + (n.nlink > 0 || open.has(i) ? n.data.length : 0), 0); }
+  private free(): number { return this.room === Infinity ? Infinity : this.room - this.used(); }
 
   list(): string[] { return this.run({ op: "list", arg: "" }, () => [...this.dir.keys()].sort()); }
   read(name: string): Uint8Array { return this.run({ op: "read", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data)); }
+  release(): void { /* nothing is kept open */ }
+  readAt(name: string, off: number, len: number): Uint8Array { return this.run({ op: "readAt", arg: name }, () => Buffer.from(this.inodes.get(this.ino(name))!.data.subarray(off, off + len))); }
   exists(name: string): boolean { return this.run({ op: "exists", arg: name }, () => this.dir.has(name)); }
   create(name: string, data: Uint8Array): void {
     this.run({ op: "create", arg: name, bytes: data }, () => {
       if (this.dir.has(name)) throw err("EEXIST", name);
+      if (data.length > this.free()) throw err("ENOSPC", name);
       const i = this.nextIno++, b = Buffer.from(data);
       this.inodes.set(i, { data: b, dur: Buffer.from(b), nlink: 1 });
       this.dir.set(name, i); this.pend.push({ t: "set", name, ino: i });
@@ -80,9 +94,20 @@ export class Emu implements EngineFS {
   }
   append(fd: number, data: Uint8Array): void {
     const e: OpEvent = { op: "append", arg: String(fd), bytes: data };
-    this.run(e, () => { const n = this.node(fd); n.data = Buffer.concat([n.data, Buffer.from(data)]); e.end = n.data.length; });
+    this.run(e, () => {
+      const n = this.node(fd), fits = Math.min(data.length, Math.max(0, this.free()));
+      if (n.was !== undefined) { if (!this.older) throw new Error("a file that was cut is written again"); n.was = undefined; }
+      n.data = Buffer.concat([n.data, Buffer.from(data.subarray(0, fits))]); e.end = n.data.length;
+      if (fits < data.length) throw err("ENOSPC", String(fd));
+    });
   }
-  fdatasync(fd: number): void { this.run({ op: "fdatasync", arg: String(fd) }, () => { const n = this.node(fd); n.dur = Buffer.from(n.data); }); }
+  fdatasync(fd: number): void { this.run({ op: "fdatasync", arg: String(fd) }, () => { const n = this.node(fd); n.dur = Buffer.from(n.data); if (n.was) n.was = null; }); }
+  cut(name: string, len: number): void {
+    this.run({ op: "cut", arg: `${name} ${len}` }, () => {
+      const n = this.inodes.get(this.ino(name))!;
+      if (n.data.length > len) { n.was ??= n.data; n.data = Buffer.from(n.data.subarray(0, len)); }
+    });
+  }
   fstat(fd: number): { size: number; nlink: number } { return this.run({ op: "fstat", arg: String(fd) }, () => { const n = this.node(fd); return { size: n.data.length, nlink: n.nlink }; }); }
   close(fd: number): void { this.run({ op: "close", arg: String(fd) }, () => { this.node(fd); this.fds.delete(fd); }); }
   syncDir(): void { this.run({ op: "syncDir", arg: "" }, () => { this.durDir = new Map(this.dir); this.pend = []; }); }
@@ -90,9 +115,9 @@ export class Emu implements EngineFS {
   /** a copy (for the branches of an exploration) */
   clone(): Emu {
     const e = new Emu();
-    for (const [i, n] of this.inodes) e.inodes.set(i, { data: Buffer.from(n.data), dur: Buffer.from(n.dur), nlink: n.nlink });
+    for (const [i, n] of this.inodes) e.inodes.set(i, { data: Buffer.from(n.data), dur: Buffer.from(n.dur), nlink: n.nlink, ...(n.was !== undefined && { was: n.was }) });
     e.dir = new Map(this.dir); e.durDir = new Map(this.durDir); e.pend = [...this.pend]; e.fds = new Map(this.fds);
-    e.nextIno = this.nextIno; e.nextFd = this.nextFd;
+    e.nextIno = this.nextIno; e.nextFd = this.nextFd; e.room = this.room; e.older = this.older;
     return e;
   }
   /** the names and contents, for memoization */
@@ -102,6 +127,9 @@ export class Emu implements EngineFS {
   }
   /** the current content of a name (for the gates' damage) */
   bytes(name: string): Buffer { return Buffer.from(this.inodes.get(this.ino(name))!.data); }
+  /** the system has put all that it held on the disk, as it does in time without a sync */
+  flush(): void { for (const n of this.inodes.values()) { n.dur = Buffer.from(n.data); if (n.was) n.was = null; } this.durDir = new Map(this.dir); this.pend = []; }
+
   /** replaces a file's content and makes it durable, as a disk that damaged it after its `fsync` (the damage of G4) */
   damage(name: string, data: Buffer): void { const n = this.inodes.get(this.ino(name))!; n.data = Buffer.from(data); n.dur = Buffer.from(data); }
 
@@ -118,7 +146,7 @@ export class Emu implements EngineFS {
     }
     // the variants of each file with unsynced bytes
     const variants = new Map<number, { data: Buffer; torn: boolean }[]>();
-    for (const [i, n] of this.inodes) if (n.data.length !== n.dur.length || !n.data.equals(n.dur)) variants.set(i, fileVariants(n, o.sectorBound));
+    for (const [i, n] of this.inodes) if (n.was || !n.data.equals(n.dur)) variants.set(i, fileVariants(n, o.sectorBound));
     const out: { fs: Emu; torn: boolean }[] = [];
     const seen = new Set<string>();
     for (const keep of subsets) {
@@ -160,6 +188,16 @@ export class Emu implements EngineFS {
 
 /** what a crash can leave of a file whose last bytes are not synced */
 function fileVariants(n: Inode, sectorBound: number): { data: Buffer; torn: boolean }[] {
+  if (n.was) {
+    const out = new Map<string, Buffer>(), cut = n.data.length;
+    for (const { data } of fileVariants({ data: n.was, dur: n.dur, nlink: n.nlink }, sectorBound)) {
+      // (one that ends at a sector behind what was durable is there already, as that of an append which came so far)
+      const ends = [cut, data.length];
+      if (data.length === n.dur.length) for (let s = (Math.floor(cut / SECTOR) + 1) * SECTOR; s < data.length; s += SECTOR) ends.push(s);
+      for (const end of ends) if (end >= cut) { const b = Buffer.from(data.subarray(0, end)); out.set(b.toString("base64"), b); }
+    }
+    return [...out.values()].map((data) => ({ data, torn: !data.equals(n.dur) && !data.equals(n.data) }));
+  }
   const d0 = n.dur.length, d1 = n.data.length;
   if (d1 < d0 || !n.data.subarray(0, d0).equals(n.dur)) throw new Error("the emulated file system models appends only");
   const sectors: [number, number][] = [];
@@ -212,6 +250,8 @@ export class ActorFS implements EngineFS {
   }
   list() { return this.op("list", () => this.emu.list()); }
   read(name: string) { return this.op(`read ${name}`, () => this.emu.read(name)); }
+  release() { /* nothing is kept open */ }
+  readAt(name: string, off: number, len: number) { return this.op(`readAt ${name} ${off} ${len}`, () => this.emu.readAt(name, off, len)); }
   exists(name: string) { return this.op(`exists ${name}`, () => this.emu.exists(name)); }
   create(name: string, data: Uint8Array) { return this.op(`create ${name}`, () => this.emu.create(name, data)); }
   link(from: string, to: string) { return this.op(`link ${from} ${to}`, () => this.emu.link(from, to)); }
@@ -220,6 +260,7 @@ export class ActorFS implements EngineFS {
   openAppend(name: string) { return this.op(`open ${name}`, () => this.emu.openAppend(name)); }
   append(fd: number, data: Uint8Array) { return this.op(`append ${fd}`, () => this.emu.append(fd, data), data); }
   fdatasync(fd: number) { return this.op(`fdatasync ${fd}`, () => this.emu.fdatasync(fd)); }
+  cut(name: string, len: number) { return this.op(`cut ${name} ${len}`, () => this.emu.cut(name, len)); }
   fstat(fd: number) { return this.op(`fstat ${fd}`, () => this.emu.fstat(fd)); }
   close(fd: number) { return this.op(`close ${fd}`, () => this.emu.close(fd)); }
   syncDir() { return this.op("syncDir", () => this.emu.syncDir()); }

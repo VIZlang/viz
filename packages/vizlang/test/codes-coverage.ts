@@ -15,10 +15,14 @@ import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { serveHttp } from "../src/runtime/http.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
+import { openComponents } from "../src/runtime/store/folder.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import * as binding from "../src/runtime/log/bind.js";
+import { Host } from "../src/runtime/log/host.js";
+import { Folder, REFUSALS, shop } from "./log-services.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -372,6 +376,10 @@ err("type.broker_port_needs_key", svc("  faults { redeliver on cli }"));
 err("type.broker_port_needs_message", ksvc("  faults { redeliver on cli }"));
 err("type.broker_second_message", broker("  faults { dead_letter 2 on jobs }").replace(/Ready +\? Job +-> Working/, "$&\n    Working ? Job -> Working"));
 err("type.duplicate_broker_fault", broker("  faults { redeliver on jobs, redeliver on jobs }"));
+err("type.log_excludes", broker("  faults { log on jobs, dead_letter 2 on jobs }"));
+err("type.log_truncated", broker("  faults { log on jobs }").replace("  message Job(b: Body)", "$&\n  message Truncated(n: int[0..1])").replace(/Ready +\? Job +-> Working/, "$&\n    Ready ? Truncated -> Working"));
+err("type.log_window", broker("  time { timer lag 1s }\n  faults { log on jobs }").replace("  message Job(b: Body)", "  message Job(b: Body, by: time[0s..1h])"));
+err("type.log_append_contract", broker("  faults { log on out }", "  provides jobs: Deliver max 1\n  requires out: Publish max 1"));
 err("type.duplicate_fault_port", svc("  faults { loss 1 on cli, cli }"));
 err("type.reorder_on_order_none", svc("  faults { reorder 1 on cli }", "", echo({ extra: "  order none" })));
 err("type.duplicate_fault_budget", svc("  faults { loss 1 on cli, loss 1 on cli }"));
@@ -588,6 +596,16 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
     expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const appends = await loadGenerated(load("type K = opaque\ncontract In { key k: K  message Do  queue 1  protocol { initial I  I ? Do -> I } }\ncontract Out { key k: K  message Put  queue 1  protocol { initial I  I ? Put -> I } }\nservice S {\n  provides in: In max 1\n  requires out: Out\n  faults { log on out }\n}\n", "component C for S {\n  on in[k]?Do { send out[k]!Put }\n}\n"), dir, `case${++k}`);
+    got = undefined;
+    try { await (await serveHttp(appends, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.log_unsupported", "serveHttp of a program that appends to a log", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const queued = await loadGenerated(load("type K = opaque\ncontract In { key k: K  message Do  queue 1  protocol { initial I  I ? Do -> I } }\ncontract Out { key k: K  message Put  queue 1  protocol { initial I  I ? Put -> I } }\nservice S {\n  provides in: In max 1\n  requires out: Out max 1\n}\n", "component C for S {\n  on in[k]?Do { send out[k]!Put }\n}\n"), dir, `case${++k}`);
+    got = undefined;
+    const before = new Runtime(queued, { output: () => {} });
+    before.receive("e", "in", "Do", [], { id: "1", key: "#a" });
+    try { new Runtime(appends, { output: () => {} }).importInstance("e", before.exportInstance("e")!); } catch (e) { got = e; }
+    expect("runtime.log_unsettled", "importInstance of an instance of a program without the word, with a message on its way", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
     const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
     try {
@@ -635,6 +653,12 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     await refused("runtime.store_damaged", "a start on a store without its log", folder);
     fs.writeFileSync(path.join(folder, "log-000009.viz"), "VIZ2, and what a later version writes");
     await refused("runtime.store_format", "a start on a store that a later version wrote", folder);
+    // a folder of several components: one that it does not have, and a service of one alone on it
+    const shared = path.join(dir, "shared"), second = { ...g, component: { ...g.component, name: "Other" } }, opened = await openComponents(shared, { first: g }, { create: true });
+    opened.view("first").fence(opened.generation); opened.close();
+    try { (await openComponents(shared, { first: g, second })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.component_missing", "a start with a component that the folder does not have", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    await refused("runtime.store_shared", "a service of one component on the folder of several", shared);
     fs.writeFileSync(path.join(dir, "file"), "");
     // (a folder whose identity changes as the start goes on: another one, put in its place)
     const real = fs.statSync, its = fs as unknown as { statSync: unknown };
@@ -656,6 +680,22 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { fs.readdirSync = list; }
       if (!code.endsWith("_ended")) o.close();
     }
+  }
+  // the binding of components to the logs of a folder (test/log-bind.ts has each of these hosts beside one that is bound)
+  for (const { what, code, before, bad } of REFUSALS) {
+    const f = new Folder(binding);
+    before?.(f);
+    let got: unknown;
+    try { f.start(bad); } catch (e) { got = e; }
+    expect(code, what, got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and what a program outside the components asks of a log (test/log-host.ts)
+  {
+    const f = new Folder(binding), host = new Host({ folder: "data", store: f.store, generation: f.gen, had: [], onNotice: () => {}, asks: { create: true, components: { shop: { service: shop, logs: { out: "orders" } } } } });
+    const of = async (code: string, what: string, ask: Promise<unknown>) => { const e: unknown = await ask.then(() => "no error", (x: unknown) => x); expect(code, what, e instanceof RuntimeError ? { code: e.code, values: e.coded?.values } : { code: String(e) }); };
+    await of("runtime.log_record", "a message that the log does not have", host.logs.orders!.append("Put", "#k", {}));
+    await of("runtime.log_place", "a place that is none", host.logs.orders!.read("0"));
+    host.close();
   }
   // and, under 'key fresh', an opening with a used key
   {
@@ -985,6 +1025,10 @@ service S { provides cli: Cli max 1  time { timer lag 1ms } }`, "component C for
 contract Jobs { key k: K  message Job(by: time[0s..1h])  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service S { provides jobs: Jobs max 1  time { timer lag 1s }  faults { redeliver on jobs } }`, "component C for S per k: K { on jobs?Job(by) { send jobs!Ack } }") as typeof r;
   expect("warning.window_redelivered", "a message with an instant that comes again without end", (again.warning_codes ?? [])[0]);
+  const late = check(`type K = opaque
+contract Jobs { key k: K  message Job(by: time[0s..1h])  message Truncated  message Ack  queue 1  protocol { initial R  R ? Job -> W  R ? Truncated -> W  W ! Ack -> D } }
+service S { provides jobs: Jobs  time { timer lag 1s }  faults { log on jobs } }`, "component C for S per k: K { timer t  on jobs?Job(_) { start t after 1s }  on jobs?Truncated { send jobs!Ack }  on t { send jobs!Ack } }") as typeof r;
+  expect("warning.window_ack_later", "a message with an instant whose Ack a timer sends, at a log", (late.warning_codes ?? [])[0]);
   const orders = check(`type Order = opaque
 type Card = opaque
 contract Cli { key o: Order  message Pay(c: Card)  protocol { initial I  I ? Pay -> I } }

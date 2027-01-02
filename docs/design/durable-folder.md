@@ -106,7 +106,8 @@ host with another transport, on the same `openFolder`; A does not change then. N
   a snapshot names the one whose state it is. The state is of the program of **the last commit**: that of the last segment with a commit in its valid part, or with a side file (a commit that may have been answered), else that of the snapshot; a store with no
   commit has no state, and is of no program. Another id is refused (`runtime.store_other_program`). `replaces: ID` is the host's word
   that every state of the program named is one that this one may start from. It holds for that program alone, so it can stay in a
-  configuration and says nothing of the change after it. With another shape under the same version of vizlang it is not taken.
+  configuration and says nothing of the change after it. It stands for the handlers alone, after an upgrade of vizlang as on one version: with another port, property, variable or timer, or the same ones in another order, the program is refused
+  whatever `replaces` says, and the text names the first difference. The shape does not say it, since another version may write the same contracts in another way: each segment has them in a text that no version changes, the *form* (log-store.md, section 7).
   - *No file of its own.* The name is durable with the segment, so before any commit in it: there is no moment, and no kill, between a commit and the record of whose it is. A run that takes no step (a port in use, a kill, a service that nobody asked) leaves the
     folder to the program that was there. Its first commit makes the state its own; the host is told then, with the id for the way back.
   - *It is asked for twice.* The look before the fence refuses another program with nothing written but the lock. Between that look and the fence, a run that this one does not see (another container, or an owner that was wrongly judged dead) may have stepped: the old program,
@@ -139,7 +140,7 @@ what was alive at the last one, and 32 MiB, and the files that another program k
 and with synchronous calls of `runtime.receive`, all that the host makes before it gives a turn, which nothing limits. The turn after them brings the folder back (gate `grows`: 300 steps in one turn, with a floor of 20 KB, make a log of 9 MB, and 0.3 MB remain). A compaction writes all that is alive, and nothing is answered meanwhile (open item 7).
 
 It needs room for that beside what is there. It makes its two files, the snapshot and the next segment, before it changes anything; when one finds no room (`ENOSPC`, a quota, too many open files), the part that was written is deleted, the host is told, and the run goes on with the log
-as it was. It is tried again each time the log has grown by a quarter of what makes a compaction due. A disk with no room for a commit ends the run, as before (6.4). A killed compaction may leave a snapshot that fills the disk: a start deletes the temporary files of the runs that have ended
+as it was. It is tried again once the log has grown by a quarter of what makes a compaction due, or of the snapshot that found no room, if that is more; so what the tries cost together is bounded by what was written (log-store.md 6). A disk with no room for a commit ends the run, as before (6.4). A killed compaction may leave a snapshot that fills the disk: a start deletes the temporary files of the runs that have ended
 before it writes anything.
 
 Recovery and a snapshot read and write files over
@@ -148,7 +149,7 @@ Recovery and a snapshot read and write files over
 ## 5. What is open
 
 1. **The id of a program is made at the start, from the text of its functions.** A compiler or a bundler that writes them otherwise gives another id,
-   so a change of build tool asks for `replaces`; and a comparison of the shape across versions of vizlang says nothing. The solution: `viz gen` writes
+   so a change of build tool asks for `replaces`. The solution: `viz gen` writes
    a hash of the program into the module, and the validator of PO17 checks it, which changes the module's form and rules R63 and R66 of po17-proof.md. Not done
    here: that proof comes first.
 2. **An older copy of the folder, and another store of the same program, are not told from the store.** A folder with no store is refused (section 3), but these have one. The solution for both is a value kept outside the

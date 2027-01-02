@@ -369,7 +369,7 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
 - **One writer per segment.** A segment `log-n` is created by exactly one run, with an exclusive link of a whole file
   holding its `SEG` frame (generation, the run's nonce, the store id, and, for a segment a run rolls to, the length of
   the previous one; and the program of the run, when its host names one: durable-folder.md, section 3); only that run appends to it. No run ever appends to, truncates or renames a segment it did not
-  create.
+  create. (One exception, for a store with logs on a full disk: a run may cut off what lies behind the seal of a segment, which nobody reads; log-store.md, section 6, says when and why.)
 - **Base pointers by exclusive link.** `CURRENT`, which a rename replaces, becomes `BASE-M`, created by an exclusive
   link and never renamed; recovery starts from the snapshot of the highest `M` for which `BASE-M` exists. A late
   `BASE-M` of a paused run, lower than one already there, is ignored.
@@ -434,7 +434,10 @@ and the effects after a passing check. An effect sent after a passing check and 
 and, for receivers that cannot be fenced (W-ext and W-peer), R6.
 
 **Lemma E3 (the engine realizes 3.1).** Linearize `fence(h)` at the fencing run's read of `log-n` (the read that fixes
-the seal), a commit at its append, and a check at its `stat`. Then: a commit is applied (its frame lies in a valid part)
+the seal), a commit at its append, and a check at its `stat`. (When that read finds in `log-n` no seal of the segment below it, the run of
+`log-n` had not finished its fence, and the segment of the higher run is there already. So each commit and each check of it
+finds that segment (4.3) and answers `fenced`, and its frames are void: it is as if its fence had not been. The read that counts is
+then the one of the segment below, by the same rule.) Then: a commit is applied (its frame lies in a valid part)
 if and only if it is appended before the fence of every higher generation, so SA2g holds; a commit that answers `fenced`
 is one of the two cases of 3.1, by E2 (b): appended before the fence, it applied with `g = F` and its answer follows the
 fence, or appended after it, it is void; a check that passes saw `F = g(E)` (by E2's argument, no fence was linearized
@@ -448,12 +451,17 @@ fence, which the engine meets by those `fsync`s.
 ### 4.4 Recovery
 
 Steps 1 to 3 of 6.5 read from the highest `BASE-M`: the snapshot, then the segments above `M` in order, each up to
-its valid part. In addition: a `COMMIT` frame must carry its segment's `SEG` generation (otherwise: damage, stop and
+its valid part. The files of the segments are read from the last one down. A run below this one that is alive may still
+append to its segment, and a run between the two may seal what came. Read from the first one up, the segment would be
+shorter than its seal says, and a good log would be called damaged. Read from the last one down, a segment is read after
+each seal of it that this recovery knows, and that seal names only what was there before it was written. In addition: a `COMMIT` frame must carry its segment's `SEG` generation (otherwise: damage, stop and
 report); the version check of every `COMMIT` stays; "a `COMMIT` with the nonce of a run older than the last `OPEN` is a
-second writer" is replaced by the seal (such a frame is beyond a seal, hence void). Recovery truncates nothing: the
+second writer" is replaced by the seal (such a frame is beyond a seal, hence void). Recovery truncates nothing (but what is behind a seal, for a store with logs on a full disk: log-store.md, section 6): the
 torn tail of the last segment is classified as in 6.5 (the side file, the quarantine of a whole frame that fails, the
 rules of OP-7), and the fencing run's `SEAL` puts it outside the valid part. Step 4 of 6.5 (the `OPEN` frame) is the
-fence of 4.2.
+fence of 4.2. Before recovery deletes anything it asks whether a later segment is there, by the two calls of 4.3. If so the
+fence is answered `fenced`, as one that a higher run had overtaken before (log-store.md, section 4: needed for a store
+with logs, and harmless for one without).
 
 ### 4.5 Compaction
 
@@ -496,22 +504,35 @@ costs one more recovery's read, and the memory of one more index until the start
 
 **Lemma E4 (a look).** (a) A look changes no file and no name of the directory, so no commit, check, fence, compaction or
 recovery of any run answers otherwise for it. (b) If it answers, it answers the store after a prefix of the commits
-appended, in their order, which contains each that was acknowledged before the look began; its last ones may be frames that a
-fence under way is about to make void, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
+appended, in their order, which contains each that was acknowledged before the look began; after them there may be frames that a
+fence made void since, or is about to, whose run was never told `ok`. Otherwise it throws. (c) It calls the log damaged only where
+a recovery would at one instant of that look. Proof. (a) Its operations on the directory are
 listings, reads and `stat`s. A run's checks (4.3) ask for the next segment, and for the links and the size of its own, and a
 look makes none. (b) The copy's segment `log-(n+1)` is made after a listing in which `n` was the highest, and recovery reads
-the log after it (R5), in increasing order. An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
+the log after it (R5), from the last segment down (4.4). An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
 that covers it, so it is read, unless the log lost a file meanwhile, and then recovery lists again. What other runs create above
 `n` is not read, under the copy's own name: the answer stops there. A segment below `n` with a seal is
-read up to it; if the seal came after that segment was read, and names more than was read, recovery finds no whole frame at its
-end and stops. One with no seal is the last that a run appended to, or the one that a fence under way is about to seal: it is
-read up to its last whole frame, and frames that this fence does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
-`fenced`, and the look throws. ∎ A look that throws so calls no log damaged but in the case of the seal; the start makes it again (item9-proof.md 3.13, 2). So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
+read up to it, and what the seal names is there, since the segment is read after it. One with no seal is the last that had a commit when
+the segments above it were read, since a run seals what is below its segment before its first commit: it is
+read up to its last whole frame, and frames that the fence of the next segment does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
+`fenced`, and the look throws. (c) The files are read one after the other, so those of a good log may not fit together. A run that serves writes bodies
+again and deletes the file that they were in (log-store.md, section 5), and the look misses it. Or that run commits and stops, and its stop
+record names more than the look has read of the segment. So before a look says damage it lists the files again: the segments, the snapshots, the files
+of bodies, the stop records and the side files. If the names are others than at its first listing, it says that the log
+changed. If they are the same, none was made and none went (one that was made and went since has left a later one
+behind). Then only the open segment has grown, and maybe one behind its seal, by a run that is fenced. So what was read is the log as it was when the open segment was read. ∎
+
+*After a look that throws* the start looks again, three times in all (item9-proof.md 3.13, 2). If the log changed under all
+three, `serveDurable` goes on to its fence, as after any three looks that throw. It has the lock by then, so it is the run
+that is to go on, and one that still writes is fenced. `serveFolder` is refused (`runtime.store_in_use`): another
+run writes there, of which no lock tells. It has changed nothing but the lock, and the next start looks anew. A log that is damaged is refused by both before the fence, as long as no
+other run writes there. What a look finds decides nothing that a run does but to stop: whoever goes on fences, and
 looks again at what the fence lets it read. Gate `look` of `test/durable-engine.ts`: at rest a look answers what a recovery
 answers, with a writer and with a new run paused at each file operation, and on crash images; and with the writer going on
 between any two operations of the look, a prefix that (b) allows, or an error where the log changed so, and the writer's own answers; the same with a
-new run that fences, commits and compacts there, also with a commit of the writer that its seal takes in after the look read the segment; and the
-generation of each snapshot.
+new run that fences, commits and compacts there, also with a commit of the writer that comes between two segments that the look reads, and that the new run seals; the
+generation of each snapshot; and a store with a log whose run writes bodies again, or stops, between any two operations of the look, and one that is damaged, at rest and beside a
+file that is not of the log.
 
 ## 5. The proofs
 
@@ -836,7 +857,8 @@ still holds the tombstone (Claim C). Two events show that, and nothing else does
   has made sure that their processes have ended (killed, or the machine stopped). **OL (named, like O2 (b)): an
   operator writes `STOP-g` only after the process of run `g` has ended.** The command is logged, the lifts are
   counted in the monitors, and every breach report lists the operator's stop records, so a false assertion is
-  visible. It is the same assertion as decision O2 (b) for holds, and one command serves both.
+  visible. It is the same assertion as decision O2 (b) for holds, and one command serves both. Where the disk has no room
+  for a record, the command ends there, and says which records it has written: given again, it writes the others.
 
 What does not lift, each with the run of the bounded check that shows why (section 8):
 - **Time.** A tombstone that expires after a delay, or after some commits, is a bound on pauses: the old run's answer
@@ -1543,7 +1565,10 @@ so (`HandOff.ended`), and does not wait for the rest of the pause, which a defer
 in a turn of the event loop after the entry that ended the attempt has returned: a transport may wake the instance there, and within the entry that
 wake would find a publisher just freed, and hand the next unit before the publisher that goes on hands it too. When the settlement's commit
 throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
-3.9), and then goes on as if the command had not been given. What the run keeps of a unit
+3.9), and then goes on as if the command had not been given. On a full disk, in a folder with a log, the commit is answered
+`full`: nothing was written, the attempt goes on, and the error says so. The command waits in no line (durable-proof.md 3.9),
+since the operator's word is of the moment at which it is given: the unit may be answered, or handed again, before there is
+room. So it is given again. What the run keeps of a unit
 is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
 unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
 assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
