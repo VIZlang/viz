@@ -36,11 +36,15 @@ export function chained(entries: readonly TraceEntry[]): TraceEntry[] {
 export const HEADER = { "viz-trace": 1, runtime: "in-process", service: "0", component: "0", generated: "0", options: {} };
 export const text = (entries: readonly TraceEntry[], header: object = HEADER): string => [header, ...entries].map((x) => `${canonical(x)}\n`).join("");
 
-/** Why `viz run` does not take the run that the checker found as the checker says it does, which is after every action of it, or at the violation that it is said to have; null where it does. `breaks`: the trace ends with that violation, so that it has to be there */
-export function unplayed(pair: Pair, { start, steps, replay }: Played, breaks = false): string | null {
+/** Why `viz run` does not take the run that the checker found as the checker says it does, which is after every action of it, or at the violation that it is said to have; null where it does.
+ *  `broken`: the properties that the trace ends at, which a dead letter or a late answer breaks: `viz run` ends with one of them, where it comes to it */
+export function unplayed(pair: Pair, { start, steps, replay }: Played, broken?: readonly string[]): string | null {
   const r = run(pair.service, new DslComponent(pair.component, pair.service), { trace: JSON.parse(JSON.stringify([...(start !== undefined ? [{ step: 0, start }] : []), ...steps])) as object[] });
   const at = r.result === "stopped" || r.result === "violation" ? r.steps.length - 1 : -1, end = replay === "whole" ? steps.length : replay.at;
-  return at === end && (r.result === "violation" || (r.result === "stopped" && r.code === "stop.end_of_trace" && replay === "whole" && !breaks)) ? null : `viz run ends with ${r.result}${"code" in r ? ` (${r.code})` : ""} after ${at} of ${steps.length} actions, and the checker said ${JSON.stringify(replay)}`;
+  // (at its end it may have what a run that stops there has: no step that it can take, or a duty that is open)
+  const is = r.result === "violation" ? (replay !== "whole" ? r.kind === replay.kind && r.property === replay.property : broken ? r.kind === "property" && broken.includes(r.property!) : r.kind === "deadlock" || r.kind === "obligation")
+    : r.result === "stopped" && r.code === "stop.end_of_trace" && replay === "whole" && !broken;
+  return at === end && is ? null : `viz run ends with ${r.result}${r.result === "violation" ? ` (${r.kind}${r.property !== undefined ? `, ${r.property}` : ""})` : "code" in r ? ` (${r.code})` : ""} after ${at} of ${steps.length} actions, and the checker said ${JSON.stringify(replay)}${broken ? `, and that it breaks ${JSON.stringify(broken)}` : ""}`;
 }
 
 /** What the component has of a state, as the runtime writes it (3.1) */

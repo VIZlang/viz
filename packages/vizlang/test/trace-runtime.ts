@@ -80,9 +80,11 @@ function moreCopies(pair: Pair, t: Trace, files: TraceFile[]): boolean {
   return sem.faults.some((f) => f.kind === "dup" && f.n !== "any" && t.steps.filter((s) => s.act?.type === "dup" && f.ports.includes(sem.ports.findIndex((p) => p.name === (s.act as { port: string }).port))).length + counted.length > f.n);
 }
 
-/** A host whose `fresh` gives a text that is no opaque value, and then one that is */
+/** A host whose `fresh` gives a text that is no opaque value, and then one that is; and one whose `fresh` gives nothing at first, to a program that keeps the value */
 const NO_OPAQUE = { svc: "type T = opaque\ncontract A { message Ask  message Give(t: T)  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A }", comp: "component C for S { on c?Ask { send c!Give(new) } }",
   messages: ["m1", "m2"].map((id): Parameters<Runtime["receive"]> => ["one", "c", "Ask", [], { id }]), more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : "tok") }; } };
+const NOTHING = { ...NO_OPAQUE, svc: NO_OPAQUE.svc.replace("message Give(t: T)", "message Give(t: T)  message Kept").replace("W ! Give -> I", "W ! Give -> I  W ! Kept -> I"), comp: "component C for S { var v: T  on c?Ask { if v == none { v = new  send c!Kept } else { send c!Give(v) } } }",
+  more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : null) as string }; } };
 const deep = (n: number): unknown => { let v: unknown = 1; for (let k = 0; k < n; k++) v = [v]; return v; };
 /** hosts that give what no line can hold: an error of an external with a number that is not whole, a `retention` with no end, and one with more than its two numbers */
 const ASKS = { svc: "contract A { message Ask  message Give  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A  external ok(): bool }", comp: "component C for S { on c?Ask { if ok() { send c!Give } } }", messages: NO_OPAQUE.messages };
@@ -155,8 +157,9 @@ if (!MUTATE) {
     // (a port whose key is the instance's: neither runtime reads the key that a message has, and its entry has it)
     await both("a message that names another conversation than its instance's is taken", "type K = opaque\ncontract A { key m: K  message P  message Q  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I } }\nservice S { provides a: A max 1 }", "component C for S per m: K { on a?P { send a!Q } }",
       [["one", "a", "P", [], { id: "m1", key: "#19" }]], () => ({ instanceKey: () => "#1" }), ([e]) => e.steps![0].message!.key, 'received,"#19",accepted');
-    // (a value of `new` is the host's where it gives `fresh`: one that is no opaque value is an error of its own, at the line that uses it, and no step of the model has it)
-    await both("a value that the host gave for 'new', which is no opaque value, is refused where it is sent", NO_OPAQUE.svc, NO_OPAQUE.comp, NO_OPAQUE.messages, NO_OPAQUE.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.where, e.refusal!.violation.host], 'violation,received,["runtime.not_opaque","line 1",true],accepted');
+    // (a value of `new` is the host's where it gives `fresh`: one that is no opaque value is an error of its own, and no step of the model has it)
+    await both("a value that the host gave for 'new', which is no opaque value, is refused", NO_OPAQUE.svc, NO_OPAQUE.comp, NO_OPAQUE.messages, NO_OPAQUE.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.host], 'violation,received,["runtime.not_opaque",true],accepted');
+    await both("nothing that the host gave for 'new', which the program keeps, is refused", NOTHING.svc, NOTHING.comp, NOTHING.messages, NOTHING.more, ([e, f]) => [e.refusal!.violation.code, e.refusal!.violation.host, f.steps![0].sent[0].msg], 'violation,received,["runtime.not_opaque",true,"Kept"],accepted');
     // (what a host gives may be anything, and a line holds whole numbers, and no more lists and objects than the checker reads)
     await both("an error of a host's external with a number that is not whole is written, and exported", HALF.svc, HALF.comp, HALF.messages, HALF.more, ([e]) => e.refusal!.violation.values, 'violation,violation,{"collection":"x","max":"0.5"},accepted');
     for (const [name, h, want] of [["with no end", ENDLESS, '{"records":9}'], ["with a part of the host's own", NOTED, '{"ids":9,"records":9}']] as const) {
@@ -181,11 +184,12 @@ if (!MUTATE) {
 } else {
   const T = "runtime/trace.ts";
   /** `on`: the program that shows it, with all its runs; `host`: the host that shows it, whose trace is then not accepted, or not written */
-  const MUTATIONS: (Mutation & { on?: string; host?: typeof NO_OPAQUE | typeof HALF | typeof ENDLESS | typeof NOTED })[] = [
+  const MUTATIONS: (Mutation & { on?: string; host?: typeof NO_OPAQUE | typeof NOTHING | typeof HALF | typeof ENDLESS | typeof NOTED })[] = [
     { name: "a number that is not whole is written as it is", host: HALF, file: T, from: 'typeof x === "number" && !Number.isSafeInteger(x)', to: "false" },
     { name: "a retention with no end is written as it is", host: ENDLESS, file: T, from: "return Number.isSafeInteger(n) ?", to: "return true ?" },
     { name: "a retention is written with all that the host gave", host: NOTED, file: T, from: "=> r ? Object.fromEntries(", to: "=> r ? r as unknown as Json : r ? Object.fromEntries(" },
     { name: "a value of the host's that is no opaque one is said to be the program's", host: NO_OPAQUE, file: T, from: ', "runtime.not_opaque"]', to: "]" },
+    { name: "nothing that the host gave is the value of 'new'", host: NOTHING, file: "runtime/index.ts", from: 'if (typeof v !== "string" || !v.startsWith("#")) throw', to: 'if (v != null && (typeof v !== "string" || !v.startsWith("#"))) throw' },
     { name: "an entry has no answers of its externals", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, externals: [] }], ...leftOf(left) }" },
     { name: "an entry names the answers given again as new ones", on: "answers from a record", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, sent: st.sent.map((m) => (m.ref ? { ...m, id: m.ref } : m)) }], ...leftOf(left) }" },
     { name: "an entry has no instant", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, now: undefined }], ...leftOf(left) }" },

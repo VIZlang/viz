@@ -23,7 +23,8 @@ interface Point {
   copies: Record<string, number>;
   /** the answers given again that the run does not have; those that an entry said were lost */
   absent: string[]; lost: string[];
-  recs: Record<string, string[]>;
+  /** the answers to each message that a step took, by its conversation and id, as they were first sent */
+  recs: Record<string, TraceSent[]>;
 }
 export type Answer = { k: "accepted"; end?: number } | { k: "rejected"; e: number } | { k: "big" };
 class Big extends Error {}
@@ -159,7 +160,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       }
       const c = i < 0 ? undefined : conv(p.s, i, k), again = st.outcome === "rejected" || st.outcome === "discarded" || st.outcome === "replayed";
       const rec = m && p.recs[`${place(i, k)} ${m.id}`];
-      if (st.outcome === "replayed" && (!rec || rec.length !== st.sent.length || !st.sent.every((x, n) => x.id === rec[n]))) continue;
+      if (st.outcome === "replayed" && (!rec || rec.length !== st.sent.length || !st.sent.every((x, n) => x.id === rec[n].id && text(said(x)) === text(said(rec[n]))))) continue;
       if (again && near(component(p.s) as unknown as State) !== near(st.after ?? (component(p.s) as unknown as State))) continue;
       if (again) {
         // the run may leave it out: a message that the component rejects, or one that it took before
@@ -183,18 +184,17 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
         if (!r) continue;
         if (r.k === "violation") { if (is(r, p.s)) ends.push(n); continue; }
         if (r.k !== "ok" || (r.outcome ?? (act.type === "redeliver" ? "dead_letter" : "received")) !== st.outcome || (act.type === "redeliver" && (!r.events.length || st.violated))) continue;
-        const sent = (x: { port: string; msg: string; values: Value[]; key?: Value }) => text([x.port, x.msg, x.values, sem.kind[portOf(x.port)] === "keyed" ? x.key : null]);
         const made = r.events.filter((e) => e.dir === "!" && !(sem.ports[portOf(e.port)].provided && isRR(sem.ports[portOf(e.port)])));
-        if (text(r.events) !== text(st.events) || text(r.calls ?? []) !== text(st.externals) || (st.outcome !== "replayed" && text(made.map(sent)) !== text(st.sent.map(sent))) || (st.after && near(component(r.state) as unknown as State) !== near(st.after))) continue;
+        if (text(r.events) !== text(st.events) || text(r.calls ?? []) !== text(st.externals) || (st.outcome !== "replayed" && text(made.map(said)) !== text(st.sent.map(said))) || (st.after && near(component(r.state) as unknown as State) !== near(st.after))) continue;
         n.s = r.state;
         if (act.type === "deliver") l!.ci.splice(index, 1);
         // (an answer that the entry calls stale is one whose time was over as it was sent)
         let fits = true;
         for (const x of st.sent) { const { co } = lane(n, place(portOf(x.port), x.key)), d = conv(r.state, portOf(x.port), x.key); co.push({ id: x.ref ?? x.id }); if (x.answers?.stale && d && !d.co[co.length - 1]?.g) fits = false; }
         if (!fits) continue;
-        if (st.outcome === "received" && m) n.recs[`${place(i, k)} ${m.id}`] = st.sent.filter((x) => x.port === port.name && place(i, x.key) === place(i, k)).map((x) => x.id);
+        if (st.outcome === "received" && m) n.recs[`${place(i, k)} ${m.id}`] = st.sent.filter((x) => x.port === port.name && place(i, x.key) === place(i, k));
         later(n, st.sent);
-        if (((st.after?.dd ?? []) as Ded[]).some((d) => { const had = n.recs[numbers.get(`${place(d.p, d.k)} ${d.id}`) ?? ""]; return had && text(had.map((id) => words.get(id))) !== text(d.r.map((m) => [m.m, m.a])); })) continue;
+        if (((st.after?.dd ?? []) as Ded[]).some((d) => { const had = n.recs[numbers.get(`${place(d.p, d.k)} ${d.id}`) ?? ""]; return had && text(had.map((x) => [x.msg, x.values])) !== text(d.r.map((m) => [m.m, m.a])); })) continue;
         settle(n);
         out.push(n);
       }
@@ -204,13 +204,13 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
   /** the message of each record: that of the step after which its number is first there */
   const numbers = new Map<string, string>();
   for (const st of entries.flatMap((e) => e.steps ?? [])) for (const d of (st.after?.dd ?? []) as Ded[]) { const at = place(d.p, d.k), x = `${at} ${d.id}`; if (!numbers.has(x)) numbers.set(x, `${at} ${st.message?.id}`); }
-  /** what each message of the component says, by the id that it was first sent with */
-  const words = new Map(entries.flatMap((e) => e.steps ?? []).flatMap((st) => st.sent).map((m) => [m.id, [m.msg, m.values]] as const));
+  /** what a message of the component says: an answer that is given again says what the first one said */
+  const said = (x: { port: string; msg: string; values: Value[]; key?: Value }) => [x.port, x.msg, x.values, sem.kind[portOf(x.port)] === "keyed" ? x.key : null];
   /** the record of a message that a broker keeps has the `Ack` of a later step too (rule 12) */
   const later = (n: Point, sent: TraceSent[]) => {
     for (const d of n.s.dd ?? []) {
       const at = place(d.p, d.k), l = n.lanes[at], m = l?.rd && conv(n.s, d.p, d.k)?.rd?.id === d.id ? n.names[l.rd.n!] : null, had = m ? n.recs[m] : undefined;
-      if (had && d.r.length > had.length) had.push(...sent.filter((x) => x.msg === "Ack" && portOf(x.port) === d.p && place(d.p, x.key) === at).slice(0, 1).map((x) => x.id));
+      if (had && d.r.length > had.length) had.push(...sent.filter((x) => x.msg === "Ack" && portOf(x.port) === d.p && place(d.p, x.key) === at).slice(0, 1));
     }
   };
 

@@ -187,7 +187,7 @@ function strange(lib: Lib, all: readonly Trace[], tell?: (texts: number) => void
 const nested = (n: number): string => `${"[".repeat(n)}${"]".repeat(n)}`;
 /** each text, and what the checker says of it. The first five made it throw, as they are or as the steps of a refusal */
 function byHand(): { name: string; text: string; want: RegExp }[] {
-  const [first, late] = chained([dated(DATED), outside(0)]), header = JSON.stringify(HEADER), named = (part: string): RegExp => new RegExp(`^malformed by form: .*'${part.replace(/[[\].]/g, "\\$&")}'`), newer = /^inconclusive \(trace\.newer_form\)$/;
+  const [first, late] = chained([dated(DATED), outside(0)]), header = JSON.stringify(HEADER), named = (part: string): RegExp => new RegExp(`^malformed by form: .*'${part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}'`), newer = /^inconclusive \(trace\.newer_form\)$/;
   const of = (...es: (TraceEntry | string)[]): string => [header, ...es.map((e) => (typeof e === "string" ? e : JSON.stringify(e)))].map((x) => `${x}\n`).join("");
   const edit = (e: TraceEntry, f: (x: any) => void): TraceEntry => { const x = copy(e); f(x); return x; };
   const one = (name: string, f: (x: any) => void, want: RegExp) => ({ name, text: of(...chained([edit(first, f)])), want });

@@ -720,11 +720,11 @@ room.
 A **host refusal** is a refusal whose violation is not the step function's (case 8 of durable-proof.md 4.6; T10 and T3
 of durable-l0.md, section 3), which the entry marks with `host`: a `runtime_error` with the code `runtime.no_adapter`,
 `runtime.adapter_not_boolean` or `runtime.impure_answer` (the host's external failed, `AnswerStop`, in
-`src/runtime/index.ts`), or `runtime.not_opaque` (the host's `fresh` gave a value that is no opaque one: each that the model gives is one, and the runtime takes no other in a message), an error that a function of the host threw in the step (an external, or `fresh`), or an `outside_date_range` (the
+`src/runtime/index.ts`), or `runtime.not_opaque` (the host's `fresh`, or its `instanceKey`, gave a value that is no opaque one: each that the model gives is one. That of `fresh` is refused as it comes, null and undefined too, and the key where a handler uses it), an error that a function of the host threw in the step (an external, or `fresh`), or an `outside_date_range` (the
 step outside the date clocks' ranges, recorded with its breach). Such a step has no answer the step function could
 replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`. So no run says what it is, and what is asked of it is what the
 runtime writes, by the program and by the trace:
-- `host` stands at a `runtime_error` or an `outside_date_range`, with no `property` and no `where`, which only the step function gives (but for `runtime.not_opaque`, which has the line of the handler that uses the value); and an `outside_date_range` always has the mark, and neither a code nor a `copy`. Otherwise
+- `host` stands at a `runtime_error` or an `outside_date_range`, with no `property` and no `where`, which only the step function gives (but for `runtime.not_opaque`, which has the line of the handler that uses the key); and an `outside_date_range` always has the mark, and neither a code nor a `copy`. Otherwise
   the entry is malformed;
 - the code of a `runtime_error`, if it has one, is a published one: of any kind, since a function of the host may throw a `RuntimeError` of its own, also with the code of an error of a step (shown). One that this version does not know is of a
   newer runtime, and the answer is `inconclusive` (`trace.newer_form`);

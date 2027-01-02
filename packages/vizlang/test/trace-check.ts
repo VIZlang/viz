@@ -12,6 +12,7 @@
 import { deepStrictEqual } from "node:assert";
 import type { After, TraceEntry, TraceStep } from "../src/trace/form.js";
 import { alone, checkInstance, checkTrace, readTrace, type Checked } from "../src/trace/index.js";
+import type { Played } from "../src/trace/witness.js";
 import type { State } from "../src/run/step.js";
 import { load, semantics, type Pair } from "../../../test/conformance/harness.js";
 import { corpus } from "./broker-corpus.js";
@@ -59,6 +60,9 @@ function casesOf(p: typeof programs[number], seed: number, changes: number, most
   // (one record of 'dedup', wherever the trace has it, with another answer than the one that was sent)
   const xs = structuredClone(entries), records = xs.flatMap((e) => e.steps ?? []).flatMap((s) => s.after?.dd ?? []), d = records.find((r) => r.r.length);
   if (d) { for (const r of records.filter((r) => r.p === d.p && r.k === d.k && r.id === d.id && r.r.length)) r.r[0].m += "x"; add(`${p.name}, run ${seed}, another answer in a record`, chained(xs)); }
+  // (an answer that is given again, and says something else than the first time)
+  const ys = structuredClone(entries), again = ys.flatMap((e) => e.steps ?? []).find((s) => s.outcome === "replayed" && s.sent.length)?.sent[0];
+  if (again) { again.msg += "x"; add(`${p.name}, run ${seed}, another answer given again`, chained(ys)); }
   for (let n = 0; n < changes; n++) add(`${p.name}, no run ${seed} (${n + 1})`, given(pair, wild(pair, rnd, 3 + rnd(4))));
   return out;
 }
@@ -581,6 +585,8 @@ if (!MUTATE) {
     ["the corpus", corpus(), LONG ? 20 : 3], ["the small programs", programs, LONG ? 60 : 10], ["the programs of the broker's ledger", ledgerPrograms, LONG ? 8 : 1],
     ["random programs with a broker", Array.from({ length: LONG ? 300 : 40 }, (_x, n) => [{ name: `random ${n + 1}`, svc: program(n + 1).svc, comp: program(n + 1).comp }, { name: `names ${n + 1}`, svc: named(n + 1).svc, comp: named(n + 1).comp }]).flat(), LONG ? 6 : 2],
   ];
+  // (the first run that `viz run` ends before its last action, and the first that ends with the dead letter of its trace: below)
+  let early: [Pair, Played] | undefined, broke: [Pair, Played, string[]] | undefined;
   for (const [what, list, seeds] of sets) {
     let traces = 0, entries = 0, ms = 0, stops = 0;
     const bad: string[] = [];
@@ -601,8 +607,9 @@ if (!MUTATE) {
         if (found?.k !== "accepted" && found?.k !== "stopped") continue;
         if (found.k === "stopped") stops++;
         // the run, as a file: `viz run` takes it to its end (where it may find what a run that stops there has: no step that it can take, or a duty that is open), or to the violation that it is said to have
-        const no = unplayed(pair, found.run, found.k === "stopped");
+        const no = unplayed(pair, found.run, found.k === "stopped" ? found.stop.texts : undefined);
         if (no) bad.push(`${p.name}, run ${seed}: ${no}`);
+        if (found.run.replay !== "whole") early ??= [pair, found.run]; else if (found.k === "stopped") broke ??= [pair, found.run, found.stop.texts];
       }
     }
     line(!bad.length, `${what}: the traces of ${traces} runs are accepted, but for ${stops} that are explained up to a dead letter that breaks a property, ${entries} entries (${Math.round(ms)} ms), and viz run takes each run found${bad.length ? `; ${bad.length} are not:\n       ${bad.slice(0, 3).join("\n       ")}` : ""}`);
@@ -626,8 +633,12 @@ if (!MUTATE) {
   // (what the traces of the model's runs, above, are held against: a run that stops before its end is not one that was played)
   const asks = pairOf(asksFirst), called = given(asks, [none("m1"), none("m2")]), found = checkInstance(asks.service, asks.component, "one", called), played = found.k === "accepted" ? found.run : undefined, short = structuredClone(played!);
   short.steps.find((x) => x.externals.length)!.externals.pop();
-  const ends = [unplayed(asks, played!), unplayed(asks, short), unplayed(asks, { ...played!, replay: { at: 1, kind: "property" } }), unplayed(asks, played!, true)];
+  const ends = [unplayed(asks, played!), unplayed(asks, short), unplayed(asks, { ...played!, replay: { at: 1, kind: "property" } }), unplayed(asks, played!, ["never a!Q"])];
   line(ends[0] === null && /stop\.external_needed/.test(ends[1] ?? "") && !!ends[2] && !!ends[3], `a run found is taken to its end, and not where an answer is left out, or where it has to end with a violation: ${ends[1]}`);
+  // (nor where it ends with another violation than the one that is said)
+  const [sooner, run1] = early!, its = run1.replay as Exclude<Played["replay"], "whole">, [other, run2, texts] = broke!;
+  const others = [unplayed(sooner, { ...run1, replay: { ...its, kind: "queue_full" } }), unplayed(sooner, { ...run1, replay: { ...its, property: "never a!Q" } }), unplayed(other, run2, ["never a!Q"]), unplayed(other, run2)];
+  line(unplayed(sooner, run1) === null && unplayed(other, run2, texts) === null && others.every(Boolean), `nor where it ends with another violation than the one that is said, by its kind or by its property: ${others.map((x) => x ?? "taken").join("; ")}`);
 
   // ---- 4. a long trace: what it costs by entry does not grow with it
   for (const [name, most] of [["messages that overtake", 10_000], ["three keys, and two places", 10_000], ["a broker, and two conversations at its max", 4000], ["a late Ack", 4000], ["a broker and records", 4000]] as const) {

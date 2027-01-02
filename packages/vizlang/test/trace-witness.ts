@@ -522,9 +522,7 @@ await eachMutant([{ name: "a switch at each condition", file: "trace/witness.ts"
   };
   let played: Played | undefined;
   /** whether `viz run` takes the run that was played */
-  const runnable = ({ pair }: Right): boolean => {
-    return unplayed(pair, played!) === null;
-  };
+  const runnable = ({ pair, found: { end } }: Right): boolean => unplayed(pair, played!, end && end.why !== "breach" ? end.texts : undefined) === null;
   const no1 = (kind: string): void => { for (const f of FREE) if (f.run && f.kind.test(kind)) f.no = (f.no ?? 0) + 1; };
   const covers = new Map<string, Set<number>>();
   const table = new Map<string, Row>(), shown = new Map<number, string>(), met = new Map<number, number>(), after = new Map<number, Map<string, number>>(), free = new Map<string, string[]>();
