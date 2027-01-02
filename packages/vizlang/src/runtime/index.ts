@@ -61,8 +61,9 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { type Later, nativeOf } from "./log/native.js";
+import { recordsWithCopies } from "./place.js";
 import { handedOf, leftOf, offEarly, type Handed, type Left } from "./left.js";
-import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, sayNotice, toStderr, refusing } from "./hooks.js";
+import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, sayNotice, toStderr, ofSteps, refusing } from "./hooks.js";
 import { bare } from "./store/plain.js";
 import type { Json } from "./store/canonical.js";
 import { VERSION } from "../version.js";
@@ -424,10 +425,10 @@ export interface RuntimeOptions {
   /** with timelines (F6b): each timeline's counter, such as a block height, by the timeline type's name; read once
    *  per step, a whole number */
   counters?: Record<string, () => number>;
-  /** Q10 of docs/design/durable-proof.md (the durable runtime sets it; 0.1 keeps every seen id, and 64 `dedup` records
-   *  beyond those the model keeps): `ids`, the ids seen kept per port, the oldest dropped first; `records`, the `dedup`
-   *  records kept per port beyond those the model keeps. A record dropped is remembered while its id is kept
-   *  (`recordDropped`), so that a copy with no record is told from a message that never had one. Retention by age
+  /** Q10 of docs/design/durable-proof.md (the durable runtime sets it; without it every seen id is kept, and 64 for `records`):
+   *  `ids`, the ids seen kept per port, the oldest dropped first, and none of a record that is kept; `records`, the `dedup`
+   *  records kept per port beyond those that the model keeps and those of which a copy can still come (`recordsWithCopies`, ./place.ts). A record dropped is remembered while its
+   *  id is kept, so that a copy with no record, which is not run, is told from a message that never had one. Retention by age
    *  (durable-proof.md 3.2) is not an option of this runtime: it is internal to the durable runtime until item 9's M3
    *  (`./age.ts`), and a key `age` here is refused (a TypeError) */
   retention?: { ids: number; records: number };
@@ -579,6 +580,25 @@ export class StepError extends Error {
 
 /** F1: the identity of a `dedup` record, as the semantics finds it: its port, its conversation's key and its id */
 const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;
+/** Q10: the marks of the `dedup` records that went (`pruneRecords`): at the number of the id on its port (`markAt`), the key of the record's conversation as JSON, or of each one where the id had records in several. An instance with no
+ *  `retention` keeps one for each message; an export has the identity of each record (`ddKey`), and the durable runtime makes an export and an import at each step, so neither reads the key */
+type Marks = Map<number, string | string[]>;
+const markAt = (s: State, i: number, n: number) => n * s.ci.length + i;
+/** (one piece of memory: what `JSON.stringify` makes of a key alone is in two, and holds twice as much, for as long as the mark is there) */
+const keyText = (k: Value | null): string => (JSON.parse(JSON.stringify([JSON.stringify(k)])) as [string])[0];
+/** whether the record of the id with the number `n` on port `i`, in the conversation of key `k`, is among those that went */
+const wentOff = (i: Instance, p: number, k: Value | null, n: number): boolean => { const its = i.dropped?.get(markAt(i.state, p, n)), key = its === undefined ? "" : JSON.stringify(k); return Array.isArray(its) ? its.includes(key) : its === key; };
+function marks(m: Marks, at: number, key: string): void { const had = m.get(at); m.set(at, had === undefined ? key : [...(Array.isArray(had) ? had : [had]), key]); }
+function marksOf(s: State, its: readonly string[]): Marks {
+  const m: Marks = new Map();
+  for (const t of its) { const a = t.indexOf("|"), b = t.lastIndexOf("|"); marks(m, markAt(s, Number(t.slice(0, a)), Number(t.slice(b + 1))), t.slice(a + 1, b)); }
+  return m;
+}
+function marksData({ dropped, state: { ci } }: Instance): string[] {
+  const its: string[] = [];
+  for (const [at, k] of dropped!) for (const x of Array.isArray(k) ? k : [k]) its.push(`${at % ci.length}|${x}|${Math.floor(at / ci.length)}`);
+  return its;
+}
 /** F1: the id a message in flight carries: a replay's copy is in flight by its `ref`, its reply's id with a suffix
  *  `~r<run>.<n>`, the run (12 characters of a UUID) and the counter of the runtime that made it, so that refs of copies
  *  made by different runtimes over the same instance (a restart, the durable runtime's restore) differ. An id the
@@ -591,7 +611,7 @@ interface Undo { inst: Instance; was: Omit<Instance, Observed>; ledger?: Omit<Le
 type Observed = "made" | "past" | "origin" | "outside" | "tz" | "obs" | "rules";
 function undoOf(inst: Instance): Undo {
   const { state, steps, unit, unasked, inflight, seen, exch, gen, genTop, due, late, lagged, peer, replies, dropped, rr, broker: L } = inst;
-  for (const m of [inflight, gen, due, peer, replies, ...seen, ...(rr ? [rr.x, rr.pend] : []), ...(L ? [L.kept, L.work, L.ans, L.done, L.dead, L.rest, L.past] : [])]) heldMap(m);
+  for (const m of [inflight, gen, due, peer, replies, ...(dropped ? [dropped] : []), ...seen, ...(rr ? [rr.x, rr.pend] : []), ...(L ? [L.kept, L.work, L.ans, L.done, L.dead, L.rest, L.past] : [])]) heldMap(m);
   inst.state = { ...state, ...(state.cv ? { cv: [...state.cv] } : {}), ...(state.dd ? { dd: [...state.dd] } : {}) };
   return {
     inst, log: [], was: { state, steps, unit, unasked, inflight, seen, exch: [...exch], gen, genTop, due, late, lagged, peer, replies, dropped, rr, broker: L } satisfies { [F in Exclude<keyof Instance, Observed>]-?: unknown },
@@ -616,7 +636,10 @@ function undo({ inst, was, ledger, log }: Undo): void {
 /** Two keys of conversations, compared as the step function keeps them (JSON values). */
 const strictSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The records of a `dedup` port that the runtime keeps besides those the model keeps: the last ones. */
+/** A copy of `s` for a step to change. The `dedup` records are those of `s` itself: no step changes one (`freezeLeaves` of step.ts), and a port can have many. */
+const stateCopy = (s: State): State => (s.dd?.length ? { ...JSON.parse(JSON.stringify({ ...s, dd: [] })) as State, dd: [...s.dd] } : JSON.parse(JSON.stringify(s)) as State);
+
+/** The records of a `dedup` port that the runtime keeps besides those the model keeps and those that a copy can need (`pruneRecords`): the last ones. */
 const DEDUP_KEEP = 64;
 
 /** L0-F1: the settled messages a peer's side keeps that some explanation has not taken yet, at most (on a queue kept
@@ -838,9 +861,9 @@ interface Instance {
    *  identity (`ddKey`: its port, conversation key and id); a replay sends its copies with those ids, so that a receiver
    *  can tell them for copies, as the model does */
   replies: Map<string, string[]>;
-  /** Q10 (with `retention` only): the identities (`ddKey`) of the `dedup` records dropped beyond the retention, while
-   *  their id is still seen */
-  dropped?: Set<string>;
+  /** Q10: the marks of the `dedup` records dropped (`pruneRecords`), while their id is still seen: a copy of
+   *  such a message has no record to answer it, and is not run (`receiveIn`) */
+  dropped?: Marks;
   /** PO11, the one rule of occurrence identity (po11-proof.md, section 9): an occurrence is identified by its monitor,
    *  what it found, and its place in the committed history. A2, A3 and A5 each count their own observations of the
    *  instance (A2 of the timelines' counters, A3 of the clock against the ranges of the date clocks, A5 of the host's tz
@@ -936,7 +959,7 @@ function dataOf(i: Instance): InstanceData {
   return JSON.parse(JSON.stringify({
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
-    ...(i.genTop ? { genTop: i.genTop } : {}), ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
+    ...(i.genTop ? { genTop: i.genTop } : {}), ...(i.dropped?.size ? { dropped: marksData(i) } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
     ...(i.rr ? { rr: exchangesData(i.rr) } : {}), ...(i.broker ? { broker: ledgerData(i.broker) } : {}), ...(i.peer.size ? { sides: SIDES } : {}),
   })) as InstanceData;
 }
@@ -951,7 +974,7 @@ function instanceOf(d: InstanceData): Instance {
     state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
     late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
     ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(tz.length ? { tz } : {}), replies: new Map(x.replies),
-    ...(x.genTop ? { genTop: x.genTop } : {}), ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
+    ...(x.genTop ? { genTop: x.genTop } : {}), ...(x.dropped?.length ? { dropped: marksOf(x.state, x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
     ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),
     ...(x.broker ? { broker: ledgerOf(x.broker) } : {}),
   };
@@ -1014,6 +1037,10 @@ export function recordTaken(d: InstanceData | null, i: number, id: string): bool
 
 export class Runtime {
   readonly sem: Semantics;
+  /** per port, of how many of a conversation's newest `dedup` records a copy can still come (0: none, or any number) */
+  private readonly withCopies: number[];
+  /** Q10: what `onRecord` threw, each with its instance */
+  private readonly unrun = new WeakMap<object, string>();
   readonly variables: { name: string; type: LangType }[];
   /** item4-proof.md 5.8: the rules of each clock in a named zone, in the clocks' order, which each instance carries */
   private readonly rules: StoredRule[];
@@ -1104,6 +1131,7 @@ export class Runtime {
       } } : {}),
       keepRecords: true,
     });
+    this.withCopies = this.sem.ports.map((_p, i) => recordsWithCopies(this.sem, i)).map((n) => (n === Infinity ? 0 : n));
     this.rules = (clocks ?? []).flatMap((c) => { if (!c.zone) return []; const { name: zone, ...r } = zoneRef({ ...c, zone: c.zone }); return [{ type: c.name, zone, ...r }]; });
     this.variables = variables;
     this.view = new Renderer(this.sem, this.variables);
@@ -1348,8 +1376,9 @@ export class Runtime {
   }
   /** `receiveUnit`, once its messages have their form: the steps, on a runtime of the unit's own (`apart`), and then what the host is given of them */
   private unitIn(entity: string, port: string, i: number, its: UnitMessage[], opts: { key?: string; sender?: Value }, hold: Hold): UnitAnswer {
-    const had = this.instances.get(entity), made: UnitMade = { off: [], arms: [], sent: [], ids: new Set(), tells: [], found: [], breach: [] };
-    const view = this.apart(entity, had, made), deliveries: Delivery[] = [];
+    const had = this.instances.get(entity), made: UnitMade = { off: [], arms: [], sent: [], ids: new Set(), tells: [], found: [], breach: [] }, lists: string[][] = [];
+    ofSteps.set(made.breach, lists);
+    const view = this.apart(entity, had, made, lists), deliveries: Delivery[] = [];
     let threw: { e: unknown } | undefined;
     try {
       for (const m of its) {
@@ -1421,7 +1450,7 @@ export class Runtime {
    * copy is made once for the unit. What it has of its own is what belongs to the instance and to the entry; every other field is this runtime's
    * (`Object.create`), so a value of `new`, an id, the claim on a key or the count of a notice is never made twice. `test/unit-receive.ts` has the list of the fields, and fails for one that is not on it.
    */
-  private apart(entity: string, had: Instance | undefined, made: UnitMade): Runtime {
+  private apart(entity: string, had: Instance | undefined, made: UnitMade, lists: string[][]): Runtime {
     const step = (tell: (met: Met[]) => void) => { made.tells.push({ step: true, tell }); }, tells = (hook: string, args: unknown[], call: () => void, refused?: Violation) => {
       made.tells.push({ ...(refused ? { refused } : {}), tell: (met) => { try { call(); } catch (e) { met.push({ hook, args, e }); } } });
     };
@@ -1440,7 +1469,7 @@ export class Runtime {
         unschedule: (t: Scheduled) => { made.arms.push({ t }); },
         output: (o: Outbound) => { made.ids.add(o.ref ?? o.id); made.sent.push(o); },
         onOccurrences: (x: string, ids: (string | null)[]) => { made.found.push(...ids); tells("onOccurrences", [x], () => { host.onOccurrences?.(x, ids); }); },
-        onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
+        onBreach: (x: string, breach: string[], d?: Delivery) => { made.breach.push(...breach); lists.push(breach); tells("onBreach", [x, breach, d], () => { host.onBreach?.(x, breach, d); }); },
         // (a late response is noted as told only where there is a hook to tell: `passTime`)
         get onViolation() { const tell = host.onViolation; return tell && ((x: string, v: Violation, d: Delivery) => { tells("onViolation", [x, v, d], () => { tell.call(host, x, v, d); }, v); }); },
         onNotice: (text: string) => { tells("onNotice", [text], () => { giveNotice(host, text); }); },
@@ -1454,11 +1483,11 @@ export class Runtime {
     for (const k of ["seq", "given", "made", "current", "freshThrew"] as const) Object.defineProperty(view, k, { get: () => this[k], set: (v: never) => { this[k] = v; } });
     return view;
   }
-  /** a copy of the instance `i`, on which a unit runs its steps, with what is not persisted. (The ids seen are never dropped without a `retention`: they are copied without a text of them) */
+  /** a copy of the instance `i`, on which a unit runs its steps, with what is not persisted. (The ids seen, and what names the records that went, are never dropped without a `retention`: they are copied without a text of them) */
   private twin(i: Instance): Instance {
     const seen = i.seen.map((m) => { const to = new Map(m), top = tops.get(m); if (top !== undefined) tops.set(to, top); return to; });
     return {
-      ...instanceOf(dataOf({ ...i, seen: [] })), seen, past: { owed: this.owedLate(i.state), dropped: [] },
+      ...instanceOf(dataOf({ ...i, seen: [], dropped: undefined })), seen, ...(i.dropped ? { dropped: new Map(i.dropped) } : {}), past: { owed: this.owedLate(i.state), dropped: [] },
       ...(i.made !== undefined ? { made: i.made } : {}), ...(i.steps !== undefined ? { steps: i.steps } : {}), ...(i.unasked ? { unasked: new Set(i.unasked) } : {}),
     };
   }
@@ -1467,14 +1496,14 @@ export class Runtime {
   private keepsOf(view: Runtime, entity: string, i: number, key: string | undefined, its: UnitMessage[], had: Instance | undefined, found: (string | null)[], turned: Delivery | undefined): void {
     const tried = view.instances.get(entity);
     if (!tried) return;
-    const before = had ? dataOf({ ...had, seen: [] }) : null, now = view.observed(entity, before, found), waits = turned?.outcome === "deferred" && turned.reason === "receipt";
+    const before = had ? dataOf({ ...had, seen: [], dropped: undefined }) : null, now = view.observed(entity, before, found), waits = turned?.outcome === "deferred" && turned.reason === "receipt";
     let inst = had;
     if (now !== before || (!had && waits)) {
       const d = now ?? this.blank(tried)!, { made, past, steps, unasked } = had ?? tried;
-      inst = { ...instanceOf(d), ...(had ? { seen: had.seen, ...(past ? { past } : {}), ...(steps !== undefined ? { steps } : {}), ...(unasked ? { unasked } : {}) } : {}), ...(made !== undefined ? { made } : {}) };
+      inst = { ...instanceOf(d), ...(had ? { seen: had.seen, ...(had.dropped ? { dropped: had.dropped } : {}), ...(past ? { past } : {}), ...(steps !== undefined ? { steps } : {}), ...(unasked ? { unasked } : {}) } : {}), ...(made !== undefined ? { made } : {}) };
     }
     // (PO11, A1: a deadline that the attempt found past its lag, and told, is armed still: no later step tells it again)
-    const lags = inst ? found.filter((o): o is string => !!o?.startsWith("A1|") && !this.absorbed(dataOf({ ...inst!, seen: [] }), o)) : [];
+    const lags = inst ? found.filter((o): o is string => !!o?.startsWith("A1|") && !this.absorbed(dataOf({ ...inst!, seen: [], dropped: undefined }), o)) : [];
     for (const o of lags) inst!.lagged.add((JSON.parse(o.slice(3)) as [string, number, string])[2]);
     const moved = !!inst && waits && this.turnAway(inst, i, this.sem.kind[i] === "inst" ? inst.state.ik : key, its.map((m) => ({ msg: m.msg, copy: inst!.seen[i].has(m.id) })));
     if (inst && inst !== had && (had || now || moved)) this.puts(entity, inst);
@@ -1899,7 +1928,10 @@ export class Runtime {
         topWas = highestOf(seen);
         number(seen, opts.id);
         recorded = opts.id;
-      } else m.d = 1;
+      } else {
+        this.onRecord(entity, inst, i, key ?? null, opts.id, fresh);
+        m.d = 1;
+      }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
     const forget = () => {
@@ -1909,7 +1941,7 @@ export class Runtime {
     };
     const att = { committed: false, refused: forget, window: outside, ...(arrival ? { arrival } : {}), ...(inferred ? { inferred } : {}), ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
-    let s: State = JSON.parse(JSON.stringify(inst.state));
+    let s: State = stateCopy(inst.state);
     if (had && s.dd) { const { n } = had; s.dd = s.dd.filter((r) => r.p !== i || r.id !== n); }
     if (log) { if (!this.outsideDates(s, now)) s = this.logSends(s, i, key, m, !!log.held, now); } // (else `apply` refuses the step)
     else if (kind === "plain") s.ci[i].push(m);
@@ -2303,7 +2335,7 @@ export class Runtime {
   private tickIn(entity: string, fresh: string[], hold: Hold): { late: string[]; breach?: string[] } {
     const inst = this.instance(entity);
     this.begins(hold, inst);
-    const s: State = JSON.parse(JSON.stringify(inst.state));
+    const s = stateCopy(inst.state);
     const now = this.now(entity);
     if (!this.sem.timed) return { late: [] };
     // F5b: outside the ranges of the date clocks, time does not pass in the state (a step there is refused too)
@@ -2337,7 +2369,7 @@ export class Runtime {
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
     if (this.tap) hold.rec = this.recOf({ type: "timer", timer }, undefined, linesOf(inst));
-    const s: State = JSON.parse(JSON.stringify(inst.state));
+    const s = stateCopy(inst.state);
     return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
@@ -2365,7 +2397,7 @@ export class Runtime {
     this.begins(hold, inst);
     this.observeLines(inst, this.readLines(), fresh);
     if (this.tap) hold.rec = this.recOf({ type: "timeout", port, msg }, undefined, linesOf(inst));
-    const s: State = JSON.parse(JSON.stringify(inst.state));
+    const s = stateCopy(inst.state);
     return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
@@ -2920,6 +2952,23 @@ export class Runtime {
     if (dead) return true;
     return enq !== undefined && (kept?.id === id || !!overOf(new Map([...l.done, ...l.dead]), i, id));
   }
+  /** The durable runtime, Q10: what the ledger of `d` says of a message whose id is on record, where its record has gone: "acknowledged", the broker took its `Ack`; "over", it may have (`presumed`), or the enqueue that the broker names ended: in
+   *  each case its `dedup` record is not asked, since `arrives` answers it with no step; "another": the id was of another message, or of another enqueue that the broker names, whose record says nothing of this one. (None: the record is asked) */
+  byLedger(d: InstanceData | null, port: string, o: SentOn): "acknowledged" | "over" | "another" | undefined {
+    const i = this.port(port), L = d?.broker;
+    if (!L || !this.redelivers(i)) return undefined;
+    const kind = this.sem.kind[i], qk = this.qkey(i, kind === "keyed" ? o.key : kind === "inst" ? d.state.ik : null), l = ledgerOf(L), { id, enqueued: enq } = o;
+    let c: string | undefined;
+    if (o.what) try { c = this.contentOf(i, qk, o.what.msg, this.message(port, o.what.msg, o.what.values)); } catch { return undefined; }
+    if (c !== undefined && this.reused(l, i, qk, id, enq, c)) return "another";
+    if (this.isThis(l.kept.get(qk), { id, enq, d: 0 }, c)) return undefined;
+    const same = sameEnqueue(l.dead, i, id, enq, c), dead = overOf(l.dead, i, id, enq, c);
+    if (!same && overOf(l.done, i, id, enq, c)) return "acknowledged";
+    if (dead) return (dead.how === "presumed" ? this.presumed(l, i, dead, id, enq, o.delivery, c) !== "new" : same && dead.how !== "replaced") ? "over" : undefined;
+    return enq !== undefined && !!overOf(new Map([...l.done, ...l.dead]), i, id) ? "another" : undefined;
+  }
+  /** The same on the instance as it is (after the members of a unit run before it) */
+  byLedgerNow(entity: string, port: string, o: SentOn): ReturnType<Runtime["byLedger"]> { const inst = this.instances.get(entity); return this.byLedger(inst ? dataOf({ ...inst, seen: [], dropped: undefined }) : null, port, o); }
   /** The durable runtime (9.8): whether the ledger of the instance `d` has this very message, by its id and what it is. Its record then answers it, though the id is on record for another one too. `twice`: and
    *  that another message has the id there; where the record does not say what a message was, the step answers */
   knows(d: InstanceData | null, port: string, o: SentOn, twice = false): boolean {
@@ -2953,8 +3002,12 @@ export class Runtime {
   /** 9.6: whether the record of the message `id`, which ended as `x` in the conversation of `key`, is there: on a port with `dedup` one that was `replaced` is then the same one, and not a new enqueue, since the
    *  broker, which may be a log, held both messages. (An id has one record: that of the enqueue that came last) */
   private answered(inst: Instance, i: number, key: Value | undefined, id: string, x: Over): boolean {
-    const L = inst.broker!, k = this.sem.kind[i] === "keyed" ? key! : this.sem.kind[i] === "inst" ? inst.state.ik ?? null : null, n = inst.seen[i].get(id);
-    return !!this.sem.ports[i].dedup && n !== undefined && lastOf(L, i, id) <= (x.e ?? 0) && inst.state.dd!.some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
+    return !!this.sem.ports[i].dedup && lastOf(inst.broker!, i, id) <= (x.e ?? 0) && this.onFile(inst, i, key, id);
+  }
+  /** Whether the `dedup` port `i` has the record of the message `id`, in the conversation of `key` */
+  private onFile(inst: Instance, i: number, key: Value | undefined, id: string): boolean {
+    const k = this.sem.kind[i] === "keyed" ? key! : this.sem.kind[i] === "inst" ? inst.state.ik ?? null : null, n = inst.seen[i].get(id);
+    return n !== undefined && inst.state.dd!.some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
   }
   /** Rule 12 of the broker: the component sent the `Ack` `om` with the id `id`, in the state `s`. Where the step put it in the record of the message that the broker holds (a later step than the one that took the message),
    *  its id goes beside those of the other replies. One of a message that ended as `replaced` goes in here: the model is done with that message, but a log sends it again (9.6) */
@@ -3030,22 +3083,25 @@ export class Runtime {
       } else arrival = { is: "again", name, holes: d !== undefined && kept?.d !== undefined ? d - kept.d - 1 : 0 };
     } else {
       const known = id !== undefined && !twice, done = known && !sameEnqueue(L.dead, i, id, enq, what) ? overOf(L.done, i, id, enq, what) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq, what) : undefined;
+      // (Q10: what a `dup` allows runs as a copy, which a port with `dedup` answers from the record. Where that has gone no copy runs, so a message that ended is answered as where there is no `dup`: the broker that sends it again needs an answer)
+      const runs = dup && !(known && this.sem.ports[i].dedup && !this.onFile(inst, i, key, id!));
       // (one more send may have been on its way when the broker took the Ack; and more, with `dup`)
       if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that, or a send before that reached no step");
-      if (done && !dup) return ignored();
+      if (done && !runs) return ignored();
       // (an identity of the broker's that ended does not come back. One in whose place another came, which the broker still holds, may)
-      if (dead && !dup && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) { if (d !== undefined && toReport(dead)) this.cameToo(i, dead, d); return answer({ outcome: "ignored", reason: "told" }); }
+      if (dead && !runs && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) { if (d !== undefined && toReport(dead)) this.cameToo(i, dead, d); return answer({ outcome: "ignored", reason: "told" }); }
       const is = dead?.how === "presumed" ? this.presumed(L, i, dead, id!, enq, d, what) : undefined;
-      if (is === "maybe") this.note(fresh, "message_not_run", i, key, { id }, dup ? "a message whose Ack may have reached the broker came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt"
+      if (is === "maybe") this.note(fresh, "message_not_run", i, key, { id }, runs ? "a message whose Ack may have reached the broker came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt"
         : "a message whose Ack may have reached the broker came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
-      if (is && is !== "new" && !dup) {
-        if (d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component made the Ack of the message, which may have reached the broker, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
+      if (is && is !== "new" && !runs) {
+        if (!dup && d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component made the Ack of the message, which may have reached the broker, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
         if (d !== undefined) this.cameToo(i, dead!, d);
         return ignored();
       }
       // (9.6: where the network makes copies, a late one of a message that ended cannot be told from a new enqueue: it is run, as a copy)
       const copy = !!dead && dup && is !== "new";
-      if (copy && is === undefined && !sameEnqueue(L.dead, i, id!, enq, what)) this.note(fresh, "message_run_as_copy", i, key, { id }, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
+      // (where it is not run, for want of its record, the breach says so: `onRecord`)
+      if (copy && runs && is === undefined && !sameEnqueue(L.dead, i, id!, enq, what)) this.note(fresh, "message_run_as_copy", i, key, { id }, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
       if (copy) over = dead;
       // (9.5: of one that is `presumed` the report is still to come, and counts the sends: one that makes a step as a copy is none that was lost, and those between are)
       arrival = done || copy ? { is: "stale", name, holes: copy && dead!.how === "presumed" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(dead?.how === "replaced" && this.answered(inst, i, key, id!, dead) ? { same: L.work.get(qk)?.id === id ? 2 as const : 1 as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
@@ -3300,7 +3356,7 @@ export class Runtime {
   /** The state from which a fact starts: time passes up to the clock (`read`: where the entry has read it), but not outside the ranges of the
    *  date clocks. It comes before any change of the ledger: a clock or a hook that throws here leaves the fact to be told again, whole */
   private asOf(entity: string, inst: Instance, read: number | null, fresh: string[]): State {
-    const s: State = JSON.parse(JSON.stringify(inst.state));
+    const s = stateCopy(inst.state);
     if (!this.sem.timed) return s;
     const now = read ?? this.now(entity), out = this.outsideDates(s, now);
     if (read === null) this.observeClock(inst, now, out, fresh);
@@ -3361,7 +3417,7 @@ export class Runtime {
     if (rd && (kept?.id !== undefined ? this.isHeld(kept, { id, enq, d: 0 }) && (alike || !(overOf(L.done, i, id, enq, what) ?? overOf(L.dead, i, id, enq, what))) : alike)) {
       if (!alike) throw new BadMessage(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`);
       if (reason !== "limit") {
-        const s: State = JSON.parse(JSON.stringify(inst.state));
+        const s = stateCopy(inst.state);
         this.nowPast(L, qk, this.shownPast(entity, inst, i, qk, c!, kept, "over"));
         goneOf(this.convOn(s, i, key)!);
         this.sem.tidy(s);
@@ -3525,7 +3581,7 @@ export class Runtime {
   private settledOff(entity: string, inst: Instance, i: number, qk: string, id: string, a: Answered, how: "taken" | "lost" | "unknown", fresh: string[]): void {
     const L = inst.broker!, k = this.keyIn(inst, i, qk);
     this.wake(inst, i, qk);
-    const s: State = JSON.parse(JSON.stringify(inst.state)), c = this.convOn(s, i, k);
+    const s = stateCopy(inst.state), c = this.convOn(s, i, k);
     const got = c && this.settles(entity, inst, i, qk, c, id, a, how, k as Value | undefined, fresh);
     if (!a.h || got) L.ans.delete(id);
     if (got) {
@@ -4316,8 +4372,8 @@ export class Runtime {
         // on a queue to the component that may be reordered, the peer may have sent it before
         if (mayHaveSent(c, head.m)) to.push({ ...c, u: less(c.u, head.m) });
       }
-      // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
-      // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
+      // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a copy
+      // with no record (a `dedup` port: its original was turned away, or came in another conversation): the peer may have sent nothing new
       if ((p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1)) to.push(...was.cfg);
       return this.mayRepeat(i, to, head.m);
     };
@@ -4393,9 +4449,9 @@ export class Runtime {
 
   /** Drops what closed conversations leave: their exchange ids, and what the runtime knows of their peer. A `dedup`
    *  port keeps every record the model keeps (L0-F4: the record of the last message each conversation's client sent,
-   *  `last`, and of the message a broker may redeliver, `rd`, while the conversation lives), and of the others the
-   *  last 64 (per port, whatever their conversation; `retention.records` with the retention): the runtime cannot see
-   *  whether a copy is still on the network, and a copy may come after its conversation closed. With the retention,
+   *  `last`, and of the message a broker may redeliver, `rd`, while the conversation lives), those of which a copy can still come while it lives
+   *  (Lemma D2), and of the others the last 64 (per port, whatever their conversation; `retention.records` with the retention): the runtime cannot see
+   *  whether a copy is still on the network, and one may come after its conversation closed, or behind any number of messages under `order none`. With the retention,
    *  the ids seen are bounded too (`retention.ids`, Q10). On a port with retention by age (given by the durable runtime through `ageOf`), neither
    *  is dropped by count: the ids and records of a commit past its expiry instant leave together, once the model keeps
    *  none of those records (`ageGroups`). */
@@ -4416,7 +4472,6 @@ export class Runtime {
     }
     this.ledgerPrune(inst);
     const keep = this.opts.retention;
-    if (keep && inst.dropped) inst.dropped = new Set(inst.dropped);
     // retention by age: the groups of each port that has it (null: the counts apply)
     const aged = this.sem.ports.map((_p, i) => this.ageFn?.(entity, i) ?? null);
     if (s.dd) this.pruneRecords(inst, keep, aged);
@@ -4434,30 +4489,36 @@ export class Runtime {
       });
       // the numbers each port keeps, a set built once per port (not an array of them per dropped record)
       const kept = new Map<number, Set<number>>();
-      if (inst.dropped) for (const k of [...inst.dropped]) {
-        const p = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
+      if (inst.dropped) for (const at of [...inst.dropped.keys()]) {
+        const p = at % s.ci.length;
         let nums = kept.get(p);
         if (!nums) kept.set(p, (nums = new Set(inst.seen[p]?.values() ?? [])));
-        if (!nums.has(n)) inst.dropped.delete(k);
+        if (!nums.has(Math.floor(at / s.ci.length))) inst.dropped.delete(at);
       }
       // item 9: the record of an exchange leaves with its request's id
       if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) { inst.rr.x.delete(k); delete inst.rr.taken; }
     }
   }
-  /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */
+  /** the `dedup` records beyond those the model keeps, and those of which a copy can still come in a conversation that lives
+   *  (`recordsWithCopies`; under `order none` that is any of them, and the count alone says which stay): the last `retention.records` per port (64 without it) */
   private pruneRecords(inst: Instance, keep: RuntimeOptions["retention"], aged: (string[][] | null)[]) {
     const s = inst.state;
     if (!s.dd) return;
-    const kept = new Map<number, number>();
+    // (each conversation is looked up once: a port has many records of each)
+    const kept = new Map<number, number>(), of = s.ci.map(() => new Map<Value | null, { conv: Conv | undefined; newer: number }>());
     for (let x = s.dd.length - 1; x >= 0; x--) {
       const r = s.dd[x];
       // a port with retention by age drops no record by count (`ageGroups`)
-      if (aged[r.p] || this.modelKeeps(inst, r)) continue;
+      if (aged[r.p]) continue;
+      let c = of[r.p].get(r.k);
+      if (!c) of[r.p].set(r.k, (c = { conv: this.convOf(inst, r), newer: 0 }));
+      const behind = c.newer++;
+      if (this.modelKeeps(inst, r, c.conv) || (behind < this.withCopies[r.p] && (!!c.conv || this.sem.kind[r.p] === "plain"))) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
       if (n > (keep?.records ?? DEDUP_KEEP)) {
         s.dd.splice(x, 1);
-        if (keep && [...inst.seen[r.p].values()].includes(r.id)) (inst.dropped ??= new Set()).add(ddKey(r.p, r.k, r.id));
+        marks(inst.dropped ??= new Map(), markAt(s, r.p, r.id), keyText(r.k));
       }
     }
     // F1: the reply ids of a record that went
@@ -4466,11 +4527,14 @@ export class Runtime {
   }
   /** L0-F4: whether the model keeps the `dedup` record `r` in `s`: the record of the last message the client of its
    *  conversation sent (`last`), or of the message a broker may redeliver (`rd`) while its conversation lives */
-  private modelKeeps(inst: Instance, r: Ded): boolean {
-    const s = inst.state;
-    if (this.sem.kind[r.p] === "plain") return s.last[r.p]?.id === r.id;
-    const c = s.cv![r.p][this.sem.convIndex(s, r.p, r.k)] ?? inst.broker?.rest.get(this.qkey(r.p, r.k));
+  private modelKeeps(inst: Instance, r: Ded, c = this.convOf(inst, r)): boolean {
+    if (this.sem.kind[r.p] === "plain") return inst.state.last[r.p]?.id === r.id;
     return !!c && (c.last?.id === r.id || c.rd?.id === r.id);
+  }
+  /** the conversation of the `dedup` record `r`, while it lives (none on a port without conversations) */
+  private convOf(inst: Instance, r: Ded): Conv | undefined {
+    if (this.sem.kind[r.p] === "plain") return undefined;
+    return inst.state.cv![r.p][this.sem.convIndex(inst.state, r.p, r.k)] ?? inst.broker?.rest.get(this.qkey(r.p, r.k));
   }
   /** Retention by age (durable-proof.md 3.2, Q10 amended, L9a) on port `p`: each group of `groups` (what one commit
    *  past its expiry instant added: its ids, with their `dedup` records) leaves whole, its ids from `seen`, their
@@ -4535,7 +4599,7 @@ export class Runtime {
       const ids = [...had];
       const k = ids.indexOf(id);
       if (k < 0) continue;
-      const s: State = JSON.parse(JSON.stringify(inst.state));
+      const s = stateCopy(inst.state);
       const conv = this.sem.kind[j] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[j] === "inst" ? s.ik : null;
       const q = this.outQueue(s, j, conv);
       // on a queue from the component that the network keeps in order, the peer took every earlier original before
@@ -4591,6 +4655,20 @@ export class Runtime {
     return given;
   }
 
+  /** Q10, in process: a copy of `id` on the `dedup` port `i`, in the conversation of key `k`, whose record was dropped. The model answers it from the
+   *  record: with none it is not run, and that is a breach (the durable runtime finds it before any step) */
+  private onRecord(entity: string, inst: Instance, i: number, k: Value | null, id: string, fresh: string[]) {
+    if (!wentOff(inst, i, k, inst.seen[i].get(id)!)) return;
+    const text = `a copy of '${id}' on '${this.sem.ports[i].name}', whose dedup record left the retention (${this.opts.retention?.records ?? DEDUP_KEEP} records): not run (Q10)`;
+    const e = new Error(text);
+    fresh.push(text);
+    this.unrun.set(e, entity);
+    throw e;
+  }
+  /** Q10: whether `e` refused a message of `entity`, or a unit with it, since its id is on record and its `dedup` record has gone: it was not run. (Not one that a
+   *  function of the host let through: it is of a message that the host gave) */
+  recordedNotRun(e: unknown, entity: string): boolean { return isA(e, StepError) && !ofHost(e) && this.unrun.get(heldBy(e, "cause") as object) === entity; }
+
   /** The durable runtime, Q10 within a unit (durable-proof.md 3.7): whether the `dedup` record of the message `id` on
    *  `port` was dropped beyond the retention while `id` is still seen, in the instance of `entity` as it is now (after
    *  the members of a unit run before it), in the conversation a delivery with `key` would take (`receiveIn`'s) */
@@ -4601,7 +4679,7 @@ export class Runtime {
     const kind = this.sem.kind[i];
     const k: Value | null = kind === "keyed" ? (key ?? null) : kind === "inst" ? (inst.state.ik ?? null) : null;
     const n = inst.seen[i]?.get(id);
-    return n !== undefined && inst.dropped.has(ddKey(i, k, n));
+    return n !== undefined && wentOff(inst, i, k, n);
   }
 
   /** The durable runtime, the copies of a unit (durable-proof.md 4.7): whether a message with the id `id` would be a copy on
@@ -4612,8 +4690,7 @@ export class Runtime {
     const inst = this.instances.get(entity), i = this.sem.ports.findIndex((p) => p.name === port), n = inst?.seen[i]?.get(id);
     if (!inst || n === undefined || !this.sem.ports[i].dedup) return n !== undefined;
     if (inst.state.dd?.some((r) => r.p === i && r.id === n)) return true;
-    for (const k of inst.dropped ?? []) if (k.startsWith(`${i}|`) && k.slice(k.lastIndexOf("|") + 1) === String(n)) return true;
-    return false;
+    return !!inst.dropped?.has(markAt(inst.state, i, n));
   }
 
   /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of

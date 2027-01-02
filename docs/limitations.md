@@ -149,15 +149,15 @@ suggests. The language reference is [spec.md](spec.md).
   - The runtime does not monitor `for each` properties; `viz check` checks them.
   - A `dedup` record holds the replies of the copy's own handler. A reply sent later, by another handler, is not sent
     again for a copy, but for one: on a port with `redeliver`, an `Ack` sent later is kept with the record.
-  - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps,
-    in memory, every record the semantics keeps (each conversation's last message from its client, a broker's
-    unacknowledged message) and at most 64 others per port. The checker keeps a record as long as a copy can
-    arrive, also after its conversation closed or a newer message replaced it. So in the runtime a copy runs its
-    handler again, if its protocol state allows it, when its record is one the semantics no longer keeps and it
-    arrives after 64 or more newer such records on its port, when it arrives in another conversation than its
-    original, or after a restart of a runtime that keeps its state in memory (`Runtime`, `serveHttp`; `serveDurable` keeps its
-    records in the folder). A proof that relies on
-    `dedup` holds in the runtime only for copies that avoid these three cases.
+  - The runtime replays a copy only from a record for the same port, conversation key and message id. The checker keeps a record as long as a copy can
+    arrive, also after its conversation closed. Since 0.2.0 the runtime keeps every record that a copy within the fault budgets can need while its conversation lives, and the last 64
+    others of each port ("The runtime's records" in the [spec](spec.md)). Open: a copy in a conversation that has closed, or on a port with `order none`, comes to no record once 64 newer ones of the others came. The checker
+    answers it again; the runtime does not run it, and tells a breach. `retention.records` keeps more, and docs/design/durable-l0.md (Lemma D2) has the ways to close it.
+  - A copy runs its handler again, if its protocol state allows it, when its id has left `retention.ids`, when it arrives after a restart of a runtime that keeps its state in memory (`Runtime`, `serveHttp`; `serveDurable` keeps
+    its records in the folder), and, but for `serveDurable`, when it arrives in another conversation than its original. What is proved of the component holds of such a run too: to the component it is one more message of its client. What does not hold is
+    that `dedup` handles a message once, and what the peer may assume: it gets a second answer, with an id of its own, which it can take for the answer to another message. So a property that you
+    conclude of two services together, each proved alone, needs that these copies do not come.
+  - In 0.1.0 to 0.1.3 the runtime keeps the last 64 records of each port and no other. A copy of any older message runs its handler again, with no breach: also one within the budgets, and in a conversation that lives.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
     receipt), and a step has the room of what every explanation has taken. With a `loss` budget it infers fewer receipts, since a
     message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with

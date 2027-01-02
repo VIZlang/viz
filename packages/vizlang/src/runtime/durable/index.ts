@@ -422,7 +422,7 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** the response horizon `R` (3.2, Q10): per port, the last commits that took inputs whose responses are kept */
   horizon?: number;
   /** Q10: per port, the ids seen that are kept (a safe integer of at least 1, by default 4,096), and the `dedup`
-   *  records kept beyond those the model keeps (a safe integer of at least 0, by default 64); another value is refused
+   *  records kept beyond those the model keeps and those of which a copy can still come (../place.ts; a safe integer of at least 0, by default 64); another value is refused
    *  when the runtime is made. A copy whose record was dropped is reported, not run; beyond the ids kept, a copy cannot be
    *  told (named, OP-4) */
   idHorizon?: number;
@@ -2082,7 +2082,7 @@ export class DurableRuntime {
         for (const m of msgs) {
           // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
-          if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
+          if (this.inner.recordDroppedNow(x, port, m.id, o.key) && !this.inner.byLedgerNow(x, port, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(m), what: { msg: m.msg, values: m.values } })) throw new RecordGone(m.id);
           had.push(this.inner.takenNow(x, port, m.id));
           const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(m), unit: true });
           ds.push(d);
@@ -2169,6 +2169,8 @@ export class DurableRuntime {
       const again = !!inp && this.redelivers(inp) && inp.ids.some((id, k) => this.inner.sentAgain(P.inst, inp.port, sent(id, k)) || (!inp.content && this.inner.knows(P.inst, inp.port, sent(id, k), true)));
       // (one that the ledger knows by what it is, though another message has its id: the record of its own answers it)
       const itself = !again && !!inp?.content && this.redelivers(inp) && inp.ids.every((id, k) => this.inner.knows(P.inst, inp.port, sent(id, k)));
+      // (Q10: a message of a broker that the ledger answers with no step, or has as another one than the id's, asks no record that has gone: 9.6 of f9-redelivery-proof.md)
+      const ledger = (id: string, k: number) => (this.redelivers(inp!) ? this.inner.byLedger(P.inst, inp!.port, sent(id, k)) : undefined);
       if (!again && !itself) { if (inp?.content) this.used(x, D, P, inp); }
       if (inp && (inp.retry || ag) && inp.ids.length && !again) {
         const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv) && !this.stood(D, e, inp));
@@ -2216,7 +2218,8 @@ export class DurableRuntime {
         // run, reported. The index has left one when it has dropped an entry, under this run's horizon or an earlier
         // run's (the payload counts them), or (a payload from before that count) when it is full. The ids seen are
         // the 0.1 instance's on a port where 0.1 keeps them, and the monitors' on a provides port without `dedup`
-        else if (!ag && inp.ids.some((_id, k) => this.seenOn(P, inp, k)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
+        // (not one whose `Ack` the broker took: it needs that answer again, and no step is made for it, but on a port with a `dup` and no `dedup`)
+        else if (!ag && inp.ids.some((id, k) => this.seenOn(P, inp, k) && !(this.noCopyRuns(inp.port) && ledger(id, k) === "acknowledged")) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
           found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", inp.callers
             // (item9-proof.md 3.11: an id seen has no mark of who gave it, and its text may be from a time without senders)
             ? `a request of '${inp.ids.join(", ")}' on '${inp.port}', an id recorded by its sender, or before the senders were told apart, whose commit left the response horizon (${this.R}): not run (Q10)`
@@ -2267,12 +2270,13 @@ export class DurableRuntime {
         // the conversation's key as the 0.1 instance gives it (`receiveIn`): the key given on a keyed port, the instance's
         // on an `inst` port, and null on any other (an exchange port's conversation has no key there, whatever the host gives)
         const k: Value | null = kind === "keyed" ? (inp.key ?? null) : kind === "inst" ? (P.inst?.state.ik ?? null) : null;
-        const gone = pi >= 0 && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordDropped(P.inst, pi, k, id)) : [];
+        const gone = pi >= 0 && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id, n) => recordDropped(P.inst, pi, k, id) && !ledger(id, n)) : [];
         if (gone.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${gone.join(", ")}' on '${inp.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records): not run (Q10)`);
         // Q10 (L4 of durable-proof.md 4.5): on a keyed `dedup` port, a copy of an id taken in another conversation (its
         // record there, kept or dropped) that finds no record in its own: the model replays a copy only in its
-        // original's conversation, the 0.1 step would run its handler as a new record; not run, reported
-        const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
+        // original's conversation, the 0.1 step would run its handler as a new record; not run, reported. (Of a broker it is no copy: an id that comes with another key is
+        // another message, which runs, and the step tells the broker's breach: 9.6)
+        const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup && !this.redelivers(inp) ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
         if (astray.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${astray.join(", ")}' on '${inp.port}' in another conversation than its original, which has no dedup record there: not run (Q10)`);
       }
       if (!fromIndex && !found && !deferred) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
@@ -2887,6 +2891,8 @@ export class DurableRuntime {
   }
   /** whether the broker of the port of `inp` redelivers (F9; `dead_letter` needs `redeliver`): a message that comes again is no copy */
   private redelivers(inp: Inp): boolean { return this.fromBroker(inp.port); }
+  /** Whether no copy of a message runs on `port`: it has no `dup`, or a `dedup` */
+  private noCopyRuns(port: string): boolean { const { ports, faults } = this.inner.sem, i = ports.findIndex((p) => p.name === port); return !!ports[i]?.dedup || !faults.some((f) => f.kind === "dup" && f.ports.includes(i)); }
   private fromBroker(port: string): boolean {
     const broker = this.inner.service.broker;
     return !!broker && Object.hasOwn(broker, port) && !!broker[port].redeliver;

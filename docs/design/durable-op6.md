@@ -1654,8 +1654,8 @@ settled `lost`, and is **not handed again in this run**: a record that left the 
 answer differs, and another hand-off would only be counted as a copy, or run the unit a second time once its ids leave
 the ids kept (OP-4). The answer is reported (`onNotice`), so once per unit in a run, and the queue waits behind the
 unit; the next run hands it once more. For Q16 the attempt was answered with the peer's verified headers.
-(`serveHttp` gives the same answer to a unit of which a later message is on record, and an earlier one is not (L0-F27 of durable-l0.md), with no fencing headers. The sender holds the unit by that word too, and tells its host, where a `serveHttp` can
-have said it: a unit of several messages, on a port on which no VIZ store has answered by then, and an answer with none of the fencing headers. Its records are in memory, and are dropped after 1,024 others, so a unit that was handed on and on would in the end run whole, or once that `serveHttp` was started again. It is held then too: `settleUnit` ends the wait, or the next run.)
+(`serveHttp` gives the same answer, with no fencing headers, to a unit of which a later message is on record and an earlier one is not (L0-F27 of durable-l0.md), and to a copy whose `dedup` record has gone, alone or in a unit (L0-F29). The sender holds the unit by that word too, and tells its host, where a `serveHttp` can
+have said it: on a port on which no VIZ store has answered by then, and an answer with none of the fencing headers. Its records are in memory, and are dropped after 1,024 others, so a unit that was handed on and on would in the end run whole, or once that `serveHttp` was started again. It is held then too: `settleUnit` ends the wait, or the next run.)
 Where a later message of the peer has settled the unit before such an answer comes, of either receiver, nothing is held, and nothing is told. Every other
 500 of a VIZ receiver stays a refusal as built: it is given only for an input not past its take point (D-FT-1), and it
 proves that of its own attempt only: a receiver that fails before it reads its index says nothing of an earlier attempt,
@@ -1802,7 +1802,7 @@ store, finding nothing wrong. Refused with nothing logged or changed: no reason,
 behind the head, the key of an entry, a log that throws, a command within an entry on the instance, a command given twice.
 Refused with nothing changed, its line logged: a unit handed, under either word, or the run stopped, from the log, from `outside`,
 or from the clock on a service with retention by age. A unit settled while its publisher is about to hand it (π1): not handed, the next one is. A commit
-that throws, applied or not, while the attempt waits for its socket, for its next try or for its answer: applied, no request after it and the answer changes nothing;
+that throws, applied or not, while the attempt waits for its first turn, for its socket, for the connection, for its next try or the socket of that one, or for its answer: applied, no request after it and the answer changes nothing;
 not applied, the attempt goes on and its answer settles the unit, no copy counted; a store that cannot be read, the attempt over and the unit handed again,
 counted; and the next run in each case; the same of a step that settles the unit. The pause of a deferral, or before a next try, ended by the
 settlement, a quarantine or a stop, with no connection opened after it. A transport told so that enters the runtime, or throws, by each thing that

@@ -321,8 +321,10 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `seq`, `given` | one count for all. It makes ids different, and only that. `given` is the count at the last step that stands: an undone step's ids are given again |
 | `made`, `current`, `freshThrew`, `giving` | the step that runs. Each is put back after a call of the host (`exclusive`, the source of `new`, `apply`, `hand`) |
 | `identities`, `notes` | one entry: by its own list of breaches |
+| `unrun` | one entry: by the error that it threw where it refused a copy with no record, and the value is its entity. Who asks gives the error and the entity, so an entry on another one gets no answer of it (`recordedNotRun`) |
 | `noted` | one count for all, of the messages that each notice was due for: it decides when `onNotice` is called, and nothing else |
 | `native` | the runtime and its host: whether its ports with `log` are served by logs of the store that has its instances. It is read off `nativeOf` once, as the runtime is made |
+| `withCopies` | the program: for each port the number of records that a copy can need, worked out from the contract and the fault budgets when the runtime is made. Nothing writes it, and each instance counts its own records (`dd`) against it |
 | `starts`, `turns`, `pumps` | the program: worked out from the contracts, once. Two instances may hold one object of `starts`, which nothing writes |
 | `generated`, `sem`, `variables`, `rules`, `view` | the program |
 | `run`, `opts`, `ageFn`, `left`, `handed` | the runtime and its host |
@@ -333,6 +335,7 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 | `open` | the step that runs: the log that undoes it. An entry on another entity has its own, and puts this one back |
 | `tops` | by the table of ids of one instance |
 | `offEarly`, `refusing`, `threw`, `stored` | by one message, violation or error |
+| `ofSteps` | by the list of the breaches of one unit: the lists of its steps, which are of the unit's own instance |
 | `ageOf`, `copyOf`, `handedOf`, `leftOf`, `tapOf`, `heard`, `layers` | by the options or a function of one host |
 | `kept` | by one record that a store read: the text that it was read from, given again only while the record is what it was then |
 | `Past.of` | by the list of answers, or of names, of one state |

@@ -801,7 +801,7 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["the same, for its conversations", "...(state.cv ? { cv: [...state.cv] } : {}), ", "", "walk"],
   ["the same, for its records", "...(state.dd ? { dd: [...state.dd] } : {})", "", "walk"],
   ["the exchange that a step opened stays", "exch: [...exch]", "exch", "walk"],
-  ["the records that a step drops stay named", "    if (keep && inst.dropped) inst.dropped = new Set(inst.dropped);\n", "", "walk"],
+  ["the records that a step drops stay named", "...(dropped ? [dropped] : []), ", "", "walk"],
   ["a key that an undone step took counts as used", ", taken: undefined }", " }", "walk"],
   ["a request that a date refused is told again after the step is undone", "  else if (end?.length) inst.rr = { ...noExchanges(), end };\n", "", "walk"],
   ["the breach of a refusal that is undone is told twice", "        this.unmade(fresh);\n", "", "walk"],
