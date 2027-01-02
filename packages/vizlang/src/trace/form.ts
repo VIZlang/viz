@@ -2,6 +2,7 @@
 // form 1, and the rules of the trace's own form (2.4: W1 to W3, W6 and W8). This file is the only place of the checker that
 // knows how a trace is written, and it shares no code with the runtime, which writes it.
 import { createHash } from "node:crypto";
+import { RUNTIME } from "../codes/runtime.js";
 import type { Call, Event } from "../run/step.js";
 import type { Value } from "../lang/typecheck.js";
 
@@ -18,7 +19,7 @@ export interface TraceMessage { msg: string; values: Value[]; id?: string; key?:
 export interface TraceSent { port: string; key?: Value; msg: string; values: Value[]; id: string; ref?: string; copy?: true; answers?: { id?: string; enqueued?: string; delivery: number; stale: boolean } }
 /** A reply on a port with request clauses: it is in the events, and in no queue */
 export interface TraceReply { port: string; key?: Value; msg: string; id: string; request: string }
-/** `host`: no step of the model gives it. `copy`: the message refused is a copy that no `dup` is left for */
+/** `host`: no step of the model gives it, since a function of the host failed in the step, or the step is outside the range of the dates. `copy`: the message refused is a copy that no `dup` is left for */
 export interface TraceViolation { kind: string; property?: string; message?: string; where?: string; code?: string; values?: Record<string, unknown>; copy?: string; host?: true }
 export type TraceOutcome = "received" | "rejected" | "discarded" | "replayed" | "refused" | "dead_letter" | "violation";
 export interface TraceStep {
@@ -41,6 +42,7 @@ export interface TraceEntry {
   answered?: { port: string; key?: Value; id?: string; outcome: string }[];
   settles?: { queue: { port: string; conv?: Value }; keys?: string[]; ids: string[]; how: "taken" | "lost" | "unknown"; operator?: { reason: string; at: string } };
   left?: { keys?: string[]; ids: string[] };
+  /** the messages that the runtime hands over again, each by the id that it was first sent with (`countedIn`) */
   counted?: { key?: string; id: string }[];
   /** the messages that the steps took for the first time, where a queue of the port may be out of order */
   first?: string[];
@@ -66,6 +68,8 @@ export interface ReadTrace {
   cut: string[]; empty: string[];
 }
 
+/** Whether no step of the model gives the violation of a refusal, so that none is looked for (3.2): of such a refusal the entry is taken at its word */
+export const unmodelled = (v: TraceViolation): boolean => !!v.host || v.copy !== undefined;
 /** What a violation is, of all that an entry says of it, as one text: so that two are the same when it is */
 export const violationText = (v: TraceViolation): string => canonical({ kind: v.kind, property: v.property, message: v.message, where: v.where, code: v.code, values: v.values });
 /** Whether two texts are the same but for the opaque values in them, of which `is` says whether the one of the first text is that of the second */
@@ -106,6 +110,9 @@ function unread(e: TraceEntry): Unread | null {
     if (!ACTS.has(s.act?.type)) return no("trace.newer_form", `this version does not know a step of the act ${JSON.stringify(s.act?.type)}`);
     if (!OUTCOMES.has(s.outcome)) return no("trace.newer_form", `this version does not know a step of the outcome ${JSON.stringify(s.outcome)}`);
   }
+  // (an error of the host's has any code that is published, and a later version may publish more)
+  const { host, code } = e.refusal?.violation ?? {};
+  if (host && code !== undefined && !Object.hasOwn(RUNTIME, code)) return no("trace.newer_form", `this version does not know an error of the code ${JSON.stringify(code)}`);
   return null;
 }
 
@@ -170,13 +177,17 @@ function shapeOf(e: TraceEntry): string | null {
     if ((act.type === "timer" || act.type === "timeout") && outcome !== "received") return "a step that no message starts, with the outcome of one";
   }
   if (e.kind === "refusal" || e.refusal) {
-    if (!isObject(e.refusal) || !Array.isArray(e.refusal.steps) || !isObject(e.refusal.violation) || typeof e.refusal.violation.kind !== "string") return "a refusal without its steps and its violation";
+    if (!isObject(e.refusal) || !Array.isArray(e.refusal.steps) || !e.refusal.steps.length || !isObject(e.refusal.violation) || typeof e.refusal.violation.kind !== "string") return "a refusal without its steps and its violation";
     for (const [k, s] of (e.refusal.steps as unknown[]).entries()) {
       const bad = step(s), { after, outcome, violation } = s as TraceStep, last = k === e.refusal.steps.length - 1;
       if (bad) return bad;
       if (after !== undefined) return "a step that was not kept, with the state after it";
       if ((outcome === "violation") !== last || (last ? canonical(violation ?? null) !== canonical(e.refusal.violation) : violation !== undefined)) return "a refusal whose last step is not the violation that it says, or that has another";
     }
+    // (the property, the line and the handler's other words are the step function's: an error of the host's own has none of them)
+    const { host, kind, property, where, code, copy } = e.refusal.violation, dates = kind === "outside_date_range";
+    if (host !== undefined && (host !== true || (kind !== "runtime_error" && !dates) || property !== undefined || where !== undefined)) return "a refusal for the host's own error that has what only the model's has";
+    if (dates && (!host || code !== undefined || copy !== undefined)) return "a refusal for the range of the dates that is said to be of a step";
   }
   if (e.kind === "settlement" || e.settles) if (!isObject(e.settles) || !isObject(e.settles.queue) || typeof e.settles.queue.port !== "string" || !names(e.settles.ids) || !e.settles.ids.length || !["taken", "lost", "unknown"].includes(e.settles.how)) return "a settlement without its queue, its messages or their fate";
   if (e.left !== undefined && (!isObject(e.left) || !names(e.left.ids))) return "messages taken off without their ids";
@@ -189,9 +200,19 @@ function shapeOf(e: TraceEntry): string | null {
 }
 
 /** A message that an entry sent. `unit`: those of its commit that are settled together and that no later entry settled or took off: the ones to its queue, or it alone on a port with `redeliver`. `off`: what an entry did with it */
-interface Sent { port: string; key?: Value; store: string; unit: Set<string>; off?: "settled" | "taken off" }
-/** What an entry says of messages that earlier ones sent, or it did: each by its id, and by the key that it has in the store, if there is one. `sent`: these messages, by id. `apart`: whether each message to a port is a unit of its own */
-function namesFault(e: TraceEntry, sent: Map<string, Sent>, durable: boolean, apart: (port: string) => boolean): string | null {
+interface Sent { id: string; port: string; key?: Value; store: string; unit: Set<string>; off?: "settled" | "taken off" }
+/** The key that a store has of the `n`-th message that entry `e` sent, from 1 */
+const keyIn = (e: TraceEntry, n: number): string => `O:${e.v}:${e.c}:${n}`;
+/** The name of the message that an entry of `entries` counts a copy of. The entry has the id that the message was first sent with, which is also that of each answer that a record gave again: the key in the store
+ *  tells which of them it is, where there is a store, and its name is then the `ref` of that answer, as in `settles` and in `left` */
+export function countedIn(entries: readonly TraceEntry[]): (c: { key?: string; id: string }) => string {
+  const names = new Map<string, string>();
+  if (entries.some((e) => e.counted?.some((c) => c.key !== undefined))) for (const e of entries) for (const [n, m] of (e.steps ?? []).flatMap((s) => s.sent).entries()) names.set(keyIn(e, n + 1), m.ref ?? m.id);
+  return (c) => names.get(c.key ?? "") ?? c.id;
+}
+/** What an entry says of messages that earlier ones sent, or it did: each by its name (its `ref`, if it is an answer given again, or its id), and by the key that it has in the store, if there is one. `sent`: these
+ *  messages, by name. `apart`: whether each message to a port is a unit of its own. `named`: the name of one that the entry counts a copy of */
+function namesFault(e: TraceEntry, sent: Map<string, Sent>, durable: boolean, apart: (port: string) => boolean, named: ReturnType<typeof countedIn>): string | null {
   let n = 0;
   const units = new Map<string, Set<string>>();
   for (const s of e.steps ?? []) for (const m of s.sent) {
@@ -199,21 +220,24 @@ function namesFault(e: TraceEntry, sent: Map<string, Sent>, durable: boolean, ap
     n++;
     if (sent.has(at)) continue;
     units.set(queue, unit.add(at));
-    sent.set(at, { port: m.port, ...(m.key !== undefined ? { key: m.key } : {}), store: `O:${e.v}:${e.c}:${n}`, unit });
+    sent.set(at, { id: m.id, port: m.port, ...(m.key !== undefined ? { key: m.key } : {}), store: keyIn(e, n), unit });
   }
   const pairs = (what: string, ids: string[], keys: (string | undefined)[] | undefined): string | null => {
     if (!durable) return keys?.some((k) => k !== undefined) ? `${what} with keys of a store, which this runtime has not` : null;
     const k = ids.findIndex((id, j) => sent.get(id)!.store !== keys?.[j]);
     return keys?.length !== ids.length || k >= 0 ? `${what} of which the key in the store is not that of the message '${ids[Math.max(k, 0)]}'` : null;
   };
-  const never = [...(e.settles?.ids ?? []), ...(e.left?.ids ?? []), ...(e.counted ?? []).map((c) => c.id)].find((id) => !sent.has(id));
+  const copies = (e.counted ?? []).map(named), never = [...(e.settles?.ids ?? []), ...(e.left?.ids ?? []), ...copies].find((id) => !sent.has(id));
   if (never !== undefined) return `the message '${never}', which no step sent`;
   const q = e.settles?.queue, other = e.settles?.ids.find((id) => { const m = sent.get(id)!; return q?.port !== m.port || (q.conv !== undefined && q.conv !== m.key); });
   if (other !== undefined) return `a settlement of the message '${other}' on another queue than the one it was sent to`;
   const first = e.first?.find((id) => !e.steps?.some((s) => s.outcome === "received" && s.message?.id === id));
   if (first !== undefined) return `'${first}' as a message that was taken for the first time, which no step of the entry took`;
-  const no = (e.settles && pairs("a settlement", e.settles.ids, e.settles.keys)) ?? (e.left && pairs("a message taken off", e.left.ids, e.left.keys)) ?? (e.counted ? pairs("a copy", e.counted.map((c) => c.id), e.counted.map((c) => c.key)) : null);
+  const no = (e.settles && pairs("a settlement", e.settles.ids, e.settles.keys)) ?? (e.left && pairs("a message taken off", e.left.ids, e.left.keys)) ?? (e.counted ? pairs("a copy", copies, e.counted.map((c) => c.key)) : null);
   if (no) return no;
+  // (an entry that counts a copy comes before the message is handed over again, which is still to be settled)
+  const copy = copies.findIndex((id, k) => sent.get(id)!.id !== e.counted![k].id || sent.get(id)!.off);
+  if (copy >= 0) return `a copy of the message '${copies[copy]}', which ${sent.get(copies[copy])!.off ? `was ${sent.get(copies[copy])!.off} before` : "was first sent with another id"}`;
   // (a broker may still say what it did with an answer that a commit took off)
   for (const [off, ids] of [["settled", e.settles?.ids ?? []], ["taken off", e.left?.ids ?? []]] as const) for (const id of ids) {
     const m = sent.get(id)!;
@@ -301,7 +325,7 @@ export function readTrace(files: TraceFile[], apart: (port: string) => boolean, 
   for (const [x, es] of instances) {
     es.sort((a, b) => a.v - b.v);
     // (up to the first entry that this version cannot read)
-    const sent = new Map<string, Sent>(), read = unreads.get(x)?.v ?? Infinity;
+    const sent = new Map<string, Sent>(), read = unreads.get(x)?.v ?? Infinity, named = countedIn(es.filter((e) => e.v < read));
     for (const [k, e] of es.entries()) {
       const at = { x, v: e.v };
       if (e.v !== k + 1) return bad("W2", e.v === es[k - 1]?.v ? `two commits have the version ${e.v}` : `the entry of version ${k + 1} is missing`, at);
@@ -309,7 +333,7 @@ export function readTrace(files: TraceFile[], apart: (port: string) => boolean, 
       // (an in-process trace has no store: the hash is of the entry itself)
       if (header!.runtime === "in-process") { const { hstate, ...rest } = e; if (hstate !== sha256(rest)) return bad("W2", "the hash of the entry is not that of what it holds", at); }
       if (k && e.g < es[k - 1].g) return bad("W3", `the entry is of the run ${e.g}, after one of the run ${es[k - 1].g}`, at);
-      const names = e.v < read ? namesFault(e, sent, header!.runtime === "durable", apart) : null;
+      const names = e.v < read ? namesFault(e, sent, header!.runtime === "durable", apart, named) : null;
       if (names) return bad("W6", names, at);
       for (const b of e.breach ?? []) {
         const t = canonical(b.breach), had = breaches.get(b.id);

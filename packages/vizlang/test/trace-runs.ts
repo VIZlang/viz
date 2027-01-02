@@ -125,8 +125,8 @@ export function runsOf(pair: Pair, targets: number, seeds: number): Trace[] {
   return out;
 }
 
-/** those that are checked of a program: more of one with dead letters, which few of its runs have */
-export const usual = (name: string, long = false): [targets: number, seeds: number] => [long || /dead letter/.test(name) ? 40 : 6, long ? 10 : /dead letter/.test(name) ? 4 : 2];
+/** those that are checked of a program: more of one with dead letters, which few of its runs have; and of every program with `long` */
+export const usual = (name: string, long = false): [targets: number, seeds: number] => [long || /dead letter/.test(name) ? 40 : 6, long ? 60 : /dead letter/.test(name) ? 4 : 2];
 
 /** the trace that run `k` of a program writes in the durable runtime, over some crashes that `rnd` chooses, and where it went another way than the model's */
 export async function inStore(g: Generated, pair: Pair, t: Trace, k: number, rnd: (n: number) => number): Promise<{ files: TraceFile[]; diff: string | null; store: MemoryStore; crashes: number; cut: number }> {
@@ -144,11 +144,13 @@ export async function inMemory(g: Generated, pair: Pair, t: Trace, R: typeof Run
   try { diff = await compare(pair, t, inProcess(g, pair.service, "one", Traced)); } catch (e) { diff = (e as Error).message; }
   return { files: [f], diff };
 }
+/** the program whose answers are given again from a record, where the network may make three copies of a message: what the runtime hands once more after a crash is then within the assumptions */
+export const THREE = "answers from a record, and three copies";
 /** the programs of the corpus and those of the broker, or those whose names have `only` in them, each with its module, which is put into the folder `tmp` */
 export async function* programs(tmp: string, only?: string | ((name: string) => boolean)): AsyncGenerator<[string, Pair, Generated]> {
   // (the module of a program is loaded once, by the number of the program, which is the same whatever is chosen)
   let n = 0, chosen = 0;
-  for (const p of [...corpus(), ...directed.map((d) => ({ name: d.name, svc: d.svc, comp: d.comp }))]) {
+  for (const p of [...corpus(), ...directed.map((d) => ({ name: d.name, svc: d.svc, comp: d.comp })), ...directed.filter((d) => d.name === "answers from a record").map((d) => ({ name: THREE, svc: d.svc.replace("dup 1", "dup 3"), comp: d.comp }))]) {
     n++;
     if (only && !(typeof only === "string" ? p.name.includes(only) : only(p.name))) continue;
     chosen++;

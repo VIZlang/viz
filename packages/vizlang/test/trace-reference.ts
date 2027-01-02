@@ -33,7 +33,7 @@ const text = (v: unknown): string => (Array.isArray(v) ? `[${v.map(text).join()}
 
 /** What the reference says, with what the entries say that hangs on no run: the names of the deliveries that an answer is about, and the like, which it does not read (src/trace/says.ts) */
 export function judged(pair: Pair, entries: readonly TraceEntry[], most?: number): Answer {
-  const r = reference(pair, entries, most), no = unlike(semantics(pair), entries, entries.length, entries.flatMap((e) => e.steps ?? []).find((s) => s.after && "ik" in s.after)?.after!.ik as Value ?? null);
+  const r = reference(pair, entries, most), no = unlike(semantics(pair), pair.component, entries, entries.length, entries.flatMap((e) => e.steps ?? []).find((s) => s.after && "ik" in s.after)?.after!.ik as Value ?? null);
   return r.k === "big" || !no || (r.k === "accepted" ? r.end ?? no.e : r.e) < no.e ? r : { k: "rejected", e: no.e };
 }
 

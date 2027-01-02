@@ -19,7 +19,7 @@ import { corpus } from "./broker-corpus.js";
 import { named, program } from "./broker-gates.js";
 import { ledgerPrograms } from "./broker-ledger-programs.js";
 import { eachMutant, type Mutation } from "./mutant.js";
-import { BEFORE_J1, BEHIND, LATE_ACK, PASSES, asksFirst, change, job, late as LATE, later, nacks, programs } from "./trace-programs.js";
+import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, change, dated, job, late as LATE, later, nacks, outside, programs, refused } from "./trace-programs.js";
 import { judged } from "./trace-reference.js";
 import { HEADER, chained, given, rng, settlement, text, wild, write, type Given } from "./trace-writer.js";
 
@@ -307,6 +307,33 @@ service S { provides talk: Talk max 1  provides adm: Adm  faults { dup 1 on talk
   failed("the same, which asked about another value", "rejected at 2 (trace.refusal)", (_v, st) => { st.externals[0].args = [0]; });
   failed("the same, which asked once more", "rejected at 2 (trace.refusal)", (_v, st) => { st.externals.push({ ...st.externals[0] }); });
   failed("the same, which did not ask", "rejected at 2 (trace.refusal)", (_v, st) => { st.externals = []; });
+  // the runtime reads no key of a message on a port whose key is the instance's (test/trace-runtime.ts has the traces of both)
+  from("a message that names another conversation than its instance's", BEHIND, [job("j0", 0)], "accepted", (es) => { es[0].steps![0].message!.key = "#19"; return es; });
+  // what no step of the model gives: an error of the host's own, a copy past the budget, and an instant outside the range of the dates. The rest of the trace and the program tell where one may be
+  const hosts = (name: string, p: { name: string; svc: string; comp: string }, violation: object, want: string, list: Given[] = [none("m1"), none("m2")], f: (es: TraceEntry[]) => TraceEntry[] = (es) => es): void => from(name, p, list, want, (es) => f(refused(es.length - 1, violation as { kind: string }, 1)(es)));
+  const threw = { kind: "runtime_error", message: "no answer", host: true }, twice = (copy: string) => ({ kind: "property", property: "once", copy });
+  hosts("an error of the host, where a step asks an external", asksFirst, threw, "accepted");
+  hosts("an error of the host, where a step makes a value with 'new'", TOKENS, threw, "accepted", [none("m1", "c", "Ask")]);
+  hosts("an error of the host, where no step asks it for a value", PAIR, threw, "rejected at 2 (trace.refusal)", [none("m1", "z"), none("m2", "z")]);
+  hosts("a copy that no 'dup' is left for", ONCE, twice("m1"), "accepted", [none("m1"), none("m1")]);
+  hosts("the same, of a message of another name", ONCE, twice("m1"), "rejected at 2 (trace.refusal)", [none("m1"), none("m2")]);
+  hosts("the same, which is a copy of another one that was taken", ONCE, twice("m1"), "rejected at 3 (trace.refusal)", [none("m1", "z"), none("m2", "z"), none("m2", "z")]);
+  hosts("the same, of a name that came on another port", ONCE, twice("m1"), "rejected at 2 (trace.refusal)", [none("m1", "z"), none("m1")]);
+  hosts("the same, of a message that came in no step", ONCE, twice("m1"), "rejected at 1 (trace.refusal)", [none("m1")]);
+  hosts("the same, which says something else", { ...ONCE, svc: ONCE.svc.replace("message P ", "message P  message Q ").replace("I ? P -> I", "I ? P -> I  I ? Q -> I"), comp: ONCE.comp.replace("on a?P { }", "on a?P { }  on a?Q { }").replace("on z?P { }", "on z?P { }  on z?Q { }") }, twice("m1"), "rejected at 2 (trace.refusal)", [none("m1"), none("m1", "a", "Q")]);
+  hosts("a copy of a message of the same unit, which no 'dup' is left for", ONCE, twice("m1"), "accepted", [none("m1"), none("m1")], ([a, b]) => { const { after: _, ...st } = a.steps![0]; b.refusal!.steps.unshift(st); return [b]; });
+  const copied = (why: string, p: { name: string; svc: string; comp: string }, list: Given[] = [none("m1"), none("m1")], id = "m1"): void => hosts(`a copy that is refused where ${why}`, p, { ...twice(id), property: "p" }, "rejected at 2 (trace.refusal)", list);
+  copied("it is answered from a record", { ...ONCE, svc: ONCE.svc.replace("provides a: A ", "provides a: A dedup ") });
+  copied("the component requires the port", { ...ONCE, svc: ONCE.svc.replace("service S { provides a: A ", "contract B { message P  queue 2  protocol { initial I  I ! P -> I } }\nservice S { requires a: B ") });
+  copied("a broker sends it once more", BEHIND, [job("j0", 0), job("j0", 0)], "j0");
+  hosts("a step outside the range of dates that the program has not", PAIR, { kind: "outside_date_range", message: "late", host: true }, "rejected at 2 (trace.refusal)", [none("m1", "z"), none("m2", "z")]);
+  const day = (name: string, p: { name: string; svc: string; comp: string }, at: number, want: string): void => { const x = pairOf(p); out.push(one(name, x, chained([dated(p), outside(at)]), want)); };
+  day("a step after the range of the dates", DATED, DAY3 + 29 * DAY, "accepted");
+  day("a step before the range of the dates", DATED, DAY3 - 3 * DAY, "accepted");
+  out.push(one("a step before the range of the dates, and then the first one in it", pairOf(DATED), chained([outside(DAY3 - 3 * DAY), dated(DATED)]), "accepted"));
+  day("the same, whose instant is in the range", DATED, DAY3 + 1, "rejected at 2 (trace.refusal)");
+  day("a request whose answer may be due after the range of the dates", DUE, DAY3 + 29 * DAY - 3_600_000, "accepted");
+  day("the same, which is due before the range ends", DUE, DAY3 + 29 * DAY - 3_600_001, "rejected at 2 (trace.refusal)");
   // two messages of one unit are on their way at once, so `new` did not give them one value
   const unit = (names: string[]) => (es: TraceEntry[]): TraceEntry[] => { for (const [k, e] of es.entries()) for (const x of [e.steps![0].sent[0], e.steps![0].events[1]]) x.values = [names[k]]; return [{ ...es[0], kind: "unit", steps: es.flatMap((e) => e.steps!) }]; };
   from("two values that 'new' gave in one unit", HOLD, [none("m1", "c", "Ask"), none("m2", "c", "Ask")], "accepted", unit(["#a", "#b"]));
@@ -354,13 +381,6 @@ const together = (pair: Pair, how: "queue_full" | "property") => ([a, b]: TraceE
   // (the send that breaks the property is one of its events, and the one that found a full queue is not)
   return [{ ...e, kind: "refusal", refusal: { steps: [a.steps![0], { ...s, outcome: "violation", events: how === "property" ? s.events : s.events.filter((x) => x.dir === "?"), sent: [], violation }], violation } } as TraceEntry];
 };
-/** the entry at `n`, from 0, as that of a step which was refused */
-const refused = (n: number, violation: { kind: string }, events: number) => (es: TraceEntry[]): TraceEntry[] => es.map((e, k) => {
-  if (k !== n) return e;
-  const { steps, ...x } = e, { after: _a, ...s } = steps![0];
-  return { ...x, kind: "refusal", refusal: { steps: [{ ...s, outcome: "violation", events: s.events.slice(0, events), sent: [], violation }], violation } } as TraceEntry;
-});
-const PAIR = { name: "two ports and one copy", svc: "contract A { message P  queue 2  protocol { initial I  I ? P -> I } }\nservice S { provides a: A  provides z: A  faults { dup 1 }  property once: at_most 1 a?P }", comp: "component C for S { on a?P { }  on z?P { } }" };
 const LOSSY = { name: "jobs that may be lost", svc: "type K = opaque\ncontract Deliver { key m: K  message Job  message Ack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> R } }\nservice S { provides jobs: Deliver max 1  faults { redeliver on jobs, loss any on jobs } }", comp: "component C for S { on jobs[m]?Job { send jobs[m]!Ack } }" };
 const BELL = { name: "a bell that rings once", svc: "contract A { message P  queue 2  protocol { initial I  I ? P -> I } }\ncontract Bell { message Ring  queue 1  protocol { initial I  I ! Ring -> I } }\nservice S { provides a: A  provides bell: Bell  property once: at_most 1 bell!Ring }", comp: "component C for S { on a?P { send bell!Ring } }" };
 /** the peer of `z` gives B only when it had X and then gave A; what it sends before it had X, it sends again */
@@ -377,12 +397,13 @@ const TWO = { name: "two on their way", svc: "contract A { message P(b: bool)  q
 const HOLD = { name: "values of 'new' on their way", svc: "type T = opaque\ncontract A { message Ask  queue 2  protocol { initial I  I ? Ask -> I } }\ncontract G { message Give(t: T)  queue 2  protocol { initial I  I ! Give -> I } }\nservice S { provides c: A  provides d: A  provides g: G  provides h: G }", comp: "component C for S { on c?Ask { send g!Give(new) }  on d?Ask { send h!Give(new) } }" };
 const ASKED = { name: "a port with requests", svc: "contract A { message Pay  message Paid  message Late  queue 1  protocol { initial I  I ? Pay -> P  P ! Paid -> I  P ! Late -> I }  request Pay -> Paid within 2ms else Late }\nservice S { provides a: A  time { timer lag 0ms } }", comp: "component C for S { timer slow  on a?Pay { start slow after 1ms }  on slow { send a!Paid } }" };
 const ONE_TILL = { name: "requests, and one place", svc: "type K = opaque\ncontract A { key k: K  message Pay  message Paid  message Late  queue 1  protocol { initial I  I ? Pay -> P  P ! Paid -> D  P ! Late -> D }  request Pay -> Paid within 2ms else Late }\nservice S { provides a: A max 1  time { timer lag 0ms } }", comp: "component C for S { var x: K  timer slow  on a[k]?Pay { x = k  start slow after 1ms }  on slow { send a[x]!Paid } }" };
+/** the component reads what day it is, in January; and the same with an answer that is due within an hour */
 const ECHO = { name: "an echo", svc: "contract A { message P(n: int[0..3])  message Q(n: int[0..3])  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I } }\nservice S { provides a: A }", comp: "component C for S { on a?P(n) { send a!Q(n) } }" };
 const RECORD = { name: "answers from a record", svc: "contract A { message P(b: bool)  message Q  message R  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I  J ! R -> I } }\nservice S { provides a: A dedup  faults { dup 1, loss 1 } }", comp: "component C for S { on a?P(b) { send a!R } }" };
 /** the component rejects an A that crossed its X */
 const CROSS = { name: "messages that cross", svc: "contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }\ncontract Z { message A  message D  message X  queue 1  protocol { initial I  I ? A -> J  I ! X -> K  J ? D -> I  K ? D -> I } }\nservice S { provides adm: Adm  provides z: Z  faults { loss 1 on z } }", comp: "component C for S { var did: bool = false  on adm?Go { if not did { did = true  send z!X } }  on z?A { }  on z?D { } }" };
 /** the component gives a token of its own, and keeps it or not */
-const TOKENS = { name: "tokens", svc: "type T = opaque\ncontract A { message Ask  message Give(t: T)  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A }", comp: "component C for S { on c?Ask { send c!Give(new) } }" };
+
 const KEPT = { ...TOKENS, name: "tokens, the last one kept", comp: "component C for S { var t: T  on c?Ask { t = new  send c!Give(t) } }" };
 
 /** What is said of the form of a trace, and of a trace that this version cannot read */
@@ -461,6 +482,35 @@ function forms(): Case[] {
   sends("two answers to a broker in two settlements", ANSWERS, "durable", (w, xs) => [...xs, w(["o1"]), w(["o2"])], "accepted");
   sends("two answers to a broker in one settlement", ANSWERS, "durable", (w, xs) => [...xs, w(["o1", "o2"])], "malformed by W6 at 2");
   sends("an answer to a broker that was taken off before", ANSWERS, "durable", (w, xs) => { const e = w(["o2"]), { settles: _, ...x } = e; return [...xs, { ...x, kind: "observation", left: { ids: ["o2"], keys: ["O:1:c1:2"] } } as TraceEntry, e]; }, "accepted");
+  const read = (name: string, x: Pair, es: TraceEntry[], want: string, runtime: "durable" | "in-process" = "in-process"): void => { const t = text(chained(es), { ...HEADER, runtime }); out.push({ name, want, got: (lib) => { const r = lib.checkTrace(x.service, x.component, [{ name: "t", text: t }]), no = r.rejected?.[0] ?? r.inconclusive?.[0]; return `${r.result}${r.malformed ? ` by ${r.malformed.rule} at ${r.malformed.entry}` : no ? ` at ${no.entry} (${no.code})` : ""}`; } }); };
+  // an answer that a record gives again has the id of the first one, and a name and a key in the store of its own: the key says which of the two is handed over once more
+  const resent = (name: string, want: string, f: (xs: { took: TraceEntry; again: TraceEntry; counted: (key: string, id?: string) => TraceEntry; word: (id: string, key: string) => TraceEntry }) => TraceEntry[], dup = 1): void => {
+    const x = pairOf({ ...RECORD, svc: RECORD.svc.replace("dup 1", `dup ${dup}`) }), p: Given = { port: "a", msg: "P", values: [true], id: "m1" }, [took, b] = given(x, [p, p]), { act, message, sent: [r], after } = took.steps![0], { steps: _, refusal: _r, ...e } = b;
+    const again: TraceEntry = { ...e, kind: "delivery", steps: [{ act, message, outcome: "replayed", events: [], externals: [], sent: [{ ...r, ref: "r1", copy: true }], after: structuredClone(after) } as TraceStep] };
+    read(name, x, f({ took, again, counted: (key, id = "o1") => ({ ...e, kind: "observation", counted: [{ id, key }] }), word: (id, key) => { const w = settlement([took, again], "o1", "taken"); return { ...w, settles: { ...w.settles!, ids: [id], keys: [key] } }; } }), want, "durable");
+  };
+  const FIRST = "O:1:c1:1", AGAIN = "O:2:c2:1";
+  resent("an answer given again, which is handed over once more", "accepted", ({ took, again, counted, word }) => [took, again, counted(AGAIN), word("o1", FIRST), word("r1", AGAIN)]);
+  resent("the same, once the first one was taken", "accepted", ({ took, again, counted, word }) => [took, again, word("o1", FIRST), counted(AGAIN), word("r1", AGAIN)]);
+  resent("the first answer and the one given again, each handed over once more, where one copy may be", "accepted", ({ took, again, counted }) => [took, again, counted(FIRST), counted(AGAIN)]);
+  resent("the first answer, which is handed over twice more", "rejected at 4 (trace.copies)", ({ took, again, counted }) => [took, again, counted(FIRST), counted(FIRST)]);
+  resent("an answer given again, by the key of no message", "malformed by W6 at 3", ({ took, again, counted }) => [took, again, counted("O:2:c2:2")]);
+  resent("an answer given again, by its own name", "malformed by W6 at 3", ({ took, again, counted }) => [took, again, counted(AGAIN, "r1")]);
+  resent("an answer that is handed over once more after it was taken", "malformed by W6 at 4", ({ took, again, counted, word }) => [took, again, word("o1", FIRST), counted(FIRST)], 2);
+  // a refusal for an error of the host's own, or for the range of the dates
+  const asks2 = pairOf(asksFirst), fails = (name: string, v: object, want: string): void => read(name, asks2, refused(1, v as { kind: string }, 1)(given(asks2, [none("m1"), none("m2")])), want);
+  const threw = { kind: "runtime_error", message: "no answer", host: true };
+  fails("an error of the host's own", threw, "accepted");
+  fails("the same, with the code of an error of the handler's", { ...threw, code: "runtime.out_of_range" }, "accepted");
+  fails("the same, with a code that this version does not know", { ...threw, code: "runtime.none_of_these" }, "inconclusive at 2 (trace.newer_form)");
+  fails("an error of the handler's, as one of the host's", { ...threw, where: "line 1" }, "malformed by form at 2");
+  fails("a property that is broken, as an error of the host's", { ...threw, property: "p" }, "malformed by form at 2");
+  fails("a queue that is full, as an error of the host's", { kind: "queue_full", host: true }, "malformed by form at 2");
+  fails("an error that is said not to be the host's", { ...threw, host: false }, "malformed by form at 2");
+  fails("a step outside the range of the dates, which is no error of the host's", { kind: "outside_date_range", message: "late" }, "malformed by form at 2");
+  fails("the same, with the code of an error", { kind: "outside_date_range", message: "late", host: true, code: "runtime.date_none" }, "malformed by form at 2");
+  read("a refusal without the step that is refused", asks2, [{ ...given(asks2, [none("m1")])[0], kind: "refusal", steps: undefined, refusal: { steps: [], violation: threw } } as TraceEntry], "malformed by form at 1");
+  fails("the same, of a copy", { kind: "outside_date_range", message: "late", host: true, copy: "m1" }, "malformed by form at 2");
   // what an entry of each kind has, and a step of each act and outcome
   const shaped = (name: string, n: number, f: (e: TraceEntry, st: TraceStep) => void): void => form(name, fate((xs) => { f(xs[n - 1], xs[n - 1].steps?.[0] as TraceStep); return xs; }), `malformed by form at ${n}`);
   shaped("a timer whose entry is a delivery", 4, (e) => { e.kind = "delivery"; });
@@ -542,7 +592,7 @@ if (!MUTATE) {
     line(cost.every((c) => c.r === "accepted" && c.whole) && cost[1].ms / cost[1].n < 4 * (cost[0].ms / cost[0].n) + 0.5, `${name}: ${cost.map((c) => `${c.n} entries in ${Math.round(c.ms)} ms (${(c.ms / c.n).toFixed(2)} ms each), ${c.r}`).join("; ")}`);
   }
 } else {
-  const S = "trace/sets.ts", C = "trace/check.ts", P = "trace/witness.ts", F = "trace/form.ts", I = "trace/index.ts";
+  const S = "trace/sets.ts", C = "trace/check.ts", P = "trace/witness.ts", F = "trace/form.ts", I = "trace/index.ts", W = "trace/says.ts";
   /** `unsound`: the search takes what it should not, and only the witness keeps the trace from being accepted */
   const MUTATIONS: (Mutation & { unsound?: true })[] = [
     // ---- the sets
@@ -652,6 +702,36 @@ if (!MUTATE) {
     { name: "W6: what goes to a broker is a unit too", file: F, from: "apart(m.port) ? n :", to: "false ? n :" },
     { name: "W6: a unit is settled whole in process too", file: F, from: "if (!durable || !e.settles) return null;", to: "if (!e.settles) return null;" },
     { name: "W6: any key of the store", file: F, from: "sent.get(id)!.store !== keys?.[j]", to: "keys?.[j] === undefined" },
+    { name: "W6: a copy is of the message that was first sent with its id", file: F, from: 'names.get(c.key ?? "") ?? c.id', to: "c.id" },
+    { name: "W6: a copy by any id", file: F, from: "sent.get(id)!.id !== e.counted![k].id || ", to: "" },
+    { name: "W6: a copy of a message that was settled", file: F, from: " || sent.get(id)!.off);", to: ");" },
+    { name: "the search takes a copy for that of the message that was first sent with its id", file: C, from: "of(this.copyOf(c))", to: "of(c.id)" },
+    { name: "the witness takes a copy for that of the message that was first sent with its id", file: P, from: "const id = this.copyOf(c)", to: "const id = c.id" },
+    { name: "the key of a message is compared with that of its instance", file: W, from: 'if (kind === "keyed") must(m.key === act.key,', to: 'if (kind === "inst") must((m.key ?? this.ik) === this.ik, "trace.message", ""); if (kind === "keyed") must(m.key === act.key,' },
+    { name: "an error of the host's is of any kind", file: F, from: '(kind !== "runtime_error" && !dates) || ', to: "" },
+    { name: "an error of the host's has a property", file: F, from: "property !== undefined || where !== undefined", to: "where !== undefined" },
+    { name: "an error of the host's has a line of the program", file: F, from: " || where !== undefined)) return", to: ")) return" },
+    { name: "an error is said not to be the host's", file: F, from: "host !== undefined && (host !== true || ", to: "host && (" },
+    { name: "any step is outside the range of the dates", file: F, from: "dates && (!host || ", to: "dates && (" },
+    { name: "a step outside the range of the dates has the code of an error", file: F, from: "code !== undefined || copy !== undefined)) return", to: "copy !== undefined)) return" },
+    { name: "a step outside the range of the dates is of a copy", file: F, from: "code !== undefined || copy !== undefined)) return", to: "code !== undefined)) return" },
+    { name: "an error of the host's with a code that this version does not know", file: F, from: "if (host && code !== undefined && !Object.hasOwn(RUNTIME, code))", to: "if (false)" },
+    { name: "an error of the host's in a program that asks it nothing", file: W, from: "must(asksHost(sem, this.component)", to: "must(true" },
+    { name: "an error of the host's for an external alone", file: W, from: "sem.service.externals.size > 0 || has([...component.handlers.values()])", to: "sem.service.externals.size > 0" },
+    { name: "an error of the host's for 'new' alone", file: W, from: "sem.service.externals.size > 0 || has([...component.handlers.values()])", to: "has([...component.handlers.values()])" },
+    { name: "a copy is refused on a port with 'dedup'", file: W, from: "acts = provided && !dedup && !this.broker(i)", to: "acts = provided && !this.broker(i)" },
+    { name: "a copy is refused on a port that the component requires", file: W, from: "acts = provided && !dedup && !this.broker(i)", to: "acts = !dedup && !this.broker(i)" },
+    { name: "a copy is refused on a port of a broker", file: W, from: "acts = provided && !dedup && !this.broker(i)", to: "acts = provided && !dedup" },
+    { name: "the run begins at a step outside the range of the dates, which is not in it", file: P, from: "...(e.refusal && !unmodelled(e.refusal.violation) ? e.refusal.steps : [])", to: "...(e.refusal?.steps ?? [])" },
+    { name: "a refusal has no step", file: F, from: " || !e.refusal.steps.length", to: "" },
+    { name: "a copy of a message of another name", file: W, from: "m?.id === v.copy && ", to: "" },
+    { name: "a copy of a message that never came", file: W, from: "[...here].every(([of, said]) => all.get(of) === said)", to: "true" },
+    { name: "a copy says something else", file: W, from: "all.get(of) === said", to: "all.has(of)" },
+    { name: "a copy of a message of its own unit is none", file: W, from: "for (const x of steps.slice(0, -1)) this.takes(x, all);", to: "" },
+    { name: "a step outside the range of dates that the program has not", file: W, from: "must(!!c, \"trace.refusal\"", to: "must(true, \"trace.refusal\"" },
+    { name: "a step before the range of the dates", file: W, from: "st.now! < c.from || ", to: "" },
+    { name: "a step outside the range of the dates at any instant", file: W, from: "(reply?.within ?? 0) >= end", to: "(reply?.within ?? 0) >= 0" },
+    { name: "an answer that may be due after the range of the dates", file: W, from: "st.now! + (reply?.within ?? 0) >= end", to: "st.now! >= end" },
     { name: "an entry of any kind has any steps", file: F, from: "  return kindFault(e);", to: "  return null;" },
     { name: "an act has the words of another", file: F, from: "if (word) return", to: "if (false) return" },
     { name: "any step breaks a property", file: F, from: "if ((violated !== undefined || inferred !== undefined) && (", to: "if (false && (" },

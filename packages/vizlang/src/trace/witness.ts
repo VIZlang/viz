@@ -13,7 +13,7 @@ import { isRR, readFields, type RComponent, type RService, type RType, type Valu
 import { run, type RunResult } from "../run/run.js";
 import { shown } from "../run/render.js";
 import type { ComponentImpl } from "../check/impl.js";
-import { sameText, violationText, type TraceEntry, type TraceSent, type TraceStep, type TraceViolation } from "./form.js";
+import { countedIn, sameText, unmodelled, violationText, type TraceEntry, type TraceSent, type TraceStep, type TraceViolation } from "./form.js";
 import type { Found, Script } from "./check.js";
 import type { Fate, Hidden, Item, Place } from "./sets.js";
 
@@ -52,6 +52,8 @@ export class Player {
   private sent = new Map<string, { mark: Mark; e: number; copy: boolean; answer?: "Ack" | "Nack" } | { mark: null; e: number; copy: true }>();
   private lost = new Set<number>();
   private counted = new Map<string, number>();
+  /** the name of a message that an entry counts a copy of */
+  private readonly copyOf: ReturnType<typeof countedIn>;
   /** the messages of the peers by conversation and name: which one of the run it is, and what it says, whether the run has it or not */
   private named = new Map<string, number>();
   private readonly words = new Map<string, string>();
@@ -69,7 +71,8 @@ export class Player {
 
   constructor(private readonly p: Program, private readonly entries: TraceEntry[], private readonly per: RType | undefined, key: Value) {
     const clocks = p.component.clocks?.length ? p.component.clocks : undefined, opts = { ...(per ? { per } : {}), timers: p.component.timers, entryTimers: p.component.vars.flatMap((v) => (v.type.k === "map" ? (v.type.timers ?? []).map((field) => ({ map: v.name, field })) : [])), keepMemo: true, keepUsed: true };
-    const first = entries.flatMap((e) => [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]).find((s) => s.now !== undefined)?.now;
+    // (the run begins where its first step is: one that no step of the model gives is not in it, and may be outside the range of the dates)
+    const first = entries.flatMap((e) => [...(e.steps ?? []), ...(e.refusal && !unmodelled(e.refusal.violation) ? e.refusal.steps : [])]).find((s) => s.now !== undefined)?.now;
     if (clocks && first !== undefined) this.start = first - new Semantics(p.service, p.impl, { ...opts, clocks, epoch: true }).clocks!.from;
     this.sem = new Semantics(p.service, p.impl, { ...opts, ...(clocks ? { clocks, dateStart: { ms: this.start ?? 0, dec: "" } } : {}) });
     const r = this.sem.initial();
@@ -77,6 +80,7 @@ export class Player {
     this.s = r.state;
     if (per && typeof key === "string" && per.k === "opaque") this.name(key, String(r.state.ik)); else if (per) this.s = { ...this.s, ik: key };
     this.types = new Map(p.component.vars.map((v) => [v.name, v.type]));
+    this.copyOf = countedIn(entries);
   }
 
   // ---- names
@@ -386,7 +390,6 @@ export class Player {
       return own;
     };
     const of = (st: TraceStep): Place | null => (st.act.type === "timer" ? null : places(st.act.port, st.act.key));
-    const host = (v: { kind: string; host?: true; copy?: string }) => !!v.host || v.copy !== undefined || v.kind === "outside_date_range";
     const breach = this.entries.findIndex((x) => x.breach?.length), all = breach < 0 ? this.entries.length : breach, stops = !!found.end && found.end.why !== "breach";
     // (an answer that is late by the instant of a step ends the run before it)
     const tooLate = (r: { property?: string }, here: boolean): Played => { must(here && found.end?.why === "late_response" && found.end.texts.includes(r.property!), "time passes beyond an answer that is due"); return this.done(); };
@@ -413,10 +416,9 @@ export class Player {
         this.state(st, q, places);
         this.prune();
       }
-      if (x.refusal && !host(x.refusal.violation)) {
+      if (x.refusal && !unmodelled(x.refusal.violation)) {
         // what a refused step was: tried from here on a copy of everything, and then only its time has passed
         const tried = x.refusal.steps, kept = this.copy(), by = at(found.tries.get(e) ?? []);
-        must(tried.length > 0, "the refusal says nothing of the step that was refused");
         for (const [k, st] of tried.entries()) {
           const s = steps.length + k, q = of(st), own = before(by, e, s, q), late = this.time(st);
           if (late) return tooLate(late, last && found.s === steps.length);
@@ -476,8 +478,8 @@ export class Player {
   private says(x: TraceEntry, e: number): void {
     const on = (n: number) => [...this.lanes.values()].some((l) => l.co.some((m) => m.n === n));
     for (const id of x.left?.ids ?? []) { const m = this.sent.get(id)!; if (m.mark) must(!on(m.mark.n), `the message '${id}' is still on its way`); }
-    for (const { id } of x.counted ?? []) {
-      const m = this.sent.get(id)!, n = (this.counted.get(id) ?? 0) + 1;
+    for (const c of x.counted ?? []) {
+      const id = this.copyOf(c), m = this.sent.get(id)!, n = (this.counted.get(id) ?? 0) + 1;
       this.counted.set(id, n);
       if (!m.copy) must((this.copies.get(m.mark!.n) ?? 0) >= n, `the network made fewer copies of '${id}'`);
     }

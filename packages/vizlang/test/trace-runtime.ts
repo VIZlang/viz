@@ -4,22 +4,24 @@
 //      and in the export of the trace, between two lines and within one, whose entries are then in two files;
 //   3. the two readings of a trace's form, that of the checker (src/trace/form.ts) and that of the runtime's gates
 //      (`wellFormed`), say the same of these traces, and of each with a line changed.
-//   tsx test/trace-runtime.ts [--long] [--only NAME]
+//   tsx test/trace-runtime.ts [--only NAME]   the shortest runs to a few steps of each program, two random ones, and some seeds that a fault was found with
+//   tsx test/trace-runtime.ts --long          40 and 60 of each program: to look for a fault, and not part of what is run for a change
 //   tsx test/trace-runtime.ts --mutations     an entry that the runtime writes with less, or with something else, is rejected
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Runtime } from "../src/runtime/index.js";
-import type { MemoryStore } from "../src/runtime/store/memory.js";
+import { DurableRuntime } from "../src/runtime/durable/index.js";
+import { MemoryStore } from "../src/runtime/store/memory.js";
 import { canonical } from "../src/runtime/store/canonical.js";
 import { stateHash } from "../src/runtime/store/rule.js";
 import type { Json } from "../src/runtime/store/types.js";
 import { wellFormed } from "../src/runtime/trace.js";
-import { readTrace, type TraceFile } from "../src/trace/form.js";
+import { readTrace, type TraceEntry, type TraceFile } from "../src/trace/form.js";
 import { alone, checkTrace, otherProgram, type TraceReport } from "../src/trace/index.js";
-import { semantics, type Pair, type Trace } from "../../../test/conformance/harness.js";
+import { load, loadGenerated, semantics, type Pair, type Trace } from "../../../test/conformance/harness.js";
 import { eachMutant, type Mutation } from "./mutant.js";
-import { inMemory, inStore, programs, runsOf, usual } from "./trace-runs.js";
+import { THREE, inMemory, inStore, programs, runsOf, usual } from "./trace-runs.js";
 import { rng, write } from "./trace-writer.js";
 
 const LONG = process.argv.includes("--long"), at = process.argv.indexOf("--only"), ONLY = at > 0 ? process.argv[at + 1] : undefined, MUTATE = process.argv.includes("--mutations");
@@ -29,10 +31,19 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-trace-"));
 
 const why = (r: TraceReport): string => `${r.result} ${JSON.stringify(r.rejected?.[0] ?? r.inconclusive?.[0] ?? r.malformed)}`;
 /** a run that makes a copy, with a crash after which the runtime hands a message again: two copies, where one is declared */
-const COPIES = (pair: Pair): [number, Trace] => [11, { target: "random 206", steps: write(pair, 206, { steps: 60 }).run }];
+const COPIES: [k: number, seed: number][] = [[11, 206]];
+/** runs in which the runtime hands an answer once more that a record had given again, which has the id of the first one and a key of its own (W6): after the breach of the copies, and with three copies before any */
+const RESENT: [k: number, seed: number][] = [[31, 31]], RESENT_BEFORE: [k: number, seed: number][] = [[1, 1], [13, 13], [17, 17]];
+const MORE = new Map([["the component asks a peer", COPIES], ["answers from a record", RESENT], [THREE, RESENT_BEFORE]]);
+/** how many entries of a trace count a copy of an answer given again, in all and before the first breach */
+function resent(es: readonly TraceEntry[]): [all: number, before: number] {
+  const again = new Set(es.flatMap((e) => (e.steps ?? []).flatMap((st) => st.sent).flatMap((m, n) => (m.copy ? [`O:${e.v}:${e.c}:${n + 1}`] : [])))), b = es.findIndex((e) => e.breach), at = [...es.keys()].filter((k) => es[k].counted?.some((c) => again.has(c.key ?? "")));
+  return [at.length, at.filter((k) => b < 0 || k < b).length];
+}
 
 /** What the two readings of the form say of these lines, where it is of the rules that both have: what W5 and W7 say of a step is compared with the run here, and a trace
- *  that breaks them is rejected; W4 is a rule of what the runtime writes, which the checker does not ask (docs/design/item2-proof.md 2.4) */
+ *  that breaks them is rejected; W4 is a rule of what the runtime writes, which the checker does not ask (docs/design/item2-proof.md 2.4). A settlement of a message that its own entry sends is told by W6
+ *  there, and by the form here: an entry that settles has no steps */
 const BOTH = new Set<string>(["form", "W1", "W2", "W3", "W6", "W8"]);
 function readings(pair: Pair, files: TraceFile[], store: MemoryStore | undefined): [string, string] {
   const heads = store && new Map(store.list().map((x) => [x, store.read(x).state] as const));
@@ -67,10 +78,10 @@ function moreCopies(pair: Pair, t: Trace, files: TraceFile[]): boolean {
 }
 
 if (!MUTATE) {
-  const none = { runs: 0, entries: 0, unknown: 0, apart: 0, stopped: 0, beyond: 0, silent: 0, crashes: 0, files: 0, cut: 0, refused: 0 }, sums = { "in process": { ...none }, durable: { ...none } };
+  const none = { runs: 0, entries: 0, unknown: 0, apart: 0, stopped: 0, beyond: 0, silent: 0, crashes: 0, files: 0, cut: 0, refused: 0, resent: 0, resentBefore: 0, random: 0, randomApart: 0 }, sums = { "in process": { ...none }, durable: { ...none } };
   const bad: Record<keyof typeof sums | "forms", string[]> = { "in process": [], durable: [], forms: [] };
-  let read = 0, damaged = 0;
-  for await (const [name, pair, g] of programs(tmp, ONLY)) for (const [k, t] of [...runsOf(pair, ...usual(name, LONG)).entries(), ...(name === "the component asks a peer" ? [COPIES(pair)] : [])]) for (const how of ["in process", "durable"] as const) {
+  let read = 0, damaged = 0, after = 0;
+  for await (const [name, pair, g] of programs(tmp, ONLY)) for (const [k, t] of [...runsOf(pair, ...usual(name, LONG)).entries(), ...(MORE.get(name) ?? []).map(([n, seed]): [number, Trace] => [n, { target: `random ${seed}`, steps: write(pair, seed, { steps: 60 }).run }])]) for (const how of ["in process", "durable"] as const) {
     // (the durable runtime takes no service with request clauses)
     if (how === "durable" && pair.service.ports.some((q) => q.contract.requests)) continue;
     const sum = sums[how], rnd = rng(k + 1);
@@ -81,8 +92,9 @@ if (!MUTATE) {
       sum.crashes += d.crashes;
       sum.cut += d.cut;
     }
-    const r = checkTrace(pair.service, pair.component, files), other = r.entries ? otherProgram(pair.service, pair.component, readTrace(files, alone(pair.service)) as never) : null;
-    sum.runs++; sum.entries += r.entries; sum.files += files.length; if (diff) sum.apart++; if (r.stopped) sum.stopped++; if (!r.entries) sum.silent++;
+    const r = checkTrace(pair.service, pair.component, files), own = readTrace(files, alone(pair.service)), other = r.entries ? otherProgram(pair.service, pair.component, own as never) : null;
+    sum.runs++; sum.entries += r.entries; sum.files += files.length; if (diff) sum.apart++; if (t.target.startsWith("random")) { sum.random++; if (diff) sum.randomApart++; } if (r.stopped) sum.stopped++; for (const x of r.stopped ?? []) after += x.unchecked; if (!r.entries) sum.silent++;
+    for (const es of own.k === "malformed" ? [] : own.instances.values()) { const [all, before] = resent(es); sum.resent += all; sum.resentBefore += before; }
     sum.unknown += files.reduce((n, f) => n + f.text.split('"how":"unknown"').length - 1, 0);
     if (name.startsWith("openings past max") && files.some((f) => /"mon":\[[1-9]/.test(f.text) && f.text.includes('"outcome":"refused"'))) sum.refused++;
     if (how === "durable" && r.rejected?.[0].code === "trace.copies" && moreCopies(pair, t, files)) sum.beyond++;
@@ -97,6 +109,20 @@ if (!MUTATE) {
       if (mine !== theirs || (n < 0 && mine !== "ok")) bad.forms.push(`${name}, run ${k + 1}, ${how}${n < -1 ? ", as one file" : n < 0 ? "" : `, change ${n + 1}`}: ${mine}, and the runtime's reading says ${theirs}`);
     }
   }
+  // (a port whose key is the instance's: neither runtime reads the key that a message has, and its entry has it)
+  if (!ONLY) {
+    const pair = load("type K = opaque\ncontract A { key m: K  message P  message Q  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I } }\nservice S { provides a: A max 1 }", "component C for S per m: K { on a?P { send a!Q } }"), g = await loadGenerated(pair, tmp, "another-key"), got: string[] = [];
+    for (const how of ["in process", "durable"]) {
+      let text = "";
+      const write = (l: string): void => { text += `${l}\n`; }, said = { instanceKey: () => "#1", onBreach: () => { got.push("a breach"); }, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {} }, m: Parameters<Runtime["receive"]> = ["one", "a", "P", [], { id: "m1", key: "#19" }];
+      if (how === "durable") {
+        const dr = new DurableRuntime(g, { ...said, store: new MemoryStore(), generation: 1, transport: (h) => { h.done("taken"); }, trace: () => ({ write, sync: () => {} }) });
+        dr.start(); got.push(dr.receive(...m).outcome); dr.exportTrace();
+      } else got.push(new Runtime(g, { ...said, trace: write }).receive(...m).outcome);
+      got.push(JSON.parse(text.split("\n")[1]).steps[0].message.key, checkTrace(pair.service, pair.component, [{ name: "t", text }]).result);
+    }
+    line(got.join() === "received,#19,accepted,received,#19,accepted", `a message that names another conversation than its instance's is taken by both, with no breach, and the traces are accepted (${got.join()})`);
+  }
   const tell = (xs: string[]) => (xs.length ? `; ${xs.length} are not:\n       ${xs.slice(0, 5).map((x) => x.slice(0, 900)).join("\n       ")}` : "");
   for (const how of ["in process", "durable"] as const) {
     const s = sums[how];
@@ -104,10 +130,12 @@ if (!MUTATE) {
     if (ONLY) continue; // (these are of all the programs together)
     line(s.refused > 0 && (how !== "durable" || s.cut > 0), `${how}: ${s.refused} of them have openings that were refused and that a property counts`);
     if (how === "durable") line(s.beyond > 0, `${how}: ${s.beyond} of them have more copies than the service declares, after a crash, and are rejected for that`);
+    if (how === "durable") line(s.resentBefore > 0 && s.resent > s.resentBefore, `${how}: ${s.resent} entries count an answer given again from a record that was handed once more, ${s.resentBefore} of them before any breach`);
     line(s.unknown > 0, `${how}: ${s.unknown} settlements say that a broker does not have the message that an answer is of`);
-    line(s.runs - s.stopped > s.runs / 2 && s.apart < s.runs / 10, `${how}: most are checked whole, and ${s.apart} of the runs leave the model's run that they are played from`);
+    // (a crash may take a run where the model's did not go: a pure external is asked once more, or a unit that the run before handed over cannot be lost. A random run is long, and meets more of them: one in seven leaves, and of the others about one in thirty)
+    line(s.runs - s.stopped > s.runs / 2 && s.apart - s.randomApart < (s.runs - s.random) / 10 && s.randomApart < s.random / 5, `${how}: most are checked whole, and ${s.apart} of the runs leave the model's run that they are played from, ${s.randomApart} of the ${s.random} random ones`);
   }
-  line(!bad.forms.length && damaged > read / 4, `the two readings of the form agree on ${read} traces, of which ${damaged} are malformed${tell(bad.forms)}`);
+  line(!bad.forms.length && damaged > read / 4 && (!!ONLY || after > 100), `the two readings of the form agree on ${read} traces, of which ${damaged} are malformed, also on the ${after} entries that are after a breach${tell(bad.forms)}`);
 } else {
   const T = "runtime/trace.ts";
   /** `on`: the program that shows it, with all its runs */

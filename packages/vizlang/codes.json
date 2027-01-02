@@ -1003,7 +1003,7 @@
       "code": "trace.newer_form",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: inconclusive from an entry on that this version does not read: another number of the form, or a kind of entry, step or outcome that it does not know."
+      "summary": "viz trace check: inconclusive from an entry on that this version does not read: another number of the form, or a kind of entry, step or outcome, or the code of an error of the host's own, that it does not know."
     },
     {
       "code": "trace.no_instance",
@@ -1033,7 +1033,7 @@
       "code": "trace.refusal",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: rejected, since the step that the runtime refused is no such violation in the model."
+      "summary": "viz trace check: rejected, since the step that the runtime refused is no such violation in the model, or cannot have been refused for what the entry says: an error of the host's own, a copy past the budget, an instant outside the range of the dates."
     },
     {
       "code": "trace.replay",

@@ -7,7 +7,7 @@ import { AnswerStop, Semantics, opaqueIn, type Action, type Conv, type Ded, type
 import { isRR, type RType, type Value } from "../lang/typecheck.js";
 import type { TraceState } from "./index.js";
 import type { TraceAct, TraceEntry, TraceMessage, TraceSent, TraceStep } from "./form.js";
-import { sameText, violationText } from "./form.js";
+import { countedIn, sameText, unmodelled, violationText } from "./form.js";
 import { untyped } from "./says.js";
 import { Cfgs, Sets, TooMany, covers, itself, normal, placeId, type Ask, type Cfg, type Fate, type Hidden, type Item, type Place } from "./sets.js";
 
@@ -67,7 +67,6 @@ class Rejected extends Error { constructor(readonly why: Why, readonly seen: { a
 class Ended extends Error { constructor(readonly end: End) { super(end.why); } }
 
 interface Sent { at: Place; e: number; copy: boolean; msg: string }
-const HOST = (v: { kind: string; host?: true; copy?: string }): boolean => !!v.host || v.copy !== undefined || v.kind === "outside_date_range";
 
 export interface SearchOptions {
   /** the most configurations of one conversation, or ways to share the budgets */
@@ -91,6 +90,8 @@ export class Search {
   private readonly settledAt = new Map<string, { e: number; how: string }>();
   private readonly countedAt = new Map<string, number>();
   private readonly counts = new Map<string, number>();
+  /** the name of a message that an entry counts a copy of */
+  private readonly copyOf: ReturnType<typeof countedIn>;
   /** by conversation: the messages it is to take, in order; the ids of those it took; the replies of each */
   private readonly ahead = new Map<string, { e: number; s: number; msg: string; copy: boolean }[]>();
   private readonly seen = new Map<string, Set<string>>();
@@ -136,6 +137,7 @@ export class Search {
     this.budget = this.sem.faults.map((f) => (f.n === "any" ? Infinity : f.n));
     const at = entries.findIndex((e) => e.breach?.length);
     this.n = at < 0 ? entries.length : at;
+    this.copyOf = countedIn(entries);
     this.read();
   }
 
@@ -148,7 +150,7 @@ export class Search {
     for (let e = 0; e < this.n; e++) {
       const x = this.entries[e];
       for (const id of x.settles?.ids ?? []) { this.settledAt.set(this.outTag(id), { e, how: x.settles!.how }); }
-      for (const c of x.counted ?? []) this.countedAt.set(this.outTag(c.id), e);
+      for (const c of x.counted ?? []) this.countedAt.set(this.outTag(this.copyOf(c)), e);
       for (const [s, st] of [...(x.steps ?? []), ...(x.refusal?.steps ?? [])].entries()) {
         if (!st.message || (st.act.type !== "deliver" && st.act.type !== "redeliver")) continue;
         const i = this.sem.ports.findIndex((p) => p.name === (st.act as { port: string }).port);
@@ -192,7 +194,7 @@ export class Search {
         const x = this.entries[e], steps = x.steps ?? [];
         for (s = 0; s < steps.length; s++) this.step(w, e, s, steps[s]);
         for (const a of x.answered ?? []) if (a.id !== undefined) into(this.came, this.place(this.port(a.port), a.key).id, new Set()).add(a.id);
-        if (x.refusal && !HOST(x.refusal.violation)) this.refusal(w, e, x.refusal);
+        if (x.refusal && !unmodelled(x.refusal.violation)) this.refusal(w, e, x.refusal);
         this.constraints(w, e, this.end(e), x);
         this.fade(w, e);
         this.settle(w);
@@ -887,7 +889,7 @@ export class Search {
       say(q, { code: "trace.settlement", text: `in no run has the message '${id}' left its queue here`, ok: (y) => !inQueue(y, t) });
     }
     for (const c of x.counted ?? []) {
-      const { q, t, copy } = of(c.id);
+      const { q, t, copy } = of(this.copyOf(c));
       const n = (this.counts.get(t) ?? 0) + 1;
       this.counts.set(t, n);
       if (copy) continue;

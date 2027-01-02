@@ -2,10 +2,10 @@
 // what the model has. Each follows from the rest of the trace, so they are compared once, before a run is searched, and a run never makes up for one. What the checker accepts rests on
 // this file, as it does on ./form.ts and ./witness.ts.
 import { checkValue } from "../check/impl.js";
-import { isFinal, isRR, type RType, type Value } from "../lang/typecheck.js";
+import { isFinal, isRR, type RComponent, type RType, type Value } from "../lang/typecheck.js";
 import { Semantics, type Ded, type Memo, type State } from "../run/step.js";
 import type { Code } from "../codes/index.js";
-import type { TraceEntry, TraceMessage, TraceStep } from "./form.js";
+import { canonical, unmodelled, type TraceEntry, type TraceMessage, type TraceStep } from "./form.js";
 
 /** The first step that says something else than the rest of the trace, and what */
 export interface Unlike { e: number; s: number; why: { code: Code; text: string; expected?: unknown; found?: unknown } }
@@ -16,6 +16,11 @@ type Deliver = Extract<TraceStep["act"], { type: "deliver" }>;
 const whole = (v: unknown): v is number => Number.isSafeInteger(v);
 /** every text in a part of a state */
 const textsIn = (x: unknown): string[] => (typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(textsIn) : []);
+/** Whether a step of the program may ask a function of the host for a value: what an external answers, or what `new` gives */
+function asksHost(sem: Semantics, component: RComponent): boolean {
+  const has = (x: unknown): boolean => typeof x === "object" && x !== null && ((x as { k?: unknown }).k === "new" || (x instanceof Map ? [...x.values()] : Object.values(x)).some(has));
+  return sem.service.externals.size > 0 || has([...component.handlers.values()]);
+}
 /** Why port `i` has no such message, or null: its name, the number of its values and the type of each */
 export function untyped(sem: Semantics, i: number, m: TraceMessage): string | null {
   const p = sem.ports[i], fields = p.contract.messages.get(m.msg)?.fields;
@@ -50,7 +55,9 @@ class Reader {
   private there = new Set<string>();
   /** the answers of the pure externals that the state holds, each by its name and its arguments, in order */
   private memo = new Map<string, boolean>();
-  constructor(private readonly sem: Semantics, private readonly ik: Value) {
+  /** the messages that were taken: by port and id, what each one said */
+  private readonly took = new Map<string, string>();
+  constructor(private readonly sem: Semantics, private readonly component: RComponent, private readonly ik: Value) {
     this.past = { state: sem.ports.map((p) => p.contract.initial), name: sem.ports.map(() => null), over: new Set(), work: new Map(), asked: new Map() };
   }
 
@@ -67,8 +74,10 @@ class Reader {
     for (const [s, st] of kept.entries()) { at(s); this.step(st); this.ports(st); this.records(st); this.memos(st); }
     for (const a of x.answered ?? []) must((a.key !== undefined) === (this.sem.kind[this.port(a.port)] === "keyed"), "trace.step", "a delivery that made no step has a key where there is none to have, or none where there is one");
     for (const [s, st] of (no?.steps ?? []).entries()) { at(kept.length + s); if (st.act.type !== "timer") this.port(st.act.port); }
+    for (const st of kept) this.takes(st);
+    if (!no) return;
     // (where no step of the model gives the violation, the entry may have less of the step than any other has: 3.2)
-    if (!no || no.violation.host || no.violation.copy !== undefined || no.violation.kind === "outside_date_range") return;
+    if (unmodelled(no.violation)) { at(kept.length + no.steps.length - 1); this.own(no); return; }
     const was = this.past, { memo } = this;
     this.past = { state: [...was.state], name: [...was.name], over: new Set(was.over), work: new Map(was.work), asked: new Map(was.asked) };
     this.tried = [];
@@ -76,6 +85,25 @@ class Reader {
     Object.assign(this, { past: was, memo });
     for (const id of this.tried) this.ids.delete(id);
     this.tried = null;
+  }
+
+  private takes({ act, message: m, outcome }: TraceStep, to = this.took): void { if (act.type === "deliver" && outcome === "received" && m?.id !== undefined) to.set(`${act.port} ${m.id}`, canonical({ msg: m.msg, values: m.values, key: act.key })); }
+  /** What a refusal says that no step of the model gives, as far as the rest of the trace and the program tell */
+  private own({ steps, violation: v }: NonNullable<TraceEntry["refusal"]>): void {
+    const st = steps.at(-1)!, m = st.message, { sem } = this;
+    if (v.copy !== undefined) {
+      const i = this.port((st.act as { port: string }).port), { provided, dedup, name } = sem.ports[i], acts = provided && !dedup && !this.broker(i);
+      must(acts, "trace.refusal", `the message is refused as a copy, and on '${name}' a copy is discarded or answered from its record, or a broker sends it`, undefined, v);
+      const all = new Map(this.took), here = new Map<string, string>();
+      for (const x of steps.slice(0, -1)) this.takes(x, all);
+      this.takes({ ...st, outcome: "received" }, here);
+      must(m?.id === v.copy && [...here].every(([of, said]) => all.get(of) === said), "trace.refusal", `the message is refused as a copy of '${v.copy}', and no such message of that name was taken before on its port`, undefined, v);
+    }
+    if (v.kind === "outside_date_range") {
+      const c = sem.clocks, end = c ? c.from + c.span : 0, reply = m && sem.ports[this.port((st.act as { port: string }).port)].contract.requests?.find((r) => r.msg === m.msg);
+      must(!!c, "trace.refusal", "the step is refused for the range of the dates, and the program reads no clock of dates", undefined, v);
+      must(!c || st.now! < c.from || st.now! + (reply?.within ?? 0) >= end, "trace.refusal", "the step is refused for the range of the dates, and its instant is in it", [c?.from ?? 0, end], st.now ?? null);
+    } else if (v.host) must(asksHost(sem, this.component), "trace.refusal", "the step is refused for an error of the host's own, and no step of the program asks the host for a value", undefined, v);
   }
 
   private step(st: TraceStep): void {
@@ -90,7 +118,7 @@ class Reader {
       must(no === null, "trace.message", `no such message comes: ${no}`);
       must(m.id !== undefined || !sem.ports[i].contract.requests, "trace.message", "a request has no id, which its reply names");
       must(this.broker(i) || (m.delivery === undefined && m.enqueued === undefined), "trace.message", `the message has the count of a broker, which '${sem.ports[i].name}' has not`);
-      // (the key of a message on any other port is a word of its sender that the component does not see)
+      // (the key of a message on any other port, one of the instance's key among them, is a word of its sender that the runtime does not read)
       if (kind === "keyed") must(m.key === act.key, "trace.message", "the message is of another conversation than the step", act.key, m.key ?? null);
       if (this.names(i) && m.key !== undefined && st.outcome !== "discarded") must(past.name[i] === null ? !past.over.has(String(m.key)) : m.key === past.name[i], "trace.message", "the message is of another exchange than the one that is open", past.name[i], m.key);
     }
@@ -204,7 +232,8 @@ class Reader {
     must(!left.length, "trace.state", "the state keeps an answer that no external gave, or has them in another order", null, left[0]);
   }
 
-  /** The records of `dedup` after a step: that of the last message of each conversation is there while the component is in it, until another message comes. One that is gone answers nothing, and does not come back */
+  /** The records of `dedup` after a step: that of the last message of each conversation is there while the component is in it, until another message comes. One that is gone answers nothing, and does not come back: a broker may send the message of
+   *  one again that another took the place of, and the runtime then told a breach when the other came, so no entry after that is read here */
   private records(st: TraceStep): void {
     const { act, message: m } = st, { sem } = this, after = st.after as unknown as State, dd = after.dd ?? [], name = (r: Ded): string => `${this.place(r.p, r.k)} ${r.id}`;
     must((after.dd !== undefined) === sem.ports.some((p) => p.dedup), "trace.state", "the state has records of 'dedup', and no port has that, or the reverse");
@@ -233,9 +262,9 @@ class Reader {
 }
 
 /** The first step of the first `n` entries that says something else than the rest of the trace, or null. `ik`: the key of the instance */
-export function unlike(sem: Semantics, entries: readonly TraceEntry[], n: number, ik: Value): Unlike | null {
+export function unlike(sem: Semantics, component: RComponent, entries: readonly TraceEntry[], n: number, ik: Value): Unlike | null {
   let e = 0, s = 0;
-  const r = new Reader(sem, ik);
+  const r = new Reader(sem, component, ik);
   try { for (; e < n; e++) r.entry(entries[e], (k) => { s = k; }); } catch (x) {
     if (!(x instanceof Differs)) throw x;
     return { e, s, why: { code: x.code, text: x.message, ...(x.expected !== undefined ? { expected: x.expected } : {}), ...(x.found !== undefined ? { found: x.found } : {}) } };

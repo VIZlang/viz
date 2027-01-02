@@ -21,14 +21,14 @@ import { DslComponent } from "../src/check/impl.js";
 import { run } from "../src/run/run.js";
 import { Runtime } from "../src/runtime/index.js";
 import type { Found, Script } from "../src/trace/check.js";
-import { readTrace, type TraceEntry, type TraceFile, type TraceStep } from "../src/trace/form.js";
+import { readTrace, unmodelled, type TraceEntry, type TraceFile, type TraceStep, type TraceViolation } from "../src/trace/form.js";
 import { alone, checkInstance, type Checked } from "../src/trace/index.js";
 import { unlike } from "../src/trace/says.js";
 import type { Hidden, Item, Place } from "../src/trace/sets.js";
 import { Player as Plain, type Played } from "../src/trace/witness.js";
 import { load, semantics, type Pair } from "../../../test/conformance/harness.js";
 import { eachMutant } from "./mutant.js";
-import { BEFORE_J1, BEHIND, LATE_ACK, PASSES, asksFirst, enqueued, late, later, nacks, programs } from "./trace-programs.js";
+import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, dated, enqueued, late, later, nacks, outside, programs, refused } from "./trace-programs.js";
 import { ledgerPrograms } from "./broker-ledger-programs.js";
 import type { Action, Ded, Msg, State, StepResult } from "../src/run/step.js";
 import { judged } from "./trace-reference.js";
@@ -102,10 +102,10 @@ function byHand(): Right[] {
   return [
     ...late.flatMap((p, n) => of(p, [7, 1, 3][n], (es) => later(es, es.findIndex((e) => (n ? e.refusal : e.steps?.some((st) => st.act.type === "deliver" && st.act.port === "b"))), 10, n === 2 ? 1 : 0), n === 2)),
     ...of(asksFirst, 1, (es) => es),
-    ...of({ ...asksFirst, name: "a handler that asks, and the host does not answer" }, 2, (es) => { for (const e of es) for (const v of e.refusal ? [e.refusal.violation, e.refusal.steps.at(-1)!.violation!] : []) { delete v.where; Object.assign(v, { host: true, code: "runtime.external_failed", message: "the external 'more' threw" }); } return chained(es); }),
+    ...of({ ...asksFirst, name: "a handler that asks, and the host does not answer" }, 2, (es) => { for (const e of es) for (const v of e.refusal ? [e.refusal.violation, e.refusal.steps.at(-1)!.violation!] : []) { delete v.where; Object.assign(v, { host: true, code: "runtime.no_adapter", message: "no adapter for the external 'more'" }); } return chained(es); }),
     ...programs.filter((p) => p.name === "a broker with a dead letter").flatMap((p) => of(p, 2, (es) => { for (const st of es.flatMap(stepsOf)) if (st.outcome === "dead_letter") st.inferred = true; return chained(es); })),
     ...at("a late Ack that the broker took", BEHIND, LATE_ACK, 3), ...at("a late Ack that the broker took while the message was on its way again", BEHIND, LATE_ACK, 2), ...at("Nacks that pass a late Ack", nacks(2), PASSES), ...at("a Nack that passes a late Ack", { ...BEHIND, svc: BEHIND.svc.replace("redeliver on jobs", "redeliver on jobs, reorder 1 on jobs") }, BEFORE_J1),
-    ...broken(), ...full(),
+    ...broken(), ...full(), ...stopped(),
     ...programs.filter((p) => p.name === "a broker, and two conversations at its max").flatMap((p) => of(p, 2, enqueued)),
   ].filter((r) => !ONLY || r.name.includes(ONLY));
 }
@@ -116,6 +116,20 @@ function broken(): Right[] {
   if (k < 0) throw new Error("trace-witness: no step of the run breaks the property");
   for (const st of es.flatMap(stepsOf)) { const x = st.after as unknown as { mon: unknown[]; tc: unknown[] }; x.mon.push(0); x.tc.push([]); }
   return [{ ...s, more: [{ e: k, kind: "a step that breaks a property, as one that breaks none", what: `entry ${k + 1}`, entries: () => es, found: r.found, at: r.at }] }];
+}
+/** Refusals that no step of the model gives: an error of the host's own, in a program that asks the host for a value and, as the change of a right trace, in one that does not; a copy past the
+ *  budget; and a step outside the range of the dates, at the first instant after it and at the first whose answer may be due after it */
+function stopped(): Right[] {
+  const none = (id: string, port = "a", msg = "P"): Given => ({ port, msg, values: [], id }), threw = { kind: "runtime_error", message: "the host threw", host: true as const }, past = { kind: "property", property: "once", copy: "m1" }, END = DAY3 + 29 * DAY;
+  const stop = (r: Right, kind: string, violation: TraceViolation, events: number): Change => ({ e: 1, kind, what: "entry 2", entries: () => refused(1, violation, events)(structuredClone(r.entries) as TraceEntry[]), found: moved(r.found, 0, (e, s) => (e < 1 ? [e, s] : null)) });
+  const of = (name: string, p: { svc: string; comp: string }, f: (pair: Pair) => TraceEntry[]): Right[] => { const pair = load(p.svc, p.comp); return right(`${name}, by hand`, pair, chained(f(pair)), false); };
+  return [
+    ...of("a handler that makes a value, and the host throws", TOKENS, (pair) => refused(0, threw, 1)(given(pair, [none("m1", "c", "Ask")]))),
+    ...of("a program that asks the host for nothing", PAIR, (pair) => given(pair, [none("m1", "z"), none("m2", "z")])).map((r): Right => ({ ...r, more: [stop(r, "a step as one that the host stopped, in a program that asks it nothing", threw, 1), stop(r, "a step as one outside the range of the dates, in a program that has none", { kind: "outside_date_range", message: "late", host: true }, 1)] })),
+    ...of("a copy past the budget", ONCE, (pair) => refused(2, past, 1)(given(pair, [none("m1"), none("m2", "z"), none("m1")]))),
+    ...of("a port that answers a copy from its record", { ...ONCE, svc: ONCE.svc.replace("provides a: A ", "provides a: A dedup ") }, (pair) => given(pair, [none("m1"), none("m1")])).map((r): Right => ({ ...r, more: [stop(r, "a copy from its record, as one past the budget", past, 0)] })),
+    ...of("a step after the range of the dates", DATED, () => [dated(DATED), outside(END)]), ...of("a request that may be due after the range of the dates", DUE, () => [dated(DUE), outside(END - 3_600_000)]),
+  ];
 }
 /** A refused unit in which the component takes the message of a broker for which its port has no place: the client sends the one of '#2' again while '#1' has it. The step function takes that for
  *  an opening past `max`, and a broker's message waits until there is a place */
@@ -273,7 +287,7 @@ function* places({ entries, pair, sem, durable }: Right & { sem: ReturnType<type
     };
     const { port, of } = kindOf({ sem, pair }, entries, path.slice(1));
     const x = entries[path[1] as number], kept = x.steps?.length ?? 0, s = path[2] === "steps" ? path[3] : path[2] !== "refusal" ? undefined : path[3] === "violation" ? kept + x.refusal!.steps.length - 1 : path[4] === undefined ? undefined : kept + (path[4] as number);
-    yield { e: path[1] as number, ...(s !== undefined ? { s: s as number } : {}), field: field(path.slice(1)), kind: `${path[2] === "refusal" && entries[path[1] as number].refusal?.violation.host ? "a refusal of the host: " : ""}${field(path.slice(1))}${of ? ` (${of})` : ""}, ${how}`, port, what: `${path.slice(1).join(".")} ${how}`, entries: () => made().entries };
+    yield { e: path[1] as number, ...(s !== undefined ? { s: s as number } : {}), field: field(path.slice(1)), kind: `${path[2] === "refusal" && unmodelled(entries[path[1] as number].refusal?.violation ?? { kind: "" }) ? "a refusal that no step gives: " : ""}${field(path.slice(1))}${of ? ` (${of})` : ""}, ${how}`, port, what: `${path.slice(1).join(".")} ${how}`, entries: () => made().entries };
   }
   // (a settlement of a part of what was sent together, its keys too; in two entries; and with a message that was not sent with it)
   const settled = entries.flatMap((e, k) => (e.settles ? [{ k, x: e.settles }] : [])), kept = ({ x }: typeof settled[number], f: (n: number) => boolean) => ({ ...structuredClone(x), ids: x.ids.filter((_i, n) => f(n)), ...(x.keys ? { keys: x.keys.filter((_i, n) => f(n)) } : {}) });
@@ -411,7 +425,7 @@ const FREE: { kind: RegExp; why: string; run?: true; n?: number; no?: number }[]
   { run: true, kind: /^(refusal\.)?steps\[\]\.(message\.id|sent\[\]\.(id|ref|key \(required exchange\))|replies\[\]\.id|after\.dd\[\]\.id) ?.*, another$/, why: "names are compared up to other names, one for one" },
   { run: true, kind: /^(refusal\.)?steps\[\]\.message\.(id|key \(required exchange\)|delivery) ?.*, left out$/, why: "the host need not say how the sender names a message and its exchange, nor how often a broker sent it, where no rule needs it" },
   { kind: /^(refusal\.)?steps\[\]\.message\.enqueued ?.*, put in$/, why: "nor the name that a broker gives to an enqueue, which is compared where two deliveries have one" },
-  { kind: /^(refusal\.)?steps\[\]\.message\.key \((required )?(plain|inst)/, why: "the key of a message on a port that has none is a word of its sender, which the component does not see" },
+  { kind: /^(refusal\.)?steps\[\]\.message\.key \((required )?(plain|inst)/, why: "on a port without keys, and on one whose key is that of the instance, the runtime reads no key: one that a message has is a word of its sender" },
   { kind: /^(refusal\.)?steps\[\]\.message\.delivery .*, another$/, why: "the count of a broker is its own: it may be more than the sends that the run has (a send that did not arrive), or begin again" },
   { kind: /^the message before it again, of which the record is gone \(.*(broker|requests)/, why: "what answered a request, or a message of a broker, the runtime keeps apart too" },
   { run: true, kind: /^steps\[\]\.sent\[\]\.answers\.stale /, why: "an answer may be late in the run before the runtime knows it" },
@@ -425,8 +439,7 @@ const FREE: { kind: RegExp; why: string; run?: true; n?: number; no?: number }[]
   { run: true, kind: /^settles\.how /, why: "what became of a message may be another thing, where the run may have that too" },
   { run: true, kind: /^settles\.queue\.conv /, why: "a trace without a store names the port alone" },
   { run: true, kind: /^(left|counted)(\.ids)?[ ,]/, why: "an entry may say less of the messages that left a queue, and of the copies; and which left it when is not in the model's events" },
-  { kind: /^a refusal of the host: /, why: "no step of the model gives it: the step is not made, and the instance is as it was" },
-  { kind: /^refusal\.(steps\[\]\.)?violation\.host( \(.*\))?, put in$/, why: "an entry may say that the host's code refused the step, where the model would refuse it too" },
+  { kind: /^a refusal that no step gives: /, why: "an error of the host's own, a copy past the budget or a step outside the range of the dates: the step is not made, and no step of the model says what the entry has of it" },
   { kind: /^steps\[\]\.inferred( |,)/, why: "whether the broker reported a dead letter, or the next message showed it" },
   { kind: /^(answered|notes|readings|beyond|first)\b/, why: "no step of the model: notices, what the monitors read, the finding that a breach names, an index that the runtime reads back, and deliveries that the runtime's ledger answered, of which the port and the key are compared" },
 ];
@@ -439,6 +452,10 @@ const HELD: [says: RegExp, why: string][] = [
 
 /** Right traces that together show each condition to be needed (`--cover` finds them) */
 const COVER = new Set<string>([
+  "a program that asks the host for nothing, by hand",
+  "a copy past the budget, by hand",
+  "a port that answers a copy from its record, by hand",
+  "a step after the range of the dates, by hand",
   "a port that is full, by hand",
   "test/conformance/cases/frontend-keyed/component.viz, run 7 in process",
   "a Nack that passes a late Ack, by hand",
@@ -495,7 +512,7 @@ await eachMutant([{ name: "a switch at each condition", file: "trace/witness.ts"
     // (the run that was found may be of steps that the changed trace has no more)
     if ([...found.scripts, ...[...found.tries.values()].flat()].some((x) => [...x.values.values()].some((v) => !stepsOf(es[v.e] ?? {})[v.s]))) return "refused";
     try {
-      const breach = es.findIndex((e) => e.breach?.length), key = keyOf(es), x = all.unlike(semantics(r.pair), es, breach < 0 ? es.length : breach, key);
+      const breach = es.findIndex((e) => e.breach?.length), key = keyOf(es), x = all.unlike(semantics(r.pair), r.pair.component, es, breach < 0 ? es.length : breach, key);
       if (x && (!found.end || found.end.why === "breach" || x.e <= found.n)) return "refused";
       all.asked.no = -1;
       played = new lib.Player(argsOf(r), es, r.args[2], key).play(found, at);

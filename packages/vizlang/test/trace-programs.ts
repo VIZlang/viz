@@ -136,3 +136,28 @@ export const nacks = (reorder: number) => ({ ...BEHIND, name: `Nacks that pass a
 export const PASSES: Given[] = [job("j0", 0), BEFORE_J1[1], job("j0", 0), job("j0", 0), job("j0", 0), job("j1", 1)];
 /** the late `Ack` of j0 is the only way to its end, before which j1 has no room */
 export const LATE_ACK: Given[] = [job("j0", 0), BEFORE_J1[1], job("j0", 0), job("j1", 1)];
+
+// ---- what no step of the model gives: an error of the host's own, a copy past the budget, and an instant outside the range of the dates
+
+/** the entry at `n`, from 0, as that of a step which was refused */
+export const refused = (n: number, violation: { kind: string }, events: number) => (es: TraceEntry[]): TraceEntry[] => es.map((e, k) => {
+  if (k !== n) return e;
+  const { steps, refusal: no, ...x } = e, { after: _a, ...s } = (steps ?? no!.steps)[0];
+  return { ...x, kind: "refusal", refusal: { steps: [{ ...s, outcome: "violation", events: s.events.slice(0, events), sent: [], violation }], violation } } as TraceEntry;
+});
+export const PAIR = { name: "two ports and one copy", svc: "contract A { message P  queue 2  protocol { initial I  I ? P -> I } }\nservice S { provides a: A  provides z: A  faults { dup 1 }  property once: at_most 1 a?P }", comp: "component C for S { on a?P { }  on z?P { } }" };
+/** The same, where a copy of a message on `a` is past what the network may make */
+export const ONCE = { ...PAIR, name: "a port without a copy, and one with one", svc: PAIR.svc.replace("dup 1", "dup 1 on z") };
+export const TOKENS = { name: "tokens", svc: "type T = opaque\ncontract A { message Ask  message Give(t: T)  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A }", comp: "component C for S { on c?Ask { send c!Give(new) } }" };
+export const DATED = { name: "a day of January", svc: "type D = date 1d in @2026-01-01 .. @2026-01-31 zone +00:00\ncontract A { message P  queue 1  protocol { initial I  I ? P -> I } }\nservice S { provides a: A }", comp: "component C for S { var d: D  on a?P { d = now(D) } }" };
+export const DUE = { name: "a request in January", svc: DATED.svc.replace(/contract A .*/, "contract A { message P  message Ok  message Late  queue 1  protocol { initial I  I ? P -> J  J ! Ok -> I  J ! Late -> I }  request P -> Ok within 1h else Late }").replace("a: A }", "a: A  time { timer lag 0ms } }"), comp: "component C for S { var d: D  on a?P { d = now(D)  send a!Ok } }" };
+export const DAY = 86_400_000, DAY3 = Date.UTC(2026, 0, 3);
+/** the entry of a step of either on that day, and of one that is refused at an instant outside the range */
+export function dated(p: { name: string }): TraceEntry {
+  const due = p === DUE, e = { act: { type: "deliver", port: "a" }, message: { msg: "P", values: [], id: "m1" }, outcome: "received", events: ["P", ...(due ? ["Ok"] : [])].map((msg, k) => ({ dir: k ? "!" : "?", port: "a", msg, values: [] })), externals: [], now: DAY3, sent: [], ...(due ? { replies: [{ port: "a", msg: "Ok", id: "o1", request: "m1" }] } : {}) };
+  return { form: 1, x: "one", v: 0, c: "", g: 0, hprev: null, hstate: "", kind: "delivery", steps: [{ ...e, after: { v: { d: 2 }, mv: ["I"], mon: due ? [[0]] : [], goal: [], now: DAY3, tm: [], tc: due ? [[null]] : [], dk: { t: [2], h: [DAY3 + DAY], ta: [] }, ...(due ? { dd: [{ p: 0, k: null, id: 1, r: [] }] } : {}) } } as TraceStep] };
+}
+export function outside(at: number): TraceEntry {
+  const { after: _, ...st } = dated(DATED).steps![0], violation = { kind: "outside_date_range", message: "the step is outside the range of D", host: true as const }, { steps: _s, ...e } = dated(DATED);
+  return { ...e, kind: "refusal", refusal: { steps: [{ ...st, now: at, message: { msg: "P", values: [], id: "m2" }, outcome: "violation", violation }], violation } };
+}

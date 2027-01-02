@@ -362,7 +362,10 @@ act or an outcome that it does not know, a `start`, a `short` one. Nor is a line
 **Which of them the trace checker asks of the files.** W1, W2 but for the head, W3, W6 and W8, and that each part of an
 entry has the type that form 1 gives it: a trace that breaks one is `malformed`. By W1 an entry that is in the files twice
 counts once, wherever the two lines are, whether a crash or a plain stop came between the two exports; two lines with one
-key and another content are malformed. What W5 and W7 say of a step, the checker compares with the model, with the rest of
+key and another content are malformed. Of W6 it asks the same of `counted`: a message that is handed over once more was sent, has the id that it was first sent with, and was not settled or taken off before. Which one it is, its key in the
+store says: an answer that a record gave again has the id of the first one, and a `ref` and a key of its own (shown: a checker that looked it up by the id took right traces for malformed, 39 of 150 runs of a program with three copies, some of
+them before any breach). These rules are asked of every entry, also of those after a breach, up to the first that this version cannot read: they are about the lines, the commits of a store and the names that its entries
+give, which the runtime writes after a breach as before it. What is about a run (3.1) is asked up to the first breach. What W5 and W7 say of a step, the checker compares with the model, with the rest of
 the trace, or with both (3.1 (a), (h)): a trace that breaks one is `rejected`. W4 it does not ask, since it is a rule of what the durable runtime writes, and
 not of the model: the checker asks whether a run of the model explains the trace, and a message that comes again where W4
 has none may be explained by one (in process, where an id may be given again; a copy that the network made behind a later
@@ -535,12 +538,11 @@ of `L`, and each step of an entry has one in the place of its entry, such that:
 
 **What is not compared.** These parts of an entry bind nothing, and a change of one is accepted. The gate has the list
 (`FREE` in `test/trace-witness.ts`), and fails for any other change that is accepted (7.2):
-- what the host need not know, where it does not say it: the `id` of a message, its key on a port without keys (a word
-  of its sender, which the component does not see), the broker's `delivery` and `enqueued`; where they are there, two
+- what the host need not know, where it does not say it: the `id` of a message, its key on a port without keys or on one
+  whose key is the instance's (a word of its sender, which the runtime does not read: section 9), the broker's `delivery` and `enqueued`; where they are there, two
   messages with one id or one `enqueued` are held to be one. The count `delivery` itself is the broker's own: it may be
   more than the sends that the run has, since a send may be lost, or begin again;
-- `violation.host`, where the model would refuse the step too; and of a refusal with it everything but the port of each
-  step, since the model has no such step (3.2);
+- of a refusal that no step of the model gives, everything but the ports of its steps and what 3.2 asks of it;
 - what the runtime knew, and when: `inferred` (whether the broker told of a dead letter or the next message showed it),
   `answers.stale` (the time of an answer may be over in the run before the runtime knows), an entry that does not name in
   `left` a message that left its queue;
@@ -716,11 +718,24 @@ room.
 A **host refusal** is a refusal whose violation is not the step function's (case 8 of durable-proof.md 4.6; T10 and T3
 of durable-l0.md, section 3), which the entry marks with `host`: a `runtime_error` with the code `runtime.no_adapter`,
 `runtime.adapter_not_boolean` or `runtime.impure_answer` (the host's external failed, `AnswerStop`, in
-`src/runtime/index.ts`), an error of a function of the host in the step (`fresh`), or an `outside_date_range` (the
+`src/runtime/index.ts`), an error that a function of the host threw in the step (an external, or `fresh`), or an `outside_date_range` (the
 step outside the date clocks' ranges, recorded with its breach). Such a step has no answer the step function could
-replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`: of it, nothing is checked but what
-the entry has beside it. The step function never gives these violations (their codes are the runtime's,
-`src/codes/runtime.ts`), so the two kinds of refusal are told apart by the entry alone. A refusal may have `steps` of
+replay (no boolean, or no step at all), changes nothing, and is no action of `ρ`. So no run says what it is, and what is asked of it is what the
+runtime writes, by the program and by the trace:
+- `host` stands at a `runtime_error` or an `outside_date_range`, with no `property` and no `where`, which only the step function gives; and an `outside_date_range` always has the mark, and neither a code nor a `copy`. Otherwise
+  the entry is malformed;
+- the code of a `runtime_error`, if it has one, is a published one: of any kind, since a function of the host may throw a `RuntimeError` of its own, also with the code of an error of a step (shown). One that this version does not know is of a
+  newer runtime, and the answer is `inconclusive` (`trace.newer_form`);
+- a step of the program asks the host for a value: the service has an external, or a handler has a `new`. No other function of the host ends a step with this mark (shown: a clock, a schedule and ten more hooks that throw, each at its first
+  three calls, on the 89 programs that have neither: 843 threw, and none of 1,215 refusals had it);
+- where it is the range of the dates, the program has one, and the instant of the step is outside it, or the answer to its request may be due after its end.
+
+The last two are asked before the search, as the words of (h) are, and the trace is `rejected` there (`trace.refusal`). The other words of the step are taken as the entry has them.
+
+A **copy past the budget** is refused for a violation of the step function's, and no run has the step, since the network could not make the copy: the entry has `copy`, the id of the message. It is taken at its word where the same message, by its id, its name and its values,
+was taken before on its port, or earlier in its unit, and where a copy makes a step there at all: the component provides the port, without `dedup`, and no broker sends its messages again. Otherwise the trace is `rejected`, as above.
+
+A refusal may have `steps` of
 its own too (a dead letter that the refused delivery showed): they are kept, and are checked as those of any entry,
 before what was refused. A delivery that reenters a running step (`runtime.reentrant_delivery`) has no entry: it is a
 no-step answer (3.6).
@@ -1285,7 +1300,7 @@ these rest):
 | Gate | What | For |
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
-| G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted (Corollary 4.1), each witness replayed by `viz run`; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on traces with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`); (v) what `accepted` rests on, with no search before it: every kind of change of each part of a right trace is refused, or is of what 3.1 does not compare, or has a run of its own; and each condition of `says.ts` and `witness.ts` is needed (`test/trace-witness.ts`, 7.2) | PO4 |
+| G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted (Corollary 4.1), each witness replayed by `viz run`; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on those of the two runtimes as they are, also after a breach, and with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`); (v) what `accepted` rests on, with no search before it: every kind of change of each part of a right trace is refused, or is of what 3.1 does not compare, or has a run of its own; and each condition of `says.ts` and `witness.ts` is needed (`test/trace-witness.ts`, 7.2) | PO4 |
 | G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`) | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
@@ -1358,18 +1373,18 @@ none of a run.
 *What `accepted` rests on, by itself* (`test/trace-witness.ts`). Soundness rests on `form.ts`, `says.ts` and
 `witness.ts` (3.5), and where the search makes the same mistake as they do, a test of the whole checker does not see it.
 So here the run that was found for a right trace is played against the trace with one change, and no search comes
-before it. The right traces are 100, of both runtimes, of the writer and by hand, with 438 entries. Each part of each
+before it. The right traces are 106, of both runtimes, of the writer and by hand, with 450 entries. Each part of each
 entry is changed in every way that its kind allows (another value, one that the state holds elsewhere, left out, put in,
 one less, one more, another order), and entries and steps are left out, doubled, exchanged and put together. Of the
 places of one kind in one trace, three are taken, the first, the last and one between (`--long`: each of them):
-42,399 changed traces. Four things are asked.
+43,850 changed traces. Four things are asked.
 
 1. *A change that is accepted is known.* Its kind is in the list `FREE`, each line with its reason: either the part is
    not compared (3.1), or it is compared and the changed trace has a run too. The second is not taken from the witness:
-   where the reference of 7.3 can judge, it has to say so (524 of the 2,743 that are accepted). A part that nothing looks at cannot hide, as its
+   where the reference of 7.3 can judge, it has to say so (524 of the 2,934 that are accepted). A part that nothing looks at cannot hide, as its
    change is accepted and is in no list. (A first form of this gate took the search's word for what is right, and had no list. So it did not see what neither of
    the two compared: `reason`, `replies`, the key of a message, the words of a refusal. The list is what it lacked.)
-2. *Each condition is needed.* Of the 126 conditions of `says.ts` and `witness.ts` each is taken out alone. For 122 there is then a
+2. *Each condition is needed.* Of the 131 conditions of `says.ts` and `witness.ts` each is taken out alone. For 127 there is then a
    changed trace that is taken and that was refused before. The other 4 are in the list `HELD`, with what holds them.
 3. *A fault of the search is told as one.* A run that the witness refuses gives `inconclusive` with `trace.replay`, for
    every right trace, and nothing else.
@@ -1383,24 +1398,24 @@ What was changed, by the part of the entry, and what became of it (`--table` has
 
 | changed | traces | malformed | refused | past the end | accepted |
 |---|---|---|---|---|---|
-| whole entries and steps: left out, twice, exchanged, put together, of another kind; a message that comes again, one name for two | 4,090 | 1,738 | 1,459 | 55 | 838 |
-| the act: its kind, port, key, timer, offsets | 3,125 | 1,708 | 1,388 | 26 | 3 |
-| the message that it takes: name, values | 1,816 | 648 | 1,130 | 17 | 21 |
-| its id and its key, and the broker's words on it | 1,442 | 142 | 755 | 29 | 516 |
-| the instant and the readings | 835 | 197 | 624 | 14 | 0 |
-| the outcome, the reason, `inferred`, `violated` | 1,417 | 897 | 503 | 9 | 8 |
-| the events | 4,758 | 1,382 | 3,309 | 67 | 0 |
-| the calls of externals | 871 | 327 | 534 | 5 | 5 |
-| the messages sent, and the replies | 4,063 | 1,360 | 2,546 | 39 | 118 |
-| the state after: variables, and the instance's key | 2,559 | 485 | 2,059 | 15 | 0 |
-| the state after: protocol states and conversations | 3,730 | 811 | 2,870 | 40 | 9 |
-| the state after: monitors and goals | 3,243 | 518 | 2,609 | 116 | 0 |
-| the state after: time, timers, dates, timelines | 2,014 | 306 | 1,679 | 29 | 0 |
-| the state after: records of `dedup`, and the memo | 1,679 | 533 | 1,080 | 17 | 49 |
-| a refused step, and its violation | 2,755 | 1,470 | 938 | 277 | 70 |
-| `settles`, `left`, `counted` | 2,325 | 2,005 | 53 | 28 | 239 |
-| `answered`, `breach`, `beyond`, `first`, `notes`, `readings` | 1,677 | 220 | 292 | 298 | 867 |
-| all | 42,399 | 14,747 | 23,828 | 1,081 | 2,743 |
+| whole entries and steps: left out, twice, exchanged, put together, of another kind; a message that comes again, one name for two | 3,980 | 1,711 | 1,501 | 55 | 713 |
+| the act: its kind, port, key, timer, offsets | 3,225 | 1,766 | 1,430 | 26 | 3 |
+| the message that it takes: name, values | 1,857 | 672 | 1,147 | 17 | 21 |
+| its id and its key, and the broker's words on it | 1,489 | 144 | 781 | 29 | 535 |
+| the instant and the readings | 861 | 203 | 644 | 14 | 0 |
+| the outcome, the reason, `inferred`, `violated` | 1,467 | 927 | 523 | 9 | 8 |
+| the events | 4,872 | 1,422 | 3,383 | 67 | 0 |
+| the calls of externals | 887 | 335 | 542 | 5 | 5 |
+| the messages sent, and the replies | 4,102 | 1,369 | 2,573 | 39 | 121 |
+| the state after: variables, and the instance's key | 2,595 | 501 | 2,079 | 15 | 0 |
+| the state after: protocol states and conversations | 3,790 | 819 | 2,922 | 40 | 9 |
+| the state after: monitors and goals | 3,335 | 534 | 2,685 | 116 | 0 |
+| the state after: time, timers, dates, timelines | 2,098 | 324 | 1,745 | 29 | 0 |
+| the state after: records of `dedup`, and the memo | 1,747 | 559 | 1,120 | 17 | 51 |
+| a refused step, and its violation | 3,435 | 1,870 | 967 | 269 | 329 |
+| `settles`, `left`, `counted` | 2,361 | 2,048 | 52 | 25 | 236 |
+| `answered`, `breach`, `beyond`, `first`, `notes`, `readings` | 1,749 | 232 | 310 | 304 | 903 |
+| all | 43,850 | 15,436 | 24,404 | 1,076 | 2,934 |
 
 ### 7.3 The bounded checks (PO4-B built with M6c; PO3-B with M6d)
 
@@ -1512,6 +1527,9 @@ stands.
   entries, a line with the version and the hash of each instance that it read, and the checker asks for the entries up to
   there. Form 1 has no such line, and a reader of it takes one for damage (2.6), so it takes a new number of the file;
   or the command takes the store too.
+- **A message that names another conversation than its instance's.** On a port whose key is the instance's (`per k: K`), the instance is the one that the host names, and neither runtime reads a key that comes with the message (shown: the instance `#1` takes a message with the key
+  `#19`, with the outcome `received`, no breach, and that key in its entry). So the checker does not compare the two (3.1), and a message that the host gave to the wrong instance is seen nowhere. To close it, in the runtime: (a) it refuses such a message; or (b) it takes it and
+  tells a breach. Either is a new duty of the sender, so it is for the owner to decide, after 0.2.0. Then the comparison is one line of `says.ts`, and finds in a trace each message that the host gave to an instance of another key.
 - **`trace.replay`**: the code for a run that the search found and `witness.ts` refuses. It is a fault of the checker,
   and is told as one, never as `accepted` or `rejected` (part 3 of `test/trace-witness.ts` takes runs that a broken search gives). No trace is
   known that gives it, and those that did were repaired with a case for each.

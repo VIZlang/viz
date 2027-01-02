@@ -95,7 +95,7 @@ export function checkInstance(service: RService, component: RComponent, x: strin
   const breach = entries.findIndex((e) => e.breach?.length);
   let first: Checked | undefined;
   for (const key of per ? keysOf(entries) : [null]) {
-    const no = unlike(make(() => null), entries, breach < 0 ? entries.length : breach, key), r = no ? before(no, entries, (es) => search(es, key)) : search(entries, key);
+    const no = unlike(make(() => null), component, entries, breach < 0 ? entries.length : breach, key), r = no ? before(no, entries, (es) => search(es, key)) : search(entries, key);
     if (r.k !== "rejected") return r;
     first ??= r;
   }
