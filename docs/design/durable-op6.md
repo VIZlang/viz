@@ -1794,7 +1794,7 @@ store, finding nothing wrong. Refused with nothing logged or changed: no reason,
 behind the head, the key of an entry, a log that throws, a command within an entry on the instance, a command given twice.
 Refused with nothing changed, its line logged: a unit handed, under either word, or the run stopped, from the log, from `outside`,
 or from the clock on a service with retention by age. A unit settled while its publisher is about to hand it (π1): not handed, the next one is. A commit
-that throws, applied or not, while the attempt waits for its socket, for its next try or for its answer: applied, no request after it and the answer changes nothing;
+that throws, applied or not, while the attempt waits for its first turn, for its socket, for the connection, for its next try or the socket of that one, or for its answer: applied, no request after it and the answer changes nothing;
 not applied, the attempt goes on and its answer settles the unit, no copy counted; a store that cannot be read, the attempt over and the unit handed again,
 counted; and the next run in each case; the same of a step that settles the unit. The pause of a deferral, or before a next try, ended by the
 settlement, a quarantine or a stop, with no connection opened after it. A transport told so that enters the runtime, or throws, by each thing that
