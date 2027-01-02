@@ -32,7 +32,7 @@ import { partOf } from "./durable-args.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
 import { brokerRoom } from "./broker-room.js";
-import { brokerTorn, comes, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, walkTorn } from "./broker-torn.js";
+import { answerTorn, brokerTorn, comes, dueTorn, httpTorn, leftTorn, owedTorn, settleTorn, stackTorn, stepTorn, strayTorn, toldTorn, waitTorn, walkTorn } from "./broker-torn.js";
 
 const args = process.argv.slice(2), sharded = args.indexOf("--shard"), SHARD = sharded < 0 ? null : args.splice(sharded, 2)[1] ?? "";
 const MUTATE = args.includes("--mutations"), LONG = args.includes("--long"), ONLY = args.find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
@@ -207,7 +207,7 @@ const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } =
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
 /** `serveDurable` on the memory store at each call, and on the engine at every third, which has the same code before it */
 const owed = (engine: boolean) => (mod: Mod, dir: string) => owedTorn(mod, dir, engine ? "the engine" : "the memory store", () => (engine ? new mod.E.Engine(new Emu(), { nonce: mod.S.newNonce() }) : new mod.S.MemoryStore()), engine ? 3 : 1);
-const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, toldTorn, httpTorn, dueTorn, owed(false), owed(true), settleTorn, strayTorn, leftTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
+const tornAlone = async (mod: Mod): Promise<string | null> => { for (const part of [stepTorn, toldTorn, httpTorn, dueTorn, waitTorn, answerTorn, owed(false), owed(true), settleTorn, strayTorn, leftTorn, walkTorn, () => stackTorn(SRC, tmp)]) { const { bad, runs } = await part(mod, tmp); checks += runs; if (bad) return bad; } return null; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
   for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
@@ -687,11 +687,11 @@ const MUTATIONS: Mutation[] = [
   m("the breach does not say that the Ack waits", 'c.co.some((x) => x.m === "Ack" && !x.g) ? " that anybody', 'c.co.some((x) => x.m === "" && !x.g) ? " that anybody', IX),
   m("each hand-off is made inside the settlement of the one before", "else if (on) on.more = {};", "else if (on) yield* this.publishSteps(x, p.qk);"),
   m("a publisher that something was thrown out of stays taken", "      if (p.cut) {\n", "      if (p.cut && p.unit.length < 0) {\n"),
-  m("an answer that something was thrown out of does not mark the publisher", "if (p.token === token && p.busy && !p.handing) { p.cut = true; if (ownError(e) && !this.owing(x)) this.owe(x); } throw e;", "throw e;"),
-  m("a hand-off that something was thrown out of does not mark the publisher", "        if (p && s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
-  m("a hand-off is marked only until the transport was called", "p.busy && !s.waits) p.cut", "p.handing) p.cut"),
+  m("an answer that something was thrown out of does not mark the publisher", "if (!p.handing) { if (p.busy && p.token === token) p.cut = true; ", "if (!p.handing) { "),
+  m("a hand-off that something was thrown out of does not mark the publisher", "          else { if (p.busy) p.cut = true; this.cutAnswer(x, p, p.token, e); }\n", ""),
+  m("a hand-off is marked only until the transport was called", "if (s.given && p.got !== p.token) p.handing", "if (s.given) p.handing"),
   { ...m("a hand-off that something was thrown out of marks the publisher of the first round of its turn", "        const p = s.by;\n", "        const p = its;\n"), also: [["    // (one unit after the other in a loop: a transport", "    const its = this.pub(x, qk);\n    // (one unit after the other in a loop: a transport"]] },
-  m("a hand-off cut before the transport is called waits for its answer", "if (!back && !this.stopped && !m.quarantined) threw = true;", "void back;"),
+  m("a hand-off cut before the transport is called waits for its answer", "      if (!s.given && !this.stopped && !m.quarantined) threw = true;\n", ""),
   m("an error between the window and what it tells keeps the window", "return [release, this.capture(x), waited]; } catch (e) { release(); throw e; }", "return [release, this.capture(x), waited]; } catch (e) { throw e; }"),
   m("a hand-off that made no connection counts as an attempt", 'end(gone ? null : "unsent")', "end(null)", HT),
   m("one that made no connection counts as a refusal", 'if (r === "unsent") { done("unsent"); return; }', 'if (r === "unsent") continue;', HT),
@@ -739,7 +739,7 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 /** the steps that wait for room at a broker, one for each kind: judged by test/broker-room.ts alone */
 /** (rule O holds these too: an error of the runtime itself that cuts the end of the window leaves the instance owed, by the one mark at the end of an entry or by the one of a transport's answer, and the next entry asks for its timers) */
-const UNOWED: Mutation["also"] = [["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"], [" if (ownError(e) && !this.owing(x)) this.owe(x); }", " }"]];
+const UNOWED: Mutation["also"] = [["(frame.torn || [e, ...frame.kept].some((k) => ownError(causeOf(k))))", "frame.torn"], ["    if (ownError(e) && !this.owing(x)) this.owe(x);\n", ""]];
 const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutation[] = ([
   ["a message of another port is refused", FULL, `(act.type !== "deliver" || !!att?.arrival) && ${FULL}`],
   ["a reply to the component is refused", FULL, `(act.type !== "deliver" || this.sem.ports[i].provided) && ${FULL}`],
@@ -823,6 +823,28 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["each error of the runtime at a timer of serveHttp is told", "if ((comes || ownError(e)) && !tellsCut(opts, t, e)) return;", "", "due", HT],
   ["a timer of serveDurable that an error of the runtime cut is lost", "=== marks) this.owe(x);", "=== marks) void x;", "owed", "runtime/durable/index.ts"],
   ["what a step owes is lost where an error of the runtime cut it after its commit", "    if (this.frame) this.frame.due = true;\n", "", "owed", "runtime/durable/index.ts"],
+  ["an answer that is cut once its publisher is let go leaves its unit to nobody", "|| !p.busy && p.asked === token) return;", "|| !p.busy) return;", "waits", "runtime/durable/index.ts"],
+  ["the same, of a hand-off that made no connection", "if (!p.handing) { if (p.busy &&", "if (!p.handing && (p.busy || how !== \"unsent\")) { if (p.busy &&", "waits", "runtime/durable/index.ts"],
+  ["the same, of one whose outcome is unknown", "if (!p.handing) { if (p.busy &&", "if (!p.handing && (p.busy || how !== \"unknown\")) { if (p.busy &&", "waits", "runtime/durable/index.ts"],
+  ["the same, of one that its receiver deferred", "if (!p.handing) { if (p.busy &&", "if (!p.handing && (p.busy || how !== \"deferred\")) { if (p.busy &&", "waits", "runtime/durable/index.ts"],
+  ["the same, of a refusal after an attempt that may have arrived", "if (!p.handing) { if (p.busy &&", "if (!p.handing && (p.busy || how !== \"lost\")) { if (p.busy &&", "waits", "runtime/durable/index.ts"],
+  ["a unit that the transport has, and a step that is cut then, has it handed again beside that attempt", "          if (s.given && p.got !== p.token) p.handing = false;\n          else { if (p.busy) p.cut = true; this.cutAnswer(x, p, p.token, e); }\n", "          { if (p.busy) p.cut = true; this.cutAnswer(x, p, p.token, e); }\n", "answers", "runtime/durable/index.ts"],
+  ["the answer to an attempt whose step was cut after its hand-off is not heard", "          if (s.given && p.got !== p.token) p.handing = false;\n", "          if (s.given && p.got !== p.token) void p;\n", "answers", "runtime/durable/index.ts"],
+  ["an answer that was cut before it was kept, and whose transport kept the error, is waited for", "(threw || p.got === token ? \"unknown\"", "(threw ? \"unknown\"", "answers", "runtime/durable/index.ts"],
+  ["the same, where the store cannot be read after the hand-off", "open() && (p.got === token || threw)", "open() && (p.answer !== undefined || threw)", "answers", "runtime/durable/index.ts"],
+  ["an answer that waited for the window is left where its entry was cut", " || !this.holding(x) && !!this.waiting.get(x)?.length) &&", ") &&", "answers", "runtime/durable/index.ts"],
+  ["a publisher is marked after what its answer owes, which a second error may cut", "if (!p.handing) { if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); }", "if (!p.handing) { this.cutAnswer(x, p, token, e); if (p.busy && p.token === token) p.cut = true; }", "answers", "runtime/durable/index.ts"],
+  ["the same, of an answer within the hand-off", "          else { if (p.busy) p.cut = true; this.cutAnswer(x, p, p.token, e); }\n", "          else { this.cutAnswer(x, p, p.token, e); if (p.busy) p.cut = true; }\n", "answers", "runtime/durable/index.ts"],
+  ["the same, of an answer that waited for the window", "if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); this.keep(", "this.cutAnswer(x, p, token, e); if (p.busy && p.token === token) p.cut = true; this.keep(", "answers", "runtime/durable/index.ts"],
+  ["an answer that waited for the window, and was cut then, is left", "catch (e) { if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); this.keep(errs, e); }", "catch (e) { this.keep(errs, e); }", "answers", "runtime/durable/index.ts"],
+  ["a unit that the host was asked to hand again is owed too", "    this.opts.onUnknown?.(x, h);\n    p.asked = token;\n", "    this.opts.onUnknown?.(x, h);\n", "waits", "runtime/durable/index.ts"],
+  ["a unit that its receiver deferred, and the host was told so, is owed too", "        p.asked = token;\n      }\n", "      }\n", "waits", "runtime/durable/index.ts"],
+  ["the tries of a hand-off begin before all else is done", "    sending.add(run);\n    begins = true;\n", "    begins = true;\n    sending.add(run);\n", "waits", HT],
+  ["a wake is planned before it is kept", "    wakes.add(its);\n    part(ms);\n", "    part(ms);\n    wakes.add(its);\n", "waits", HT],
+  ["an instance whose wake could not be planned is woken no more", "    wake(entity, retryDelay, () => { again.delete(entity); });\n    again.add(entity);", "    again.add(entity);\n    wake(entity, retryDelay, () => { again.delete(entity); });", "waits", HT],
+  ["an error of the runtime as the next try is asked for is not looked for, where the host cut the settlement before", "catch (o) { this.cutAnswer(x, p, token, o); this.keep(errs, o); }", "catch (o) { this.keep(errs, o); }", "answers", "runtime/durable/index.ts"],
+  ["such an error lets go a unit that its transport holds", "    if (ownError(e) && !this.owing(x)) this.owe(x);\n", "    if (ownError(e)) p.hold = undefined;\n    if (ownError(e) && !this.owing(x)) this.owe(x);\n", "answers", "runtime/durable/index.ts"],
+  ["a unit whose next try is not planned is held for ever", "      release();\n      throw e;\n", "      throw e;\n", "waits", HT],
   ["a timer of serveDurable is owed twice for one error", " && (this.mems.get(x)?.marks ?? 0) === marks) this.owe(x)", ") this.owe(x)", "owed", "runtime/durable/index.ts"],
   ["a timer of serveDurable that was cut before its entry had begun is lost", "&& !runtime.owing(entity)) runtime.owe(entity); };", "&& !runtime.owing(entity)) void entity; };", "owed", HT],
   ["an error of the host at a timer of serveDurable is the runtime's", "isA(e, RangeError) && !threw.has(e);", "isA(e, RangeError);", "owed", "runtime/hooks.ts"],
@@ -850,11 +872,8 @@ const ALONE: (Mutation & { on: string })[] = ([
   ["what a step had written when it threw is committed", "const whole = (unit && !still) || half || untold;", "const whole = (unit && !still) || untold;", "owed", "runtime/durable/index.ts"],
   ["a step whose messages are not in the outbox is committed", "if (lost !== undefined) throw", "if (lost !== undefined && !ids.length) throw", "owed", "runtime/durable/index.ts"],
   ["a commit is known once more than one thing is written of it", "      m.expect = c; // (first: were it cut before this, the check after it would take the commit for a stranger's)\n      if (inst) m.none = false;\n      this.unsure.delete(x);\n", "      this.unsure.delete(x);\n      m.expect = c;\n      if (inst) m.none = false;\n", "owed", "runtime/durable/index.ts"],
-  ["an answer that was cut before its entry had begun leaves its unit in flight", " if (ownError(e) && !this.owing(x)) this.owe(x); }", " }", "owed", "runtime/durable/index.ts"],
-  ["an error of the runtime as the pause after an unknown outcome begins leaves the unit to nobody", "        p.hold = undefined;\n        if (!this.owing(x)) this.owe(x);\n", "        p.hold = undefined;\n", "owed", "runtime/durable/index.ts"],
-  ["such an error leaves the unit held", "        p.hold = undefined;\n        if (!this.owing(x))", "        if (!this.owing(x))", "owed", "runtime/durable/index.ts"],
-  ["such an error is not looked for where the settlement was cut before", "catch (o) { unheld(o); this.keep(errs, o); }", "catch (o) { this.keep(errs, o); }", "owed", "runtime/durable/index.ts"],
-  ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    });", "    });", "owed", HT],
+  ["an answer that was cut before its entry had begun leaves its unit in flight", "    if (ownError(e) && !this.owing(x)) this.owe(x);\n", "", "owed", "runtime/durable/index.ts"],
+  ["a try of a hand-off that an error cuts leaves its unit in flight", "      if (!closed) done(\"unknown\");\n    }).finally(", "    }).finally(", "owed", HT],
   ["an error as a request to a peer connects is heard by nobody", "try { on = !closed && h.live(); } catch { req.destroy(); end(\"unsent\"); return; }", "on = !closed && h.live();", "owed", HT],
   ["an error of a request to a peer that is not made whole is heard by nobody", "    req.on(\"error\", () => end(gone ? null : \"unsent\"));\n", "    setTimeout(() => { req.on(\"error\", () => end(gone ? null : \"unsent\")); }, 0);\n", "owed", HT],
   ["another error at a timer that was cut is told nowhere", "text = plain(say(e)), key = ", "text = String(!e), key = ", "owed", HT],
@@ -901,6 +920,25 @@ const ALONE: (Mutation & { on: string })[] = ([
   }
   for (const f of held.match(/(?:\.\.\.seen|\b(?:L|rr)\.\w+|\b(?:inflight|gen|due|peer|replies)\b)(?=[,\]])/g)!) ALONE.push({ ...m(`torn alone: what a step writes to a map stays, ${f}`, `of ${held}) heldMap`, `of ${held.replace(f, f.startsWith("...") ? "...[]" : "new Map()")}) heldMap`, IX), on: "walk" });
 }
+/** `serveDurable` with a call as each function of its own begins, at which `waitTorn` cuts it: they are no methods, and nothing else reaches them */
+const CUTS = (() => {
+  const text = fs.readFileSync(path.join(SRC, HT), "utf8").replace(/\r\n/g, "\n"), from = text.indexOf("export async function serveDurable(");
+  return [...text.slice(from).matchAll(/^ {2,8}const (\w+) = \([^\n]*\)(?:: [^=\n]+)? => \{\n/gm)].map(({ 0: { length }, 1: name, index }): [string, string, Mutation["file"]] => {
+    const head = from + index!, body = head + length;
+    let end = body;
+    while (text.split(text.slice(head, end)).length !== 2) end++;
+    return [text.slice(head, end), `${text.slice(head, body)}(globalThis as any).vizCut?.("${name}");\n${text.slice(body, end)}`, HT];
+  });
+})();
+if (!CUTS.some(([head]) => head.includes("const wait = "))) throw new Error("the functions of serveDurable are not found");
+ALONE.push({ ...m("torn alone: a unit is held before what lets it go is there", "wait(h, retryDelay, () => h.hold(true));", "{ const go = h.hold(true); wait(h, retryDelay, () => go); }", HT), also: CUTS, on: "waits" });
+/** `waitTorn` on a build that has those calls */
+const cutInside = async (): Promise<string | null> => {
+  let found: string | null = "no run";
+  const [[from, to], ...also] = CUTS;
+  await eachMutant([{ ...m("none, with a place to cut in each function of the adapter", from, to, HT), also }], async (_x, _c, get) => { const { bad, runs } = await waitTorn({ D: await get("runtime/durable/index.ts"), S: await get("runtime/store/index.ts"), R: await get("runtime/index.ts"), H: await get("runtime/http-store.ts") } as Mod, tmp); checks += runs; found = bad; }, false, false);
+  return found;
+};
 const EVERY = [...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN, ...ALONE];
 if (SHARD !== null && (ONLY || LONG)) throw new Error("--shard takes a part of the test or of all the mutations, with no name and no --long");
 // (a part that is none is refused with either)
@@ -910,11 +948,11 @@ let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http-store.js") };
   if (!MUTATE) {
-    const w = first ? await all(ours, LONG) : null;
+    const w = first ? (await all(ours, LONG)) ?? (await cutInside()) : null;
     if (w) { failures++; console.log(`  FAIL ${w}`); }
   } else await eachMutant(mine, async (x, _c, from, dir) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http-store.ts") } as Mod;
-    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "due" ? await dueTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "told" ? await toldTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "owed" ? await owed(false)(mod, tmp) : (x as (typeof ALONE)[number]).on === "stray" ? await strayTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
+    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : ALONE.includes(x as never) ? ((x as (typeof ALONE)[number]).on === "http" ? await httpTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "due" ? await dueTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "told" ? await toldTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "owed" ? await owed(false)(mod, tmp) : (x as (typeof ALONE)[number]).on === "stray" ? await strayTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "left" ? await leftTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "waits" ? await waitTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "answers" ? await answerTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "settle" ? await settleTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "walk" ? await walkTorn(mod, tmp) : (x as (typeof ALONE)[number]).on === "stack" ? await stackTorn(dir, tmp) : await stepTorn(mod, tmp, (x as (typeof ALONE)[number]).on)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);
