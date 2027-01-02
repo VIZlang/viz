@@ -174,6 +174,16 @@ name there, or finds the first name gone, since a later run has written the file
 is the last run. If not, it is `fenced`. If so, the name that is there is of the right file, since nobody gives it to
 another one. A start that then deletes the first name makes the second one durable before that, whoever gave it.
 
+A compaction too deletes first names, of files whose bodies are needed. So it does the same: before the first of them goes
+it looks at each file with bodies by its second name, makes that one again where it is gone, and syncs the folder. Both
+open the file for that, and do not go by the list of names: on Windows a name that was deleted is in the list until nobody
+has the file open. Where the bodies cannot be read by the second name, and it cannot be made again, the first one stays,
+with the segments after it (they go in their order), until a later compaction or start can do it. The host is told why.
+One such look takes about 0.5 ms for each file.
+
+The first name is never given again from the second one. A run that was fenced, and that has this segment open still,
+knows that by the names that are gone (Lemma E2): with a name given back it would count as many as before.
+
 *Who can meet this.* `serveDurable` and `serveFolder` take the lock before they read the log, and a start that sees a
 live owner is refused (`runtime.store_in_use`). So two starts are in one folder at once where the lock does not say it:
 in two containers, which do not see each other's processes (durable-folder.md, section 3), or after somebody deleted the
@@ -496,13 +506,21 @@ folder by hand. No start reads the log without one of its segments (section 5). 
 again, so it goes on, and a full disk shows it the loss: the cut of a torn frame does not find the file. What the
 segment said is still in the memory of the run. So the files are written anew at once: a snapshot takes the place of
 the segments, and the next start has everything. This comes before the steps that make room, and nobody asks whether
-it gives back more than it takes. The host is told which file it was, and that no start needs it any more.
+it gives back more than it takes. It has the room of the reserve too, which is made again after it, whatever came of it.
+The host is told which file it was, and that no start needs it any more. The torn frame is cut off all the same, by the
+second name of the file: as long as that one is there, its room is taken.
 
-- *Where there is no room for it* the host is told once how much it takes: to make that room outside the folder, and not to
-  stop the service before it says that it is done. It is tried again as each step that found no room, and within two
-  commits once the disk has room. A stop or a kill before that leaves a folder that no start takes.
-- *Where the second name is gone too* the bodies are lost, since the run has their hashes alone. The host is told how many
-  messages that are, and that no start takes the folder without that file.
+- *Where there is no room for it* the host is told how much it takes, once for the same files: to make that room outside the
+  folder, and not to stop the service before it says that it is done. It is tried again by the time, and not as messages
+  come, since the host may send nothing before it is told: a second after the last try, or nine times as long as that one
+  took if this is more. So these tries take a tenth of the time at the most.
+- *A stop in that time* tries it once more, and tells the host if nobody makes up for the file any more. After that, or after
+  a kill, no start takes the folder. But as long as `body-n` is there nothing is lost: it is the same file, and with a copy
+  of it under the name `log-n` a start has everything.
+- *Where the second name alone is gone* it is made again, as above.
+- *Where both names are gone* the bodies are lost, since the run has their hashes alone. The host is told how many
+  messages that are, and that no start takes the folder without that file: at the next compaction at the latest, also
+  where no file of the log is missing beside it.
 
 It costs the pause of one compaction: about 25 ms with 1,000 messages in the logs, 0.1 s with 10,000 and 1 s with
 100,000, and 0.2, 2 and 21 MB of the disk for the snapshot. Where no file is gone it costs nothing. A notice alone would
@@ -664,9 +682,9 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 115 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 124 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 58 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, a file of the log that is deleted there, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 69 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, files of the log that are deleted there, by one name, by the other or by both, with room for what makes up for it, without, and at a stop, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -707,9 +725,11 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   the bodies has to be asked for first. Tried without that, with 1 MB made free beside 9 MB that were of no use, the snapshot took that 1 MB and nothing went; (b) the reserve is as large as such a step takes, which is known from the last snapshot and the files.
   This alone gives a bound, and it takes that room on every disk. *Recommended:* (a) in 0.2.x, since it changes no form and costs nothing on a disk that has room; (b) with the larger sizes of 0.4, where a snapshot is longer than 1 MiB as a rule.
 - **OS-11. A file of the log that something else deletes is met by the cut of a torn frame alone** (section 6). A closed segment without one, a snapshot, and any of them while the disk has room: the run does not see that they are gone. It goes on, and its next
-  compaction makes up for it with no word, since that puts a snapshot in the place of them all. A stop or a kill before that leaves a folder that no start takes. Nothing in VIZ deletes such a file. Ways: (a) the run lists the files with each answer `full`,
+  compaction makes up for it with no word, since that puts a snapshot in the place of them all. A stop or a kill before that leaves a folder that no start takes, and where the segment had bodies these are there, under its second name, with all that the segment said. Nothing in VIZ deletes such a file. Ways: (a) the run lists the files with each answer `full`,
   when somebody is most likely to look for room, and at a clean stop, when the state is in memory still: one listing each; (b) it holds each of these files open, and asks for its names before each answer: one `fstat` for each file, and a commit that gets slower with their number; (c) as (a), and one listing
-  a minute. *Recommended:* (a) in 0.2.x, since it costs nothing where nothing is wrong and changes no form, and what makes up for the loss is there.
+  a minute; (d) a start reads a segment by its second name where the first one is gone, in place of the copy that section 6 asks the host for. It gives no name back, so Lemma E2 stands; to be shown is that no start takes a file for a segment that a later run has covered.
+  And where the second name alone is gone while the run serves, a body of that file is not read until the next compaction or start, which make the name again: who asks for it gets an error, though the first name is there. Way: (e) a read that does not find the second name makes it again, as a compaction does.
+  *Recommended:* (a) and (e) in 0.2.x, since they cost nothing where nothing is wrong and change no form, and what makes up for the loss is there; then (d), which is the only one that helps after a kill.
 - **OS-9. Who reads a stopped log from outside is not told: closed.** `read` of the handle is refused, with the reason that an append gets, so the place of the reader stays where it was. With `{ damaged: true }` an operator gets what
   is there, and the answer has `damaged`. Cases and mutations are in `test/log-host.ts` (gate `start`).
 - **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an

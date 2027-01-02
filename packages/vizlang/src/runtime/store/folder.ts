@@ -15,11 +15,12 @@ import { differs, formOf, type Form } from "./form.js";
 import { plain } from "./plain.js";
 import { sha256, type Json } from "./canonical.js";
 import { CLEAN_STOP, REFUSED, newNonce, type CommitResult, type FenceResult, type LogTxn, type Look, type Position, type Store, type Txn } from "./types.js";
-import { Engine, EngineError, FORMAT, LogChanged, RealFS, SIZES, View, acquire, codeOf, heldUp, ownerOf, release, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
+import { Engine, EngineError, FORMAT, LogChanged, RealFS, SIZES, View, acquire, bodyName, codeOf, heldUp, ownerOf, release, segName, unlinkQuiet, type Acquired, type EngineFS, type EngineOptions, type Owner } from "./engine/index.js";
 
 /** A log is compacted once it has more than this, and more than its snapshot (6.6), in the next turn of the event loop: made in time, the folder holds about three times
- *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). `full`: the same while the disk is full, when what has left the logs is the room that there can be. A test sets it */
-export const COMPACT = { floor: 16 * 2 ** 20, full: SIZES.least };
+ *  what is alive, and twice this (what comes before that turn is not limited: durable-folder.md, section 4). `full`: the same while the disk is full, when what has left the logs is the room that there can be. `again`: the least wait, in ms, between two tries
+ *  to make up for a file that something else deleted. A test sets it */
+export const COMPACT = { floor: 16 * 2 ** 20, full: SIZES.least, again: 1000 };
 /** In ms: a reading of all the files, or a writing of them anew, that takes longer is told to the host of a store with logs, with how many records these have (log-store.md, section 9). A test sets it */
 export const PAUSE = { ms: 1000 };
 
@@ -471,6 +472,10 @@ class Watched implements Store {
   private leftovers(): void {
     const { kept } = this.engine;
     if (!kept) this.more = 1;
+    for (const [n, e] of this.engine.only) if (!this.named.has(bodyName(n))) {
+      this.named.add(bodyName(n));
+      this.tell(`the file ${bodyName(n)} of the store, in which the texts of messages are, could not be read (${(e as Error).message}): another program may have it open, also where it was deleted since. So ${segName(n)}, the other name of that file, is not deleted, nor is any file of the log after it: they take room, and do no harm. It is asked again when the files of the store are written anew, and at the next start`);
+    }
     for (const [name, e] of this.engine.left) {
       const first = !this.named.has(name), what = `the file ${name} of the store is of no more use, and could not be deleted (${(e as Error).message}): another program has it open`;
       this.named.add(name);
@@ -486,31 +491,52 @@ class Watched implements Store {
   private compact(): void {
     const missing = [...this.engine.missing], again = this.engine.hindered !== undefined, from = performance.now(), r = this.on(() => this.engine.compact()), { base, log, need } = this.engine.sizes();
     if (r === "ok") this.paused(this.engine, from, "writing the files of the store anew");
-    if (r === "later") {
+    if (r === "later" && missing.length) {
+      this.anyway(performance.now() - from);
+      this.lacking(missing, need);
+    } else if (r === "later") {
       // (the next try costs as much as this one, so it waits for a part of that)
       const more = log + Math.max(this.floor, base, need) / 4;
       if (this.engine.full) this.idles(more); else this.wait = more;
-      if (missing.length) this.lacking(missing, need);
-      else if (!again && this.engine.hindered !== undefined) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
-    } else if (r === "ok") { this.wait = this.idle = 0; this.short = false; this.room(); if (missing.length) this.lacking(missing); else if (again) this.tell("the files of the store were written anew: there is room again"); }
+      if (!again && this.engine.hindered !== undefined) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
+    } else if (r === "ok") { this.wait = this.idle = 0; this.short = false; this.room(); if (missing.length || this.engine.gone.size) this.lacking(missing); else if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
     if (r === "fenced") this.beaten();
     this.leftovers();
     if (r === "ok") this.tend();
   }
-  /** Something else has deleted files of the log, without which no start reads it. The service has in its memory what they said, and writes its files anew for that at once. `need`: how many bytes that takes, where there was no room for it: told
-   *  once, and it is tried again as any step that waits for room */
-  private lacking(missing: readonly [name: string, { file: string; bodies: number }][], need?: number): void {
-    if (need !== undefined && this.owes) return;
-    this.owes = need !== undefined;
-    const names = missing.map(([name]) => name).join(", "), gone = missing.filter(([, { bodies }]) => bodies), one = missing.length === 1, also = gone.length === 1;
-    this.tell(`${one ? `the file ${names} of the store was` : `the files ${names} of the store were`} deleted by something else while the service ran, and no start could take the folder without ${one ? "it" : "them"}. The service has in its memory what ${one ? "it" : "they"} said, ${need === undefined
-      ? `and has written its files anew from that${gone.length ? "" : ": no start needs what was deleted"}`
-      : `and can write its files anew from that, but there is no room for it on the disk: it takes ${Math.ceil(need / 1024)} KB. Make that room, outside the folder, and do not stop the service before it says that it is done. It is tried again as messages come`}${gone.length
-      ? `. But the texts of ${gone.reduce((n, [, { bodies }]) => n + bodies, 0)} messages that are in the logs were in ${gone.map(([, { file }]) => file).join(", ")}, which ${also ? "was" : "were"} deleted too: they are lost, and no start takes the folder without ${also ? "that file" : "those files"}. Put ${also ? "it" : "them"} back from a copy of the folder, if there is one` : ""}`);
+  /** Writes the files anew in a turn of its own */
+  private soon(): void {
+    this.due = setImmediate(() => {
+      this.due = undefined;
+      try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
+    });
   }
-  /** the host was told that files are missing and that there is no room to make up for them */
-  private owes = false;
+  /** What makes up for a file that is gone found no room. It is tried again after a time, and not as messages come: until it is done the folder is of no use to a start, and the host, which was asked for the room, may send nothing before it is told. `took`: how many ms the
+   *  last try took, in which no step is taken: a tenth of the time at the most goes to these tries */
+  private anyway(took: number): void {
+    clearTimeout(this.next);
+    this.next = setTimeout(() => {
+      if (this.ended || this.engine.missing.size === 0) return;
+      if (this.due === undefined) this.soon(); else this.anyway(took); // (a step that gives room back is under way)
+    }, Math.max(COMPACT.again, 9 * took));
+  }
+  private next: ReturnType<typeof setTimeout> | undefined;
+  /** Something else has deleted files of the log, without which no start reads it, or files of bodies (`gone`). The service has in its memory what the first ones said, and writes its files anew for that at once. `need`: how many bytes that takes, where there was no room for it: told
+   *  once of the same files */
+  private lacking(missing: readonly string[], need?: number): void {
+    const names = missing.join(", "), { gone } = this.engine, files = [...gone.keys()], one = missing.length === 1, also = files.length === 1;
+    if (need !== undefined && this.owes === names) return;
+    this.owes = need === undefined ? "" : names;
+    const all = files.every((name) => this.named.has(`${name} is lost`)), texts = `the texts of ${[...gone.values()].reduce((a, b) => a + b, 0)} messages that are in the logs were in ${files.join(", ")}`, back = `they are lost, and no start takes the folder without ${also ? "that file" : "those files"}. Put ${also ? "it" : "them"} back from a copy of the folder, if there is one`;
+    for (const name of files) this.named.add(`${name} is lost`);
+    if (!missing.length) { if (!all) this.tell(`${texts}, which something else deleted while the service ran: ${back}`); return; }
+    this.tell(`${one ? `the file ${names} of the store was` : `the files ${names} of the store were`} deleted by something else while the service ran, and no start could take the folder without ${one ? "it" : "them"}. The service has in its memory what ${one ? "it" : "they"} said, ${need === undefined
+      ? `and has written its files anew from that${gone.size || this.engine.only.size ? "" : ": no start needs what was deleted"}`
+      : `and can write its files anew from that, but there is no room for it on the disk: it takes ${Math.ceil(need / 1024)} KB. Make that room, outside the folder, and do not stop the service before it says that it is done. It is tried again by itself, also when no message comes`}${gone.size ? `. But ${texts}, which ${also ? "was" : "were"} deleted too: ${back}` : ""}`);
+  }
+  /** the files that are missing, as the host was told of them, while there is no room to make up for them */
+  private owes = "";
   /** How many records the logs had when the host was told of a pause: it is told again once there are twice as many */
   private slow = 0;
   private paused(at: Pick<Look, "log" | "logs">, from: number, what: string): void {
@@ -628,21 +654,18 @@ class Watched implements Store {
    *  `tight`: there was no room for what is cheaper than a compaction. Where no step gives any, or none has the room that it takes itself, none is tried again before more could be won, or before the answers `full` have cost as much (`idles`) */
   private grown(tight = false): void {
     if (this.due !== undefined) return;
-    const { base, log, spare } = this.engine.sizes(), { full } = this.engine, lacks = this.engine.missing.size > 0, now = lacks && !this.owes;
+    const { base, log, spare } = this.engine.sizes(), { full, missing } = this.engine, now = missing.size > 0 && this.owes !== [...missing].join(", ");
     if (!now && full && !tight && this.engine.vain < this.idle && log <= this.least && (this.had || !spare)) return;
     if (!now && full && spare && !tight) { this.tend(); return; }
-    // (a file that is gone is made up for at once, and, when there was no room for that, at each of these tries)
-    if (now || log > Math.max(lacks ? 0 : this.floor, lacks ? 0 : base, full ? 0 : this.wait) || (lacks && full)) this.due = setImmediate(() => {
-      this.due = undefined;
-      try { this.compact(); } catch { /* the run is over, and its host is told; or the next commit asks again */ }
-    });
+    // (a file that is gone is made up for at once, and, where there was no room for that, by the time: `anyway`)
+    if (now || (!missing.size && log > Math.max(this.floor, base, full ? 0 : this.wait))) this.soon();
     else if (tight) this.idles(log + this.floor / 4);
   }
   /** On a full disk no step gave room: none is asked for before so much counts, or there is one of those that are cheaper, and there was none (`had`), or as many bytes were written in vain for answers `full` as the step lacked */
   private idles(least: number): void {
     const { lack, vain } = this.engine, kb = (n: number): number => Math.ceil(n / 1024);
     this.least = least; this.had = this.engine.sizes().spare; this.idle = lack ? vain + lack : Infinity; this.engine.lack = 0;
-    if (lack <= SIZES.room || this.short || this.engine.missing.size) return;
+    if (lack <= SIZES.room || this.short) return;
     this.short = true;
     const { bytes, base } = this.engine.unused();
     this.tell(`about ${kb(bytes)} KB of the files of the store are of no more use, and stay: to let them go, the store has to write anew what is still of use beside them. That takes ${kb(lack)} KB at once, and on a full disk it has ${kb(SIZES.room)} KB for it. It is done by itself once ${kb(Math.max(COMPACT.floor, base))} KB more have been sent, or before, if the disk has room for both by then. Nothing is lost by it. Delete nothing in the folder to make room`);
@@ -678,6 +701,7 @@ class Watched implements Store {
     // (one component of several, by itself: the others go on, and the record is written when the last one stops. But that a later run is there is an end of the whole run)
     if (this.engine.serving().some((c) => c !== of) && !reason.endsWith(REFUSED)) { this.engine.stop(g, notice, of); return; }
     this.last = true;
+    this.owed();
     let e: unknown, wrote = false;
     try { this.engine.stop(g, notice, of); wrote = true; } catch (x) { e = x; throw x; } finally {
       // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
@@ -689,6 +713,15 @@ class Watched implements Store {
       else if (!this.ended) { this.end({ why: "closed" }); this.ended = true; }
     }
   }
+  /** The run stops, and a file of the log that something else deleted was not made up for: what it said is in the memory of this run alone. It is tried once more, and the host is told what came of it */
+  private owed(): void {
+    const { missing } = this.engine;
+    if (!missing.size || this.ended || this.asking || this.engine.beaten) return;
+    try { this.compact(); } catch { /* the run failed, and its host is told */ }
+    const one = missing.size === 1, names = [...missing];
+    // (a later run may be there, and have written them anew)
+    if (names.length && !this.engine.beaten) this.tell(`the service stops, and its files could not be written anew, which makes up for ${names.join(", ")}: no start takes the folder without ${one ? "that file" : "those files"}. Put ${one ? "it" : "them"} back from a copy of the folder, if there is one. ${names.map((name) => name.replace("log-", "body-")).join(", ")}, where ${one ? "it is" : "one of them is"} there, ${one ? "is such a copy" : "is such a copy of the one with its number"}`);
+  }
   /** The host closes. A run that had ended by itself before ended so, whether or not its host has heard of it: what is not known yet is asked now, for the last time, since a close waits for nothing. Never throws */
   settle(): void {
     if (this.ended) return;
@@ -698,7 +731,7 @@ class Watched implements Store {
     clearTimeout(this.timer);
     if (its) this.anew(its, AGAIN.length);
   }
-  close(): void { this.ended = this.closed = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); this.engine.close(); }
+  close(): void { this.ended = this.closed = true; if (this.due !== undefined) clearImmediate(this.due); clearTimeout(this.timer); clearTimeout(this.next); this.engine.close(); }
 }
 
 /** takes the lock (section 7): its owner's life is asked for first, apart, since a pipe answers in a later turn */
