@@ -6,11 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During 0.x, minor versions may contain
 breaking changes.
 
-## [0.1.4] - 2026-12-30
+## [0.1.4] - 2027-01-02
 
 **Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
 such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
 though the sender tried again.
+
+**Update if a port of yours has `dedup` and a `dup` budget.** In all releases before this one a copy that the network delivers late could run its handler again, once 64 newer messages had come to the port, in any conversation:
+a payment could be made twice, say.
 
 **Check again if a handler of yours makes a `new`.** In all releases before this one `viz check` could say `proved` of a program with a violation, or find a
 violation that is none, when a handler compares a `new` with a value that it holds. Your program is concerned only if a handler makes a `new`, and
@@ -27,6 +30,10 @@ this release too, when its contract does not have the three properties that "Bro
 
 ### Fixed
 
+- **A copy on a port with `dedup` could run its handler again**, once 64 newer messages had come to the port, in any conversation. The runtime kept the last 64 records of a port, and the semantics keeps the record of a message while a copy of
+  it can come. Now the runtime also keeps of each conversation that lives the newest `queue` + `dup` - 1 + `reorder` records, behind which no copy within the budgets comes. What `viz check` proved of the component held all the same; what did not hold is that a message is handled once, and its sender got
+  a second answer. **What changes for you:** such a copy is answered with the replies of the first one. An instance keeps more records where a keyed port has many conversations at once: about 55 bytes each, and the replies. In a conversation that has closed, and under `order none`, a
+  copy still runs again after 64 newer messages ([spec](docs/spec.md#keys-conversations-and-instances-01)). Tested by `test/dedup-records.ts`, with six mutations. All releases since 0.1.0 have the fault.
 - **`new` could be equal to a value that the handler holds.** docs/spec.md says that it is a value never seen before, and the runtime makes a random
   one. The search and `viz run` took the smallest `#n` that is nowhere in the state while the handler runs. By then the message has left its
   queue, and a conversation whose timeout fires is closed, so `new` could be a field of the message (on a port that the component requires, and on one that it provides when the client has

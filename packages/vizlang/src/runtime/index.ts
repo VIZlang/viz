@@ -259,8 +259,17 @@ export interface RuntimeOptions {
  *  port. */
 export class BadMessage extends Error {}
 
-/** The records of a plain `dedup` port that the runtime keeps: the last ones. */
+/** The records of a `dedup` port that the runtime keeps besides those that a copy can need (`recordsWithCopies`): the last ones. */
 const DEDUP_KEEP = 64;
+/** To how many of the newest `dedup` records of a conversation that lives a copy can still come on port `i`: `queue` + `dup` - 1 + `reorder`, each budget the sum of
+ *  those that cover the port. Of a message that has more than `queue` - 1 later ones of its queue before its copy, each more is a `dup` or a `reorder`: a queue has `queue`
+ *  messages that are no copies, each copy takes a `dup`, and a message that is taken before the copy though it came later takes a `reorder`. One at the least: that of the
+ *  client's last message, which a broker may send again. Under `order none` no number is enough, so that one alone */
+function recordsWithCopies(sem: Semantics, i: number): number {
+  const { queue, orderNone } = sem.ports[i].contract;
+  const all = (kind: "dup" | "reorder") => sem.faults.reduce((n, f) => n + (f.kind === kind && f.ports.includes(i) ? Number(f.n) : 0), 0), dup = all("dup");
+  return dup && !orderNone ? queue + dup - 1 + all("reorder") : 1;
+}
 
 interface Instance {
   state: State;
@@ -302,6 +311,9 @@ export class Runtime {
   /** the state the current step starts from */
   private current: State | null = null;
 
+  /** per port (`recordsWithCopies`) */
+  private readonly withCopies: number[];
+
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     const per = generated.component.per;
     const f = opts.fresh;
@@ -320,6 +332,7 @@ export class Runtime {
       ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= this.asked(() => gen(type))) } : {}),
       keepRecords: true,
     });
+    this.withCopies = this.sem.ports.map((_p, i) => recordsWithCopies(this.sem, i));
     this.variables = generated.component.variables;
     this.view = new Renderer(this.sem, this.variables);
   }
@@ -761,9 +774,9 @@ export class Runtime {
     }
   }
 
-  /** Drops what closed conversations leave: their exchange ids. A `dedup` port keeps its last records (per port,
-   *  whatever their conversation): the runtime cannot see whether a copy is still on the network, and a copy may
-   *  come after its conversation closed. */
+  /** Drops what closed conversations leave: their exchange ids. A `dedup` port keeps the records that a copy can need while its conversation
+   *  lives (`recordsWithCopies`), and its last 64 others (per port, whatever their conversation): the runtime cannot see whether a copy is still on
+   *  the network, and a copy may come after its conversation closed. */
   private prune(inst: Instance) {
     const s = inst.state;
     // an exchange the component's side has closed: a reply with its id is stale from now on
@@ -771,9 +784,11 @@ export class Runtime {
       if (this.sem.kind[i] === "exchange" && !s.cv![i].some((c) => c.o === 1)) inst.exch[i] = null;
     });
     if (!s.dd) return;
-    const kept = new Map<number, number>();
+    const kept = new Map<number, number>(), newer = s.ci.map(() => new Map<Value | null, number>()), live = s.ci.map((_q, i) => new Set((s.cv?.[i] ?? []).map((c) => c.k)));
     for (let x = s.dd.length - 1; x >= 0; x--) {
-      const r = s.dd[x];
+      const r = s.dd[x], behind = newer[r.p].get(r.k) ?? 0;
+      newer[r.p].set(r.k, behind + 1);
+      if (behind < this.withCopies[r.p] && (this.sem.kind[r.p] === "plain" || live[r.p].has(r.k))) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
       if (n > DEDUP_KEEP) s.dd.splice(x, 1);

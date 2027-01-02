@@ -93,9 +93,9 @@ suggests. The language reference is [spec.md](spec.md).
   - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
     handler, is not sent again for a copy.
   - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps
-    at most 64 records per port (one per message its handler handled), in memory. The checker keeps a record as
+    in memory each record that a copy within the fault budgets can need while its conversation lives (since 0.1.4), and the last 64 others of each port. The checker keeps a record as
     long as a copy can arrive. So in the runtime a copy runs its handler again, if its protocol state allows it,
-    when it arrives after 64 or more newer records on its port, in another conversation than its original, or after a
+    when it arrives in a conversation that has closed, or under `order none`, after 64 or more newer records of those others, in another conversation than its original, or after a
     restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on `dedup` holds in the
     runtime only for copies that avoid these three cases.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the

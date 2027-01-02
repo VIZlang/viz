@@ -360,8 +360,11 @@ service Orders {
     record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
     runs the handler if its protocol state allows it.
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
-    none), at most 64 per port, kept in memory. A copy that arrives after 64 or more newer records on its port, a copy in another
-    conversation than its original, and a copy that arrives after the runtime restarted find no record.
+    none), kept in memory. Since 0.1.4 these are, of each conversation that lives (component state not final, or a message in flight), the newest
+    `queue` + `dup` - 1 + `reorder` ones on a port with a `dup` budget, behind which no copy within the budgets comes, and the last one on any other
+    port and under `order none`; and the last 64 others of each port. A copy whose record is not among these (in a conversation that has closed, or under
+    `order none`, after 64 or more newer others), a copy in another
+    conversation than its original, and a copy that arrives after the runtime restarted find no record. In 0.1.0 to 0.1.3 the last 64 records of each port were all.
     A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
     against its window before the record is looked up: a copy with one outside its window is rejected (outcome
     `rejected`, reason `window`), not replayed.
