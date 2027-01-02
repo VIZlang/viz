@@ -21,6 +21,7 @@ import { stateHash } from "./store/rule.js";
 import type { CommitRecord, StateRecord } from "./store/types.js";
 import { Semantics, type Call, type Event, type State } from "../run/step.js";
 import { hear, refusing, rejected } from "./hooks.js";
+import { behind, copyReach, mayForget, type Near } from "./place.js";
 import { TRUNCATED, type Value } from "../lang/typecheck.js";
 
 /** The form of the entries that this version writes, in each of them. A reader refuses an entry with a number, a kind, an act or an
@@ -495,16 +496,18 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   /** the ids of the replies `sent` but for one `Ack`: each list that leaves one out */
   const butOneAck = (sent: TraceSent[]) => sent.flatMap((y, k) => (y.msg === "Ack" ? [sent.filter((_y, n) => n !== k).map((z) => z.id)] : []));
   for (const [x, es] of entries) {
-    // per port, what it has on record: each id by its number (an id that comes again once it was forgotten has a new one), how many numbers it gave, and how many messages it took that have a record
-    const ports = new Map<string, { at: Map<string, number>; n: number; takes: number }>();
-    const seenOf = (port: string) => { let s = ports.get(port); if (!s) ports.set(port, (s = { at: new Map(), n: 0, takes: 0 })); return s; };
+    // per port, what it has on record: each id by its number (an id that comes again once it was forgotten has a new one), how many numbers it gave, how many messages it took that have a record, and how many it turned away
+    const ports = new Map<string, { at: Map<string, number>; n: number; takes: number; turned: number }>();
+    const seenOf = (port: string) => { let s = ports.get(port); if (!s) ports.set(port, (s = { at: new Map(), n: 0, takes: 0, turned: 0 })); return s; };
+    /** whether the runtime may have forgotten a message of the port of which a copy may still come: one that it took, or one that it turned away (`Monitors.forgot`) */
+    const forgets = (port: string) => { const s = seenOf(port); return (s.n > keeps.ids || s.turned > keeps.ids) && mayForget(sem, portOf(port), keeps.ids); };
     const past = (port: string, id: string) => { const s = seenOf(port), at = s.at.get(id); return at === undefined || s.n - at > keeps.ids; };
     /** Whether the runtime forgot `id`, which its port took as the `take`-th message. A port keeps its last `ids` ids. A `dedup` port keeps the records of its last `records` messages at least, and the id of each record too (a copy
      *  whose record alone has gone is not run): the trace does not show each record that is there, so this says where one may have gone, and is exact on the other ports */
     const forgot = (port: string, id: string, take: number | undefined) => { const s = seenOf(port); return sem.ports[portOf(port)].dedup ? take === undefined || (s.at.size > keeps.ids && s.takes - take >= keeps.records) : past(port, id); };
     const sees = (port: string, id: string) => { const s = seenOf(port); if (past(port, id)) s.at.set(id, s.n++); };
-    // per conversation (port and key): the ids taken (received, replayed or discarded), each with the count of its port at the time, the last id taken for the first time, and the replies each received id sent on its port and conversation
-    const took = new Map<string, Map<string, number>>(), last = new Map<string, string>();
+    // per conversation (port and key): the ids taken (received, replayed or discarded), each with the count of its port at the time, the messages of which a copy may still come (`Near`), and the replies each received id sent on its port and conversation
+    const took = new Map<string, Map<string, number>>(), near = new Map<string, Near>(), away = new Set<string>();
     const replies = new Map<string, string[]>();
     // per port, the ids of any committed delivery
     const any = new Map<string, Set<string>>(), ofPort = (port: string) => { let s = any.get(port); if (!s) any.set(port, (s = new Set())); return s; };
@@ -556,13 +559,16 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
             const copy = p.provided && !p.dedup;
             const outOfPlace = (e.breach ?? []).some((b) => b.breach.some((y) => y.includes("a copy out of place")));
             // (in process the runtime tells no copy from a message: whatever the host gives it is one)
-            if (!(copy && (!durable || last.get(conv) === id || anyOrder(pi) || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? " and not the last taken on its queue" : ""}`);
+            if (!(copy && (!durable || near.get(conv)?.some(([y]) => y === id) || anyOrder(pi) || outOfPlace))) return fail("W4", e, `'${id}' received again on '${p.name}', taken before${copy ? ", and behind more later messages of its queue than a copy can be" : ""}`);
           }
           if (s.outcome === "discarded" && !a.has(id) && !redelivers(p.name) && !(sem.kind[pi] === "exchange" && !p.provided))
             return fail("W4", e, `'${id}' discarded on '${p.name}' with no delivery of it before`);
           if (s.outcome === "replayed" && !t.has(id) && !redelivers(p.name)) return fail("W4", e, `'${id}' replayed on '${p.name}' with no delivery of it taken before`);
-          // (a copy is not the last message of its queue: 3.2 of durable-proof.md, `lastId`)
-          if (s.outcome === "received" && !again) last.set(conv, id);
+          // (a copy is no message of its queue: Lemma CP of durable-proof.md 4.7; one that was turned away before is not behind those taken since)
+          const name = `${conv}\u0000${id}`;
+          if (s.outcome === "received" && !again) { near.set(conv, behind(near.get(conv) ?? [], id, copyReach(sem, pi, forgets(p.name)), away.delete(name))); }
+          else if ((s.outcome === "rejected" || s.outcome === "refused") && !t.has(id)) away.add(name);
+          if (s.outcome === "rejected" || s.outcome === "refused") seenOf(p.name).turned++;
           // (a requires port and one with `dedup` number a message that they reject too)
           if (s.outcome === "received" || ((s.outcome === "rejected" || s.outcome === "refused") && (!p.provided || p.dedup))) sees(p.name, id);
           // (and on one with request clauses a request that it rejects has a record)

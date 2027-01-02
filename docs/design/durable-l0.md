@@ -722,7 +722,6 @@ So `B` never waits for itself. Before section 6.7 a message was deferred while a
 flight: then a component that sent again and again left a message in flight at every retry (L0-F9), and two services
 could each wait for the other (L0-F12).
 
-
 ## 4. The abstraction
 
 ### 4.1 `α`
@@ -831,7 +830,7 @@ The theorem speaks of the prefix before the first breach, so nothing rests on th
 - **E3 (identity).** Every message carries an id (`receive`'s `id`, the `Message-Id` header), the same for the
   original and its copies and distinct for distinct messages, and, on a keyed port, its conversation's key.
 - **E4 (copies).** A copy of a peer's message that reaches the runtime is, on a `provides` port without `dedup`, a
-  copy of the client's last message on its queue within the port's `dup` budget (or it never reaches the runtime: the
+  copy of a message taken before on its queue, within the port's `dup` budget; where it stands among the others is not used (or it never reaches the runtime: the
   HTTP adapter answers a repeated `Idempotency-Key` from its cache); a peer ignores the copies the runtime sends (a
   replay's copies, durable-proof.md EA4), or acts on them within the port's `dup` budget.
 - **E5 (the host).** The host fires a timer or timeout with the generation it was given, not before its deadline
@@ -847,7 +846,9 @@ The first version of L0 had four conditions, and its review added a fifth; the f
   runtime kept the port's 64 newest records whatever their conversation (L0-F4, "two keys").
 - **C2 (pure externals answer alike across steps)**, removed by the fix of L0-F5: the runtime's state holds the
   client's last message (I2), so its memo holds every entry the model's does (lemma M). A `pure` adapter must still
-  answer alike within the runtime's memo, which is F7's promise; L0 no longer depends on it across steps.
+  answer alike within the runtime's memo, which is F7's promise; L0 no longer depends on it across steps, since in `ρ` a
+  copy is a message that the client sends anew (T5). What does depend on it is a run in which the copy is a copy: there it may
+  have waited in the queue, and the model kept the answers for its values (L0-F30).
 - **C3 (openings)**, removed by the fix of L0-F3, and since section 6.7 by the choice of `ρ`: in it the peers of the
   closed conversations took what was left before the next opening, so there is room for it (rule 4).
 - **C4 (settlement)**, removed by the fix of L0-F1 (section 3): the runtime settles the receipts a message implies
@@ -1156,7 +1157,7 @@ present in the model's state is present in the runtime's, and the runtime keeps 
 keep more). On a call: if both hold the entry, the same result; if only the runtime does, the model calls, and any
 result is a model result, so `ρ` takes the runtime's. (Before the fix of L0-F5 the runtime's state had no `last`, and
 dropped entries the model kept: condition C2.) A copy the runtime cannot tell (a `provides` port without `dedup`)
-sets `last` to itself, which is the client's last message by E4. ∎
+sets `last` to itself, which is the client's last message in `ρ` too, since `ρ` sends it anew there (T5). ∎
 
 ### 6.4a Lemma F (the followed explanations; C4r and L0-G)
 
@@ -1583,7 +1584,7 @@ next transition `t`:
     in no queue (the record of a taken one is gone), only in the model's `last`, which the new `env_send` replaces; so
     no state of `ρ` after it holds the first id, and lemma R's bijection between the ids present is kept. `d` is read
     nowhere else on a `provides` port. On a `provides` port without `dedup` the runtime does not tell copies (`d` is
-    never set): by E4 the message is a copy of the client's last message on its queue. The component's gate takes it, so
+    never set): by E4 the message is a copy of one taken before on its queue. Where it stands is not used: the component's gate takes it, so
     the mirror can send it as a message of its own, and `ρ` takes that `env_send` and the `deliver` (lemma G); lemma P
     applies as for an original. (`resend` would do for the step, but it does not move the peer, and the mirror's peer
     would then not be where the component is.) A copy that overtook its original arrives
@@ -2318,7 +2319,7 @@ true to its first two calls and false after: `Req("#a")` gives `[?Req !Yes]`, th
 
 **Fix (proposed).** None needed beyond C2, which is F7's promise of `pure` (named in 0.1). If the runtime keeps each
 queue's last taken message (the fix of L0-F4), `forget` can count its values as present, and the runtime's memo is
-then never smaller than the model's: C2 is no longer needed for L0.
+then never smaller than the model's along `ρ`: C2 is no longer needed for L0. (It is not so along a run in which a copy waits in the queue: L0-F30.)
 
 **Fixed** (with L0-F4's `last`). `forget` reads the client's last message in the runtime's state, so the memo keeps
 `ok("#a")` while the client's `Req("#a")` is its last message: the reproduction's second `Req("#a")` gives `[?Req
@@ -3841,6 +3842,19 @@ later is known. (No conversion can find the others: that instance says which ids
 
 **What it does not change.** A message that was turned away never had a record: a copy of it is taken as the message. An id that `retention.ids` (or `idHorizon`) has let go is the id of a new message: its copy runs, with no breach. After a restart the in-process runtime knows no id. And in process a copy that comes in another conversation than its original still runs as a new message, where the
 durable runtime refuses it. That one is open: a way to close it is to look for the record of the number in each conversation of the port (`recordTaken` does), as the durable runtime does. Since E3 excludes such a copy, it is a check of the peer and not a step that the proof needs.
+
+### L0-F30. The run that has a copy as a copy needs F7 across steps, and the theorem did not say so (in the text)
+
+**What.** The fix of L0-F5 made the runtime's memo hold every entry that the model's holds along `ρ`, and C2 was removed. That is right for L0, whose `ρ` sends a copy anew. Theorem 1' of durable-proof.md said more: that the observation is that of a run whose `dup` and `resend`
+actions are the copies. In such a run a copy may have waited in the queue since before its original was taken, and the model kept the answers for its values all that time. So it is for a copy that comes behind later messages, whose values waited there with it. So it is too for the copy of a message
+whose conversation has ended, since a `resend` needs one that lives: then nothing but a step of a timer need lie between the two. The runtime cannot know that a copy is on its way. It had dropped the answers, and asks the host again.
+
+**Reproduction** (`test/copy-runs.ts`). `queue 2`, `dup 1`, `on a?P(v) { if ok(v) { n = 1 } else { n = 2 } }`, and a host that says true the first time and false the second: `P("#a")`, `P("#b")` and the copy of `P("#a")` give `n` = 1, 1, 2. No run of the step function in which the
+third is a `dup` or a `resend` of the first does that, and nothing was told. There is one where the client sent the message again, and for a host that answers alike there is one with the copy as well. The same with a conversation of one message, `I ? P -> E`, and `P("#a")`, the firing of a timer, and the copy of `P("#a")`.
+
+**What was at stake.** No property: the first part of the theorem needs none of this. The promise is not new for the host either: docs/spec.md says of a `pure` external that two calls with equal arguments return the same result, in one step or in different steps.
+
+**Fixed** in the text, on 2027-01-02: the supposition is (d) of Theorem 1', and that nothing tells its breach is OP-14, with two ways to close it. The sentence was there since the theorem was written; both are of 0.2, and in no released version. That the runtime asks again is so since the memo is there (0.1.0).
 
 ## 8. The bounded check (G7)
 

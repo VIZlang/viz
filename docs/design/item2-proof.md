@@ -315,13 +315,15 @@ and the entry; it says the log or the store is damaged, not that the run left th
   generation `g` applies once the store is fenced above `g`).
 - **W4, ids.** Every input that a step `received` has an id that no earlier step of its port and conversation took and that the runtime still has on record, but on
   a `provides` port without `dedup`, where an input copy runs the handler (Theorem 1', durable-proof.md 4.7): there a
-  `received` step may repeat the id of the message last taken for the first time on its queue (`lastId`,
-  durable-proof.md 3.2: a copy does not move it), a copy that the checker explains as `resend` and that spends one
-  `dup` of the port's budget (the explanation set has no successor for a copy beyond it); on a port with `order none`
+  `received` step may repeat the id of an earlier message of its queue, if no more other messages were first taken there
+  since than Lemma CP allows (`near`, durable-proof.md 3.2 and 4.7: a copy changes nothing in it), or Lemma CP3 once the
+  runtime may have forgotten a message of the port; `copyReach` is the one function that the runtime and this check
+  read. The checker explains the copy as `resend` or `dup`, and it spends one `dup` of the port's budget (the
+  explanation set has no successor for a copy beyond it); on a port with `order none`
   or a `reorder` budget it may repeat the id of any input of its queue, a copy explained as rule 7's `dup`, made while
   the original was in the queue and overtaken there; on a port with `redeliver` it may repeat any, since the broker sends a message again, and may
   have the same id for another enqueue of it; in process it may repeat any, since that runtime tells no copy from a message
-  (`lastId` is the durable runtime's) and each id that the host gives again is a message as any other; any other repeated id is allowed only in a step whose commit
+  (`near` is the durable runtime's) and each id that the host gives again is a message as any other; any other repeated id is allowed only in a step whose commit
   records the breach "a copy out of place", where the check stops (Q10). The runtime records that breach too for a
   copy whose first take left the response index (4.7: it cannot show the copy is of this queue), so the breach may be
   on a copy the model has. Every input `discarded` or `replayed` has the id of
@@ -377,8 +379,8 @@ A log gives a key the first of its messages that is not done, and those that are
 log-proof.md; their order is that of Lemma 1 of 0.4-log.md). While an instance holds a message its key is given no
 other, and that one with `held`. And a port that reads a log goes over to no other one while its instances are there
 (`runtime.log_group`, in the spec and in 4.4 of 0.4-log.md). The exception is a
-`provides` port without `dedup`, where a copy runs the handler and the runtime compares its id with `lastId`, recording
-the breach when it is not the last, unless the port's order allows it and the commit that first took the id, which the
+`provides` port without `dedup`, where a copy runs the handler and the runtime looks for its id in `near`, recording
+the breach when it is not there, unless the port's order allows it and the commit that first took the id, which the
 response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
 (`Instance.replies`), and a take anew writes them anew. W6: PUBLISH's
 units (3.5) and settlement by `ref`; a unit is handed over after the commit that has it, so its settlement is a later commit. W7: lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no
@@ -682,7 +684,8 @@ complete. With Lemma W: no effect leaves without its step in the log, and no ste
 
 ### 3.7 Corollary 4.1: the runtime's logs are accepted
 
-**Corollary 4.1.** Let `E` be a finite execution of the durable runtime under the hypotheses of Theorem 1 (or 1'),
+**Corollary 4.1.** Let `E` be a finite execution of the durable runtime under the hypotheses of Theorem 1 (or 1', with those
+of its second part, (c) and (d), since the checker explains a copy as a copy),
 and `L` its log. For each instance, the prefix of `L` up to the first entry that records a breach of a monitored
 assumption (or the whole of `L` if none) is accepted by the checker.
 
@@ -698,7 +701,7 @@ before a step (cases 4 and 5), and `ρ` takes none at a settlement, an observati
 `redeliver` of `ρ` at its step, and a late `Ack` the actions of rules 9 to 11. ∎
 
 The contrapositive is what the design asks of step 8: a log the checker rejects at entry `k`, before any recorded
-breach, is evidence that one of the hypotheses failed without its monitor seeing it: a named assumption (EA1 to EA6,
+breach, is evidence that one of the hypotheses failed without its monitor seeing it: (c) or (d) of Theorem 1' for a copy (OP-14), a named assumption (EA1 to EA6,
 SA3, C4f, the honesty of an adapter or of the host), a fault outside the proof boundary (a bug in the transport, the
 store, the exporter), or a gap in a monitor. The rejection's entry is where to look.
 
@@ -874,7 +877,9 @@ Over HTTP the injector also needs the late send: the model may hold two messages
 before delivering the first, which a sender under EA3 does not do. The proxy plays such a run by the run that sends
 the second message after the first is answered: the two runs differ only by moving an `env_send` later, past actions
 that do not read that queue, which changes neither the observation nor the fault actions (durable-l0.md, section 3:
-the late send is a choice among the runs of the model). The comparison classes are those of that move.
+the late send is a choice among the runs of the model). A copy is the one thing that the move must not pass: in the model it
+may stand behind a second message, and the proxy plays it there, after the original and after the second message, which is
+within Lemma CP of durable-proof.md. The comparison classes are those of that move.
 
 ### 4.6 Theorem 3 (PO3)
 

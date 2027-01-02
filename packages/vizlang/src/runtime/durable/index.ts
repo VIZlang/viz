@@ -67,6 +67,7 @@ import { nativeOf, type Later } from "../log/native.js";
 import { textRefused, type Hand, type Logs, type Part, type Did, type Reader as LogReader, type Served } from "../log/reader.js";
 import { ordOf } from "../../lang/ordered.js";
 import { copyOf } from "../copy.js";
+import { behind, copyReach, mayForget, type Near } from "../place.js";
 import { FORM, componentPart, entryOf, headerOf, lossesOf, sinkOf, tapOf, violationOf, type Loss, type Seen, type TraceAnswered, type TraceEntry, type TraceSink, type TraceStep } from "../trace.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
@@ -103,9 +104,9 @@ export interface Monitors {
   /** per `provides` port without `dedup` (whose copies run the handler): the ids taken, oldest first, the last
    *  `idHorizon` kept (Q10); the ids of the other ports are the 0.1 instance's `seen` */
   seen: Record<string, string[]>;
-  /** `lastId`: per queue of such a port (`[port, conversation]`, canonical), the id of the last message taken
-   *  on it for the first time (a copy does not move it) */
-  last: Record<string, string>;
+  /** per queue of such a port (`[port, conversation]`, canonical), the messages of which a copy may still come (`Near`, Lemma CP):
+   *  each message taken on it for the first time, until more were taken behind it than `copyReach` says (a copy is not one) */
+  near: Record<string, Near>;
   /** per fault budget of the service (in the order of its list; `dup` budgets only), the copies counted against it:
    *  every unit handed again to a receiver that acts on copies, and every copy taken on such a port (Q16) */
   dup: number[];
@@ -116,6 +117,14 @@ export interface Monitors {
    *  copy of one is run, as it was then. The first release with the durable runtime has it, so no payload names it in `needs`
    *  (item9-proof.md 3.14); a development version before it keeps the member as it finds it, and reads nothing of it */
   turned?: Record<string, string[]>;
+  /** the ports that forgot something of a message past the id horizon (its id in `seen`, or what `turned` has of it) of which a copy may
+   *  still come (`mayForget`), where this makes a difference to the place of a copy (`copyReach`). Absent when there is none */
+  forgot?: string[];
+}
+/** the ids of `gone` leave the queue `q` of `near`, and the queue with the last of them */
+function without(near: Monitors["near"], q: string, gone: ReadonlySet<string>): void {
+  const left = (own(near, q) ?? []).filter(([id]) => !gone.has(id));
+  if (left.length) setEntries(near, q, left); else delete near[q];
 }
 /** why a message was not taken: the place in this list is what `Monitors.turned` stores (one is added at the end only) */
 const WHY = ["refused", "protocol", "late", "window", "rejected"] as const;
@@ -788,7 +797,7 @@ const queueKey = (q: Queue) => canonical(q as unknown as Json);
  *  that sent it and its queue, which each of them holds. The queue is there by its port and a hash: the key of a conversation may
  *  be personal data, and the name goes to standard error where the host has no hook. One that goes alone has its number too: the commit put others there */
 const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : ""}`;
-const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
+const emptyMon = (): Monitors => ({ seen: {}, near: {}, dup: [] });
 /** the messages turned away on `port` (`Monitors.turned`) */
 const turnedOn = (mon: Monitors, port: string): string[] => (mon.turned && own(mon.turned, port)) ?? [];
 /** `mon` with `ts` as those (a port with none has no member there, and neither have the monitors with no port) */
@@ -2773,6 +2782,7 @@ export class DurableRuntime {
   private turnedAway(P: Payload, mon: Monitors, inp: Inp, ds: Delivery[], seen: boolean[]): Monitors {
     let all = turnedOn(mon, inp.port);
     const was = all, acts = this.actsOnCopies(inp.port), pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
+    let dropped = false;
     const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;
     inp.ids.forEach((id, k) => {
       const d = ds[k], had = all.some((t) => this.isAway(t, inp, k) !== "no");
@@ -2780,9 +2790,18 @@ export class DurableRuntime {
       if (had) all = all.filter((t) => this.isAway(t, inp, k) === "no");
       if (takes(d) || copy || d.outcome === "ignored") return;
       const text = awayText({ why: d.outcome === "refused" ? "refused" : d.reason === "protocol" || d.reason === "late" || d.reason === "window" ? d.reason : "rejected", of: requestTag(inp.conv, inp.content?.[k]), ...(d.state !== undefined ? { state: d.state } : {}), id });
+      dropped ||= all.length >= keep;
       all = [...all, text].slice(-keep);
     });
-    return all === was ? mon : withTurned(mon, inp.port, all);
+    if (all === was) return mon;
+    const next = withTurned(mon, inp.port, all);
+    if (dropped) this.forgets(next, inp.port, keep);
+    return next;
+  }
+  /** `mon.forgot` has the port from here on, if the place of a copy depends on it there */
+  private forgets(mon: Monitors, port: string, horizon: number): void {
+    const { sem } = this.inner, i = sem.ports.findIndex((p) => p.name === port);
+    if (!mon.forgot?.includes(port) && this.actsOnCopies(port) && mayForget(sem, i, horizon) && copyReach(sem, i, true) > copyReach(sem, i)) mon.forgot = [...(mon.forgot ?? []), port];
   }
   /** L0-F22: what became of the messages of `inp`, when each was turned away by a commit that the response index has no more:
    *  the deliveries it was answered, but for the breaches that its step found (its commit reported them). None when one is not
@@ -2802,9 +2821,9 @@ export class DurableRuntime {
 
   /**
    * Theorem 1' (4.7), the copies a step takes on a provides port without `dedup` (its handler runs for them): each id
-   * taken before (in `seen`) is a copy. On a queue kept in order, a copy is a model action only as the client's resend of
-   * its last message (rule 8), so its id must be that of the last message first taken on its queue (`lastId`), else it is
-   * a copy out of place; under `order none` or a `reorder` budget, a copy of any message of its queue is one (rule 7),
+   * taken before (in `seen`) is a copy. On a queue kept in order, a run of the model has a copy only so far behind its message
+   * as `copyReach` says (Lemma CP: rule 7 made it while the message was in the queue, or rule 8 of the last one; farther once the port has forgotten a message, `forgot`), so its id must be
+   * one of those that `near` keeps for its queue, else it is a copy out of place; under `order none` or a `reorder` budget, a copy of any message of its queue is one (rule 7),
    * and only a copy in another conversation is out of place; and each copy
    * spends one `dup` of its port's budget, else it is beyond the budget. Both are breaches, added to `breach` (the step
    * still runs: they are found, as a deadline past its lag is). Returns the monitors after the step: the ids taken
@@ -2849,14 +2868,17 @@ export class DurableRuntime {
     // conversation than its original is out of place there. Its original's queue: the one queue of a port with no key,
     // this queue for its last message or one of this step, else that of the commit that took it first (`firstTake`; one
     // whose commit left the response index is not shown to be of this queue, and stays reported)
-    const anyOrder = !this.inner.inOrder(this.inner.sem.ports.findIndex((p) => p.name === inp.port));
+    const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port), keyed = this.inner.sem.kind[pi] === "keyed", reachNow = () => copyReach(this.inner.sem, pi, mon.forgot?.includes(inp.port));
+    let reach = reachNow();
+    const anyOrder = !this.inner.inOrder(pi);
     const here = new Set<string>();
     // the ids kept (Q10; on a port with retention by age, no count: its ids leave with their commit, 3.2), and the queues
-    // of the port that have a last message: its id goes with it, and each id is the last of one queue at most, so the ids
-    // kept bound the queues kept
+    // of the port that have a message of which a copy may come: it goes with its id, and each id is in one queue at most, so
+    // the ids kept bound what is kept of the queues
     const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;
-    const queues = new Set([...Object.keys(mon.last).filter((k) => (JSON.parse(k) as [string, Json])[0] === inp.port), q]);
-    const keyed = this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] === "keyed";
+    const queues = new Set([...Object.keys(mon.near).filter((k) => (JSON.parse(k) as [string, Json])[0] === inp.port), q]);
+    /** whether the message `k` was turned away before: by an earlier step, or earlier in its unit */
+    const anew = (k: number) => turnedOn(mon, inp.port).some((t) => this.isAway(t, inp, k) !== "no") || inp.ids.some((id, j) => j < k && id === inp.ids[k]);
     const ofQueue = (id: string) => !keyed || here.has(id) || this.firstTake(D, P, inp.port, id) === canonical(inp.conv);
     inp.ids.forEach((id, k) => {
       was[k] = seen.includes(id);
@@ -2865,19 +2887,21 @@ export class DurableRuntime {
         seen.push(id);
         here.add(id);
         if (anyOrder && keyed) first.push(id);
-        // `lastId`: only a message taken first here moves it. A copy is not the client's last message (rule 8), so one
-        // out of place leaves it. So each id is the last of one queue at most, and the queues kept are at most the ids
-        // kept, whatever conversations copies come in
-        setEntries(mon.last, q, id);
+        // only a message taken first here is one of the queue's: a copy, also one out of place, leaves `near` as it is. So
+        // each id is in one queue at most, whatever conversations copies come in
+        setEntries(mon.near, q, behind(own(mon.near, q) ?? [], id, reach, anew(k)));
       }
       // a redelivery (`redelivers`): no copy
       else if (!redelivers) {
-        if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
+        if (!own(mon.near, q)?.some(([x]) => x === id) && !(anyOrder && ofQueue(id)))
+          // (out of order, the commit that took the original tells its conversation, for as long as the response index has it)
+          found(k, `a copy of '${id}' on '${inp.port}' ${anyOrder ? "that is not shown to be in the conversation of its original: it came in another, or the commit of the original has left the response horizon" : `where no run of the model has one: behind ${reach ? `more than ${reach} later message${reach > 1 ? "s" : ""}` : "a later message"} of its queue, or in another conversation than its original`} (Theorem 1', a copy out of place)`);
         if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
       }
       // (after each message of a unit, as after one that comes alone: a copy of an id that has gone cannot be told)
       const gone = new Set(seen.splice(0, Math.max(0, seen.length - keep)));
-      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];
+      if (gone.size) for (const o of queues) without(mon.near, o, gone);
+      if (gone.size) { this.forgets(mon, inp.port, keep); reach = reachNow(); }
     });
     setEntries(mon.seen, inp.port, seen);
     return mon;
@@ -3002,7 +3026,7 @@ export class DurableRuntime {
         // (and those of the messages turned away)
         const away = turnedOn(mon, port);
         if (away.some((t) => goneIds.has(awayId(t)))) mon = withTurned(mon, port, away.filter((t) => !goneIds.has(awayId(t))));
-        for (const k of Object.keys(mon.last)) if ((JSON.parse(k) as [string, Json])[0] === port && goneIds.has(mon.last[k])) delete mon.last[k];
+        for (const k of Object.keys(mon.near)) if ((JSON.parse(k) as [string, Json])[0] === port) without(mon.near, k, goneIds);
         setEntries(index, port, es);
         setEntries(aged, port, st);
       }
