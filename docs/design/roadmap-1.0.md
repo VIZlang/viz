@@ -666,7 +666,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   is the commit records).
 - **D-DER-2, trace checking.** PO4: a log is accepted if and only if the run it records is a run of the model, and no
   effect of a step is visible before the step is logged. Check: WP + CT. Target 0.2. P0. Deps: D-DER-1. Status:
-  designed (0.2-design.md PO4).
+  built and tested for one service (`viz trace check`, item2-proof.md M6b and M6c); that a run of the model is never
+  rejected is argued and tested there, and not proved by machine.
 - **D-DER-3, a derived view is a fold of a log prefix.** For a declared view `V = fold(f, init, log of S)`, at every
   quiet state `V` equals the fold over the prefix of the log it consumed, that prefix is a prefix of the log, and the
   position is reported with every read of `V` (staleness visible). A view fed by one ordered stream converges; a
