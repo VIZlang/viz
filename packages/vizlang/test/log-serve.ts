@@ -299,6 +299,22 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     await refused(dir, { ...both, packer: { ...packer, generated: { ...packer.generated, version: "0.0.1" } } }, "runtime.module_version");
     await refused(dir, { ...both, packer: { ...packer, instanceKey: (x: string) => x } as never }, /instanceKey/);
 
+    // Another run serves the folder, and no lock tells of it. Where it writes its files anew under a look, that finds that the log changed, and is made again, three times in all (docs/design/durable-op6.md 4.7). Then the start is refused, with what is there as the other run left it, and that one goes on
+    const { look } = Engine.prototype, { read } = RealFS.prototype, other = new Engine(new RealFS(dir), { nonce: newNonce() });
+    must(other.fence(last(dir) + 1) === "ok", "the other run has the folder");
+    let under = 3, looks = 0, reads = 0, left: unknown;
+    Engine.prototype.look = function (this: Engine, ...of: Parameters<Engine["look"]>) { looks++; reads = under-- > 0 ? 2 : 0; return look.apply(this, of); };
+    // (at its second read, the first one behind the segment that it has in its memory)
+    RealFS.prototype.read = function (this: RealFS, name: string) { if (reads && --reads === 0) { for (let i = 0; i < 2; i++) must(other.compact() === "ok", "the other run writes its files anew"); left = record(dir); } return read.call(this, name); };
+    try {
+      const e = await caught(() => serve(dir, both));
+      same([e?.code, e?.coded?.values, looks, record(dir)], ["runtime.store_in_use", { folder: dir }, 3, left], `a start under whose looks another run writes (${e?.message})`);
+      must(e!.message.startsWith(`the folder ${J(dir)} is in use: another run writes to it while this start reads it`) && e!.message.includes("Stop it, or start again once it has ended"), `what it is told: ${e!.message}`);
+      must(other.compact() === "ok", "the other run goes on");
+      under = 2; looks = 0; s = await serve(dir, both); await s.close();
+      same([looks, other.compact()], [3, "fenced"], "how often a start looks that goes on, and what the other run finds then");
+    } finally { Engine.prototype.look = look; RealFS.prototype.read = read; other.close(); }
+
     // what a component refuses as it restarts
     s = await serve(dir, { packer, shop: { ...shop, authenticate: () => "#me" } });
     same([await place(s.components.shop!.url, "c", "#lamp", "1"), named(s.told, "made")], [200, []], "an order by somebody with a name");
@@ -750,6 +766,9 @@ async function kills(rounds: number): Promise<string | null> {
 const MUTATIONS: { name: string; gate: string; what: string; from: string; to: string; file?: "folder" | "calls"; }[] = [
   { name: "upgrade-replaced", gate: "upgrade", file: "folder", what: "after an upgrade the word of the host is enough for another contract", from: "const other = differs(was.form ?? {}, is.form ?? {}),", to: "const other = was.vizlang === is.vizlang && differs(was.form ?? {}, is.form ?? {})," },
   { name: "word-replaced", gate: "word", file: "folder", what: "the word of the host is enough for another contract", from: "if (!other && replaces === was.id) return;", to: "if (replaces === was.id) return;" },
+  { name: "looks-bare", gate: "start", file: "folder", what: "who starts beside a run that writes is given an error without a code", from: "if (e instanceof LogChanged) return inUse(", to: "if (e instanceof LogChanged && !e) return inUse(" },
+  { name: "looks-once", gate: "start", what: "a start gives up at the first look whose log changed", from: "const LOOKS = 3;", to: "const LOOKS = 1;" },
+  { name: "looks-on", gate: "start", what: "a start looks again and again", from: "const LOOKS = 3;", to: "const LOOKS = 9;" },
   { name: "made-twice", gate: "start", file: "folder", what: "a new folder is told by the store and by the host", from: "if (fresh && !second) notices.push(", to: "if (fresh) notices.push(" },
   { name: "breach-unnamed", gate: "told", what: "a breach on standard error does not say of which component it is", from: "breachToStderr(x, breach, d, id, n);", to: "breachToStderr(x, breach, d, id);" },
   { name: "breach-not-its-own", gate: "told", what: "a component's own onBreach is not called", from: "...(c.onBreach === undefined && {", to: "...({" },

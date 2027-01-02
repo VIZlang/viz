@@ -127,9 +127,13 @@ export class RealFS implements EngineFS {
 export class CopyFS implements EngineFS {
   private own = new Map<string, { data: Uint8Array }>();
   private fds: ({ data: Uint8Array } | null)[] = [];
+  /** the names in the directory when it was listed first */
+  private first: string[] | undefined;
   constructor(private readonly of: EngineFS) {}
-  list(): string[] { return [...new Set([...this.of.list(), ...this.own.keys()])]; }
+  list(): string[] { const names = this.of.list(); this.first ??= names; return [...new Set([...names, ...this.own.keys()])]; }
   read(name: string): Uint8Array { return this.own.get(name)?.data ?? this.of.read(name); }
+  /** whether a file was made or deleted in the directory since it was listed first, of those that `which` names */
+  moved(which: RegExp): boolean { const its = (names: string[]): string => names.filter((n) => which.test(n)).sort().join(); return its(this.first ?? []) !== its(this.of.list()); }
   readAt(name: string, off: number, len: number): Uint8Array { const own = this.own.get(name); return own ? own.data.subarray(off, off + len) : this.of.readAt(name, off, len); }
   release(): void { this.of.release(); }
   exists(name: string): boolean { return this.own.has(name) || this.of.exists(name); }

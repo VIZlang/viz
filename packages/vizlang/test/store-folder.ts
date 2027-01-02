@@ -450,6 +450,55 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
             for (k = 0; k < 9 && fs.existsSync(body(third!)); k++) { same(change(eight, [put("w")]), "full", "an append"); await after(); }
             must(k > 0 && k <= 2, `with room for it, the file goes after ${k} answers`);
             E.SIZES.least = least; not = false; eight.abandon("over"); eight.close();
+
+            // Something else deletes a file of the log while the disk is full, as one may who looks for room: no start reads the log without it. The step that would cut a torn frame off it finds that, and the files are written anew at once, also where that wins no room. Where there is none for it the host is
+            // told how much it takes, and it is made once there is
+            E.SIZES.room = 8000; COMPACT.full = COMPACT.floor;
+            const File = E.RealFS.prototype, { cut } = File, log = (): string[] => fs.readdirSync(on).filter((n) => /^log-/.test(n)).sort(), lost = (): string[] => told.filter((t) => t.includes("deleted by something else"));
+            /** what the next start has of it: how many records, and how many of these with a body */
+            const next = async (): Promise<unknown> => {
+              const from = on; on = killedCopy(from); most = Infinity;
+              try { const n = await open(on, both); begin(n); const at = n.view("shop").log!("L")!.pieces[0]!.records, all = [...at.from(0)].map((r) => n.view("shop").body!("L", r.at as [number, number, number, number])); n.abandon("over"); n.close(); return [at.count, all.filter((b) => typeof b === "string").length]; }
+              catch (e) { return (e as Error).message; } finally { on = from; }
+            };
+            for (const [what, free, also] of [["with room", 60_000, false], ["with no room", 300, false], ["with its second name", 60_000, true]] as [string, number, boolean][]) {
+              told.length = 0;
+              File.cut = () => { throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" }); };
+              let h: Run;
+              try { h = await filled(20, free); } finally { File.cut = cut; }
+              const [first] = log(); fs.unlinkSync(path.join(on, first!)); if (also) fs.unlinkSync(path.join(on, first!.replace("log", "body")));
+              tries = 0; await after();
+              const name = new RegExp(`^the file ${first!.replace(".", "\\.")} of the store was deleted by something else while the service ran, and no start could take the folder without it\\.`);
+              if (free < 1000) {
+                E.SIZES.room = 2000;
+                for (let i = 0; i < 30; i++) { same(change(h, [put("w")]), "full", "an append on the full disk"); await after(5); }
+                const kb = Number(/it takes (\d+) KB\. Make that room, outside the folder/.exec(lost()[0] ?? "")?.[1]);
+                must(lost().length === 1 && name.test(lost()[0]!) && kb > 1 && kb < 9 && tries >= 2 && tries <= 20 && told.length === 2, `${what}: ${tries} tries, and ${told.join(" | ")}`);
+                must(/^damage: .* are not contiguous/.test(String(await next())), `${what}: a start before that`);
+                E.SIZES.room = 8000; most = used(on) + 40_000; tries = 0;
+                for (k = 0; k < 9 && !last(/^BASE-/); k++) { change(h, [put("w")]); await after(); }
+                must(k <= 2, `${what}: once there is room, it is made after ${k} answers`);
+              }
+              must(!!last(/^BASE-/) && !log().includes(first!) && name.test(lost().at(-1) ?? "") && lost().at(-1)!.includes("has written its files anew from that"), `${what}: ${fs.readdirSync(on).join()}: ${told.join(" | ")}`);
+              const count = h.view("shop").log!("L")!.pieces[0]!.records.count;
+              same([lost().length, lost().at(-1)!.includes("the texts of 20 messages"), told.some((t) => t.includes("there is room again") && t.includes("anew"))], [free < 1000 ? 2 : 1, also, false], `${what}: what is told: ${told.join(" | ")}`);
+              const done = tries; same(change(h, [put("w")]), "ok", "a message after that"); await after();
+              same(tries, done, `${what}: how often the files are written anew after that`);
+              const has = await next(); if (also) must(/^damage: body-\d+\.viz is gone: 20 records/.test(String(has)), `${what}: the next start: ${has}`); else same(has, [count + 1, count + 1], `${what}: the next start`);
+              h.abandon("over"); h.close();
+            }
+            // A compaction that found no room waits until more was sent. One that makes up for a file does not wait with it: the host is told at once
+            told.length = tries = 0; E.SIZES.room = 2000; COMPACT.full = 500;
+            const nine = await filled(60, 300); await after();
+            const waits = tries; for (let i = 0; i < 3; i++) { same(change(nine, [put("w")]), "full", "an append on the full disk"); await after(5); }
+            must(waits > 0 && tries === waits && !its!.sizes().spare && lost().length === 0, `the case is not the one: ${tries} tries, ${waits} of them before: ${told.join(" | ")}`);
+            const torn = log().at(-1)!; most = used(on) + 2900;
+            File.cut = () => { throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" }); };
+            try { same(change(nine, [put("y".repeat(1500))]), "full", "a message of which a part is written"); } finally { File.cut = cut; }
+            must(log().at(-1) !== torn, `the case is not the one: ${fs.readdirSync(on).join()}`);
+            fs.unlinkSync(path.join(on, torn)); most = used(on); await after();
+            same([lost().length, tries, lost()[0]?.includes(`the file ${torn} of the store was deleted`)], [1, waits + 1, true], `found while the next try waits: ${told.join(" | ")}`);
+            nine.abandon("over"); nine.close();
           } finally { Object.assign(Made, { compact: real, tend, sizes }); }
         });
       } finally { Object.assign(E.SIZES, take); COMPACT.full = full; COMPACT.floor = floor; }
@@ -2389,7 +2438,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a trial that another run disturbs says that the folder is no good", gate: "unusable", edits: [{ from: 'if (!["ENOENT", "EPERM"].includes(codeOf(e) ?? "") || k === 8)', to: 'if (codeOf(e) !== "ENOENT" || k === 8)' }] },
   { name: "one link that is refused says that there are none", gate: "unusable", edits: [{ from: "if (k < 2 && why?.includes(NO_LINK)) continue;", to: "" }] },
   { name: "a link count that says nothing", gate: "unusable", edits: [{ from: "nlink === 0 ? null", to: "nlink >= 0 ? null" }] },
-  { name: "no compaction", gate: "compact", edits: [{ from: 'if (log > Math.max(this.floor, base, full ? 0 : this.wait)) this.due', to: 'if (log < 0) this.due' }] },
+  { name: "no compaction", gate: "compact", edits: [{ from: 'if (now || log > Math.max(lacks ? 0 : this.floor, lacks ? 0 : base, full ? 0 : this.wait) || (lacks && full)) this.due', to: 'if (log < 0) this.due' }] },
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.files.set(this.n, made(size));", to: "this.files.set(this.n, made(size, { added: [...this.files.values()].reduce((n, b) => n + b.added, 0) }));" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: reader.last()", to: "above: 0" }] },
   { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'else if (this.asking || this.engine.beaten) this.stopped(CHANGED, e, `${peer ? `; ${why}` : ""}${more}`, peer);', to: 'else if (this.engine.beaten) void this.beaten;' }, { from: 'private beaten(): void { this.stopped(CHANGED); }', to: 'private beaten(): void { /* nothing */ }' }] },
@@ -2457,11 +2506,19 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "an answer that the disk is full asks for nothing that makes room", gate: "components", edits: [{ from: "if (r === \"full\") { this.grown(); return; }", to: "if (r === \"full\") return;" }] },
   { name: "a start on a full disk asks for nothing that makes room", gate: "components", edits: [{ from: " if (r === \"ok\" && this.engine.full) this.grown();", to: "" }] },
   { name: "a long message that finds no room beside the reserve asks for nothing", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "{ this.cramped = true; return \"full\"; } this.long = Infinity;", to: "return \"full\"; this.long = Infinity;" }] },
-  { name: "what found no room is tried again at each answer", gate: "components", edits: [{ from: "if (full && !tight && this.engine.vain < this.idle &&", to: "if (full && !tight && this.idle < 0 &&" }] },
+  { name: "what found no room is tried again at each answer", gate: "components", edits: [{ from: "full && !tight && this.engine.vain < this.idle &&", to: "full && !tight && this.idle < 0 &&" }] },
   { name: "what found no room is never tried again", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = Infinity;" }] },
-  { name: "the room that a step misses is not told", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (lack || !lack) return;" }] },
-  { name: "the room that a step misses is told each time", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (lack <= SIZES.room) return;" }] },
-  { name: "room that a step misses is told where the reserve has as much", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short) return;", to: "if (!lack || this.short) return;" }] },
+  { name: "the room that a step misses is not told", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short ||", to: "if (lack || !lack ||" }] },
+  { name: "the room that a step misses is told each time", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short ||", to: "if (lack <= SIZES.room ||" }] },
+  { name: "room that a step misses is told where the reserve has as much", gate: "components", edits: [{ from: "if (lack <= SIZES.room || this.short ||", to: "if (!lack || this.short ||" }] },
+  { name: "a file of the log that is gone is not noticed", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "if (n > this.covered && n !== this.n) this.missing", to: "if (n < 0) this.missing" }] },
+  { name: "a file of the log that is gone is made up for where that gives room back alone", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "this.cramped && !this.missing.size ? this.toMove", to: "this.cramped ? this.toMove" }] },
+  { name: "it is missing for ever", gate: "components", edits: [{ file: "store/engine/engine.ts", from: " this.missing.clear();", to: "" }] },
+  { name: "the texts that are lost with it are not told", gate: "components", edits: [{ file: "store/engine/engine.ts", from: "b.count && !this.fs.exists(bodyName(n)) ? b.count : 0", to: "0" }] },
+  { name: "a file of the log that is gone is made up for when the next try is due", gate: "components", edits: [{ from: "now = lacks && !this.owes;", to: "now = false;" }] },
+  { name: "what makes up for it waits until the log is long, once there is room", gate: "components", edits: [{ from: "|| (lacks && full)) this.due", to: ") this.due" }, { from: "Math.max(lacks ? 0 : this.floor, lacks ? 0 : base,", to: "Math.max(this.floor, base," }] },
+  { name: "what makes up for it is told at each try", gate: "components", edits: [{ from: "if (need !== undefined && this.owes) return;", to: "" }] },
+  { name: "the room for it is told as the room that a step misses too", gate: "components", edits: [{ from: "|| this.short || this.engine.missing.size) return;", to: "|| this.short) return;" }] },
   { name: "the room that a step misses is told once for ever", gate: "components", edits: [{ from: "this.wait = this.idle = 0; this.short = false;", to: "this.wait = this.idle = 0;" }] },
   { name: "what there is not to be won is tried again at the next answer", gate: "components", edits: [{ from: "this.idle = lack ? vain + lack : Infinity;", to: "this.idle = vain + lack;" }] },
   { name: "what comes to be of no use later is not seen", gate: "components", edits: [{ from: "&& (this.had || !spare)) return;", to: ") return;" }] },

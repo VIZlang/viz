@@ -169,7 +169,10 @@ then rests on what it read before. So for each thing that a run takes away this 
 
 Nothing is renamed: a file gets a name by a link, which fails where there is one. A start also gives a file of bodies
 its second name again, where something else deleted it. Should a later run have let that file go, the name stays until
-its next compaction.
+its next compaction. Two starts may give that name at once, when one was held up. The one that comes too late finds the
+name there, or finds the first name gone, since a later run has written the files anew. Then it asks once more whether it
+is the last run. If not, it is `fenced`. If so, the name that is there is of the right file, since nobody gives it to
+another one. A start that then deletes the first name makes the second one durable before that, whoever gave it.
 
 *Who can meet this.* `serveDurable` and `serveFolder` take the lock before they read the log, and a start that sees a
 live owner is refused (`runtime.store_in_use`). So two starts are in one folder at once where the lock does not say it:
@@ -181,7 +184,8 @@ the last run does not say so either because one before it still writes: it reads
 (durable-op6.md 4.4).
 
 Gate `fence` of `test/log-engine.ts`: a start that is held up at each of its operations, while a later run answers
-messages and, or not, writes the files anew. The run before both is alive, before its append, within it, or after it.
+messages and, or not, writes the files anew. The run before both is alive, before its append, within it, or after it. And
+two starts that overlap at each pair of their operations, where a second name is gone, with a loss of power.
 
 ### How a later version knows the older form
 
@@ -487,6 +491,23 @@ reserve that another program took or has open, of a whole frame with "no room", 
 *What the host is told:* once, that the disk is full, and once, that there is room again. And once, until the files are
 written anew, how much room is missing for the step that would give some back, where the reserve is not enough for it.
 
+**A file of the log that something else deletes while the service runs.** Who looks for room may delete a file of the
+folder by hand. No start reads the log without one of its segments (section 5). The run that serves does not read them
+again, so it goes on, and a full disk shows it the loss: the cut of a torn frame does not find the file. What the
+segment said is still in the memory of the run. So the files are written anew at once: a snapshot takes the place of
+the segments, and the next start has everything. This comes before the steps that make room, and nobody asks whether
+it gives back more than it takes. The host is told which file it was, and that no start needs it any more.
+
+- *Where there is no room for it* the host is told once how much it takes: to make that room outside the folder, and not to
+  stop the service before it says that it is done. It is tried again as each step that found no room, and within two
+  commits once the disk has room. A stop or a kill before that leaves a folder that no start takes.
+- *Where the second name is gone too* the bodies are lost, since the run has their hashes alone. The host is told how many
+  messages that are, and that no start takes the folder without that file.
+
+It costs the pause of one compaction: about 25 ms with 1,000 messages in the logs, 0.1 s with 10,000 and 1 s with
+100,000, and 0.2, 2 and 21 MB of the disk for the snapshot. Where no file is gone it costs nothing. A notice alone would
+save nothing, nor would the end of the run: the start after it is refused. What is open about it is OS-11.
+
 ## 7. Several components in one folder
 
 `openComponents(folder, programs, { create, replaces })` opens a folder for the components that are given by name, and
@@ -643,9 +664,9 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 111 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 115 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 50 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 58 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, a file of the log that is deleted there, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -685,6 +706,10 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   the disk is full before that, it stays. Nothing is lost by it, and the host is told how much is missing. Ways: (a) when the disk has room again after such a step found none, the files are written anew at once, and not after 16 MB. The room for the snapshot and for all
   the bodies has to be asked for first. Tried without that, with 1 MB made free beside 9 MB that were of no use, the snapshot took that 1 MB and nothing went; (b) the reserve is as large as such a step takes, which is known from the last snapshot and the files.
   This alone gives a bound, and it takes that room on every disk. *Recommended:* (a) in 0.2.x, since it changes no form and costs nothing on a disk that has room; (b) with the larger sizes of 0.4, where a snapshot is longer than 1 MiB as a rule.
+- **OS-11. A file of the log that something else deletes is met by the cut of a torn frame alone** (section 6). A closed segment without one, a snapshot, and any of them while the disk has room: the run does not see that they are gone. It goes on, and its next
+  compaction makes up for it with no word, since that puts a snapshot in the place of them all. A stop or a kill before that leaves a folder that no start takes. Nothing in VIZ deletes such a file. Ways: (a) the run lists the files with each answer `full`,
+  when somebody is most likely to look for room, and at a clean stop, when the state is in memory still: one listing each; (b) it holds each of these files open, and asks for its names before each answer: one `fstat` for each file, and a commit that gets slower with their number; (c) as (a), and one listing
+  a minute. *Recommended:* (a) in 0.2.x, since it costs nothing where nothing is wrong and changes no form, and what makes up for the loss is there.
 - **OS-9. Who reads a stopped log from outside is not told: closed.** `read` of the handle is refused, with the reason that an append gets, so the place of the reader stays where it was. With `{ damaged: true }` an operator gets what
   is there, and the answer has `damaged`. Cases and mutations are in `test/log-host.ts` (gate `start`).
 - **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an

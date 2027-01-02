@@ -74,7 +74,7 @@ const MUTATIONS: Mutation[] = [
   { name: "name-stays-fenced", gate: "fence", what: "a compaction leaves the name that a run made as it was fenced", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "void k;" },
   { name: "name-of-later-run", gate: "fence", what: "a compaction takes the names away that it does not know, also those of a later run", file: E, from: "if (k <= n && !this.files.has(k)) this.drop(bodyName(k));", to: "if (!this.files.has(k)) this.drop(bodyName(k));" },
   { name: "name-not-again", gate: "edges", what: "a name that something deleted is not made again while the first one is there", file: E, from: "if (b.named && !names.includes(bodyName(n))) {", to: "if (b.named && !names.includes(bodyName(n)) && !names.includes(segName(n))) {" },
-  { name: "bodies-gone-unsaid", gate: "edges", what: "a store is opened whose bodies are gone", file: E, from: "if (!names.includes(segName(n))) throw damage(`${bodyName(n)} is gone", to: "if (!names.includes(segName(n))) continue; if (n < 0) throw damage(`${bodyName(n)} is gone" },
+  { name: "bodies-gone-unsaid", gate: "edges", what: "a store is opened whose bodies are gone", file: E, from: "if (!names.includes(segName(n))) throw gone();", to: "if (!names.includes(segName(n))) continue;" },
   { name: "lost-body-unsaid", gate: "edges", what: "the second name of a file of the log that is gone says nothing", file: E, from: "if (B > Math.max(n, M)) return", to: "if (B < 0) return" },
   { name: "body-unchecked", gate: "edges", what: "a body is given as it is on the disk, whatever it is", file: E, from: "if (crypto.createHash(\"sha256\").update(text).digest(\"hex\") !== b.hash) throw", to: "if (text.length !== p.len) throw" },
   // what a compaction is paid with
@@ -125,16 +125,20 @@ const MUTATIONS: Mutation[] = [
   { name: "cut-not-for-room", gate: "back", what: "it is not cut off to have room for the next segment", file: E, from: "      this.trim(this.n);\n", to: "" },
   { name: "cut-and-written", gate: "full", what: "a segment that was cut is written again", file: E, from: "if ((this.scrap = this.files.get(this.n)!.rest) === 0) r = this.rolled();", to: "if ((this.scrap = this.files.get(this.n)!.rest) === 0) this.owed = false;" },
   { name: "cut-too-much", gate: "back", what: "the last frame of a segment is cut with what is behind it", file: E, from: ": bodyName(n), b.size); b.rest = 0;", to: ": bodyName(n), b.size - 1); b.rest = 0;" },
-  { name: "cut-refused-ends", gate: "back", what: "a file that another program has in its memory ends the run that would cut it", file: E, from: "if (codeOf(e) === undefined) throw e; if (codeOf(e) === \"ENOENT\") b.rest = 0;", to: "if (codeOf(e) === undefined || codeOf(e) === \"UNKNOWN\") throw e; if (codeOf(e) === \"ENOENT\") b.rest = 0;" },
-  { name: "cut-failed-ends", gate: "back", what: "a cut that the disk fails ends the run", file: E, from: "if (codeOf(e) === undefined) throw e; if (codeOf(e) === \"ENOENT\") b.rest = 0;", to: "if (codeOf(e) === undefined || codeOf(e) === \"EIO\") throw e; if (codeOf(e) === \"ENOENT\") b.rest = 0;" },
+  { name: "cut-refused-ends", gate: "back", what: "a file that another program has in its memory ends the run that would cut it", file: E, from: "if (codeOf(e) === undefined) throw e;\n      if (codeOf(e) !== \"ENOENT\") return;", to: "if (codeOf(e) === undefined || codeOf(e) === \"UNKNOWN\") throw e;\n      if (codeOf(e) !== \"ENOENT\") return;" },
+  { name: "cut-failed-ends", gate: "back", what: "a cut that the disk fails ends the run", file: E, from: "if (codeOf(e) === undefined) throw e;\n      if (codeOf(e) !== \"ENOENT\") return;", to: "if (codeOf(e) === undefined || codeOf(e) === \"EIO\") throw e;\n      if (codeOf(e) !== \"ENOENT\") return;" },
   { name: "reserve-not-for-room", gate: "back", what: "a long frame that makes room is refused while the reserve is there, as a message is", file: E, from: "if (frame.length >= this.long && !this.small(x, t)) {", to: "if (frame.length >= this.long) {" },
   { name: "cut-refused-stays", gate: "back", what: "what could not be cut off is not tried again", file: E, from: "if (had) { for (const n of this.files.keys()) this.trim(n); if", to: "if (had) { if" },
   { name: "cut-unknown", gate: "back", what: "what is behind a file of bodies that an older run left is not looked for", file: E, from: "made(size, { rest: 1 })", to: "made(size)" },
   { name: "cut-by-no-start", gate: "back", what: "a start leaves what a killed run has left of a frame", file: E, from: "{ for (const n of files.keys()) this.trim(n, true); this.reserve(); }", to: "{ void 0; }" },
-  { name: "start-of-the-past", gate: "fence", what: "a start that was held up deletes the bodies of the later run", file: E, from: "if (this.fs.exists(segName(created + 1)) || this.fs.fstat(fd).nlink < (this.twin ? 2 : 1)) return beaten(0);", to: "" },
-  { name: "cut-before-fenced", gate: "fence", what: "it cuts a file which the later run has read further", file: E, from: "if (this.fs.exists(segName(created + 1)) || this.fs", to: "if (this.fs" },
-  { name: "start-of-the-past-anew", gate: "fence", what: "it does not see the later run where that has written the files anew", file: E, from: " || this.fs.fstat(fd).nlink < (this.twin ? 2 : 1)) return beaten(0);", to: ") return beaten(0);" },
-  { name: "start-listed-late", gate: "fence", what: "it lists the files after it has found itself to be the last run, and deletes the bodies of one that came between", file: E, from: "this.named2(files, log.M, was);", to: "this.named2(files, log.M, this.fs.list());" },
+  { name: "start-of-the-past", gate: "fence", what: "a start that was held up deletes the bodies of the later run", file: E, from: "if (!last() || !this.named2(files, log.M, was, last)) return beaten(0);", to: "this.named2(files, log.M, was, () => true);" },
+  { name: "cut-before-fenced", gate: "fence", what: "it cuts a file which the later run has read further", file: E, from: "const last = (): boolean => !this.fs.exists(segName(created + 1)) && this.fs", to: "const last = (): boolean => this.fs" },
+  { name: "start-of-the-past-anew", gate: "fence", what: "it does not see the later run where that has written the files anew", file: E, from: " && this.fs.fstat(fd).nlink >= (this.twin ? 2 : 1);", to: ";" },
+  { name: "start-listed-late", gate: "fence", what: "it lists the files after it has found itself to be the last run, and deletes the bodies of one that came between", file: E, from: "this.named2(files, log.M, was, last)", to: "this.named2(files, log.M, this.fs.list(), last)" },
+  { name: "second-name-twice", gate: "fence", what: "two starts give a file of bodies its second name, and the later one ends by it", file: E, from: "if (![\"EEXIST\", \"ENOENT\", \"EPERM\"].includes", to: "if (![\"ENOENT\", \"EPERM\"].includes" },
+  { name: "second-name-too-late", gate: "fence", what: "a start that was held up finds the first name gone, and ends by it", file: E, from: "if (![\"EEXIST\", \"ENOENT\", \"EPERM\"].includes", to: "if (![\"EEXIST\", \"EPERM\"].includes" },
+  { name: "second-name-is-damage", gate: "fence", what: "and calls the store damaged, where a later run has written the files anew", file: E, from: "          if (!last()) return false;\n", to: "" },
+  { name: "second-name-not-synced", gate: "fence", what: "a start deletes the first name of bodies whose second one another start gave a moment ago, and a loss of power takes that one", file: E, from: "(!names.includes(bodyName(n)) || (n <= base && names.includes(segName(n))))", to: "!names.includes(bodyName(n))" },
   { name: "cut-longer", gate: "edges", what: "a cut makes a file longer that is shorter", file: "engine/fs.ts", from: "if (fs.fstatSync(fd).size > len) fs.ftruncateSync", to: "fs.ftruncateSync" },
   { name: "full-nothing-moved", gate: "back", what: "on a full disk a few short bodies hold a file", file: E, from: "if (this.cramped) { const r = this.cheapest(); if (r) return r; } else this.moving", to: "if (this.cramped) return \"done\"; else this.moving" },
   { name: "full-held-by-few", gate: "back", what: "such a file counts for nothing", file: E, from: "(!b.count || this.wins(b))", to: "!b.count" },
@@ -1057,6 +1061,7 @@ function gateFence(E: Eng, f: Fails): void {
   f.notes.push(`${ops - setup} operations of the older run, ${turns} of the later one, ${schedules} schedules`);
   cutting(E, f);
   if (!f.list.length) heldUp(E, f);
+  if (!f.list.length) nameless(E, f);
 }
 /** A start that is stopped at each of its operations while a later run takes the folder, answers messages and, or not, writes the files anew. What it has found by then, and the list of the files that it has made, are older than that run's: so it says
  *  that it is fenced, and deletes and cuts nothing that the later one reads, not at the start and not later. The run before both is alive: it is about to append, or there is a part of its frame, which the start takes for a torn one and the later run
@@ -1112,6 +1117,54 @@ function heldUp(E: Eng, f: Fails): void {
   f.ok(behind > 2, `the run before went on behind a cut ${behind} times`);
   f.ok(fenced > schedules / 2, `only ${fenced} of ${schedules} starts were fenced`);
   f.notes.push(`a start that is held up: ${ops} operations, ${schedules} schedules`);
+}
+/** Two starts that overlap, where something else has deleted the second name of a file of bodies: each gives it again. The one before is stopped at each of its operations, and the later one at each of its own; that one answers a message and writes the files
+ *  anew. The one before is fenced, or ends before the later one begins; the later one goes on; and the next start has every body. `cut`: the snapshot covers that file, and the run that made it was killed before it deleted the first name.
+ *  Then the later start deletes that one, and the second name may be one that the other start gave a moment ago: with a loss of power right after it */
+function nameless(E: Eng, f: Fails): void {
+  let schedules = 0, met = 0, images = 0;
+  Object.assign(E.SIZES, { portion: 100_000, room: 512, least: 300 });
+  const base = (cut: boolean): Emu => {
+    const emu = new Emu(), h = new Hand(opened(E, emu, "p"), "p");
+    emu.older = true;
+    h.change("L", [make("i")]);
+    for (let k = 0; k < 3; k++) h.commit("x", { L: [h.app(K1, 60)] });
+    if (cut) { emu.before = (ev) => { if (ev.op === "unlink" && ev.arg === E.segName(1)) throw new Error("killed"); }; said(() => h.compact()); emu.before = undefined; }
+    emu.unlink(E.bodyName(1)); emu.syncDir();
+    return emu;
+  };
+  const start = (name: string, g: number, goesOn: (h: Hand) => string) => (fsys: ActorFS): string => {
+    const e = new E.Engine(fsys, optionsOf(name));
+    return [e, e.view("B")].some((s) => s.fence(g) !== "ok") ? "fenced" : goesOn(new Hand(e, name));
+  };
+  const before = start("b", 2, (h) => h.commit("x", { L: [h.app(K1, 50)] })), later = start("c", 3, (h) => [h.commit("x", { L: [h.app(K1, 50)] }), h.compact(), h.commit("x", { L: [h.app(K1, 50)] })].join());
+  const whole = (fs: Real.EngineFS): string => said(() => { const s = opened(E, fs, "r") as unknown as Full; return `${stateOf(s).length > 0 && logOf(s, "L").pieces[0]!.records.count} messages${checks(s).join()}`; });
+  for (const cut of [false, true]) {
+    const length = (a: typeof before): number => { const h: Rec[] = []; step(base(cut), "x", a, h, Infinity, []); return h.length; }, lb = length(before), lc = length(later);
+    for (let j = 1; j < lb; j++) for (let k = 1, over = false; !over; k += quick ? 4 : 1) {
+      schedules++;
+      const emu = base(cut), hb: Rec[] = [], hc: Rec[] = [], where = `no second name${cut ? ", and a snapshot" : ""}, a start stopped at operation ${j}, the later one at ${k}`;
+      step(emu, "B", before, hb, j, []);
+      over = step(emu, "C", later, hc, k, []).status !== "paused" || k > lc + 20;
+      const b = step(emu, "B", before, hb, Infinity, []), c = step(emu, "C", later, hc, Infinity, []), of = (o: typeof b): string => (o.status === "done" ? o.value : o.status === "error" ? (o.error as Error).message : o.status);
+      if ([hb, hc].some((h) => h.some((r) => r.code && /^link log-\S+ body-/.test(r.desc)))) met++;
+      // (a message of the one that is fenced is there, if it was written before the later one read that file)
+      const first = of(b), is = whole(emu);
+      if (!f.ok(["fenced", "ok"].includes(first) && of(c) === "ok,ok,ok" && (is === "6 messages" || (first === "fenced" && is === "5 messages")), `${where}: the first one ${first}, the later one ${of(c)}, and then ${is}`)) return;
+    }
+  }
+  const gives = ((): number => { const h: Rec[] = []; step(base(true), "B", before, h, Infinity, []); return h.findIndex((r) => r.desc === `link ${E.segName(1)} ${E.bodyName(1)}`); })();
+  for (let k = 1, over = false; !over; k++) {
+    const emu = base(true), hb: Rec[] = [], hc: Rec[] = [];
+    step(emu, "B", before, hb, gives, []);
+    step(emu, "C", later, hc, k, []);
+    if ((over = hc.some((r) => r.desc === `unlink ${E.segName(1)}`))) break;
+    step(emu, "B", before, hb, 1, []);
+    while (hc.at(-1)?.desc !== `unlink ${E.segName(1)}`) if (step(emu, "C", later, hc, 1, []).status !== "paused") { f.ok(false, `no second name, and a snapshot: the later start, begun for ${k} operations, does not delete the first name`); return; }
+    for (const { fs: img } of emu.images({ dirBound: 4, sectorBound: 0, max: 60 })) { images++; const is = whole(img); if (!f.ok(is === "3 messages", `no second name, and a snapshot, the later start stopped at operation ${k}, the other one gives the name, and a loss of power once the first name is deleted: ${is}`)) return; }
+  }
+  f.ok(met > 10 && images > 20, `two starts gave the same name ${met} times, and ${images} losses of power`);
+  f.notes.push(`two starts and no second name: ${schedules} schedules, ${met} where one comes too late, ${images} losses of power`);
 }
 /** A start on a full disk cuts off what is behind the seals that it makes, and is stopped at each of its operations: the run before it goes on writing, and a third one takes the folder, which may have read that file before the seal was there. What the third
  *  one has read is there still, whoever cuts */

@@ -505,7 +505,8 @@ costs one more recovery's read, and the memory of one more index until the start
 **Lemma E4 (a look).** (a) A look changes no file and no name of the directory, so no commit, check, fence, compaction or
 recovery of any run answers otherwise for it. (b) If it answers, it answers the store after a prefix of the commits
 appended, in their order, which contains each that was acknowledged before the look began; after them there may be frames that a
-fence made void since, or is about to, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
+fence made void since, or is about to, whose run was never told `ok`. Otherwise it throws. (c) It calls the log damaged only where
+a recovery would at one instant of that look. Proof. (a) Its operations on the directory are
 listings, reads and `stat`s. A run's checks (4.3) ask for the next segment, and for the links and the size of its own, and a
 look makes none. (b) The copy's segment `log-(n+1)` is made after a listing in which `n` was the highest, and recovery reads
 the log after it (R5), from the last segment down (4.4). An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
@@ -514,12 +515,24 @@ that covers it, so it is read, unless the log lost a file meanwhile, and then re
 read up to it, and what the seal names is there, since the segment is read after it. One with no seal is the last that had a commit when
 the segments above it were read, since a run seals what is below its segment before its first commit: it is
 read up to its last whole frame, and frames that the fence of the next segment does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
-`fenced`, and the look throws. ∎ A look that throws so calls no log damaged; the start makes it again (item9-proof.md 3.13, 2). So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
+`fenced`, and the look throws. (c) The files are read one after the other, so those of a good log may not fit together. A run that serves writes bodies
+again and deletes the file that they were in (log-store.md, section 5), and the look misses it. Or that run commits and stops, and its stop
+record names more than the look has read of the segment. So before a look says damage it lists the files again: the segments, the snapshots, the files
+of bodies, the stop records and the side files. If the names are others than at its first listing, it says that the log
+changed. If they are the same, none was made and none went (one that was made and went since has left a later one
+behind). Then only the open segment has grown, and maybe one behind its seal, by a run that is fenced. So what was read is the log as it was when the open segment was read. ∎
+
+*After a look that throws* the start looks again, three times in all (item9-proof.md 3.13, 2). If the log changed under all
+three, `serveDurable` goes on to its fence, as after any three looks that throw. It has the lock by then, so it is the run
+that is to go on, and one that still writes is fenced. `serveFolder` is refused (`runtime.store_in_use`): another
+run writes there, of which no lock tells. It has changed nothing but the lock, and the next start looks anew. A log that is damaged is refused by both before the fence, as long as no
+other run writes there. What a look finds decides nothing that a run does but to stop: whoever goes on fences, and
 looks again at what the fence lets it read. Gate `look` of `test/durable-engine.ts`: at rest a look answers what a recovery
 answers, with a writer and with a new run paused at each file operation, and on crash images; and with the writer going on
 between any two operations of the look, a prefix that (b) allows, or an error where the log changed so, and the writer's own answers; the same with a
-new run that fences, commits and compacts there, also with a commit of the writer that comes between two segments that the look reads, and that the new run seals; and the
-generation of each snapshot.
+new run that fences, commits and compacts there, also with a commit of the writer that comes between two segments that the look reads, and that the new run seals; the
+generation of each snapshot; and a store with a log whose run writes bodies again, or stops, between any two operations of the look, and one that is damaged, at rest and beside a
+file that is not of the log.
 
 ## 5. The proofs
 

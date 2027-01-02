@@ -68,7 +68,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkArgs, passed } from "./durable-args.js";
-import { canonical, check, MemoryStore, commitId, outboxKey, prepare, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Store, type Txn } from "../src/runtime/store/index.js";
+import { canonical, check, MemoryStore, commitId, outboxKey, partOf, prepare, sizeOf, type Change, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Store, type Txn } from "../src/runtime/store/index.js";
 import type * as Real from "../src/runtime/store/engine/index.js";
 import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
 import { checkNames } from "./names.js";
@@ -98,14 +98,16 @@ const MUTATIONS: Mutation[] = [
     from: "      if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e;", to: "      /* any error */" },
   { name: "fence-after-close", gate: "edges", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
     from: "    if (this.broken || this.closed) this.usable();", to: "    if (this.broken) this.usable();" },
-  { name: "look-in-place", gate: "look", what: "4.7: a look fences the directory itself", file: "engine.ts", from: "new Engine(new CopyFS(this.fs), {", to: "new Engine(this.fs, {" },
+  { name: "look-in-place", gate: "look", what: "4.7: a look fences the directory itself", file: "engine.ts", from: "copy = new Engine(files, {", to: "copy = new Engine(this.fs, {" },
   { name: "look-changed-log", gate: "look", what: "4.7: a look whose log changed answers a store that is empty", file: "engine.ts", from: "if (copy.fence(Number.MAX_SAFE_INTEGER) !== \"ok\") throw", to: "if (copy.fence(Number.MAX_SAFE_INTEGER) === undefined as never) throw" },
+  { name: "look-says-damage", gate: "look", what: "4.7: a look calls a good log damaged, of which files were made or went while it was read", file: "engine.ts", from: "if (e instanceof EngineError && files.moved(OF_LOG)) throw changed(); ", to: "" },
+  { name: "look-hides-damage", gate: "look", what: "4.7: a look says of a damaged store at rest that its log changed", file: "engine.ts", from: "&& files.moved(OF_LOG)", to: "" },
+  { name: "look-moved-by-others", gate: "look", what: "4.7: a file that is not of the log hides the damage of it", file: "engine.ts", from: "files.moved(OF_LOG)", to: "files.moved(/^/)" },
   { name: "look-after-close", gate: "look", what: "4.7: a look of a closed engine taken", file: "engine.ts", from: "  look(of?: string): MemoryStore {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(of?: string): MemoryStore {\n" },
   { name: "look-after-error", gate: "look", what: "4.7: a look of an engine that stopped at an error taken", file: "engine.ts", from: "  look(of?: string): MemoryStore {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(of?: string): MemoryStore {\n    if (this.closed) this.usable();\n" },
-  { name: "look-calls-damage", gate: "look", what: "4.7: a look whose log changed calls it damaged", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw damage(\"the log is damaged\");\n" },
+  { name: "look-calls-damage", gate: "look", what: "4.7: a look whose log changed calls it damaged", file: "engine.ts", from: "    const files = new CopyFS(this.fs), copy = new Engine(files, { nonce: this.o.nonce, copy: true }), changed = (): Error => new LogChanged();\n", to: "    const files = new CopyFS(this.fs), copy = new Engine(files, { nonce: this.o.nonce, copy: true }), changed = (): Error => new Error(\"a look: the log changed while it was read\"), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw damage(\"the log is damaged\");\n" },
   { name: "look-read-upwards", gate: "look", what: "4.7: a look reads a segment before the seals of it, and calls a good log damaged", file: "engine.ts", from: "for (const k of [...ns].reverse()) {", to: "for (const k of ns) {" },
-  { name: "look-any-change", gate: "look", what: "4.7: a look throws at every change of the directory", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce, copy: true }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw new Error(\"a look: the log changed while it was read\");\n" },
-  { name: "look-over-a-new-run", gate: "look", what: "4.7: a look reads the segments that a new run created above its own", file: "engine.ts", from: "if (log.M >= created || log.segs.some((s) => s.n > created)) return", to: "if (log.M >= created || (h !== Number.MAX_SAFE_INTEGER && log.segs.some((s) => s.n > created))) return" },
+  { name: "look-any-change", gate: "look", what: "4.7: a look throws at every change of the directory", file: "engine.ts", from: "    const files = new CopyFS(this.fs), copy = new Engine(files, { nonce: this.o.nonce, copy: true }), changed = (): Error => new LogChanged();\n", to: "    const files = new CopyFS(this.fs), copy = new Engine(files, { nonce: this.o.nonce, copy: true }), changed = (): Error => new Error(\"a look: the log changed while it was read\"), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw new Error(\"a look: the log changed while it was read\");\n" },
   { name: "look-no-generation", gate: "look", what: "4.7: a look gives snapshots of the generation 0", file: "engine.ts", from: "    if (F) copy.idx.fence(F);\n", to: "" },
   { name: "look-own-generation", gate: "look", what: "4.7: a look gives the generation of its own fence", file: "engine.ts", from: "    if (F) copy.idx.fence(F);\n", to: "    if (F) copy.idx.fence(copy.F);\n" },
   { name: "no-version-check", gate: "g3", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
@@ -1154,6 +1156,56 @@ function gateLook(E: Eng, f: Fails): void {
       if (!f.ok(v >= low && v <= high, `look, ${where}: the store after ${v} commits, between ${low} and ${high} expected`)) return;
       if (!f.ok(got.F.every((g) => (g === 2 || (g === 1 && v <= mine.length && fence.ops[1] > i))), `look, ${where}: a look gives the generation ${got.F.join()}`)) return;
     }
+  }
+  // a store with a log: its run writes the bodies again and lets their file go, or stops, between any two operations of a look. That is no damage: a look that cannot answer says that the log changed
+  const logged = (kind: string, acks: number[]) => (fsys: ActorFS): { from: number; e: Real.Engine } => {
+    const e = new E.Engine(fsys, { nonce: "w", store: "S" });
+    let n = 0;
+    const change = (c: Change): void => { const its = { gen: 1, c: commitId("w", ++n) }; if (e.change(1, { c: its.c, clock: { now: n, next: n }, log: partOf("L", e.log("L"), [c], its).part }) !== "ok") throw new Error("a change is refused"); acks.push(fsys.k); };
+    const put = (): void => { const body = { text: `message ${n}` }; change({ do: "append", key: "\"k\"", size: sizeOf("\"k\"", body), time: n + 1, body }); };
+    acks.length = 0;
+    e.fence(1);
+    change({ do: "make", id: "i", layouts: [{ pieces: 1, type: null }], limits: { age: 1000, room: { bytes: 1e6, policy: "oldest" }, largest: 4000 } });
+    put(); put(); put();
+    if (kind !== "a stop") e.compact();
+    const from = fsys.k;
+    if (kind === "a stop") { put(); e.stop(1, { why: "closed" }); e.close(); } else { while (e.tend() === "more"); put(); put(); }
+    return { from, e };
+  };
+  const count = (fsys: ActorFS): number => new E.Engine(fsys, { nonce: "l" }).look().log("L")!.pieces[0]!.records.count;
+  for (const kind of ["bodies written again", "a stop"]) {
+    const acks: number[] = [], all: Rec[] = [], w0 = step(new Emu(), "W", logged(kind, acks), all, Infinity, []);
+    if (!f.ok(w0.status === "done", `look, ${kind}: the run alone fails (${w0.status === "error" ? (w0.error as Error).message : w0.status})`) || w0.status !== "done") return;
+    const { from } = w0.value, at = [...acks], many = (k: number): number => at.filter((a) => a <= k).length - 1;
+    let went = 0, answered = 0;
+    const few = quick && kind !== "a stop";
+    for (let i = from; i < all.length; i += few ? 2 : 1) for (let j = 0; ; j++) {
+      const begun = new Emu(), h0: Rec[] = [], l0: Rec[] = [];
+      step(begun, "W", logged(kind, acks), h0, i, []);
+      if (step(begun, "L", count, l0, j, []).status !== "paused") break;
+      for (let d = 1; i + d <= all.length; d += few ? 3 : 1) {
+        const emu = begun.clone(), hw = [...h0], hl = [...l0];
+        step(emu, "W", logged(kind, acks), hw, d, []);
+        schedules++;
+        const l = step(emu, "L", count, hl, Infinity, []), where = `look, ${kind}: the run at operation ${i}, a look at ${j}, the run ${d} further`;
+        if (l.status === "error") { went++; if (!f.ok(l.error instanceof E.LogChanged && l.error.message === CHANGED && hw.slice(i).some((r) => /^(link|unlink) /.test(r.desc)), `${where}: ${(l.error as Error).message}`)) return; continue; }
+        const got = l.status === "done" ? l.value : -1;
+        answered++;
+        // (one that was written, and not yet answered, may be there)
+        if (!f.ok(got >= many(i) && got <= many(i + d) + 1, `${where}: ${got} messages, between ${many(i)} and ${many(i + d) + 1} expected`)) return;
+      }
+    }
+    if (!f.ok(went > 5 && answered > 50, `look, ${kind}: ${went} looks met a log that changed, and ${answered} answered`)) return;
+    // damage is told as what it is, also while a file is made that is not of the log: a start refuses such a store before it has written anything
+    const emu = new Emu();
+    step(emu, "W", logged(kind, acks), [], kind === "a stop" ? Infinity : from, []);
+    if (kind === "a stop") emu.cut(E.segName(1), E.scan(emu.read(E.segName(1))).frames[2]!.end); else emu.unlink(E.bodyName(1));
+    if (!rest(emu, `${kind}, and then damage`)) return;
+    const hl: Rec[] = [];
+    step(emu, "L", count, hl, 4, []);
+    emu.create("LOCK-7", Buffer.from("{}"));
+    const l = step(emu, "L", count, hl, Infinity, []), why = l.status === "error" ? (l.error as Error).message : l.status;
+    if (!f.ok(why.startsWith("damage: "), `look, ${kind}, and then damage, beside a lock that is made: ${why}`)) return;
   }
   // an engine that stopped at an error of the file system, or was closed, answers no look
   const sore = new Emu(), dead = new E.Engine(sore, { nonce: "b" });
