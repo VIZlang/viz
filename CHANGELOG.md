@@ -6,7 +6,74 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During 0.x, minor versions may contain
 breaking changes.
 
-## [Unreleased]
+## [0.1.4] - 2027-01-02
+
+**Update if you serve a component with `serveHttp`.** In all releases before this one the text of an error thrown by one of your own functions,
+such as an external that cannot reach its database, went to the client in the 500 answer, with any password or address in it. A message whose step failed or was refused could also be lost,
+though the sender tried again.
+
+**Update if a port of yours has `dedup` and a `dup` budget.** In all releases before this one a copy that the network delivers late could run its handler again, once 64 newer messages had come to the port, in any conversation:
+a payment could be made twice, say.
+
+**Check again if a handler of yours makes a `new`.** In all releases before this one `viz check` could say `proved` of a program with a violation, or find a
+violation that is none, when a handler compares a `new` with a value that it holds. Your program is concerned only if a handler makes a `new`, and
+that value then meets one that came in by the same step (a field or the key of the message, or the key of a conversation that timed out): in a comparison, of that step or of a
+later one; as keys of one map, set or port; or in a property. Check such programs again with this version. Any other program keeps its verdict, its states and its
+transitions; a counterexample with a `new` can have other names.
+
+**Check again if an enum value of yours is named `constructor`, `toString`, or as another member that every object of JavaScript has.** `viz check` could say
+`proved` of a program with a violation that uses such a value.
+
+**Check your contract if you use `redeliver` or `dead_letter`.** `viz check` can say `proved` of a program with a violation on such a port, in
+this release too, when its contract does not have the three properties that "Brokers" of the [spec](docs/spec.md#brokers-01) now lists. `Deliver` of
+`std/broker.viz` has them.
+
+### Fixed
+
+- **A copy on a port with `dedup` could run its handler again**, once 64 newer messages had come to the port, in any conversation. The runtime kept the last 64 records of a port, and the semantics keeps the record of a message while a copy of
+  it can come. Now the runtime also keeps of each conversation that lives the newest `queue` + `dup` - 1 + `reorder` records, behind which no copy within the budgets comes. What `viz check` proved of the component held all the same; what did not hold is that a message is handled once, and its sender got
+  a second answer. **What changes for you:** such a copy is answered with the replies of the first one. An instance keeps more records where a keyed port has many conversations at once: about 55 bytes each, and the replies. In a conversation that has closed, and under `order none`, a
+  copy still runs again after 64 newer messages ([spec](docs/spec.md#keys-conversations-and-instances-01)). Tested by `test/dedup-records.ts`, with six mutations. All releases since 0.1.0 have the fault.
+- **`new` could be equal to a value that the handler holds.** docs/spec.md says that it is a value never seen before, and the runtime makes a random
+  one. The search and `viz run` took the smallest `#n` that is nowhere in the state while the handler runs. By then the message has left its
+  queue, and a conversation whose timeout fires is closed, so `new` could be a field of the message (on a port that the component requires, and on one that it provides when the client has
+  sent its next message already) or the key of the conversation. With `mine = new  if mine == v { … } else { … }` the search took
+  the first branch, which the runtime never takes, and could miss the second. Now `new` avoids every value of the state *before* the step, and those
+  made before in the same step; docs/design/0.1-language.md, Lemma 3, has the reason that this is right, in each step and over a whole run. The runtime, its modules and
+  its default values are as they were. If you give values of your own (`fresh`), look at them again: that they never repeat is not enough, as none may be one that a
+  peer sent before, and a count (`#id-1`, `#id-2`, …) does not keep this ([spec](docs/spec.md#generating-code-and-running-it)).
+  Tested by `test/new-values.ts`, with four mutations, and by `test/differential/run-new.ts`, on random programs against a reference whose
+  `new` never repeats and against the runtime with random values.
+- **`viz check` could say `proved` of a program with a violation, when an enum value has the name of a member of `Object.prototype`:** `constructor`, `toString`,
+  `toLocaleString`, `valueOf`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, or `__defineGetter__` and the like. The checker read the value as the function of that name, in the search, with `--engine bdd` and in `viz run`. The function is equal
+  to no value, so the branch of `if x == constructor { … }` was never explored: a deadlock or a broken property behind it was not found. An assignment of such a value was a
+  `runtime_error` that the program does not have. Now such a name is a name like any other. The code of `viz gen` always read it right. All releases since 0.1.0 have the fault.
+- **A component variable or an enum value named `__proto__` is refused,** as a field of a map entry of that name already was. The enum value had the fault above, and the variable was
+  left out of the state, so states that differ were taken for one. All releases since 0.1.0 accept both.
+- **An external, or a timeline, of such a name that the host does not give is missing, as any other.** For `hasOwnProperty`, `toString` or `constructor`, with no function of that name in
+  `externals` or `counters`, the runtime asked the function that every object has. `hasOwnProperty` answered `false`, and the step was taken on an answer that nobody gave.
+- **`serveHttp` sent the text of the host's errors to the client.** An external that threw `connect ECONNREFUSED postgres://app:password@…`
+  was answered with a 500 that had that text; so were the clock, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach` and `schedule`. The answer now says `the step
+  failed`, and the text goes to standard error, in one line. An external that throws the runtime's `RuntimeError`, that has no implementation, that returns what is no boolean,
+  or that answers in two ways under `checkPure`, and a `fresh` that throws an error, are still a `violation`; its `message` in the answer is `the step failed` too, and `onViolation` has the
+  text (standard error, without `onViolation`). What the runtime itself says of a request, or of a violation of the component, keeps its text.
+- **`serveHttp` answered 400 when a function of the host threw a `BadMessage`,** for example an external that delivers to another runtime. A peer that sends with
+  `serveHttp` takes a 400 as the end of its message, so the message was lost, with no word to the host. It is a 500 now, and the
+  peer tries again. **If your `onBreach` or `schedule` can throw a `BadMessage`:** the step is already kept there, so the peer's next try is now a second message to
+  the component on a `provides` port without `dedup`. Any other error thrown there did this before too.
+- **A message to a `requires` port was lost when its step failed or was refused.** Its `Message-Id` was kept all the same, so the peer's next try was `discarded` as
+  a copy of a message that was never taken. Now the id is kept only with the step: the next try is taken, once. Where the step was kept and `onBreach` or
+  `schedule` threw after it, the next try is a copy, as before. All releases since 0.1.0 have the fault.
+- **A message to a `provides` port was lost when its step was refused, though the cause passed.** The 500 of a `violation` was kept for its `Idempotency-Key` and
+  replayed to each next try. No answer of 500 is kept now: the next try is delivered. **What changes for you:** a step that is refused each time is
+  tried, and told to `onViolation`, at each try of the sender (3 with `serveHttp`), where it was told once. So it is on a `requires` port, where the
+  sender's `onLost` is then called; before, its second try was `discarded`, and nobody was told. Every other answer is replayed as before.
+- **An error whose message is an object that JSON cannot write, thrown by `fresh`, left the request with no answer and ended the process.** It is
+  answered as the others.
+
+### Documentation
+
+- The spec says where `proved` does not hold on a port with `redeliver` or `dead_letter`, and what to do. No verdict changes in this release.
 
 ## [0.1.3] - 2026-12-28
 
@@ -353,6 +420,7 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.4]: https://github.com/VIZlang/viz/releases/tag/v0.1.4
 [0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
 [0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
 [0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1

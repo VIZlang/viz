@@ -45,6 +45,7 @@ import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, Conv, Event, Msg, Semantics, State, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
+import { ofHost, textOf } from "./host.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
@@ -229,8 +230,11 @@ export interface RuntimeOptions {
   output?: (m: Outbound) => void;
   /** called for every refused step, besides the returned Delivery */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
-  /** the values of `new`: a function of the opaque type's name, whose values must never repeat (default: "#" and a
-   *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state), for
+  /** the values of `new`: a function of the opaque type's name (default: "#" and a random UUID). Each value must be
+   *  new: given once, by all the instances, also after a restart, and *none that a peer sent before*, nor an
+   *  instance's key. So let it be random: a count ("#id-1", "#id-2") never repeats, but a peer may send "#id-1"
+   *  first, and `new` then equals a value that the handler holds.
+   *  Or "model", the rule of the step function (the smallest "#n" not in the instance's state before the step), for
    *  tests that compare the runtime with `viz run`. `{ avoid }`: the model's rule, also avoiding the values that
    *  `avoid` returns: the values the network holds, which the step function's state includes and the runtime's
    *  does not (a test harness knows them). */
@@ -255,8 +259,17 @@ export interface RuntimeOptions {
  *  port. */
 export class BadMessage extends Error {}
 
-/** The records of a plain `dedup` port that the runtime keeps: the last ones. */
+/** The records of a `dedup` port that the runtime keeps besides those that a copy can need (`recordsWithCopies`): the last ones. */
 const DEDUP_KEEP = 64;
+/** To how many of the newest `dedup` records of a conversation that lives a copy can still come on port `i`: `queue` + `dup` - 1 + `reorder`, each budget the sum of
+ *  those that cover the port. Of a message that has more than `queue` - 1 later ones of its queue before its copy, each more is a `dup` or a `reorder`: a queue has `queue`
+ *  messages that are no copies, each copy takes a `dup`, and a message that is taken before the copy though it came later takes a `reorder`. One at the least: that of the
+ *  client's last message, which a broker may send again. Under `order none` no number is enough, so that one alone */
+function recordsWithCopies(sem: Semantics, i: number): number {
+  const { queue, orderNone } = sem.ports[i].contract;
+  const all = (kind: "dup" | "reorder") => sem.faults.reduce((n, f) => n + (f.kind === kind && f.ports.includes(i) ? Number(f.n) : 0), 0), dup = all("dup");
+  return dup && !orderNone ? queue + dup - 1 + all("reorder") : 1;
+}
 
 interface Instance {
   state: State;
@@ -276,6 +289,12 @@ interface Instance {
   read?: true;
 }
 
+/** The function that the host gave by the name `k`. What every object has (`toString`, `constructor`, …) is nothing that it gave. */
+function given<T extends object>(by: Record<string, T> | undefined, k: string): T | undefined {
+  const f = by?.[k] as unknown;
+  return f === Reflect.get(Object.prototype, k) || f === Object.prototype ? undefined : f as T;
+}
+
 export class Runtime {
   readonly sem: Semantics;
   readonly variables: { name: string; type: RType }[];
@@ -287,8 +306,13 @@ export class Runtime {
   private readonly run = crypto.randomUUID().slice(0, 12);
   /** the values `new` gave in the current step: the step function asks again when it runs a handler again */
   private made: Value[] = [];
+  /** what the host's `fresh` threw in the current run of the step function, which makes a violation of it as of the component's own errors */
+  private threw: { e: unknown } | null = null;
   /** the state the current step starts from */
   private current: State | null = null;
+
+  /** per port (`recordsWithCopies`) */
+  private readonly withCopies: number[];
 
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     const per = generated.component.per;
@@ -305,11 +329,21 @@ export class Runtime {
       entryTimers: entryTimersOf(generated.component.variables),
       ...(generated.component.clocks?.length ? { clocks: generated.component.clocks, epoch: true } : {}),
       ...(generated.component.lines?.length ? { lines: generated.component.lines } : {}),
-      ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= gen(type)) } : {}),
+      ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= this.asked(() => gen(type))) } : {}),
       keepRecords: true,
     });
+    this.withCopies = this.sem.ports.map((_p, i) => recordsWithCopies(this.sem, i));
     this.variables = generated.component.variables;
     this.view = new Renderer(this.sem, this.variables);
+  }
+
+  /** Asks the host for a value of `new`, and notes what it throws. */
+  private asked(gen: () => string): string {
+    try {
+      const v = gen();
+      this.threw = null; // (`gen` may itself have run a step of this runtime)
+      return v;
+    } catch (e) { this.threw = { e }; throw e; }
   }
 
   get service() { return this.sem.service; }
@@ -377,6 +411,15 @@ export class Runtime {
     });
   }
 
+  /** @internal For the HTTP adapter. Checks a message and its conversation's key before anything of the host is asked: throws a `BadMessage`, or gives its values. */
+  accepts(port: string, msg: string, values: unknown[], key: string | undefined): Value[] {
+    const vals = this.message(port, msg, values);
+    if (this.sem.kind[this.port(port)] === "keyed" && (typeof key !== "string" || !key.startsWith("#"))) {
+      throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
+    }
+    return vals;
+  }
+
   /** Delivers one message to the instance of `entity`. `id` identifies the message on the network: on a requires
    *  port, a second message with an id already received is a copy; on a `dedup` port, it is answered with the
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
@@ -385,10 +428,7 @@ export class Runtime {
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
-    const vals = this.message(port, msg, values);
-    if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
-      throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
-    }
+    const vals = this.accepts(port, msg, values, opts.key);
     // F6b: the counters, read once for the step, and kept whatever happens to the step
     const reading = this.readLines();
     const inst = this.instance(entity);
@@ -433,8 +473,13 @@ export class Runtime {
       if (outside) times = { late: true }; else lines = { lines: offs };
     }
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
+    // the ids of this port, where this message added its own: before its step, since the message may come again while that goes on (a
+    // function of the host that delivers), and taken out again if the step is not kept, or the sender's next try would be a copy
+    let added: Map<string, number> | null = null;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
+      // (on a `dedup` port the entry stays: it is only the number of the id, and the record of its replies is in the state)
+      if (!p.provided && !seen.has(opts.id)) added = seen;
       if (seen.has(opts.id)) m.d = 1;
       else seen.set(opts.id, seen.size + 1);
       if (p.dedup) m.id = seen.get(opts.id)!;
@@ -449,7 +494,10 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, lineBreach, outside);
+    const arriving = { port, msg, values: vals, key: kind === "keyed" ? key : undefined, kept: false };
+    try {
+      return this.apply(entity, inst, s, act, now, arriving, before, lineBreach, outside);
+    } finally { if (!arriving.kept) (added as Map<string, number> | null)?.delete(opts.id!); }
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -471,7 +519,7 @@ export class Runtime {
   private readLines(): number[] | null {
     if (!this.sem.lines.length) return null;
     return this.sem.lines.map((l) => {
-      const read = this.opts.counters?.[l.name];
+      const read = given(this.opts.counters, l.name);
       if (!read) throw new Error(`the runtime has no counter for timeline ${l.name} (RuntimeOptions.counters)`);
       const v = read();
       if (!Number.isSafeInteger(v)) throw new Error(`the counter of timeline ${l.name} gave ${v}, not a whole number below 2^53`);
@@ -569,8 +617,8 @@ export class Runtime {
     return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, lineBreach);
   }
 
-  /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, lineBreach: string[] = [], outside = false): Delivery {
+  /** Runs one step on the instance: the message `m` (for its violation report; `kept` is set once the state of its step is the instance's) or a timer or timeout. */
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value; kept: boolean } | null, before: string | undefined, lineBreach: string[] = [], outside = false): Delivery {
     // F6b: the moves back beyond the budget, found when the counters were read (see `observeLines`)
     const breach: string[] = [...lineBreach];
     const withBreach = (d0: Delivery): Delivery => {
@@ -604,10 +652,14 @@ export class Runtime {
     const ext: boolean[] = [];
     this.made = [];
     this.current = s;
-    let r = this.sem.step(s, act, ext);
+    const step = () => {
+      this.threw = null;
+      try { return this.sem.step(s, act, ext); } catch (e) { throw this.threw ? (this.threw as { e: unknown }).e : e; }
+    };
+    let r = step();
     try {
       while (r.k === "need_external") {
-        const f = this.opts.externals?.[r.name];
+        const f = given(this.opts.externals, r.name);
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${r.name}'`);
         const got = f(...r.args);
         if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${JSON.stringify(got)}, not a boolean`);
@@ -616,11 +668,12 @@ export class Runtime {
           if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${JSON.stringify(again)} for the same arguments`);
         }
         ext.push(got);
-        r = this.sem.step(s, act, ext);
+        r = step();
       }
     } catch (e) {
       if (!(e instanceof RuntimeErr)) throw e;
-      const v: Violation = { kind: "runtime_error", message: e.message };
+      const v: Violation = { kind: "runtime_error", message: textOf(e.message) };
+      ofHost.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
@@ -628,7 +681,9 @@ export class Runtime {
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
     if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
-      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}) };
+      const threw = this.threw as { e: unknown } | null, message = threw ? textOf(threw.e) : r.message;
+      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(message !== undefined ? { message } : {}) };
+      if (threw) ofHost.add(v);
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
@@ -661,6 +716,7 @@ export class Runtime {
       for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
     }
     inst.state = r.state;
+    if (m) m.kept = true;
     this.prune(inst);
     this.reschedule(entity, inst, act);
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
@@ -718,9 +774,9 @@ export class Runtime {
     }
   }
 
-  /** Drops what closed conversations leave: their exchange ids. A `dedup` port keeps its last records (per port,
-   *  whatever their conversation): the runtime cannot see whether a copy is still on the network, and a copy may
-   *  come after its conversation closed. */
+  /** Drops what closed conversations leave: their exchange ids. A `dedup` port keeps the records that a copy can need while its conversation
+   *  lives (`recordsWithCopies`), and its last 64 others (per port, whatever their conversation): the runtime cannot see whether a copy is still on
+   *  the network, and a copy may come after its conversation closed. */
   private prune(inst: Instance) {
     const s = inst.state;
     // an exchange the component's side has closed: a reply with its id is stale from now on
@@ -728,9 +784,11 @@ export class Runtime {
       if (this.sem.kind[i] === "exchange" && !s.cv![i].some((c) => c.o === 1)) inst.exch[i] = null;
     });
     if (!s.dd) return;
-    const kept = new Map<number, number>();
+    const kept = new Map<number, number>(), newer = s.ci.map(() => new Map<Value | null, number>()), live = s.ci.map((_q, i) => new Set((s.cv?.[i] ?? []).map((c) => c.k)));
     for (let x = s.dd.length - 1; x >= 0; x--) {
-      const r = s.dd[x];
+      const r = s.dd[x], behind = newer[r.p].get(r.k) ?? 0;
+      newer[r.p].set(r.k, behind + 1);
+      if (behind < this.withCopies[r.p] && (this.sem.kind[r.p] === "plain" || live[r.p].has(r.k))) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
       if (n > DEDUP_KEEP) s.dd.splice(x, 1);

@@ -185,7 +185,7 @@ export interface SemanticsOptions {
    *  after it left the state, and the reference explorer */
   keepMemo?: boolean;
   /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
-   *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
+   *  the state before the step, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
   /** keep the records of `dedup` ports (the runtime prunes them itself) */
   keepRecords?: boolean;
@@ -328,6 +328,9 @@ export class Semantics {
   private lsym: Record<string, LineSym> | null = null;
   /** the `for` order choices of the current step (F3) */
   private ord: Order | null = null;
+  /** the state that the current step starts from: every value that a handler holds is there, or the step made it
+   *  (docs/design/0.1-language.md, Lemma 3) */
+  private before: State | null = null;
 
   constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run">, readonly opts: SemanticsOptions = {}) {
     this.ports = service.ports;
@@ -711,6 +714,7 @@ export class Semantics {
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.asked);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
+    this.before = s;
     const n = clone(s);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
@@ -1186,11 +1190,13 @@ export class Semantics {
     const memo: Memo[] = n.px ? [...n.px] : [];
     let need = null as { name: string; args: Value[] } | null;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
-    // the values `new` made, and the `for each` monitors that start watching one of them
-    const made = new Set<string>();
+    // the values `new` made, and the `for each` monitors that start watching one of them. `new` avoids the values of the
+    // state before the step, not of `n`: the message has left its queue in `n`, and the conversation of a timeout is gone,
+    // and the handler holds their values
+    const made = new Set<string>(), before = this.before!;
     const watched: { i: number; v: Value }[] = [];
     const fresh = (type: string): Value => {
-      const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(n, made);
+      const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(before, made);
       made.add(String(v));
       this.service.properties.forEach((pr, j) => {
         if (!pr.forEach || pr.forEach.type.k !== "opaque" || pr.forEach.type.name !== type) return;

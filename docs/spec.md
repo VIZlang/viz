@@ -13,6 +13,9 @@ viz check service.viz component.viz
 The service file declares the types, contracts and the service. The component file may only declare `type`
 and `component`; the service's types are available in it.
 
+A component variable, an enum value and a field of a map entry may not be named `__proto__`: in the checker each is a key of a
+plain object, where that name sets the object's prototype instead of a value.
+
 ## Types (only three forms of data)
 
 ```
@@ -165,6 +168,20 @@ service Worker {
   - The event `p~DeadLetter(fields)` happens, with the fields of the message. Properties see it; handlers do not.
   - The conversation ends on the component's side, and its redeliveries with it. The broker takes the `Nack` as
     any message.
+- **Where not to rely on `proved`.** On a port with `redeliver` or `dead_letter`, `viz check` can say `proved` of a program with a
+  violation when the port's contract does not have all three of these properties:
+  1. the client sends only in the initial state;
+  2. the component never sends in the initial state;
+  3. each `Ack` leads to the initial state, or to a state that nothing leaves, neither a transition nor a timeout.
+
+  The search does not follow everything that a client may still send once the broker is done with its message, so it can miss a run. Programs with a wrong `proved` are
+  known where the first is not kept. Where only the third is not kept, `proved` counts on a client that waits, after the `Ack`, for the rest of the
+  conversation; a broker that is done with the message does not wait, and what comes when it sends its next message of the key is not looked at. For the second alone no such
+  program is known, and it is not proved that there is none. A violation that is reported is a run of the model, as on any port. *What to do:* use a contract such as `Deliver` of `std/broker.viz`, which has
+  all three: send the `Ack` when the work is done, as the last message of the conversation, and give a message that the client sends later a conversation of its
+  own, on another port or under another key. With such a contract too, `proved` is about the broker described here, which gives a message up at a `Nack` only, and not
+  because no answer comes. `viz check` of 0.1 gives no warning of this; 0.2 is to answer `inconclusive` instead of `proved`
+  where one of the three is not kept, and to refuse `dead_letter` without `redeliver`.
 - Both apply to a `provides` port whose contract declares `key`, and need the messages `Ack` (and, for
   `dead_letter`, `Nack`) sent by the component. A program with them is checked by the 0.1 search.
 
@@ -329,8 +346,10 @@ service Orders {
   instance's (see "Cutoff" below).
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
-  nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
-  `#` and a random UUID.
+  nowhere in the state before the step (variables, monitors, keys, messages in flight, records), and that no `new` of
+  the same step made before it. So it differs from every value that the handler holds: the fields and the key of the
+  message it handles are in that state, and so is the key of a conversation that its timeout closes
+  (docs/design/0.1-language.md, Lemma 3). The runtime uses `#` and a random UUID.
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
   recorded replies are sent again (outcome `replayed`).
@@ -341,8 +360,11 @@ service Orders {
     record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
     runs the handler if its protocol state allows it.
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
-    none), at most 64 per port, kept in memory. A copy that arrives after 64 or more newer records on its port, a copy in another
-    conversation than its original, and a copy that arrives after the runtime restarted find no record.
+    none), kept in memory. Since 0.1.4 these are, of each conversation that lives (component state not final, or a message in flight), the newest
+    `queue` + `dup` - 1 + `reorder` ones on a port with a `dup` budget, behind which no copy within the budgets comes, and the last one on any other
+    port and under `order none`; and the last 64 others of each port. A copy whose record is not among these (in a conversation that has closed, or under
+    `order none`, after 64 or more newer others), a copy in another
+    conversation than its original, and a copy that arrives after the runtime restarted find no record. In 0.1.0 to 0.1.3 the last 64 records of each port were all.
     A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
     against its window before the record is looked up: a copy with one outside its window is rejected (outcome
     `rejected`, reason `window`), not replayed.
@@ -1057,7 +1079,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`), answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
-  (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
+  (`fresh` changes it). A value of `fresh` must be new: given once, by all the instances, also after a restart,
+  and **none that a peer sent before**, nor an instance's key. So let it be random: a count (`#id-1`, `#id-2`, …)
+  never repeats, but a peer may send `#id-1` first, and `new` then equals a value that the handler holds, which
+  the proof excludes. `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
 - **Time** (0.1). The runtime's one source of time is `clock` (whole ms; default `Date.now`), read once at the
   start of each step. It asks the host to fire each armed timer and contract timeout through `schedule`
@@ -1094,16 +1119,25 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field:
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
-  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`, unless it was a 500: that is not kept, and the request is delivered. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
-  (`violation`: the step was refused), 400 (a message the port does not have, a missing or extra field, a
+  (`violation`: the step was refused; or `error`: the step threw), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe integer of at
   least 1 byte, by default 1 MiB, `MAX_BODY`: it is not kept in memory or delivered, and the connection is closed
   after the answer, so a client that is still sending may see it closed before it has read the 413), 404 and 405.
+- An error that a function of the host throws (an external, `clock`, a counter, `instanceKey`, `fresh`, `onViolation`, `onBreach`, `schedule`) is a 500, whatever
+  its class, and its text is not in the answer, which says `the step failed`: it may name a host, a file or a password. It is a `violation` with that `message` where
+  `fresh` threw (but `null`, `undefined`, or an error whose `message` cannot be read, gives an `error`), or an external threw a `RuntimeError`;
+  so is an external that has no implementation, that returns what is no boolean, or that gives two
+  answers under `checkPure`. The host is told the text once: by `onViolation` for a violation, if it is given, else in one line on standard error.
+- A peer that sends with `serveHttp` tries again after a 500. Where `onBreach` or `schedule` threw, the step was already kept, so that try is
+  a second message to the component on a `provides` port without `dedup`; with `dedup`, or on a `requires` port, it is a copy. These two should not throw. On a
+  `requires` port a `Message-Id` is kept only with its step: where the step threw or was refused, the next try is taken. On a `provides` port no answer of 500 is
+  kept for an `Idempotency-Key`, so the next try is taken too. A step that is refused at each try is refused, and told to `onViolation`, each time.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.
