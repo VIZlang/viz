@@ -111,7 +111,7 @@ class Worker {
     if ("stale" in part) throw new Error(part.stale.join("; "));
     const T = prepare({ read: D, c, g: this.gen, payload: [x, v], step: "receive", index: new Set(), acked: new Set(), firstOfRun: !this.met.has(x), ...(part.logs && { logs: part.logs }), clock: part.clock });
     this.met.add(x);
-    const r = store.commit(x, v - 1, this.gen, T), bad = reader.after(x, r, part, did, store.read(x));
+    const r = reader.commit(T, did, who, () => store.commit(x, v - 1, this.gen, T)), bad = reader.after(x, r, part, did, store.read(x));
     if (r === "full") return false;
     if (r !== "ok" || bad.length) throw new Error(`a step was answered ${r}: ${bad.join("; ")}`);
     return true;
@@ -906,7 +906,7 @@ const MUTATIONS: Mutation[] = [
   { name: "place-forgotten", gate: "waits", what: "a place for which nobody waits any more is not forgotten", from: "if (what.startsWith(\"place \") && !long.has(what.slice(6))) this.told.delete(what);", to: "if (what === \"\") this.told.delete(what);" },
   { name: "place-older", gate: "waits", what: "it is not said that the next place is kept for an older step", from: "{ for: \"place\", ...(older && { older }) }", to: "{ for: \"place\" }", reader: true },
   { name: "place-older-last", gate: "waits", what: "the next place is kept for the last one of the older steps", from: "if (free === undefined && !older) rooms.set(", to: "if (free === undefined) rooms.set(", reader: true },
-  { name: "place-older-disk", gate: "waits", what: "one that waits for the disk waits for a log", from: "logs: older.from === undefined ? older.logs : [] }", to: "logs: older.logs }", reader: true },
+  { name: "place-older-disk", gate: "waits", what: "one that waits for the disk waits for a log", from: "logs: (older.disk ?? older.from) === undefined ? older.logs : [] }", to: "logs: older.logs }", reader: true },
   { name: "place-older-mark", gate: "waits", what: "the older one is the message, also where that has left", from: "return n && { at: n.at, ...(n.mark && { mark: true }) }; };", to: "return n && { at: n.at }; };", reader: true },
   { name: "full-open", gate: "room", what: "where an older step waits nothing is free", from: "log.limits.room.bytes - log.pieces[0]!.records.bytes : Infinity", to: "0 : Infinity" },
   { name: "report-held", gate: "room", what: "the report does not say who has a message in hand", from: "flatMap(({ h }) => (h ? [h.by] : []))", to: "flatMap(() => [])" },

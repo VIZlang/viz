@@ -347,6 +347,9 @@ What this is good for is Lemma 3a, and it needs one duty more of the reader:
 
 *So room is made in this order:* the clock, with its closing; what is over by age; the rows and the floors; and then the
 store writes its files anew. The first does not keep the second from being done, since it can be in the same frame.
+On a full disk the run tries the first three again each second, counted from its own last try. What others ask of the disk
+in vain, an append from outside or a step, does not count: else a program that sends again more often than that would
+keep everything from leaving for as long as it goes on, and the disk would stay full.
 
 **`pass`.** `next` is a record, and not h and not m: m of the row becomes its position, and a row without a c gets one
 just before it, as in point 5. The record stays in the log, and it is done when the marker is. Only for a group with
@@ -799,7 +802,8 @@ Theorem 1 holds of a reader that does nothing. What is asked of this one:
 - **RD6.** A step ends; and one that found no room is made again when its logs have it (8.2). Meanwhile it holds back
   two kinds of steps and no other. One that appends to a log for which it waits goes behind it. And one that would
   *keep* a place of p, since the component goes on working on what it was given, waits while fewer places would be left
-  than there are steps of p that wait for room since before it. Each of those needs a place when its turn comes.
+  than there are steps of p that wait for room since before it. Each of those needs a place when its turn comes. Those
+  that the *disk* had no room for wait in the same line, and have their tries in the order that is given below.
 
 **Theorem 2.** (a) If the component ends with an `Ack` whatever it is given of k, then each message of seq_G(k) is
 done at last. (b) Nothing of another key can prevent that: it costs a turn, a place of `max`, or room in a log. (c)
@@ -822,6 +826,43 @@ message again, which it may do and need not. That is what the model calls a stat
 *The floor.* Nothing above waits for it, and a floor that is behind holds no room, since room asks `done`. After an
 opening, and after a frame in which it did not come as far as it could, the reader asks for `floor` in turns of its
 own between the steps. That ends: each frame passes 256 records, or comes to the first one that is not done.
+
+*The steps that wait for a full disk.* A log says when it has room again. The disk does not: somebody has to try. All
+of these steps wait for the same disk, so the reader does it for all of them together, and not each of them for itself.
+
+- *Who is in this line:* each step that the disk had no room for, where it stood in the line of RD6. And each step on a
+  message of a log that comes to its commit while others wait here, also one that waited for room in a log until then.
+  The disk is not asked for that one. But its handler has run, so what it asks for is known as of the others. A timer
+  tries at once when it is due, and is in the line only if there was no room. A step on a message of another port is
+  never in it: it tries at once, and whoever sent the message is told.
+- *Who tries:* they do so in rounds. First the smallest, if it asks for less than each one that is older, and as long
+  as it finds room the next such one at once. Then the oldest, and as long as it finds room the next one at once. Where
+  the oldest finds none, the next round begins a second later. Once a round has lasted a second, nobody goes before the
+  oldest any more. A step is as large as what its commit writes, in blocks of 4 KB.
+
+(a) *The disk is asked in vain at most twice in a second,* however many wait. In a round that is once for the smallest,
+since none goes first after that, and once for the oldest, with which the round ends. (Timers that become due, and
+messages of other ports, ask once each.) (b) *No step on a message goes before an older one that asks for no more.* Who
+has a turn is the oldest, or asks for less than each that is older; and who comes later goes into the line. (c) *Each
+has its try, and no pause comes between two that find room.* The oldest has one in each round, a second after its begin
+at the latest, however many smaller ones come. So once there is room for all, the last one is made after a second and
+the time that the steps themselves take. Where the disk is full again at the third of them, that one is the oldest by
+then: the next round begins a second later, and with it, or with a smaller one. (d) *None waits for room that it does
+not need:* in each round a small one comes before the large one that is older, whatever that asks for. It does, since a
+write that finds no room uses up what there is: what was written of it stays until the store writes its files anew.
+
+*What a step asks for is an estimate,* since its handler is run anew at each try, and can ask for something else then.
+Nothing but the order of the tries rests on it. (b) and (d) speak of what each asked for the last time. (a) and (c) hold
+whatever the sizes are: where the smallest finds no room, the oldest still tries.
+
+*No step of a component makes room on the disk.* What brings no body and has a record leave is written while nothing
+else is. But by a step a record leaves only to make room for what it appends there (3. and 4. of `step`), and that is a
+body. So none of these steps could find room where the others find none, unless it is smaller. What makes room are turns
+of the reader (1.4), which wait for no step. Should a rule ever let a record leave by a step that appends nothing there,
+that step needs a try of its own; the tests ask it of every commit that they see.
+
+*The marker for a message whose window is over* (`pass`) is a frame without a step. Each of many keys can need one. So
+where the disk has no room for one of them, none is asked for in the next second.
 
 *With (c) read with care:* "ends whatever it is given" is more than `respond` proves. See 8.2.
 

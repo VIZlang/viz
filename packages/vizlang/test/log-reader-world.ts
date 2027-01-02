@@ -283,7 +283,11 @@ export class World {
       this.point();
       return r;
     };
-    s.commit = (x, v, g, T) => { this.before(s, x, T); return ask(T.logs ?? [], () => { const r = commit(x, v, g, T); if (r === "ok") this.steps++; return r; }); };
+    s.commit = (x, v, g, T) => {
+      // (a step has a record leave only for what it appends. One that brought no body would be written while the disk is full, and could not wait its turn there (`Logs.atDisk`))
+      for (const { log, changes } of T.logs ?? []) if (changes.some((c) => c.do === "leave") && !changes.some((c) => c.do === "append")) throw new Wrong(`a step of ${x} has a record of ${log} leave, and brings no body there`);
+      this.before(s, x, T); return ask(T.logs ?? [], () => { const r = commit(x, v, g, T); if (r === "ok") this.steps++; return r; });
+    };
     s.change = (g, T) => (this.served.length || this.g > 1 ? ask(T.log ? [T.log] : [], () => change(g, T)) : change(g, T));
   }
 
@@ -404,7 +408,7 @@ export class World {
       if ("stale" in part) throw new Wrong(part.stale.join());
       this.point();
       const T = kit.store.prepare({ read: D, c, g: this.g, payload, step: with_.h ? "log" : "in", index: new Set(), acked: new Set(), firstOfRun: false, ...(part.logs && { logs: part.logs }), clock: part.clock });
-      const res = s.store.commit(x, v - 1, this.g, T);
+      const res = s.r.commit(T, did, with_.who, () => s.store.commit(x, v - 1, this.g, T));
       if (res === "conflict" && s.r.moved(part)) continue;
       const wrong = s.r.after(x, res, part, did, res === "ok" ? s.store.read(x) : undefined);
       if (wrong.length) throw new Wrong(wrong.join("; "));

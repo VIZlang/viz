@@ -25,6 +25,17 @@ function disk(w: World, is: () => Disk): void {
   w.store.change = (g, T) => { const d = is(), body = T.log?.changes.some((c) => c.do === "append" || c.do === "keep"); return d === "room" || (d !== "nothing" && !body && (d === "small" || T.log)) ? change(g, T) : "full"; };
 }
 
+/** What the steps of the first component that is served ask of the disk: each try, with its time, and whether it found room. `room` says so, of the instance and of how many bytes its commit writes; what is no step finds room always */
+function tries(w: World, room: (x: string, bytes: number) => boolean): { at: number; x: string; ok: boolean; bytes: number }[] {
+  const { store } = w.served[0]!, commit = store.commit.bind(store), all: ReturnType<typeof tries> = [];
+  let now: { x: string; bytes: number } | undefined;
+  store.commit = (x, v, g, T) => { now = { x, bytes: JSON.stringify(T).length }; try { return commit(x, v, g, T); } finally { now = undefined; } };
+  w.asks = (f) => { if (!now) return f(); const ok = room(now.x, now.bytes); all.push({ at: w.now, ...now, ok }); return ok ? f() : "full"; };
+  return all;
+}
+/** who tried, in the order of the tries; with `!`: in vain */
+const who = (of: ReturnType<typeof tries>): string => of.map(({ x, ok }) => `${x}${ok ? "" : "!"}`).join(" ");
+
 export const stories: Story[] = [
   { name: "RD5: each key has its turn after the others, whatever is in the log before it", run(kit, { copy }) {
     const w = open(kit, [copy]);
@@ -293,6 +304,126 @@ export const stories: Story[] = [
     disk(w, () => is);
     w.off = true; put(w, "in", "a", "0"); put(w, "in", "a", "1"); is = "nothing"; until(w, w.now + 10_000); is = "room"; until(w, w.now + 2_000);
     same([count(w), w.told], [0, []], "a short age, when there is room again");
+  } },
+  { name: "RD7: who sends again and again what a full disk has no room for does not put off what makes room, and makes the disk be asked no more often for that", run(kit, { copy }) {
+    for (const every of [1_500, 900, 300, 40]) for (const logs of [["in"], ["in", "out"]]) {
+      let is: Disk = "room", asked = 0;
+      const w = open(kit, [copy], { limits: Object.fromEntries(logs.map((log) => [log, { age: MINUTE }])) }), from = w.now, its = `one each ${every} ms, ${logs.length} logs`, left = (): number => logs.reduce((n, log) => n + w.store.log(log)!.pieces[0]!.records.count, 0);
+      disk(w, () => is);
+      const change = w.store.change;
+      w.store.change = (g, T) => { if (!T.log?.changes.some((c) => c.do === "append")) asked++; return change(g, T); };
+      /** until then a message comes each `every` ms, and is refused */
+      const sends = (to: number): void => { while (w.now + every <= to) { until(w, w.now + every); same(put(w, "in", "b", "1"), false, `${its}: a message while the disk is full`); } until(w, to); };
+      w.off = true;
+      for (const log of logs) for (const k of ["a", "b", "c"]) put(w, log, k, "0");
+      until(w, from + MINUTE - 5_000); is = "nothing"; asked = 0; sends(from + MINUTE - 1);
+      const before = asked, had = left();
+      asked = 0; sends(from + MINUTE + 20_000);
+      // (once a second: the clock alone, and what is over by age in each log)
+      const most = 21 * (1 + logs.length);
+      same([had >= 3 * logs.length, left() === had, asked >= 20 && asked <= most, before <= 6], [true, true, true, true], `${its}: with no room for anything nothing leaves, and the disk is asked at least once a second, and no more than ${most} times in 20 s: ${asked}, and ${before} before`);
+      is = "small"; sends(w.now + 1_500);
+      same([left(), w.told], [0, []], `${its}: a second and a half after there is room for what makes room; and no time of it is a closing`);
+    }
+    // (the same for steps: each of five keys has one that waits, and they are tried again one after the other)
+    let is: Disk = "room", step = false, steps = 0, asked = 0;
+    const w = open(kit, [copy], { limits: { in: { age: MINUTE } } }), from = w.now;
+    disk(w, () => is);
+    const { change } = w.store, { store } = w.served[0]!, commit = store.commit.bind(store);
+    w.store.change = (g, T) => { asked++; return change(g, T); };
+    store.commit = (...of) => { step = true; try { return commit(...of); } finally { step = false; } };
+    w.asks = (f) => { if (!step || is === "room") return f(); steps++; return "full"; };
+    for (const k of ["a", "b", "c"]) put(w, "in", k, "0");
+    until(w, from + MINUTE - 5_000);
+    for (let n = 0; n < 5; n++) { is = "room"; put(w, "in", `k${n}`, "1"); is = "nothing"; until(w, w.now + 200); }
+    until(w, from + MINUTE - 1); asked = steps = 0; until(w, from + MINUTE + 20_000);
+    same([count(w), asked >= 20 && asked <= 42, steps >= 20], [8, true, true], `steps: with no room for anything: the disk is asked ${asked} times in 20 s for what makes room, and ${steps} times for a step`);
+    is = "small"; until(w, w.now + 1_500); same([count(w), w.told], [5, []], "steps: a second and a half after there is room for what makes room");
+    is = "room"; until(w, w.now + 1_500); same([w.store.log("out")!.pieces[0]!.records.count, w.told], [8, []], "steps: and once there is room for all");
+  } },
+  { name: "RD6: of the steps that wait for the disk one tries in a second; once it finds room the others follow at once, in their order, and where that ends the next second begins with the one that it ended at", run(kit, { copy }) {
+    const w = open(kit, [copy]), keys = ["a", "b", "c", "d", "e", "f"], from = w.now;
+    let left = 0;
+    const all = tries(w, () => left-- > 0);
+    // (a message that waits for its timer: its step appends nothing, so no log holds one of them back)
+    for (const k of keys.slice(0, 5)) put(w, "in", k, "w");
+    until(w, from + 10_500);
+    same([who(all), all.map((t) => t.at - from)], [Array(11).fill("a!").join(" "), Array.from({ length: 11 }, (_, n) => 1_000 * n)], "no room: who tried, and when");
+    // (one that comes now does not go before those that ask for the same, though there is room by now)
+    all.length = 0; left = 2; put(w, "in", "f", "w"); until(w, from + 10_999); same(who(all), "", "one that comes while there is room, between two tries");
+    until(w, from + 11_999); same([who(all), all.map((t) => t.at - from)], ["a b c!", [11_000, 11_000, 11_000]], "room for two");
+    all.length = 0; left = 100; until(w, from + 12_000); same(who(all), "c d e f", "room for all");
+    all.length = 0; put(w, "in", "g", "w"); turns(w); same(who(all), "g", "and then nobody waits behind another one");
+  } },
+  { name: "RD6: of the steps that wait for the disk the smallest tries before the oldest, so it does not wait for room that it does not need; and none goes before an older one that asks for no more", run(kit, { copy }) {
+    const big = `w${"x".repeat(12_000)}`, mid = `w${"x".repeat(5_000)}`, w = open(kit, [copy], { limits: { in: { largest: 20_000 } } }), from = w.now;
+    let most = 0, not = "";
+    const all = tries(w, (x, n) => n <= most && x !== not), at = (ms: number): string => { all.length = 0; until(w, from + ms); return who(all); };
+    for (const [k, b] of [["a", big], ["b", mid], ["c", "w"], ["d", "w"], ["e", big], ["f", mid]] as const) put(w, "in", k, b);
+    same(at(0), "a!", "the first one, and none of those that come behind it");
+    same([at(1_000), at(2_000), at(5_000)], ["c! a!", "c! a!", "c! a! c! a! c! a!"], "no room: twice in a second");
+    const [small, large] = [all[0]!.bytes, all[1]!.bytes];
+    most = small + 500; same(at(6_000), "c d b! a!", "room for the small ones");
+    most = large - 500; same(at(7_000), "b f a!", "and for those of a middle size");
+    // (what a step asks for is known from its last try. Nothing but the order rests on it: where the smallest has no room all the same, the others still have their tries)
+    put(w, "in", "g", "w"); most = large + 500; not = "g"; same(at(8_000), "g! a e g!", "the smallest finds none, and the oldest does");
+    not = ""; same(at(9_000), "g", "and then it does");
+  } },
+  { name: "RD6: however many come that ask for less, the oldest of the steps that wait for the disk has its try", run(kit, { copy }) {
+    const w = open(kit, [copy], { limits: { in: { largest: 20_000 } } }), from = w.now;
+    let room = false;
+    const all = tries(w, () => room);
+    put(w, "in", "a", `w${"x".repeat(12_000)}`); for (let n = 0; n < 50; n++) put(w, "in", `k${n}`, "w");
+    until(w, from + 3_500); room = true; all.length = 0;
+    // (each step takes 10 ms, and for each that is made one more comes)
+    for (let n = 0, had = 0; w.now < from + 6_000; n++) {
+      const t = w.logs.turn();
+      if (all.length > had) { had = all.length; w.now += 10; put(w, "in", `n${had}`, "w"); } else if (!t.did) w.now++;
+      if (n > 10_000) throw new Wrong("the turns do not end");
+    }
+    const n = all.findIndex((t) => t.x === "a"), t = all[n]!;
+    same([n > 50, t.at <= from + 5_100], [true, true], `it was made as number ${n}, after ${t.at - from - 4_000} ms of the round`);
+  } },
+  { name: "RD6: a timer that is due, and a message of another port, do not wait behind the steps that wait for the disk, and do not put them off", run(kit, { copy }) {
+    const w = open(kit, [copy], { limits: {} }), s = w.served[0]!, from = w.now;
+    let room = true;
+    const all = tries(w, () => room), client = (x: string): unknown => { const r = w.client(s, x, "adm", "Put", ["#1"]); return typeof r === "object" ? r.outcome : r; };
+    put(w, "in", "t", "w"); put(w, "in", "u", "w"); turns(w); room = false; all.length = 0;
+    w.now += 1_000; put(w, "in", "a", "w"); put(w, "in", "b", "w"); until(w, from + 5_500);
+    same(who(all), "a! a! a! a! a!", "two messages, and no room"); all.length = 0;
+    same([client("c"), who(all)], ["room", "c!"], "a client is told at once"); all.length = 0;
+    for (let n = 0; n < 10; n++) { until(w, w.now + 300); client("c"); }
+    same([all.length, all.filter((t) => t.x === "a").map((t) => t.at - from), who(all.filter((t) => t.x === "b"))], [13, [6_000, 7_000, 8_000], ""], "and each second has its try, whatever clients ask for"); all.length = 0;
+    room = true; same([client("c"), w.timers(s, "t"), who(all)], ["received", true, "c t"], "with room, before the next try: a client, and a timer"); all.length = 0;
+    room = false; same([w.timers(s, "u"), who(all)], [true, "u!"], "the other timer finds none: it tries at once, and then it waits behind them"); all.length = 0;
+    // (the durable runtime has a commit of its own for what the client was told)
+    const waited = (): string => who(all.filter((t) => t.x !== "c"));
+    room = true; until(w, from + 8_999); same(waited(), "", "nobody before it is time"); until(w, from + 9_000); same(waited(), "a b u", "and then they, in their order");
+  } },
+  { name: "a full disk is asked once in a second for the markers of messages whose window is over, however many keys need one; and with room each has its own", run(kit, { timed }) {
+    const w = open(kit, [timed], { limits: {} }), keys = ["a", "b", "c", "d", "e", "f"], { change } = w.store;
+    for (const k of keys) put(w, "in", k, "1", w.now + 1_000);
+    let room = false, asked = 0;
+    w.store.change = (g, T) => { if (room) return change.call(w.store, g, T); asked++; return "full"; };
+    w.now += 10 * HOUR;
+    const from = w.now, marks = (): number => [...w.store.log("in")!.groups[0]!.rows.values()].filter((r) => r.m ?? r.h?.mark).length;
+    until(w, from + 9_999); same([asked, marks()], [10, 0], "no room: how often it is asked in ten seconds, and how many markers there are");
+    room = true; w.order.length = 0; until(w, from + 11_000); same(w.order.map((t) => t.split(" ").slice(2).join(" ")).sort(), keys.map((k, n) => `${k} ${n} gap`), "with room: what was given within a second");
+  } },
+  { alone: true, name: "RD6: a step that waits for the disk tries once in a second, also where its try ends before its own commit, at another one that the disk has no room for", run(kit, { copy }) {
+    const w = open(kit, [copy]), from = w.now, all: number[] = [], again = (): void => { all.push(w.now - from); w.logs.noDisk(); w.logs.waits("x", again); };
+    w.logs.write({}, "x", true, () => "full"); w.logs.noDisk(); w.logs.waits("x", again);
+    until(w, from + 3_500); same(all, [1_000, 2_000, 3_000], "when it tried");
+  } },
+  { alone: true, name: "RD6: a step whose try at the disk is cut by an error gives its turn to the next one, and comes back to its place a second later", run(kit, { copy }) {
+    const w = open(kit, [copy]), from = w.now;
+    let cut = false;
+    const all = tries(w, () => { if (cut) { cut = false; throw new Error("cut"); } return false; });
+    for (const k of ["a", "b", "c"]) put(w, "in", k, "w");
+    until(w, from + 999); w.now++; cut = true;
+    let said = ""; try { w.logs.turn(); w.logs.turn(); w.logs.turn(); w.logs.turn(); } catch (e) { said = (e as Error).message; }
+    all.length = 0; until(w, from + 3_999);
+    same([said, who(all), all.map((t) => t.at - from)], ["cut", "b! a! a!", [1_000, 2_000, 3_000]], "who tried from then on, and when");
   } },
   { name: "1.4: the clock that is in the frame of a record is to come again before a quarter of its age is over, also where nothing had waited before", run(kit, { copy }) {
     for (const log of ["in", "out"] as const) {
