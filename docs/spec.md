@@ -326,7 +326,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
 What a proof assumes of the broker, and what a delivery shows to be false, is a breach (`onBreach`): more sends that never arrived than `loss` allows, a message sent again though
 its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused though the step sent it that took the delivery, an `Ack` of the last delivery that was taken though the `Nack` of that same delivery was refused, one id for two messages.
 One names an assumption, and not the broker: `answer_in_time`, for a message whose `Ack` was made in the step that took a delivery of it, and that the broker sent again after that, or gave up. A proof assumes that such an `Ack` reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. Give each
-delivery a longer time at the broker, or make the way shorter. It is told at the first delivery that comes after that `Ack`, once for a message, where the deliveries have their count, also on a port without `dead_letter`; and at the dead letter. It is told only where nothing else explains it: no `loss` and no `dup` on the port, no `Nack` of that delivery that the broker can have taken first, if it was the last one, and, for an id that was over once, a report with `Enqueue-Id`. For an `Ack` of a later step there is the delivery or the dead letter, and no breach: a proof has those runs.
+delivery a longer time at the broker, or make the way shorter. It is told at the first delivery that comes after that `Ack`, once for a message, where the deliveries have their count, also on a port without `dead_letter`; and at the dead letter. **With a `loss` on the port** the `Ack` may have been lost, so each such delivery or dead letter takes one off the `loss`, and the breach is told where none is left. The usual case: `dead_letter 2` and `loss 1`, and a handler that sends its `Ack` at once. The broker refuses the first `Ack`. The lease on delivery 2 ends while the second `Ack` is on its way, so the broker gives the message up, reports it, and answers that `Ack` with 410. `never p~DeadLetter` is proved, and the report breaks it: the breach comes with the answer to the report, and the 410 tells nothing more. What to do: give each delivery a longer time at the broker, or declare the `loss` that the broker has (`loss any`, if it has no limit), and check the program again. When the broker says later that it took an `Ack` that was counted so, it took it late, and that is the breach too. It is told only where nothing else explains it: no `dup` on the port, no `Nack` of that delivery that the broker can have taken first, if it was the last one, and, for an id that was over once, a report with `Enqueue-Id`. For an `Ack` of a later step there is the delivery or the dead letter, and no breach: a proof has those runs.
 
 The runtime remembers the last 256 messages of a port that ended with an `Ack`, and as many that ended without one. A proof supposes that no send and no report of an older one comes: its job would run again, or its dead letter be told again. It supposes also that the report of a message of which no send came is made
 before the next message of its key comes; a later one is told where it comes, in an order that the model does not have, and with the notice `dead_letter_out_of_order`.
@@ -537,14 +537,22 @@ service Orders {
     8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
     the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
     same instance (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter). It is replayed when a
-    record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
-    runs the handler if its protocol state allows it.
+    record exists for the same port, conversation and id. It is not run when its record has gone (since 0.2.0; next point). When there never
+    was one, since the first was rejected or refused, it is delivered like any message (rule 3), and runs the handler if its protocol state allows it.
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
-    none), kept in memory: every record the semantics keeps (the record of each conversation's last message from its
-    client, and of a broker's unacknowledged message), and at most 64 others per port. A copy whose record the
-    semantics no longer keeps and that arrives after 64 or more newer such records on its port, a copy in another
-    conversation than its original, and a copy that arrives after the runtime restarted find no record.
-    A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
+    none). Since 0.2.0 the runtime keeps, in memory or in the folder:
+    - while a conversation lives, the record of its client's last message, and of a broker's unacknowledged message;
+    - while a conversation lives, and where the port has a `dup` budget, the newest `queue` + `dup` - 1 + `reorder` records of it (each budget the sum of those that cover the port). With `queue 4`, `dup 1` and no `reorder` these are 4.
+      No copy comes further behind its message than that, as long as the network and the client stay within the contract and the budgets ([proof](design/durable-l0.md), Lemma D2);
+    - of the others, the last 64 of each port, or as many as `retention.records` says (`recordHorizon` of `serveDurable`).
+
+    So a copy that the semantics answers is answered by the runtime, but for two kinds, which can come later than any number says: a copy in a conversation that has closed, and a copy under `order none`. If 64 newer ones of the others came since, its record has gone.
+    Such a copy **is not run**, and neither is one that comes later than the budgets allow: the step throws a `StepError`, nothing changes, and `onBreach` is told `a copy of '<id>' on '<port>', whose dedup record left the retention (<n> records): not run (Q10)`. Over HTTP
+    the answer is 500 `runtime.recorded_not_run`. Where such copies can come, give a larger `retention.records`. On a port with `redeliver` the runtime looks first at what it knows of the message's end: one whose `Ack` the broker has taken, or may have, is `ignored` with the reason `acknowledged`, also where its record has gone.
+  - **Copies that run all the same.** A copy is a new message, and runs its handler with no breach, in three cases: its id is no longer among the last `retention.ids` ids of its port (without `retention` every id is kept; `serveDurable`: `idHorizon`); it comes after the restart of a runtime that
+    keeps its state in memory (`Runtime`, `serveHttp`); or it comes in another conversation than its original (`serveDurable` does not run that one, and tells a breach).
+  - **Before 0.2.0** a runtime kept the last 64 records of each port and no other, and a copy without a record ran its handler, with no breach.
+  - **Window.** A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
     against its window before the record is looked up: a copy with one outside its window is rejected (outcome
     `rejected`, reason `window`), not replayed.
   - **The sender's part.** The original and every copy carry the same id and the same conversation key, and each
@@ -1333,7 +1341,8 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
 - **A request has an id**, the same on every retry; one without it is malformed (`BadMessage`). The first arrival runs a
   step. A later one runs nothing, whatever the clock reads: `outcome` is `replayed` with the same `reply`; `pending`
   while the request has none; or the refusal it got, with `replayed: true`. The runtime remembers a request as long as its
-  id: with `retention`, by its count, and never drops one that waits.
+  id: with `retention`, by its count, and never drops one that waits. (`retention: { ids, records }` of `new Runtime` and `serveHttp`: for each port `ids`, how many of the ids seen are kept, the oldest dropped first and none that has a record, and
+  `records`, how many `dedup` records are kept besides those that a copy within the budgets can need. A copy whose record has gone is not run while its id is kept, and is a new message once the id has gone too: so give `ids` a number that no copy comes behind. "Keys, conversations and instances", `dedup`, has the rule.)
 - **A reply is given, not sent.** `Delivery.reply` is the reply to the request just received; `Delivery.replies` has
   every reply the step sent, each with its `port`, `key` and `request` (the id), also from `fire`, `timeout` and a
   backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
@@ -2114,9 +2123,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
   date clocks, a host whose tz data differs from the program's release ("Named zones"), a client that leaves its contract or
-  a sender that is no value of its type ("In the runtime", under "Requests, reads and senders"), or a pure external answering two
-  ways under `checkPure`. Each is reported exactly once, whatever
-  found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
+  a sender that is no value of its type ("In the runtime", under "Requests, reads and senders"), a pure external answering two
+  ways under `checkPure`, or more messages lost than the port's `loss` allows (`message_lost`, below). Each is reported exactly once, whatever
+  found it (`receive`, `fire`, `timeout`, `tick`, `settle`): a deadline once per arming, a timeline once per reading that
   moved it back, the date ranges once per stretch outside them, a date clock in a named zone once per stretch in which
   the host differs (one report names the zone of all that start together), and a pure external once per pair of calls
   that disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
@@ -2153,11 +2162,21 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   recorded under, when every one was recorded. `serveDurable` gives the runtime an `onBreach` of its own when the host
   gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
   and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
-  entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
+  entry's key left out (`timer 'm[...].t'`), and one of a conversation has the key of that left out (`key ...`), since a key may be personal data; `onBreach`, `onError` and the answer give it
   whole. A line there that would have a control character, an instance's name or a message's id that a client chose, say, is
   written as the text of a JSON string (`\u001b`, `\\` for a backslash and `\"` for a double quote) and says so at its end. The message of an
   error that the runtime makes is written so too, since a host prints it: a string that a function of the host threw, with a line break in it, say, reaches `onError` as an error whose message is
   one such line. The other texts that a hook is given (a notice, a breach, the reason of `onLost`) are as they are, and so is the message of an error that the host made.
+- **Lost messages** (0.2, D-FT-10). A message of the component that settles as `lost` is counted against the `loss` of its port, and is the breach `message_lost` when it is one more than that allows: at the first one, on a port with no `loss`.
+  The checker found no run with that loss, so what it proved does not cover what comes after it. The run goes on, nothing is refused, and the verdict of `viz check` is the same. What to do: give the port a `loss` in `faults` and check the program again, or repair
+  the peer (or its URL in `peers`) that refuses the message. Counted too, on a port with `redeliver` and no `dup`: an `Ack` that the broker refused though the step sent it that took the delivery, a refused `Nack` of the last delivery whose `Ack` was taken (with no `loss` the two are
+  `ack_refused` and `nack_refused`), the sends that never arrived (past the `loss`, `broker_sends_lost`), and an `Ack` with no word after which the broker sent the message again or gave it up (past the `loss`, `answer_in_time`). With a transport of your own, which settles two answers in any order, also a `Nack` that it
+  settles as `lost` and that was sent after an `Ack` which the broker took, if a delivery came after the `Nack`. Not counted, since a run without a loss explains each of them: a message that its receiver rejected in a unit that it took, one that a contract timeout discarded, a copy that a replay sent again,
+  a message beside the answers to a broker that may have come once the broker was done with their job, and
+  a message that `serveHttp` gives up as it closes while a try of it may still be taken. The count is a lower bound.
+  **A port with no URL in `peers`** (`serveHttp`, `serveDurable`): a message on it counts as delivered only when the answer to a request has it in `events`: the step of that request sent it on the same port, in the same conversation. The client has to read it there.
+  Each other message of the port is lost: one of a timer's step, of a step that the host takes by a call of its own, of a request on another port, or of another conversation, and one whose request ended with no answer, and has none if it is sent again (it has no `Message-Id`, say). So is each one where the answers have no `events`, with `authenticate`, `cors`, reads or senders, and where the sender is a durable service of VIZ, which reads the outcome alone. Give the port a URL there. An `Ack` or a `Nack` always needs one.
+  `onLost` is called for each lost message all the same, and for each one that has no URL, also where the answer has it.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. The counter may have moved several times since the reading before, so
@@ -2339,7 +2358,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   is POSTed once the one before it on its queue is settled, whatever its retries. The proof assumes of the network, and of the receiver, that a request which the runtime gave up (no answer in time, a connection that broke, a process that ended) does not take effect after a later one of its queue. No sender can make sure of that, since a proxy or the
   receiver may still hold the request. Such a late request is a copy of a message that was taken already, unless a contract timeout discarded it, or the host or the operator settled it by their own word. So a receiver that drops a repeated `Message-Id` meets the assumption for the rest. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
-  with no peer URL is settled at once, before the call that sent it returns (near the end of the stack, where there is no room for that: in the next turn of the event loop). A settlement that the runtime cannot make then either, since the host's `retention` throws when it is read, say, is told on standard error (then at every 32nd try more) and made again after `retryDelay`, until it is made, the host settles the message itself (`runtime.settle`: `onLost` is not called then), or the adapter closes; the messages behind it on its queue wait, and so does `idle`. `onLost` is called in a turn of the event loop after
+  with no peer URL is settled at once (as lost, but for one that the answer to a request has: "Lost messages", in "Breaches"), before the call that sent it returns (near the end of the stack, where there is no room for that: in the next turn of the event loop). A settlement that the runtime cannot make then either, since the host's `retention` throws when it is read, say, is told on standard error (then at every 32nd try more) and made again after `retryDelay`, until it is made, the host settles the message itself (`runtime.settle`: `onLost` is not called then), or the adapter closes; the messages behind it on its queue wait, and so does `idle`. `onLost` is called in a turn of the event loop after
   that call, so it may deliver a fallback to the same entity, and one whose fallback is lost too keeps no request waiting; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). `idle`, `settled` and `settleMessage` resolve once `onLost` has been
   called for the messages lost, so what such a fallback delivered has been taken then; they do not wait for a promise that it returns, and its error is written to stderr. An `onLost` that sends again at every call what is lost again keeps `idle` and `close` waiting, and `settled` too when it asks the same request again on a port with `dedup`, whose replay has the id of the first. After `close`, no timer is armed and no request is started: a step run then (an
@@ -2431,7 +2450,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   takes `away` off (`undefined`) as it sends the next try. If a later message of the peer settles the unit then, the runtime tells the host by `onNotice` which messages nobody hands again. With no `away`, of this attempt or of one before, it tells nothing of that. It keeps what the attempts before said, and judges every answer when the unit is settled: one of a run that is stale by then says nothing.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
-  again in that run, and its queue waits). `serveHttp` gives that 500 too, with no such headers: its unit waits so where it has several messages, and no durable receiver has answered on its port. There the 500 of a `serveHttp` that refused a step (`"refused"` of a unit, `"violation"` of a message alone) proves that it took nothing, as its 503 `"deferred"` does (its section, above). A unit that an earlier attempt may have handed is never settled lost: while
+  again in that run, and its queue waits). `serveHttp` gives that 500 too, with no such headers: its unit, of one message or of several, waits so where no durable receiver has answered on its port. There the 500 of a `serveHttp` that refused a step (`"refused"` of a unit, `"violation"` of a message alone) proves that it took nothing, as its 503 `"deferred"` does (its section, above). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
   `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the
@@ -2531,11 +2550,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   meets it by construction (each try is one request on one connection, and nothing below the runtime sends a request
   again), a proxy that replays requests breaks it, and with any other transport the host is responsible for it. Q10's bounds: per
   port, the ids kept (`idHorizon`: any safe integer of at least 1, by default 4,096; the oldest dropped first) and
-  the `dedup` records kept beyond the model's (`recordHorizon`: any safe integer of at least 0, by default 64); a
+  the `dedup` records kept beyond those that a copy within the budgets can need (`recordHorizon`: any safe integer of at least 0, by default 64); a
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max`,
+  own (`Runtime` and `serveHttp` run it as a new message). The ids of messages that were rejected, or refused past `max`,
   are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
   horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
   that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.

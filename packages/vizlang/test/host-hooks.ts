@@ -81,7 +81,7 @@ const FAILS: Record<string, () => unknown> = {
 const TYPES = "type Id = opaque\ntype L = timeline\n";
 const PROGRAM: [string, string] = [`${TYPES}contract C { key c: Id  message Go  message Arm  message Off  message Bad  protocol { initial I  I ? Go -> I  I ? Arm -> I  I ? Off -> I  I ? Bad -> I } }
 contract B { message Out  queue 100  protocol { initial I  I ? Out -> I } }
-service S { provides u: C  requires b: B  external ok(): bool  time { timer lag 10ms }  property few: at_most 1 u?Bad }`,
+service S { provides u: C  requires b: B  external ok(): bool  faults { loss any on b }  time { timer lag 10ms }  property few: at_most 1 u?Bad }`,
 "component X for S per id: Id { var n: int[0..1000] = 0  var k: Id  var h: L  timer t  on u?Go { n = n + 1  if ok() { send b!Out } }  on u?Arm { n = n + 1  k = new  h = now(L)  start t after 20ms }  on u?Off { cancel t }  on u?Bad { }  on t { n = n + 1 } }"];
 /** a program with none of what an adapter needs a hook for: a timer that asks, and two messages of one step */
 const SMALL: [string, string] = [`contract C { message Go  message Arm  message Two  protocol { initial I  I ? Go -> I  I ? Arm -> I  I ? Two -> I } }

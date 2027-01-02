@@ -55,7 +55,7 @@ const COMP = "component X for S {\n  timer T\n  var d: D\n  on cli?Go(x) { d = n
 const hours = (zone: string, a: string, b: string) => `type D = date 1h in @${a} .. @${b} zone ${zone}`;
 const PARIS = hours("Europe/Paris", "2027-03-28T00:00", "2027-03-28T05:00");
 let made = 0;
-const gen = (types: string, comp = COMP): Promise<Generated> => loadGenerated(load(service(types), comp), tmp, `m${++made}`);
+const gen = (types: string, comp = COMP, faults = ""): Promise<Generated> => loadGenerated(load(service(types).replace(/\}\s*$/, `${faults}}\n`), comp), tmp, `m${++made}`);
 const code = (p: Pair) => generateTs(p.service, p.component, { runtime: "vizlang/runtime", sources: { service: p.serviceSrc, component: p.componentSrc } });
 const thrown = (f: () => unknown): { code?: unknown; message?: string; coded?: { values?: Record<string, unknown> } } | null => { try { f(); return null; } catch (e) { return e as Error; } };
 
@@ -504,9 +504,9 @@ function onHost<X>(zone: string | string[], skew: ((t: number) => number) | null
   try { return f(); } finally { RealFormat.prototype.formatToParts = realParts; (Intl as { DateTimeFormat: unknown }).DateTimeFormat = RealFormat; }
 }
 /** The zones of the monitor's cases are read by no other part of this test: a runtime keeps what the host has for a zone.
- *  Their rules at these instants are in every release a supported Node has. */
+ *  Their rules at these instants are in every release a supported Node has. (Over HTTP no peer is there for what the timer sends, which is then lost: the service says that it may be) */
 const gRome = await gen(`${hours("Europe/Rome", "2024-06-01T00:00", "2024-06-02T00:00")}\ntype E = date 1d in @2024-06-01 .. @2024-06-03 zone Europe/Rome`,
-  COMP.replace("var d: D", "var d: D\n  var e: E").replace("on cli?Ping { d = now(D) }", "on cli?Ping { d = now(D)  e = now(E) }"));
+  COMP.replace("var d: D", "var d: D\n  var e: E").replace("on cli?Ping { d = now(D) }", "on cli?Ping { d = now(D)  e = now(E) }"), "  faults { loss any on cli }\n");
 const PAIR = "contract C { message Ping  message Fired  protocol { initial I  I ? Ping -> I  I ! Fired -> I } }";
 const two = (a: string, b: string): Promise<Generated> => loadGenerated(load(`type A = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${a}\ntype B = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${b}\n${PAIR}\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
   "component X for S {\n  var a: A\n  var b: B\n  on cli?Ping { a = now(A)  b = now(B) }\n}\n"), tmp, `m${++made}`);

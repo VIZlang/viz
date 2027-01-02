@@ -151,10 +151,10 @@ the same entry is the same bytes everywhere). Its fields:
 | `kind` | what the commit is of: `delivery`, `unit`, `dead_letter`, `timer`, `timeout`, `settlement`, `observation`, `refusal`; `start` and `log` are reserved (2.6) |
 | `steps` | one step for each step of the model that the commit keeps, in order, whatever the kind (R1 below); their fields are in the next table |
 | `answered` | the deliveries of its input that made no step of the model: a copy that the response index or the broker's ledger answered, a report of the broker that changes nothing of the component. Each has its `port`, `key`, `id`, `outcome`, and the `reason` or the `code`. They bind nothing |
-| `settles` | the messages that it settles by a word from outside the instance: their `queue`, the outbox `keys` (none in the log of the in-process runtime), the `ids` (a copy's `ref`), and `how`: `taken`, `lost`, or `unknown`, for an answer to a broker that does not have the message any more (rule 11 of f9-redelivery-proof.md, or a count that was behind). `operator` (the `unit`, the `reason`, the instant `at`) says that the word is a person's; `rejected` and `unread` say what the receiver did with them as the transport has it, and bind nothing |
+| `settles` | the messages that it settles by a word from outside the instance: their `queue`, the outbox `keys` (none in the log of the in-process runtime), the `ids` (a copy's `ref`), and `how`: `taken`, `lost`, or `unknown`, for an answer to a broker that does not have the message any more (rule 11 of f9-redelivery-proof.md, or a count that was behind), for a message that `serveHttp` gives up as it closes while a try of it may be taken, and for one on a port with no URL that the answer to a request has (4.8). `operator` (the `unit`, the `reason`, the instant `at`) says that the word is a person's; `rejected` and `unread` say what the receiver did with them as the transport has it, and bind nothing |
 | `left` | the messages that it took off their queues with no word of a transport: their outbox `keys` and `ids`. A lazy receipt, or a late `Ack` that the broker passed |
 | `counted`, `beyond` | the copies the commit counted before a hand-off again (Theorem 1'): each copy's outbox `key` and message `id`; and, where they go past the `dup` budget or are out of place, the `id` of that finding and the number of `copies` past it |
-| `losses` | the losses that the commit counted against the `loss` budgets (Q12): the `port`, `key`, and the `id` of the message; `n`, 1 for a message of the component settled `lost`, and for a message of a broker the number of its sends that reached no step; `over`, how many of them are past the budget, and then `finding`, the id of their breach. No version writes it yet (M6d) |
+| `losses` | the losses that the commit counted against the `loss` budgets (Q12): the `port`, `key`, and the `id` of the message; `n`, 1 for a message of the component settled `lost` or an answer that a broker refused, and for a message of a broker the number of its sends that reached no step; `over`, how many of them are past the budget, and then `finding`, the id of their breach (4.8) |
 | `log` | of the kind `log`, a step whose message comes from the log of a port with `log on` (0.4-log.md): the `port`, the name of the `log`, where the message is in it, `at` (the life of the log, its layout, the piece, the offset), `held` when it was given again after a hold, and `mark` when it stands for records that are gone. No version writes it yet |
 | `readings` | for `observation`: the counters' readings the monitors kept (`observeLines`), and the ledgers' changes: data of the monitors, which bind no counter of the model (3.1) |
 | `refusal` | for `refusal`: `steps`, what was tried and is not kept, each with no `after` (the state is the one before), the last one with the outcome `violation`; and the `violation` (`kind`, `property`, and for a `runtime_error` its `message`, `where`, `code`, `values`; `copy`, the id of a copy that no `dup` is left for; `host`, when no step of the model gives it, 3.2) |
@@ -206,7 +206,7 @@ this document was reviewed (the ledger of f9-redelivery-proof.md, units over eve
 3. *A dead letter that breaks a property.* The event is a fact, so the step is made: `violated` names the properties, and the commit is a breach. The check ends there, as after any breach (Q10).
 4. *A message that the broker gave up before a worker had it* (it `expired`, was `purged` or `rejected` at the broker). No step of the model is such an end, and the declaration says that it does not happen: an entry with no step, its report in `answered`, and its breach.
 5. *A late `Ack`* (rules 9 to 11). Not an entry of its own: that the time of an `Ack` is over is an action of `U`, and the `Ack` may still be taken after it. If a later commit takes it off its queue, it is in that entry's `left`; if the transport answers, in a `settlement`. So the fate `taken` of such an `Ack` is its `env_receive` before its time was over, or rule 9 and then rule 10; and `lost` is a loss, or rule 9 with no rule 10 after it.
-6. *An answer that the broker refused, since it does not have the message.* `settles.how` is `unknown`: it was taken or it was lost, and the log does not say which. The checker has both.
+6. *An answer that the broker refused, since it does not have the message.* `settles.how` is `unknown`: it was taken or it was lost, and the log does not say which. The checker has both. A message that `serveHttp` gives up as it closes, while a try of it may be taken, is the same, and so is one on a port with no URL that the answer to a request has (4.8).
 7. *What a commit takes off a queue with no word of a transport*: `left`. On a port with `redeliver` the word may still come later, as a `settlement` of a key that was `left` before: it says what the broker did with it, and moves nothing.
 8. *A settlement by a person's word* (durable-op6.md, OU). `settles.operator`. To the checker it is a settlement as any: that the word is right is the operator's assertion, which the log keeps with its reason and its instant.
 9. *What a receiver turned away, or did not read.* `settles.rejected`, `settles.unread`. The messages left their queue all the same: nothing binds.
@@ -328,8 +328,8 @@ and the entry; it says the log or the store is damaged, not that the run left th
   one taken before on its port, or is a broker's redelivery (F9).
   *What is on record.* An id that the runtime forgot is that of a new message, and the header says how much it keeps (`idHorizon` and `recordHorizon`; in process `retention`, and with none of it every id and 64 records; of several files, the least). Ids are kept by port, whatever the conversation: each has a number, given as the
   port first takes it, also in a step that rejects it on a `requires` port or one with `dedup`, and the last `ids` numbers are there (3.2 of durable-proof.md). Each of these steps has its entry, so the checker counts the same numbers, and is exact on a port without `dedup`. On one with `dedup` a message has its record besides, and the
-  durable runtime keeps the id for as long as the record. The runtime keeps the last `records` records of the port and those that the model keeps, and which ones these are is not in the trace (3.1): so there W4 takes an id again from where its record *may* have gone, which is after `records` further messages with a record on its port
-  (and, in the durable runtime, more than `ids` ids; in process the record alone answers a copy). What it does not see there is an id that is taken again although its record was still there, past so many messages (section 9, "An id that is taken again while its record is kept"). A port with request clauses has `dedup`, and a
+  runtime keeps the id for as long as the record. The runtime keeps the last `records` records of the port besides those that the model keeps and those that Lemma D2 of durable-l0.md names, and which ones these are is not in the trace (3.1): so there W4 takes an id again from where its record *may* have gone, which is after `records` further messages with a record on its port
+  and more than `ids` ids (a copy whose record alone has gone is not run: Q10, and L0-F29 for the runtime in process). What it does not see there is an id that is taken again although its record was still there, past so many messages (section 9, "An id that is taken again while its record is kept"). A port with request clauses has `dedup`, and a
   request that it rejects has a record too.
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with (a message that is taken again, as W4 allows, has a new record, with the replies of that take); on a port with `redeliver` one `Ack` more may be among them, since the record takes the late `Ack` of its
@@ -401,7 +401,7 @@ The runtime itself reads back `first` alone, which an entry may lack, so a store
 
 **Reserved in form 1.** The kind `start`, with `instance`: the whole instance as it was at its version, with which the
 trace of an instance begins when the trace was turned on after its first step. No version writes it yet; a reader of 0.2.0 that finds one says that the trace starts
-in the middle, which it does not check, and not that it does not know the word. `losses`, for M6d. The kind `log`, with the field `log`, for a port at a log:
+in the middle, which it does not check, and not that it does not know the word. The kind `log`, with the field `log`, for a port at a log:
 a message that a step appends to a log is in its `sent` as any, and has no outbox entry.
 
 ## 3. PO4: trace checking
@@ -418,7 +418,7 @@ the queues through `sent` and `settles` instead.)
 **The `dedup` records of the component part are those the model keeps** (L0-F4): on a plain port the record of the
 client's last message (`last`), on a keyed port the records of a conversation's `last` and of the message a broker may
 redeliver (`rd`), while the conversation lives (`componentPart` in `src/runtime/trace.ts`). The runtime keeps more: every
-record its handler made, up to 64 per port (`keepRecords: true` in `src/runtime/index.ts`, its pruning by
+record that a copy within the budgets can need while its conversation lives (Lemma D2 of durable-l0.md), and up to 64 others per port (`keepRecords: true` in `src/runtime/index.ts`, its pruning by
 `DEDUP_KEEP`), or, with retention by age (M4c), until the expiry of the commit that made it. Those other records are the
 runtime's memory of the network-copy assumption (Q10, L9a), with which it answers a copy the model would still have in
 flight; they are no part of the model's state, so a drop of one, by count or by age, changes no component part, needs
@@ -637,7 +637,7 @@ committed state, so the state record is still the one the last entry's `hstate` 
 monitor's readings, its observation commit is an entry of its own, committed before the answer as any commit precedes
 its effect.) The 422 `runtime.unit_over_capacity` is a no-step answer at the receiver and a refusal at the sender: the
 sender hands the unit again within its tries, then settles it `lost`; so in the model it is a loss, which the
-sender's log explains by that settlement and D-FT-10 counts against the `loss` budget (I2-F4, M6d). The 403
+sender's log explains by that settlement and D-FT-10 counts against the `loss` budget (4.8). The 403
 `runtime.peer_unauthenticated` is no answer at the sender (the unit stays in flight, durable-op6.md 11.5), so neither
 log has an entry for it. A reentrant delivery has no entry because another step of the instance holds its exclusive
 window: an entry would be a commit between that step's read and its commit, changing the version it read (L7), and the
@@ -910,10 +910,188 @@ verdict.
 ### 4.8 Beyond the budgets: the breach gates
 
 For every monitored budget, the injector plays a schedule that exceeds it by one, and the gate requires the breach.
-Copies under Theorem 1' are monitored (M4b-2). Losses are not yet: the HTTP adapter reports a loss to `onLost`
-without comparing it with `loss` (roadmap-1.0.md D-FT-10, "gap for losses"; finding I2-F4). Decision Q12 (a) builds
-D-FT-10's count of losses (`L`, and `U` for the unknown outcomes) with M6, so that this gate exists for losses
-too. A reordering beyond its budget cannot be realized by a sender that keeps EA3 and is then a breach of EA3 (named,
+Copies under Theorem 1' are monitored since M4b-2, and losses since M6d (Q12 (a)). The breach of a loss is
+`message_lost`. Before, the durable runtime told the host of a unit settled `lost` (Lemma N of durable-proof.md), and
+`serveHttp` of a message (`onLost`), and neither compared it with `loss` (finding I2-F4). Both still tell it, each loss.
+
+**The count of losses, `L`.** There is one count for each `loss` budget. A port is in at most one. It has:
+- a message of the component that settled `lost`, but for those below. On a port with `redeliver` too, where it is no
+  answer to the broker: the `lose` of a message beside the `Ack` spends a `loss` as any other;
+- on a port with `redeliver` and no `dup`, of the answers to the broker these two by their own word. An `Ack` in time (one of the
+  step that took the delivery) which the broker refused, also one that a `dedup` record gives again: it ends the
+  message, and no run has it lost without a `loss`. And a `Nack` of the last delivery that was refused, once the `Ack`
+  of that same delivery is taken, before it or after. By itself such a `Nack` shows nothing: it may have come when the
+  time of its delivery was over, and a sound broker refuses it then. With no `loss` on the port the two are the breaches
+  `ack_refused` and `nack_refused` already (f9-redelivery-proof.md 9.4), and are not told a second time;
+- on the same ports, such an `Ack` in time that has no word yet, or that the broker did not know, once the broker sends
+  the message again or gives it up ("The `Ack` that is not heard of", below);
+- on the same ports, where they keep an order, a `Nack` that settled `lost` behind the `Ack` of a later step, once the
+  broker is known to have been done with the message before it came ("The `Nack` behind a slow `Ack`", below);
+- on a port with `redeliver`, the sends of a message that reached no step: the `holes` of f9-redelivery-proof.md 9.4,
+  which spend the same budget. They are in the one count: with two counts a port would have its budget twice.
+
+Not in it is what some run of the model has without a `lose` that spends: a message that its receiver rejected in a unit
+that it took (rule 2: the peer ignores it); a copy that a replay sent again (a receiver ignores it, taken or not), but
+for an `Ack`, above; what is stale at a broker (rule 8 of f9-redelivery-proof.md 1: taken with no effect), and an `Ack`
+that its step sent after a `Nack` of the last delivery, which is stale where the broker took that `Nack`; a message
+beside the answers that the broker may have had only once it was done with its job: behind an `Ack` or the `Nack` of the
+last delivery, or, where the port keeps no order, beside an `Ack` with no word yet, or after the last delivery where the
+port has a `dup`; a late `Ack` (rule 9 there: its `lose` spends nothing); a `Nack` before the last delivery; and what
+a contract timeout discarded.
+
+*One sum.* A delivery can show a send before it that reached no step and an `Ack` that was lost. Each is held against what
+the others left of the `loss`, in the order in which they are told: the sends first. (They were counted last, and the one
+past the budget was told to nobody: shown, with `loss 1` and `dead_letter 3`, by delivery 1, its `Ack` with no word, and
+delivery 3.) `test/ledger-source.ts` reads in the source that no place takes a loss off the budget without looking whether
+it is past it, and the scripts of `test/f9-runtime.ts` that no entry of the trace has an `over` with no breach.
+
+A breach is told when `L` is greater than `loss`, and for a port with no budget at the first loss. That is EA2 broken:
+no run of the model has that loss. The entry of the trace has the losses that its commit counted, in `losses`.
+
+**The `Ack` that is not heard of.** Take `dead_letter 2` and `loss 1`, and a handler that sends its `Ack` at once. The
+first `Ack` is refused. The lease on delivery 2 ends while the second `Ack` is on its way. So the broker gives the
+message up, reports that, and then refuses the `Ack`. That is the usual order of a real broker, and `never
+jobs~DeadLetter` is proved of this program. The word `lost` comes too late here: with the report the message is over,
+and no run of the model has that report.
+
+So the broker's own message counts. Where a delivery of a message comes, or its report, and the step that took the
+delivery before made its `Ack`, then the broker did not take that `Ack` in time: it would have been done with the
+message. Either the `Ack` was lost, or it came after that delivery's time, which `answer_in_time` excludes
+(f9-redelivery-proof.md, A11). The first spends one `loss`, and the runtime counts that. Where none is left only the
+second is left, or a loss past the budget, and the breach is `answer_in_time`.
+- *When.* In the commit of the delivery, the report, or the dead letter that the next message of the key shows. The
+  breach is in the entry of that commit, beside the event. So the runs that the verdict covers end *with* that entry: a
+  property that its event breaks is broken in the entry that has the breach, and never before. A delivery whose step is
+  not made (it is deferred, refused, or throws) shows nothing until it comes again.
+- *Once for an `Ack`.* The mark is in the stored ledger, beside the answer, so it is there after a stop.
+- *What its word does later:*
+
+| The word, after the count | What it says | What the runtime does |
+|---|---|---|
+| `lost` | it was lost, or refused since its time was over | nothing: it is counted |
+| `taken`, and the message is not over | the broker took it after it had sent the message again, so it was late | the breach `answer_in_time`, if it was not told with the delivery. The budget explained the delivery. It does not explain that the broker is done with the message while the component works on it again. The count stays: after this breach no run is left that it could be right for |
+| `unknown`, and the message is not over | the broker does not have the message: it took this `Ack` late, it gave the message up, or it took the `Ack` of a later delivery | the message ends as it does after each `unknown`. The breach `answer_in_time` where the last two cannot be: no other `Ack` of the message has its word to come, and the sends that are left are more than the `loss` that is left, or the port has no `dead_letter` |
+| any, and the message is over | nothing that a step reads | nothing |
+| none | | nothing more: the count stands |
+
+  A breach that was told is right after each of them: `lost` is a loss past the budget or a late `Ack`, `taken` is a late
+  one, and `unknown` leaves both. Only which of the two it was can differ, and the text of the breach names both.
+- *Not on a port with `dup`:* the broker may send past what is on its way, with nothing lost. Not for a delivery with
+  no count, which looks as a retry does; not for an `Ack` behind the `Nack` of the last delivery; and not where the
+  message was over once and the enqueue has no name. Those are the conditions of f9-redelivery-proof.md 9.4.
+- *No honest peer is blamed.* `test/inject-words.ts`, which comes with the injector, plays every run of 13 programs up to a bound, with the words of the
+  transport in each order that is possible: at once, after any later delivery or report, never, and `unknown` once the
+  broker has the message no more. Within the budget nothing is told, and what is counted is what the model lost. With
+  one loss more the breach is told once, in the commit that shows that loss.
+
+**The `Nack` behind a slow `Ack`.** The step of delivery 1 sends nothing, and a later step sends its `Ack`, whose word is
+slow. The time of delivery 1 ends, and the broker sends the message again. The step of delivery 2 sends a `Nack`, and
+that settles `lost`. Delivery 3 comes and makes its step. Then the word of the `Ack` comes: `taken`. With no `loss` on
+the port no run of the model has these deliveries and this end, and no rule above sees it.
+
+It was the network that lost the `Nack`, and no broker refused it. In order the `Ack` came to the broker first. The word
+`taken` says that the broker was done with the message by it, and `unknown` that it was done with it before. So it did not
+have the message when the `Nack` came, and it had nothing to refuse. (A second try of the `Ack` after the `Nack` was
+handed would say less. The transport makes none: f9-redelivery-proof.md 9.7.) So each such `Nack` spends a `loss`:
+- *when:* in the commit of the word of the `Ack`, or of the next message of the key, if that comes before the word and
+  the broker can only have taken the `Ack`. The breach is `message_lost` where no `loss` is left. Where the broker may have
+  given the message up instead, the next message waits for the word already (f9-redelivery-proof.md 9.4, L3);
+- *not where the `Ack` settles `lost`.* Then the broker had the message, and may have refused both, each after its time;
+- *not where no delivery made its step after the `Nack`.* In the model the `Nack` is then still on its way when the
+  broker takes the `Ack`, and is taken as a stale one (rule 8), with nothing lost;
+- *not for a later `Ack` in place of the `Nack`*, if a later step sent it too: its time may have been over (rule 9);
+- *for the `Nack` of a later step too.* With a place for each key the model has a run with the same deliveries and no
+  loss: delivery 3 was on its way before that `Nack` was sent. Where another key had the one place in between, it has
+  none. The network did lose an answer in both, and the port does not declare that, so nobody honest is blamed;
+- *where:* in process alone. `serveHttp` and `serveDurable` hand an answer over once the one before it has its word.
+
+`test/inject-words.ts` has a case for each of these. And it plays every run of up to 12 actions of a program whose later
+step sends the `Ack`, with `dead_letter` 3, 4 and none, on a port with `loss 1` and with none, as for the `Ack` above.
+
+**A port with no URL.** Both adapters take a port that `peers` has no URL for, and hand nothing over there. The
+plainest client works so: it sends a request, and reads in `events` of the answer what the step sent. So not each
+message of such a port is lost. One question decides: was the message in an answer that somebody may have read? The
+adapter puts the request on the options of the entry that takes it (`readBy`, src/runtime/left.ts), and the runtime marks
+the messages that this step sends on the port of the request, in its conversation (`inAnswer`), on a port with
+`redeliver` too, but for an `Ack` and a `Nack`. The mark is on the options, and nowhere that a step could find by the name
+of its instance: a message that the host gives the same instance meanwhile, from `onBreach` say, has options of its own.
+A marked message settles as `unknown`: the peer may have read it, a run of the model in which it took it explains all
+that follows, and nothing is counted (`L` stays a lower bound). With `attempts: 0` too, where no try asks for the URL.
+Each other message of the port settles as `lost`, and counts:
+
+| The message | The answer | |
+|---|---|---|
+| of the step of a request on this port, in this conversation; also of each message of a unit that is taken | has it in `events`, and a repeat that is answered from a record has the same text. A step that throws after its commit is answered by its delivery, so that answer has it too | no loss |
+| of such a step, where the host gives `authenticate` or `cors`, or the program has reads or senders | has the outcome alone (item9-proof.md 3.9) | a loss |
+| of such a step, where the sender is a durable runtime (`Viz-Store`, `Viz-Generation`) | has it, and the sender reads the outcome alone | a loss |
+| of the step of a request on another port, or of another conversation | has it, and it is for somebody else | a loss |
+| of the step of a timer, a timeout or a call of the host, also one for the same instance while it takes a request | there is none | a loss |
+| of the step of a request whose answer was never sent: the host closed `serveHttp` within the step. Or the store of `serveDurable` threw at the read after the commit, and the request has no id, or is of a port that the component requires: the same request again is another message, or is discarded | there is none, and there will be none | a loss |
+| the same of `serveDurable`, where the request has an id on a port that the component provides | the same request again has it, from the record | no loss: nobody knows whether it comes again |
+| of the step of a request whose connection broke | was written, or may have been | no loss: nobody knows how much of it was read |
+| an `Ack` or a `Nack` to a broker | has it, and a broker takes one by its own request alone (`Answers-Message`) | `ack_refused`, `nack_refused` |
+
+The durable runtime keeps the mark in memory, from the commit of the step to its settlement. A later run of the store does
+not have it, and does not need it to be right: it settles no unit `lost` that an earlier run may have handed (Lemma U of
+durable-proof.md), so it counts nothing. The unit then stays in flight until the peer's next message shows that it was
+taken. Until then the run reports it once as a unit that is handed again beyond `dup`, though nothing was ever handed.
+Open item, older than this count, with its solution: on a port with no URL such a unit settles as `unknown`, by the input
+that its commit record has. `test/unit-http.ts` (`homeless`, and `unheard` for an answer that nobody can have) has each row of the table over HTTP on both hosts.
+
+**Who is told.** A settlement finds a loss, so the result of no step has the breach. `onBreach` is told, in the durable
+mode with its id. A host with no `onBreach` reads it on standard error under both adapters, and `Runtime.settle`
+returns it to a host that settles by itself (docs/spec.md, "Breaches").
+
+**`L` is a lower bound.** Where the port has a `dup` too, an `Ack` in time that is refused, or not heard of, has a second explanation: the
+broker sent the job again past what was on its way, for a `dup`, and the `Ack` was stale when it came. So the answers to
+a broker are counted only on a port without `dup`, and a run beyond the budget can go untold there. Open item, with its
+solution: count the two budgets together. With `a` the `Ack`s
+in time that were refused, `l` the other losses, and `c` the copies that are counted against `dup`, some run of the
+model explains what was seen if and only if `l <= loss`, `c <= dup` and `l + c + a <= loss + dup`. Its proof obligation:
+that no other rule ties an `Ack` to one of the two.
+
+A message beside the answers stays out of the count in two cases where its loss is known in the end: an `Ack` that could
+have ended its job had no word when the broker refused the message, and turns out to be lost too; or its job was
+reported as a dead letter before its word came. Open item, with its solution: the record of that `Ack` names such
+messages, as it does a `Nack` behind it, and they count with the word `lost`; and at the report each message still on
+its way, which no answer before it can have made stale, is marked as one whose refusal is a loss.
+
+The sends of a message that is over stay out of it too. A send that comes after the `Ack` of its message makes no step
+(f9-redelivery-proof.md 9.4, L4). Those between it and the last one that came are held against the `loss` that is left,
+with the breach `acknowledged_again`, and taken off it nowhere. So with `loss 1` a broker can lose one such send of each
+message, and nobody is told. Open item, with its solution: the record of the end keeps the last count that was held
+against the budget, as it keeps the last one that came for a message that is `presumed`, and each later send spends what
+is new.
+
+One more is for a transport of the host's own alone, which says of a later message that it was taken, and then of an
+earlier one of the same queue that it was lost. In order the first word settles both, so the second finds nothing, and
+is not counted. Both adapters hand over one message of a queue at a time. Open item, with its solution: the id of a
+message that left its queue so is kept until its own word comes, as that of an answer to a broker is.
+
+**Why there is no count of unknown outcomes.** D-FT-10 has a second count, `U`: the requests whose outcome is not known
+and that the sender *gave up*. With it the budget would be "unconfirmed" where `L + U` is greater than `loss`. One sender
+of 0.2 gives such a message up: `serveHttp`, in `close()`, when a try of the message had no answer. The message leaves
+its queue, `onLost` is told, and its reason says that the message may have been taken. `L` does not count it, since a
+run in which it was taken explains it. The entry of the trace has `unknown` for it (2.2, 6). After `close()` the adapter
+takes no request and sends nothing, so such messages are in the last entries of the trace, and a reader that needs `U`
+counts them there. The runtime keeps no count of them, and says "unconfirmed" nowhere. No other sender gives one up:
+- the publisher settles a unit `lost` only when no attempt of it can have reached the receiver (Lemma U of
+  durable-proof.md 3.5). Any other unit stays in flight, and is handed again for as long as the run goes on, and by the
+  next run. In flight is a state of the model, and a run in which the message is taken later explains it. Played over
+  `serveDurable` with `attempts: 3`: the answer of the first try is dropped, and each later try is answered 404. The
+  unit is in flight after 8 requests, and no loss is told. With 404 at each try from the first on, it is settled `lost`
+  after 3;
+- `serveHttp` does the same with a message until it closes, since L0-F19 of durable-l0.md;
+- a contract timeout takes a message off its queue, whatever its outcome. The model does so too, with no fault;
+- the word of a person (`settleUnit`, `settleMessage`, `settle`) is the assumption OU of durable-proof.md: `lost` says
+  that nobody took the message and nobody will. So it is a loss that is known, in `L`.
+
+The second count comes back with the first sender that goes on after it ended a message whose outcome it does not know: an option to give
+a unit up after a time or a number of tries, or a transport of 0.4 that keeps nothing of a message that it could not
+confirm. Such a settlement is a word of its own, neither `taken` nor `lost`, and `U` counts it at the place where it is
+made.
+
+A reordering beyond its budget cannot be realized by a sender that keeps EA3 and is then a breach of EA3 (named,
 not monitored: a sequence number per queue would monitor it, N6 in 0.4).
 
 ## 5. Measurement
@@ -990,7 +1168,8 @@ these rest):
 | the injector respects EA6 | by construction | it makes no network copy of the component's messages on a port where the runtime counts copies, in a run with crashes or dropped answers |
 | measurement changes nothing the runtime does | proven, for an observer whose calls return | Lemma M; gated by G12; an observer that never returns is an open item (section 9) |
 | measured numbers | outside every proof | reported, not promised |
-| the loss budget at runtime | monitored (Q12 (a)): D-FT-10's counts `L` and `U`, built with M6d; until M6d an open item (I2-F4) | the breach when `L` exceeds `loss`; the budget reported unconfirmed when `L + U` does |
+| the loss budget at runtime, for the messages of the component and a broker's sends | monitored (Q12 (a)): D-FT-10's count `L`, a lower bound on a port with a `dup` too. Its count `U` is not kept: in 0.2 only `serveHttp` has one, as it closes (4.8) | the breach `message_lost` when `L` exceeds `loss` |
+| the loss of a peer's message to the component, on a port without `redeliver` | assumed, named (EA2): the component cannot see it | none |
 | reordering beyond the budget on a queue to the component | assumed, named (EA3) | a sequence number per queue (N6, 0.4) |
 
 ## 7. Gates, and the mutations that show each bites
@@ -1109,8 +1288,9 @@ stands.
   sender) is still an effect, and a violation of a proved program, which Theorem 1 says cannot happen, leaves no trace
   for the checker. Decided: Q3 (a), a refusal entry committed before the answer (M6b).
 - **I2-F3. Records are deleted before any export** (2.3). Closed by M6b: the exporter and D3, Q2 (a).
-- **I2-F4. Losses are not counted against `loss`** (4.8; D-FT-10's gap). Proposed: build D-FT-10's two counts with M6d
-  (Q12), so that a run beyond the `loss` budget is a breach, and the breach gate of 4.8 exists for losses.
+- **I2-F4. Losses are not counted against `loss`** (4.8; D-FT-10's gap). *Closed with M6d* (Q12 (a)): a run beyond the
+  `loss` budget is the breach `message_lost`, and the breach gate of 4.8 (`test/inject-beyond.ts`)
+  plays it once the injector is there.
 - **I2-F5. The chain of entries cannot be verified** (2.4, W2). Closed by M6b with (a) below. `prepare` (`src/runtime/store/rule.ts`) takes a
   commit's `hstate` over the state record it writes with its own commit's `live` entry left empty (that entry holds the
   hash of the commit record, which holds `hstate`), and the next commit's `hprev` over the state record it read, with
@@ -1184,7 +1364,7 @@ stands.
 - **The horizons of a run that exported nothing** (2.4, W4). The header says how many ids and records a run keeps, and W4 takes the least of the files. A run that keeps few, takes steps and exports none of them has no file; if the next run keeps more and exports those steps, its header says more than the run that made them kept, and W4 may refuse an
   id that had been forgotten, which is a trace that the runtime wrote (shown: `a`, `b`, `c`, `a` on a `requires` port under `idHorizon` 1, exported by a run with 99). Ways to close it: (a) the entry of each start, or the first entry of a run, names the horizons (a field that W4 reads, so a new number of the form, or one that goes with a new kind, 2.6); (b) the run writes its header as it starts, with no entry, so that each run with a trace has a file;
   (c) the horizons go into the store's manifest, and the exporter writes a header line wherever they change. **Recommended: (b)**, which changes no form: a file may have a header and no entry already. Until then a store whose horizons are made larger is to be exported to the end before the change.
-- **An id that is taken again while its record is kept** (2.4, W4). On a port with `dedup` W4 takes an id again once `records` further messages of the port have a record. The runtime may have the record for longer: it counts only those that the model does not keep, and the model keeps one for as long as its message is the last of its conversation.
+- **An id that is taken again while its record is kept** (2.4, W4). On a port with `dedup` W4 takes an id again once `records` further messages of the port have a record. The runtime may have the record for longer: it counts only those that the model does not keep and Lemma D2 of durable-l0.md does not name, and the model keeps one for as long as its message is the last of its conversation.
   A runtime that ran such a copy, which it has to answer from the record, would leave a trace that W4 takes, and in which the copy is a new message with an old id; that the runtime answers it is what G1 and G1' compare (case 5 of durable-proof.md 4.6), and not the trace. Proposed: W4 counts as the runtime does (`pruneRecords`). The component parts say which
   records the model keeps, but for a conversation that ends at a settlement, whose record leaves the part with no step (shown: a keyed port with no record kept, where the last part has the record of a message that is rightly taken again after the settlement of its answer): so the rule needs the end of a conversation as well, from the settlements and the protocol.
 - **Pauses** (D-FT-8: "the gates inject crashes, not pauses"). Proposed: the `pause` directive of 4.2, with and without
@@ -1300,7 +1480,9 @@ durable-proof.md 2.1, 2.2 and 5.6 amended when it lands.
 - **Q12. The loss budget at runtime** (D-FT-10, I2-F4). (a) Build its two counts (`L` known losses, `U` unknown
   outcomes given up on) with M6d, the breach when `L` exceeds `loss`, the budget reported unconfirmed when `L + U`
   does. (b) Leave it to its roadmap row, and play no breach gate for losses in M6. **Recommended: (a)**: without it, a
-  run beyond the `loss` budget is outside the verdict and unreported.
+  run beyond the `loss` budget is outside the verdict and unreported. *Narrowed with M6d*: only `L` is built. The one
+  sender of 0.2 that gives up an outcome that it does not know is `serveHttp` as it closes, and its trace says so (4.8
+  has that, and where the second count comes back).
 - **Q13. The measurement interface.** (a) The observer of section 5 (write-only, its errors caught), with scripts that
   print `viz-measure/1`, off by default. (b) Scripts only, measuring from outside the process. **Recommended: (a)**:
   per-step numbers need the runtime's events, and Lemma M makes the observer harmless.

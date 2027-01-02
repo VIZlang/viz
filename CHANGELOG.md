@@ -171,6 +171,10 @@ come for a service that is not `durable`, which it did not in 0.1.
 
 - **An error of your `schedule`, `unschedule` or `onBreach` after the step was taken no longer gives a 500.** The sender gets
   the answer of the step. `onRequestError` gets the error, with the first one as its `cause`.
+- **A lost message is a breach, `message_lost`, when the port has no `loss` in `faults`, or more are lost than it says.** `onBreach` is told, or else standard error, and `onLost` as before.
+  `viz check` did not cover a run with that loss. Nothing stops. Declare `loss` for the port and check the program again, or repair the peer.
+  If `peers` has no URL for a port, a message on it counts as delivered only when the answer to a request has it in `events`: the step of that request sent it on the same port, in the same conversation.
+  Your client has to read it there; an answer has no `events` with `authenticate`, `cors`, reads or senders, and the message is lost then, as is any other on such a port.
 - `onRequestError` gets each error of a function of the host, by default on standard error.
 - A refused step of a timer goes to `onError` as a `RefusedStep`. A clock that throws no longer ends the process: the timer is tried again.
 - `serveHttp` rejects when it cannot listen. In 0.1 the promise stayed open, and the error had no handler.
@@ -192,7 +196,10 @@ come for a service that is not `durable`, which it did not in 0.1.
 - **A delivery to an entity from inside a step of the same entity throws** `runtime.reentrant_delivery`. In 0.1 one of the two steps could be
   lost. Deliver after the call returns.
 - **Settle a message by `m.ref ?? m.id`.** A copy from a `dedup` record now has the id of the first message. `settle(entity, port, id, how)`
-  takes `"taken"` (the default) or `"lost"`.
+  takes `"taken"` (the default) or `"lost"`. A message settled as `"lost"` is a breach, `message_lost`, when that is more than the `loss` of the port allows. `onBreach` is told, and `settle` returns it.
+- **A copy on a port with `dedup` whose record has gone is not run.** `receive` throws a `StepError`, `onBreach` is told, and nothing changes. `serveHttp` answers 500 `runtime.recorded_not_run`. In 0.1 the handler ran
+  again, with no word. It can happen in a conversation that has closed, and on a port with `order none`, once 64 newer messages came. If yours has such copies, give `retention.records` a larger number.
+  An id that you use again for a new message is refused in the same way, however late it comes, where you give no `retention`. In 0.1 it ran once 64 newer messages had come. Give each message an id of its own, or a `retention.ids` after which an id is free again.
 - **Each breach is told once**, so a second `tick` no longer gives it again. `tick` calls `onBreach` too, and then without a delivery. A step that throws after
   it found a breach throws a `StepError`, with the first error as its `cause`. A step outside the range of the dates, and two answers of a pure external under
   `checkPure`, are breaches too.
@@ -309,7 +316,10 @@ come for a service that is not `durable`, which it did not in 0.1.
 - `new` could give one value to two entities, where your `fresh` itself delivered a message to another entity. If you give `fresh`, look at its values again: that they never repeat is not
   enough, as none may be one that a peer sent before. A count alone (`#id-1`, `#id-2`, …) does not keep this.
   The runtime now refuses a step that gets a value that the instance holds already (`runtime.new_not_fresh`), where the two were one value before. [Spec](docs/spec.md#generating-code-and-running-it)
-- `dedup` could forget a record too soon, so that a copy ran its handler again. A pure external could be asked again.
+- **A copy on a port with `dedup` could run its handler again**, once 64 newer messages had come to the port. The runtime kept the last 64 records of a port. It now keeps, while a
+  conversation lives, each record that a copy within its `dup` and `reorder` budgets can need. What `viz check` proved of the component held all the same. What did not hold is that a
+  message is handled once, and its sender got a second answer, with an id of its own. [Spec](docs/spec.md#keys-conversations-and-instances-01), [proof](docs/design/durable-l0.md).
+- A pure external could be asked again.
 - A timeline could take a step that the checker does not have, with counters near 2^53.
 - A counter that moved back twice between two steps, each time within `back R max N`, was told as a breach. The runtime now counts the fewest moves that a fall needs. Once more than
   `max` were needed, each later fall is a breach too.

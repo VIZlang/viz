@@ -86,6 +86,10 @@
 // conversation on a keyed port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled, so retries never reorder a queue
 // (L0-F2). A `key exchange` port is one queue, so an exchange waits for the messages of the one before it.
+// With no URL for its port a message is never sent: it is settled at once, and told to `onLost`. It is a loss (`message_lost` past the
+// port's `loss`), but for one that the answer to a request has: a client that gives no URL of its own reads there, in `events`, what the step of its
+// request sent on that port, in that conversation (`inAnswer`, ./left.ts). The answer of a program with reads or senders, or with `authenticate`
+// or `cors`, has no events, and a durable service of VIZ reads the outcome alone: there such a message is a loss as any other.
 //
 // A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
 // ./http-frontend.ts instead: GET for a read, and answers that say only what the caller may know.
@@ -101,9 +105,9 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { UNIT_PATH, answerOf as stepOf, boundary, contentOf, fromDurable, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, toldOf, unitAnswered, unitNames, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, refusing } from "./hooks.js";
+import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, ofSteps, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
-import { handedOf, leftOf, offEarly } from "./left.js";
+import { handedOf, inAnswer, leftOf, offEarly, readBy, readThere, type Reader } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
 import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -114,7 +118,8 @@ export interface HttpOptions extends FrontendOptions {
   port?: number;
   host?: string;
   /** the base URL of the peer of each port, where the runtime POSTs what it sends there: read at each try. A new URL must be the
-   *  same receiver's, with its record of ids: a try sent to the one before may still be taken there */
+   *  same receiver's, with its record of ids: a try sent to the one before may still be taken there. A port with none: its client reads what the step of its request sent it in the
+   *  answer, in `events`, and each other message of the port is lost (`message_lost`) */
   peers: Record<string, string>;
   /** the tries after which a message is given up, when none of them can still be taken: each was answered as not taken, or never
    *  left (default: none, it is sent until it is answered, or its peer's next message shows that it came). One with a try whose outcome is not known is sent on all the
@@ -126,7 +131,7 @@ export interface HttpOptions extends FrontendOptions {
   /** ms before a try with no answer is ended (default 10,000): its outcome is not known */
   timeout?: number;
   /** a message sent that is lost: refused by its receiver (a 4xx that is no answer of the protocol, a 307 or 308), given up
-   *  after `attempts`, with no peer URL for its port, or one that cannot be used, settled as lost by `settleMessage`, or not settled at `close` (then a try
+   *  after `attempts`, with no peer URL for its port (also where the answer to a request has it, and it is no loss), or one that cannot be used, settled as lost by `settleMessage`, or not settled at `close` (then a try
    *  of it may still arrive, as `why` says): called once it is settled, in a turn of the event loop after the call that sent it returns, so it may deliver to the same entity, and one
    *  that sends again what is lost again keeps no request and no timer waiting; `idle` and `settled` do not wait for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
@@ -174,7 +179,8 @@ class Told {
   private readonly given = new WeakSet<object>();
   /** `guard` makes each call of a hook, `call`, and says what an error of it does (by default it is the caller's) */
   constructor(private readonly guard: (hook: string, args: unknown[], call: () => void) => void = (_hook, _args, call) => { call(); }) {}
-  has(x: object): boolean { return this.given.has(x); }
+  /** (of a unit: what each of its steps told) */
+  has(x: object): boolean { const its = ofSteps.get(x); return this.given.has(x) || (!!its?.length && its.every((y) => this.given.has(y))); }
   /** the hook `tell` of `host` (none: none), called as its method, and noted */
   by<A extends object, R extends unknown[]>(host: object, tell: ((entity: string, x: A, ...rest: R) => void) | undefined): ((entity: string, x: A, ...rest: R) => void) | undefined {
     return tell && ((entity, x, ...rest) => { this.given.add(x); this.guard(Array.isArray(x) ? "onBreach" : "onViolation", [entity, x, ...rest], () => { tell.call(host, entity, x, ...rest); }); });
@@ -482,7 +488,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
    *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
    *  whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void; /** a try of it may have reached its peer: one was begun, and was not one that made no connection */ begun?: boolean };
+  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void; /** a try of it may have reached its peer: one was begun, and was not one that made no connection */ begun?: boolean; /** the answer to the message of its step has it, for the peer to read */ answered?: boolean };
   const flights = new Map<string, Flight>();
   /** those that are `back`, by entity (none: no entry) */
   const again = new Map<string, Set<Flight>>();
@@ -517,7 +523,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
-    let absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
+    // `known`: what became of it, where it is given up
+    let known = true, absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, homeless: boolean | undefined, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
     const own = o.ref ?? o.id;
@@ -543,6 +550,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       unread = false;
       try { base = peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       const unfit = base === undefined ? undefined : unfitUrl(base);
+      homeless = base === undefined && !unread;
       if (base === undefined) { if (!unread) { over = true; why = `no peer URL for port '${o.port}'`; } }
       else if (unfit) { over = true; why = `the peer URL of port '${o.port}' cannot be used: ${unfit}`; }
       else {
@@ -564,7 +572,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (turn.word) break;
       if (settledBy(flight)) { end = "gone"; break; }
       if (over && !open) break;
-      if (closed) { why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
+      if (closed) { known = !open; why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
       if (turn.req) {
         const had = flight.begun;
         const late = setTimeout(() => turn.cut.abort(new DOMException("the try had no answer in time", "TimeoutError")), Math.min(timeout, MAX_WAIT));
@@ -611,6 +619,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         notice(`message '${o.id}' (${o.msg} of '${o.entity}' to port '${o.port}') is not settled after ${tries} ${tries === 1 ? "try" : "tries"}: ${why}. ${open ? "A try of it may still be taken, so it" : "It"} is sent again ${deferred ? "when its receiver asks" : `after longer and longer waits, up to ${Math.max(1, retryDelay) * 2 ** LONGER} ms`}, and those behind it on its queue wait; once it is known what became of it, settleMessage ends this`);
       }
     }
+    // (with no try, `attempts` 0, nothing has asked yet whether the port has a URL)
+    if (homeless === undefined && flight.answered) try { homeless = peerUrl(opts.peers, o.port) === undefined; } catch { homeless = false; }
     // (the host settled it after an answer that ends it had come, and before this: it knows, and is told nothing)
     if (end === "lost" && !turn.word && settledBy(flight)) end = "gone";
     turns.delete(o.id);
@@ -626,7 +636,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       for (let cuts = 1; ; cuts++) {
         try {
           // (PO11: what it found has no caller to hear of it)
-          const { breach } = runtime.settle(o.entity, o.port, own, absent ? "unknown" : end);
+          // (with no URL its peer reads it in the answer, and whether it did nobody says)
+          const { breach } = runtime.settle(o.entity, o.port, own, absent || (homeless && flight.answered && end === "lost" && !turn.word) ? "unknown" : end, known || !!turn.word || end !== "lost");
           tellFound(o.entity, breach);
           break;
         } catch (e) {
@@ -776,7 +787,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: offEarly.has(o) ? "settled" : undefined };
+      // (`answered`: the request that the step is of waits for its answer now. Where the host closed the adapter within the step, it gets none)
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, answered: inAnswer.has(o) && !closed, left: offEarly.has(o) ? "settled" : undefined };
       flights.set(flight.id, flight);
       let run: Promise<void>;
       if (!waiting) {
@@ -883,6 +895,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         return;
       }
       const errors: unknown[] = [], tellErrors = () => { for (const e of errors) reportTo(opts, e, (req.url ?? "").split("?")[0], { method: "POST", entity, port, event: msg }); };
+      // (a durable sender reads the outcome alone)
+      const reader: Reader | undefined = fromDurable(req.headers) ? undefined : {};
       /** the answer to an entry that threw `e` */
       const threw = (e: unknown): void => {
         tellErrors();
@@ -892,6 +906,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const cause = causeOf(e);
         const mine = !ofHost(e), breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
         if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        // (a VIZ sender takes the code for an outcome that nobody can tell, and does not send the message again)
+        if (runtime.recordedNotRun(e, entity)) {
+          reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach });
+          if (!hookOf("onBreach")) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
+          return;
+        }
         const its = mine && ownRefusal(cause);
         reply(500, { outcome: "error", error: its ? describeThrown(cause) : STEP_FAILED, ...breach });
         if (!its) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
@@ -901,7 +921,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         let a: ReturnType<typeof unitAnswered>;
         try {
           a = unitAnswered(runtime, kept, { entity, port, msgs, ...key, by: [] }, broker,
-            { body: (d, of) => deliveryBody(d, port, of), status: statusOf, run: (rest) => stepOf(() => within(errors, () => runtime.receiveUnit(entity, port, rest, key)), (e) => runtime.unitDespite(entity, e), (e) => { errors.push(...errorsOf(e)); }) });
+            { body: (d, of) => deliveryBody(d, port, of), status: statusOf, run: (rest) => stepOf(() => within(errors, () => runtime.receiveUnit(entity, port, rest, readBy(reader, { ...key }))), (e) => runtime.unitDespite(entity, e), (e) => { errors.push(...errorsOf(e)); }) });
         } catch (e) { threw(e); return; }
         tellErrors();
         for (const d of a.met) tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
@@ -915,7 +935,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       let d: Delivery;
       try {
         const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
-        d = stepOf(() => within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of))), (e) => runtime.takenDespite(entity, e), (e) => { errors.push(...errorsOf(e)); });
+        d = stepOf(() => within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, readBy(reader, of)))), (e) => runtime.takenDespite(entity, e), (e) => { errors.push(...errorsOf(e)); });
       } catch (e) { threw(e); return; }
       tellErrors();
       tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
@@ -1157,7 +1177,7 @@ export function scheduledName(t: Scheduled): string {
 //     told at the third (L0-F27: `isRefusal`). It is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, or a 3xx of it
-//     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
+//     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, a `serveHttp` too, an answer that vouches for nothing, below): its outcome is then not known, it
 //     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. While its receiver goes
 //     on refusing a unit no refusal settles (an earlier attempt may have reached it, durable-proof.md 3.5, Lemma U), each
 //     wait is twice the one before, up to 1,024 times `retryDelay`; one answered `runtime.recorded_not_run` is not
@@ -1209,7 +1229,8 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   unnamedCallers?: boolean;
   port?: number;
   host?: string;
-  /** the base URL of the peer of each port */
+  /** the base URL of the peer of each port. A port with none: its client reads what the step of its request sent it in the answer, in
+   *  `events`, and each other message of the port is lost (`message_lost`) */
   peers: Record<string, string>;
   /** tries for each hand-off (default 3), ms between tries (default 200), ms before a try is given up (default 10,000) */
   attempts?: number;
@@ -1568,7 +1589,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const wakes = new Set<ReturnType<typeof setTimeout>>();
+  const wakes = new Set<{ timer?: ReturnType<typeof setTimeout> }>();
   /** `peerAuth`, read once the runtime is made (its ports are the service's) */
   let auth: Auth = { mode: "default", peers: new Map(), ports: new Map() };
   /** a notice of the adapter (durable-op6.md 11): to `onNotice`, or else to standard error; one that throws, or returns
@@ -1762,6 +1783,8 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) h.words = "the port has no peer URL";
+    // (one that the answer to the message of its step has is no loss: the peer reads it there)
+    if (!base && inAnswer.has(h)) readThere.add(h);
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
     const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
@@ -1777,7 +1800,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
     const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
-    const run = (async () => {
+    // (the tries begin in a turn of their own, and only once this function has done all else: an error before that sent nothing, and the runtime hears it as the transport's)
+    let begins = false;
+    const run = Promise.resolve().then(async () => {
+      if (!begins) return;
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
@@ -1851,8 +1877,8 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // D-FT-1: a VIZ receiver's 500 runtime.recorded_not_run says that it has recorded ids of the unit and has no
         // record to answer it from (Q10): no proof that the unit was not taken, so the outcome is unknown (the attempt was
         // answered with the peer's headers all the same: Q16's `heard`), and it is reported. A `serveHttp` says it too (L0-F27 of durable-l0.md), with no
-        // fencing headers, so anything on the way could: its word is taken only where a `serveHttp` can have said it (`ofServeHttp`), and of a unit of several messages. Anywhere else it is a 500 as any other, below
-        if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {
+        // fencing headers, so anything on the way could: its word is taken only where a `serveHttp` can have said it (`ofServeHttp`), of one message as of several (L0-F29). Anywhere else it is a 500 as any other, below
+        if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {
           // (where the unit was settled before this came, by a later message of the peer say, there is no wait to tell of)
           if (!h.live()) { done("unknown", r.from, undefined, !r.from); return; }
           // the unit is held, not handed again in this run. The record of a durable receiver never comes back, so no later answer of it can differ: a hand-off of the unit would only be
@@ -1908,15 +1934,15 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       // a stale generation, at any try, makes the outcome unknown
       // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
       done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
-    })().catch((e) => {
+    }).catch((e) => {
       // (the unit is handed again after `retryDelay`, and may throw so each time)
       const q = queueOf(h);
       if (!threw.has(q)) threw.set(q, { unit: h.unit, n: new Map() });
       if (tellsNth(threw.get(q)!.n, e)) failed(e);
       if (!closed) done("unknown");
-    }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
+    }).finally(() => { sending.delete(run); }); // (`done` tells its own. An error here left no answer: the unit would stay in flight, and nobody hand it again)
     sending.add(run);
-    void run.finally(() => sending.delete(run));
+    begins = true;
   };
 
   /** an error of the clock for a timer once the adapter is closed, which that reading may have done: it is told nowhere. For
@@ -2002,42 +2028,51 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
   const cutBefore = (entity: string, e: unknown) => { if (errorsOf(e).some(ownError) && !runtime.owing(entity)) runtime.owe(entity); };
   const rewake = (entity: string) => {
     if (closed || runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
-    again.add(entity);
     wake(entity, retryDelay, () => { again.delete(entity); });
+    again.add(entity); // (after it: where it cannot be planned, the next mark plans it)
   };
   const wake = (entity: string, ms: number, before: () => void): (() => void) => {
-    let last: NodeJS.Timeout | undefined;
+    const its: { timer?: ReturnType<typeof setTimeout> } = {};
     const part = (left: number) => {
       if (closed) return;
       const step = Math.min(MAX_WAIT, left);
-      const h = setTimeout(() => {
-        wakes.delete(h);
+      its.timer = setTimeout(() => {
         if (closed) return;
         if (left - step > 0) { part(left - step); return; }
+        wakes.delete(its);
         before();
         const where = `a wake of '${entity}'`;
         try { during(where, () => { runtime.wake(entity); }); } catch (e) { cutBefore(entity, e); tell(where, e); }
       }, step);
-      wakes.add(last = h);
     };
+    // (kept before it is planned: no timer lives that the close, or a later wait of its queue, does not know)
+    wakes.add(its);
     part(ms);
-    return () => { if (last !== undefined) { clearTimeout(last); wakes.delete(last); } };
+    return () => { clearTimeout(its.timer); wakes.delete(its); };
   };
   // 11.5: a unit that stays in flight is held, and one wake of its queue is to come, which releases it: the last attempt
   // moves it to its own wait after itself (what an earlier attempt asked for is taken back, its hold with it), so that
-  // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's
+  // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's.
+  // (Except where an error of the runtime itself cuts the answer before its wait is planned: the unit is held by nothing then, and rule O's wake hands it, after `retryDelay`)
   const waits = new Map<string, { turn: number; end: () => void }>();
   /** the hand-offs in their order: an attempt may be reported after a later one of its queue (the host has the unit handed
    *  again from the notice of the earlier one's answer, and that hand-off is refused at once) */
   const turnOf = new WeakMap<HandOff, number>();
   let turns = 0;
-  const wait = (h: HandOff, ms: number, release: () => void) => {
-    const q = queueOf(h), turn = turnOf.get(h)!;
-    // (the later attempt's wait stands: this one has no hold left)
-    if ((waits.get(q)?.turn ?? 0) > turn) return;
-    waits.get(q)?.end();
-    const stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
-    waits.set(q, { turn, end: () => { stop(); release(); } });
+  const wait = (h: HandOff, ms: number, hold: () => () => void) => {
+    let stop = () => {}, release = () => {};
+    try {
+      release = hold(); // (here, so that no error comes between the hold and what lets it go)
+      const q = queueOf(h), turn = turnOf.get(h)!;
+      // (the later attempt's wait stands: this one has no hold left)
+      if ((waits.get(q)?.turn ?? 0) > turn) return;
+      waits.get(q)?.end();
+      waits.set(q, { turn, end: () => { stop(); release(); } });
+      stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
+    } catch (e) { // (rule O: an error of the runtime itself, and no wake is to come that releases the unit: the instance is owed, and the wake that pays it finds no hold)
+      release();
+      throw e;
+    }
   };
 
   let restarting = false;
@@ -2067,10 +2102,10 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     onUnknown: (x: string, h: HandOff) => {
       recall(h);
       const l = lasting.get(h);
-      if (l === undefined) wait(h, retryDelay, h.hold(true));
+      if (l === undefined) wait(h, retryDelay, () => h.hold(true));
       else if (l !== "held") {
         const { ms, tell } = backoff(h, l.why);
-        wait(h, ms, h.hold());
+        wait(h, ms, () => h.hold());
         if (tell !== undefined) notice(tell);
       }
       opts.onUnknown?.(x, h);
@@ -2083,7 +2118,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // item 9 (item9-proof.md 3.13)
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
-    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
+    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, () => release); opts.onDeferred?.(x, h, release); },
   }), {
     ...internal,
     // (each conversation whose unit was deferred or refused, or threw, and was settled another way, would leave its counts, and its wait until that passed. The wait's wake was
@@ -2113,7 +2148,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     pauses.cut();
     for (const h of timers.values()) clearTimeout(h);
     timers.clear();
-    for (const h of wakes) clearTimeout(h);
+    for (const w of wakes) clearTimeout(w.timer);
     wakes.clear();
   };
   // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One that has
@@ -2213,7 +2248,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // a run that has stopped answers nothing (R6): the connection is closed
     const dropped = () => closed || runtime.isStopped;
     if (dropped()) { req.socket.destroy(); return; }
-    let answered = false;
+    let answered = false, given = false;
     const vizHeaders = () => ({ "viz-store": runtime.storeId, "viz-generation": String(runtime.g) });
     /** 11.2: the request's string m(q), once its body is read whole; with keys, every answer from then on is signed over
      *  a(q, r), and the answers before (404, 405, 413) carry no fencing header and no signature */
@@ -2236,6 +2271,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (keyed && mq) hs["viz-signature"] = signed(answerString(status, headerOf(hs), mq, text), auth.key!);
       res.writeHead(status, { ...hs, "content-length": String(text.length) });
       lastOf(req, res, text, headers);
+      given = true;
     };
     const safe = boundary(req, res, opts, (status, body) => { reply(status, body); });
     safe(() => { serve(safe); })();
@@ -2309,12 +2345,16 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
-      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve */
-      const enter = (entry: () => Delivery | UnitAnswer): void => {
+      // (a durable sender reads the outcome alone)
+      const reader: Reader | undefined = sender.from === undefined ? {} : undefined;
+      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve. `once`: the same request again has no answer from the record */
+      const enter = (entry: () => Delivery | UnitAnswer, once = false): void => {
         const errors: unknown[] = [], where = { method: "POST", entity, port, event: msg };
         let its: Delivery | UnitAnswer | undefined;
         unreturned.delete(runtime);
         try { its = within(errors, entry); } finally {
+          // (its step may have been committed, and an error after it, of the store say, have cut the answer: what it sent is handed later than this)
+          if (once && reader && !given) reader.unread = true;
           // (an entry that throws a hook's error leaves its delivery, as in `take`; read first: the host may take a step as it is told)
           its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
           for (const e of errors) reportTo(opts, e, path, where);
@@ -2399,16 +2439,17 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
+        // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
+        // of a reply is discarded by the step (rule 3), as in 0.1
+        const retry = id !== undefined && p.provided;
         try {
-          enter(() => runtime.receive(entity, port, msg, values, {
+          enter(() => runtime.receive(entity, port, msg, values, readBy(reader, {
             ...(id !== undefined ? { id } : {}), ...key, ...send, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
-            // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
-            // of a reply is discarded by the step (rule 3), as in 0.1
-            retry: id !== undefined && p.provided,
-            ack: (d, replayed) => {
+            retry,
+            ack: (d: Delivery, replayed?: boolean) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...placesHeader(d.places), ...(replayed || d.replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          }));
+          })), !retry);
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -2417,9 +2458,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       let msgs: ReturnType<typeof messagesOf>;
       try { msgs = messagesOf(p, port, body); } catch (e) { unread(e); return; }
       try {
-        enter(() => runtime.receiveUnit(entity, port, msgs, {
+        enter(() => runtime.receiveUnit(entity, port, msgs, readBy(reader, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
-          ack: (a: UnitAnswer, replayed) => {
+          ack: (a: UnitAnswer, replayed?: boolean) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
             // age, its retry_in in the body too, where a VIZ sender reads it
             const late = a.turned?.outcome === "deferred" ? a.turned : undefined;
@@ -2427,7 +2468,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: toldOf(a.deliveries, a.turned !== undefined, (d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        }));
+        })));
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });

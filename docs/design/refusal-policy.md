@@ -384,11 +384,11 @@ outlasts the attempts is a loss; from RP-M3 it is a `deferred` 503 and is retrie
   is answered `parked` again (outcome `replayed`, nothing sent, no event) and is not handled: on both sides `deliver`
   finds the record before any check, as for a handled message. This holds while the record is kept, which is the
   retention of a handled message's record: the model keeps it while a copy of its message can still arrive (`tidy`:
-  its id is in its conversation's `ci`, `last` or `rd`), and the runtime keeps every record the model keeps and, of the
-  others, the last `DEDUP_KEEP` (64) per port (durable-l0.md, lemma D). A copy that comes after its record is gone is
+  its id is in its conversation's `ci`, `last` or `rd`), and the runtime keeps, while the conversation lives, as many as a copy can need, and, of the
+  others, the last `DEDUP_KEEP` (64) per port (durable-l0.md, lemmas D and D2). A copy that comes after its record is gone is
+  not run while its id is still in `seen`, and is reported as a breach (durable-proof.md, decision Q10; in process since L0-F29 of durable-l0.md); once the id is gone too, it is
   a new message on both sides (durable-l0.md 6.5: an `env_send`, then `deliver`): it is checked again and may be
-  handled. That no copy comes so late is the retention assumption durable-proof.md names for handled messages (OP-4;
-  in durable mode a copy whose id is still in `seen` is reported as a breach instead, its decision Q10, and the
+  handled. That no copy comes so late is the retention assumption durable-proof.md names for handled messages (OP-4; the
   horizon is counted in commits, roadmap-1.0.md F11); `park` adds no retention of its own. On a `requires` port the
   id stays in `seen`, as for `reject`, and a copy is `discarded` (200, RP-F4). On a `provides` port without `dedup`
   no id is kept: a copy is checked again, as in the model, and is parked again (a second `p~Parked`, which `never`
@@ -590,8 +590,8 @@ No type rule restricts the combination: the superset is sound, and each successo
 a later copy with that id is replayed (`parked`, nothing sent, no event) and never reaches the handler, in the model
 as in the runtime; lemma K covers the record, and rule 4 without `park` still adds none (4.3, section 6). (12) That
 promise is bounded by the retention of a handled message's record: the model keeps it while a copy can still arrive,
-the runtime keeps those and the last `DEDUP_KEEP` (64) others per port (durable-l0.md, lemma D); a copy that comes
-after its record is gone is a new message on both sides and may be handled. That no copy comes so late is the
+the runtime keeps those that a copy can need while the conversation lives, and the last `DEDUP_KEEP` (64) others per port (durable-l0.md, lemmas D and D2); a copy that comes
+after its record is gone is a breach and is not handled (Q10), until its id is gone too, when it is a new message on both sides. That no copy comes so late is the
 assumption already named for handled messages (durable-proof.md OP-4, horizon in commits per roadmap-1.0.md F11);
 `park` adds no retention mechanism (4.3).
 

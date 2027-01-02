@@ -120,10 +120,12 @@ class Player {
   private chain: unknown = null;
   constructor(readonly entity: string) {}
   /** a line of the trace, without what depends on the lines of other entities, and with whether it goes on from this entity's last one */
-  goesOn({ c: _c, hprev, hstate, breach, ...e }: Record<string, unknown>): unknown {
+  goesOn({ c: _c, hprev, hstate, breach, losses, ...e }: Record<string, unknown>): unknown {
     const after = hprev === this.chain;
     this.chain = hstate;
-    return { ...e, ...(breach ? { breach: (breach as { breach: unknown }[]).map((b) => b.breach) } : {}), after };
+    // (a breach has the number of its line in its name, and a loss past the budget has the name of its breach)
+    const told = (breach ?? []) as { id: unknown; breach: unknown }[];
+    return { ...e, ...(breach ? { breach: told.map((b) => b.breach) } : {}), ...(losses ? { losses: (losses as { finding?: unknown }[]).map((l) => ("finding" in l ? { ...l, finding: told.findIndex((b) => b.id === l.finding) } : l)) } : {}), after };
   }
   /** what a call gave, as text, with the ids of this entity's messages by their order */
   text(x: unknown, run: string): string {

@@ -2570,9 +2570,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   external's argument that may be `none`, which would refuse programs that are right. Built: (a). The number of states of
   a program that asks about `none` may differ from before.
 - **OI-22, a sender whose `Message-Id` the runtime forgot because of another's messages.** The runtime remembers, of each port of an
-  instance, the `dedup` records that the model keeps and the last 64 besides (or `retention`'s `records`), and with `retention` the last
+  instance, the `dedup` records that the model keeps, those that Lemma D2 of docs/design/durable-l0.md names, and the last 64 besides (or `retention`'s `records`), and with `retention` the last
   `ids` ids, whoever sent them. Two callers that `authenticate` tells apart share that memory: after enough messages of the one, a
-  retry of the other by `Message-Id` alone runs again. It is so for every client of 0.1 too; what is new is that callers are told
+  retry of the other by `Message-Id` alone is not answered from its record. It is not run while its id is kept (500 `runtime.recorded_not_run`, L0-F29), and runs again after. It is so for every client of 0.1 too, where it runs again in both cases; what is new is that callers are told
   apart, and so might expect more. The records of the model are not to change: they are what the checker's `dedup` stands for. The solutions:
   (a) *A window for each sender.* `receive` is told a group for the id (the adapter gives the sender's text), and the records beyond the
   model's, and `retention`'s ids, are counted for each group. Of the records, docs/design/durable-l0.md uses only that the model's own are among
