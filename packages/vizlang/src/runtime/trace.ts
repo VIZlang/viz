@@ -421,7 +421,7 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   const header = ls[0].e as TraceHeader | undefined;
   if (!header || header["viz-trace"] !== 1) return { ok: false, rule: "form", why: "the first line is not the header of a trace (viz-trace 1)" };
   const durable = header.runtime === "durable";
-  // what the runs forget (W4): the ids that each port keeps, and its `dedup` records, by the header; of several files, the least. (In process a port that is given no count keeps every id, and its last 64 records: `DEDUP_KEEP` of index.ts)
+  // what the runs forget (W4): the ids that each port keeps, and its `dedup` records, by the header; of several files, the least. (In process a port that is given no count keeps every id, and one that is given none of records the last 64: `DEDUP_KEEP` of index.ts)
   const keeps = { ids: Infinity, records: Infinity };
   for (const { e } of ls) if (isHead(e)) {
     const o = ((e as TraceHeader).options ?? {}) as { retention?: { ids?: number; records?: number } | null; idHorizon?: number; recordHorizon?: number };
@@ -487,9 +487,9 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
     const ports = new Map<string, { at: Map<string, number>; n: number; takes: number }>();
     const seenOf = (port: string) => { let s = ports.get(port); if (!s) ports.set(port, (s = { at: new Map(), n: 0, takes: 0 })); return s; };
     const past = (port: string, id: string) => { const s = seenOf(port), at = s.at.get(id); return at === undefined || s.n - at > keeps.ids; };
-    /** Whether the runtime forgot `id`, which its port took as the `take`-th message. A port keeps its last `ids` ids. A `dedup` port keeps the records of its last `records` messages at least, and the durable runtime the id of each record too (a copy
-     *  whose record alone has gone does not run there): the trace does not show each record that is there, so this says where one may have gone, and is exact on the other ports */
-    const forgot = (port: string, id: string, take: number | undefined) => { const s = seenOf(port); return sem.ports[portOf(port)].dedup ? take === undefined || ((!durable || s.at.size > keeps.ids) && s.takes - take >= keeps.records) : past(port, id); };
+    /** Whether the runtime forgot `id`, which its port took as the `take`-th message. A port keeps its last `ids` ids. A `dedup` port keeps the records of its last `records` messages at least, and the id of each record too (a copy
+     *  whose record alone has gone is not run): the trace does not show each record that is there, so this says where one may have gone, and is exact on the other ports */
+    const forgot = (port: string, id: string, take: number | undefined) => { const s = seenOf(port); return sem.ports[portOf(port)].dedup ? take === undefined || (s.at.size > keeps.ids && s.takes - take >= keeps.records) : past(port, id); };
     const sees = (port: string, id: string) => { const s = seenOf(port); if (past(port, id)) s.at.set(id, s.n++); };
     // per conversation (port and key): the ids taken (received, replayed or discarded), each with the count of its port at the time, the last id taken for the first time, and the replies each received id sent on its port and conversation
     const took = new Map<string, Map<string, number>>(), last = new Map<string, string>();
