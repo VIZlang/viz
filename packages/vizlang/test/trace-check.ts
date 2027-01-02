@@ -32,12 +32,14 @@ interface Lib { checkInstance: typeof checkInstance; checkTrace: typeof checkTra
 
 // ---- what the checker says, in one text, and what is expected
 
-const said = (c: Checked, code = false): string => (c.k === "accepted" ? "accepted" : c.k === "rejected" ? `rejected at ${c.why.entry}${code ? ` (${c.why.code})` : ""}` : `inconclusive (${c.why.code})`);
+const said = (c: Checked, code = false): string => (c.k === "accepted" ? "accepted" : c.k === "stopped" ? `stopped at ${c.stop.entry} (${c.stop.why})` : c.k === "rejected" ? `rejected at ${c.why.entry}${code ? ` (${c.why.code})` : ""}` : `inconclusive (${c.why.code})`);
 interface Case { name: string; want: string; got: (lib: Lib) => string }
 const one = (name: string, pair: Pair, entries: TraceEntry[], want: string, limit?: number): Case => ({ name, want, got: (lib) => said(lib.checkInstance(pair.service, pair.component, "one", entries, limit ? { limit } : {}), /^rejected.*\(/.test(want)) });
 const gotOf = (c: Case, lib: Lib): string => { try { return c.got(lib); } catch (e) { return `an error: ${(e as Error).message}`; } };
 const wrong = (c: Case, lib: Lib): string | null => { const got = gotOf(c, lib); return got === c.want ? null : `${c.name}: ${got}, and not ${c.want}`; };
 const LIB: Lib = { checkInstance, checkTrace };
+/** what is said of the trace of a run of the model: it is explained, to the end or to the dead letter that ends the run, since a property breaks */
+const toEnd = (es: readonly TraceEntry[]): string => { const n = es.findIndex((e) => e.steps?.some((st) => st.violated)); return n < 0 ? "accepted" : `stopped at ${n + 1} (dead_letter)`; };
 
 // ---- 2. short traces, each with what the reference says of it
 
@@ -50,7 +52,7 @@ function casesOf(p: typeof programs[number], seed: number, changes: number, most
     // (a change may leave no trace of the form: a second fate of one message)
     if (readTrace([{ name: "t", text: text(es) }], alone(pair.service)).k === "malformed") { out.push({ name, want: "malformed", got: (lib) => lib.checkTrace(pair.service, pair.component, [{ name: "t", text: text(es) }]).result }); return; }
     const r = judged(pair, es, most);
-    if (r.k === "big") big++; else out.push(one(name, pair, es, r.k === "accepted" ? "accepted" : `rejected at ${r.e + 1}`));
+    if (r.k === "big") big++; else out.push(one(name, pair, es, r.k === "rejected" ? `rejected at ${r.e + 1}` : r.end === undefined ? "accepted" : `stopped at ${r.end + 1} (dead_letter)`));
   };
   add(`${p.name}, run ${seed}`, entries);
   for (let n = 0; n < changes; n++) { const c = entries.length ? change(entries, rnd) : null; if (c) add(`${p.name}, run ${seed}, ${c[0]} (${n + 1})`, c[1]); }
@@ -182,9 +184,9 @@ function byHand(): Case[] {
   from("a copy behind the next message, and a queue of one", room1(), [p("m1"), p("m2"), p("m1")], "rejected at 3");
   from("a copy behind the next message, and a queue of one that they may overtake in", room1(", reorder 1"), [p("m1"), p("m2"), p("m1")], "accepted");
   from("a copy behind the next message, and a queue of one in any order", room1("", "  order none"), [p("m1"), p("m2"), p("m1")], "accepted");
-  out.push({ name: "a copy behind the next message, with a breach on record", want: "accepted, and stopped at 3 (breach)", got: (lib) => {
-    const x = pairOf(room1()), es = given(x, [p("m1"), p("m2"), p("m1")]), r = lib.checkInstance(x.service, x.component, "one", chained(es.map((e, n) => (n === 2 ? { ...e, breach: [{ id: "b1", breach: ["a copy out of place"] }] } : e))));
-    return r.k === "accepted" ? `accepted, and stopped at ${r.stop?.entry} (${r.stop?.why})` : said(r, true);
+  out.push({ name: "a copy behind the next message, with a breach on record", want: "stopped at 3 (breach)", got: (lib) => {
+    const x = pairOf(room1()), es = given(x, [p("m1"), p("m2"), p("m1")]);
+    return said(lib.checkInstance(x.service, x.component, "one", chained(es.map((e, n) => (n === 2 ? { ...e, breach: [{ id: "b1", breach: ["a copy out of place"] }] } : e)))), true);
   } });
   // values that `new` gives: a runtime never gives one again, and the model may give a name again that nothing holds
   const ask = (n: number): Given => ({ port: "c", msg: "Ask", values: [], id: `a${n}` }), given3 = (names: string[]) => (es: TraceEntry[]): TraceEntry[] => {
@@ -253,7 +255,7 @@ service S { provides jobs: Deliver max 1  provides adm: Adm  faults { redeliver 
     ...structuredClone(es.at(-1)!), kind: "dead_letter", steps: [{ act: { type: "redeliver", port: "jobs", key }, message: { msg: "Job", key, values: [], id: `j${k + 1}`, delivery: 1 }, outcome: "dead_letter",
       events: [{ dir: "~", port: "jobs", key, msg: "DeadLetter", values: [] }], externals: [], sent: [], after: structuredClone(es.at(-1)!.steps![0].after), ...(more ? { violated: ["p"] } : {}) }] }))]);
   givenUp("a job given up while another has the only place", "accepted", ["#2"], "dead_letter 1 on jobs, loss 1 on jobs");
-  givenUp("a job given up while another has the only place, which breaks a property", "accepted", ["#2"], "dead_letter 1 on jobs, loss 1 on jobs", { more: "  property p: never jobs~DeadLetter" });
+  givenUp("a job given up while another has the only place, which breaks a property", "stopped at 2 (dead_letter)", ["#2"], "dead_letter 1 on jobs, loss 1 on jobs", { more: "  property p: never jobs~DeadLetter" });
   givenUp("two jobs given up while another has the only place", "accepted", ["#2", "#3"], "dead_letter 1 on jobs, loss 2 on jobs");
   givenUp("two jobs given up while another has the only place, and one may be lost", "rejected at 3", ["#2", "#3"], "dead_letter 1 on jobs, loss 1 on jobs");
   givenUp("a job given up while another has the only place for the second time", "accepted", ["#2"], "dead_letter 1 on jobs, loss 1 on jobs", { comp: "on jobs[m]?Job { if n == false { send jobs[m]!Ack }  n = true }", list: [JOB1, { ...JOB1, id: "m9" }] });
@@ -293,9 +295,9 @@ service S { provides talk: Talk max 1  provides adm: Adm  faults { dup 1 on talk
   const breaks = (name: string, want: string, f: (st: TraceStep) => void = () => {}): void => {
     const x = pairOf(programs.find((y) => y.name === "dead letters of two conversations, which break a property")!), es = write(x, 24, { steps: 14 }).entries, n = es.findIndex((e) => e.steps?.some((st) => st.violated));
     f(es[n].steps!.find((st) => st.violated)!);
-    out.push(one(name, x, chained(es), want === "accepted" ? want : `rejected at ${n + 1}`));
+    out.push(one(name, x, chained(es), `${want} at ${n + 1}${want === "stopped" ? " (dead_letter)" : ""}`));
   };
-  breaks("a dead letter that breaks a property", "accepted");
+  breaks("a dead letter that breaks a property", "stopped");
   breaks("the same, and another property too", "rejected", (st) => { st.violated!.push("other"); });
   breaks("the same, whose event is another", "rejected", (st) => { st.events[0].values = [1]; });
   breaks("the same, which left another state", "rejected", (st) => { const a = st.after as { v: Record<string, unknown> }; a.v.other = 1; });
@@ -386,7 +388,7 @@ service S { provides talk: Talk max 1  provides adm: Adm  faults { dup 1 on talk
   // an answer that comes too late ends what is checked, at a step that is kept, that is refused, and within a unit that is refused
   for (const [n, seed, s] of [[0, 7, 0], [1, 1, 0], [2, 3, 1]] as const) {
     const x = pairOf(LATE[n]), es = write(x, seed, { steps: 14, ...(n === 2 ? { units: true } : {}) }).entries, k = es.findIndex((e) => (n ? e.refusal : e.steps?.some((st) => st.act.type === "deliver" && st.act.port === "b")));
-    out.push({ name: LATE[n].name, want: `accepted, and stopped at ${k + 1} (late_response)`, got: (lib) => { const r = lib.checkInstance(x.service, x.component, "one", later(es, k, 10, s)); return r.k === "accepted" ? `accepted, and stopped at ${r.stop?.entry} (${r.stop?.why})` : said(r, true); } });
+    out.push({ name: LATE[n].name, want: `stopped at ${k + 1} (late_response)`, got: (lib) => said(lib.checkInstance(x.service, x.component, "one", later(es, k, 10, s)), true) });
   }
   // what never reached the component is in no set: any number of jobs may have been lost before each of these
   out.push(one("forty jobs, before each of which any number may have been lost", pairOf(LOSSY), given(pairOf(LOSSY), Array.from({ length: 40 }, (_x, n): Given => ({ port: "jobs", key: `#${n}`, msg: "Job", values: [], id: `j${n}` }))), "accepted", 20));
@@ -434,7 +436,7 @@ function forms(): Case[] {
   const form = (name: string, t: string | string[], want: string): void => {
     out.push({ name, want, got: (lib) => {
       const r = lib.checkTrace(pair.service, pair.component, (Array.isArray(t) ? t : [t]).map((x, n) => ({ name: `f${n + 1}`, text: x })));
-      return `${r.result}${r.malformed ? ` by ${r.malformed.rule}${r.malformed.entry !== undefined ? ` at ${r.malformed.entry}` : ""}` : `, ${r.entries} entries`}${r.cut ? `, ${r.cut.join()} cut` : ""}${r.empty ? `, ${r.empty.join()} empty` : ""}${r.inconclusive ? ` (${r.inconclusive[0].code}${r.inconclusive[0].entry !== undefined ? ` at ${r.inconclusive[0].entry}` : ""})` : ""}`;
+      return `${r.result}${r.malformed ? ` by ${r.malformed.rule}${r.malformed.entry !== undefined ? ` at ${r.malformed.entry}` : ""}` : `, ${r.entries} entries`}${r.cut ? `, ${r.cut.join()} cut` : ""}${r.empty ? `, ${r.empty.join()} empty` : ""}${[r.inconclusive?.[0] ?? r.stopped?.[0]].map((x) => (x ? ` (${x.code}${x.entry !== undefined ? ` at ${x.entry}` : ""})` : "")).join("")}`;
     } });
   };
   const all = (ls: string[]): string => ls.map((x) => `${x}\n`).join("");
@@ -546,17 +548,31 @@ function forms(): Case[] {
   shaped("a state without its variables", 1, (_e, st) => { delete (st.after as Partial<After>).v; });
   shaped("a refusal whose last step is another violation", 4, (e, st) => { const { after: _, ...x } = st; delete e.steps; Object.assign(e, { kind: "refusal", refusal: { steps: [{ ...x, outcome: "violation", violation: { kind: "queue_full" } }], violation: { kind: "property", property: "sold" } } }); });
   form("a breach of the assumptions before anything was done", text(chained([{ ...es[0], breach: [{ id: "b1", breach: ["x"] }] }, es[1]])), "inconclusive, 2 entries (trace.nothing_checked at 1)");
+  out.push(one("an instance with no entry", pair, [], "inconclusive (trace.nothing_checked)"));
   form("an entry written while no trace was kept", text(chained(es.map((e, n) => (n === 3 ? { ...e, short: true } : e)))), "inconclusive, 5 entries (trace.not_kept at 4)");
   form("a kind that this version does not know, after an entry that no run explains", text(chained([es[0], es[3], { ...es[1], kind: "log", log }])), "rejected, 3 entries");
-  form("a breach of the assumptions before an entry that no run explains", text(chained([es[0], { ...es[1], breach: [{ id: "b1", breach: ["x"] }] }, es[0]])), "accepted, 3 entries");
+  form("a breach of the assumptions before an entry that no run explains", text(chained([es[0], { ...es[1], breach: [{ id: "b1", breach: ["x"] }] }, es[0]])), "inconclusive, 3 entries (trace.partly_checked at 2)");
+  // what the report has of instances that are explained to the end, that stopped, and that no run explains. (A breach in the last entry is one too: its step is compared with nothing)
+  const many = (name: string, xs: Record<string, TraceEntry[]>, want: object): void => {
+    const t = text(Object.entries(xs).flatMap(([x, ys]) => chained(ys.map((e) => ({ ...e, x })))));
+    out.push({ name, want: JSON.stringify(want), got: (lib) => { const r = lib.checkTrace(pair.service, pair.component, [{ name: "t", text: t }]); return JSON.stringify({ result: r.result, accepted: r.accepted, unchecked: r.unchecked, rejected: r.rejected?.map((x) => x.instance), stopped: r.stopped?.map((x) => [x.instance, x.code, x.entry, x.why, x.texts.join(), x.unchecked]) }); } });
+  };
+  const at = (n: number, ys = es): TraceEntry[] => ys.map((e, k) => (k === n ? { ...e, breach: [{ id: "b1", breach: ["late", "lost"] }] } : e)), unlikely = [es[0], es[3]], stop = (x: string, n: number, left: number): unknown[] => [x, "trace.partly_checked", n, "breach", "late,lost", left];
+  many("an instance that is explained whole, and one up to a breach", { a: es, b: at(2) }, { result: "inconclusive", accepted: 1, unchecked: 3, stopped: [stop("b", 3, 3)] });
+  many("a breach in the last entry", { a: at(4) }, { result: "inconclusive", accepted: 0, unchecked: 1, stopped: [stop("a", 5, 1)] });
+  many("a breach, and then entries that this version does not read", { a: [...at(2).slice(0, 4), { ...es[4], form: 2 } as unknown as TraceEntry] }, { result: "inconclusive", accepted: 0, unchecked: 3, stopped: [stop("a", 3, 3)] });
+  many("an instance that stopped, and one that no run explains", { a: at(2), b: unlikely, c: es }, { result: "rejected", accepted: 1, unchecked: 3, rejected: ["b"], stopped: [stop("a", 3, 3)] });
+  many("eleven instances that stopped", Object.fromEntries(Array.from({ length: 11 }, (_x, n) => [`i${10 + n}`, at(1)])), { result: "inconclusive", accepted: 0, unchecked: 44, stopped: Array.from({ length: 10 }, (_x, n) => stop(`i${10 + n}`, 2, 4)) });
   out.push(one("a trace, with room for one state", pairOf(SHOP), es, "inconclusive (limit.trace_states)", 1));
   return out;
 }
+/** The trace of a run of the model */
+const run = (name: string, pair: Pair, es: TraceEntry[]): Case => one(name, pair, es, toEnd(es));
 /** Traces that the model's runs give, of programs of every kind: none is rejected */
 const written = (list: { name: string; svc: string; comp: string }[]): Case[] => list.flatMap((p) => {
   let pair: Pair;
   try { pair = pairOf(p); } catch { return []; }
-  return pair.component.clocks?.length ? [] : [one(`${p.name}, a run`, pair, write(pair, 1, { steps: 40, units: true }).entries, "accepted")];
+  return pair.component.clocks?.length ? [] : [run(`${p.name}, a run`, pair, write(pair, 1, { steps: 40, units: true }).entries)];
 });
 
 if (!MUTATE) {
@@ -566,7 +582,7 @@ if (!MUTATE) {
     ["random programs with a broker", Array.from({ length: LONG ? 300 : 40 }, (_x, n) => [{ name: `random ${n + 1}`, svc: program(n + 1).svc, comp: program(n + 1).comp }, { name: `names ${n + 1}`, svc: named(n + 1).svc, comp: named(n + 1).comp }]).flat(), LONG ? 6 : 2],
   ];
   for (const [what, list, seeds] of sets) {
-    let traces = 0, entries = 0, ms = 0;
+    let traces = 0, entries = 0, ms = 0, stops = 0;
     const bad: string[] = [];
     for (const p of list) {
       let pair: Pair;
@@ -580,19 +596,21 @@ if (!MUTATE) {
         ms += performance.now() - t;
         traces++;
         entries += w.entries.length;
-        if (r.result !== "accepted" || (w.entries.length && found?.k !== "accepted")) { bad.push(`${p.name}, run ${seed}: ${JSON.stringify(r.rejected?.[0] ?? r.inconclusive?.[0] ?? r.malformed)}`); continue; }
-        if (found?.k !== "accepted") continue;
+        const want = toEnd(w.entries);
+        if (r.result !== (want === "accepted" ? want : "inconclusive") || (w.entries.length && said(found!) !== want)) { bad.push(`${p.name}, run ${seed}: ${found && said(found)}, and not ${want}: ${JSON.stringify(r.rejected?.[0] ?? r.inconclusive?.[0] ?? r.malformed)}`); continue; }
+        if (found?.k !== "accepted" && found?.k !== "stopped") continue;
+        if (found.k === "stopped") stops++;
         // the run, as a file: `viz run` takes it to its end (where it may find what a run that stops there has: no step that it can take, or a duty that is open), or to the violation that it is said to have
-        const no = unplayed(pair, found.run, !!found.stop && found.stop.why !== "breach");
+        const no = unplayed(pair, found.run, found.k === "stopped");
         if (no) bad.push(`${p.name}, run ${seed}: ${no}`);
       }
     }
-    line(!bad.length, `${what}: the traces of ${traces} runs are accepted, ${entries} entries (${Math.round(ms)} ms), and viz run takes each run found${bad.length ? `; ${bad.length} are not:\n       ${bad.slice(0, 3).join("\n       ")}` : ""}`);
+    line(!bad.length, `${what}: the traces of ${traces} runs are accepted, but for ${stops} that are explained up to a dead letter that breaks a property, ${entries} entries (${Math.round(ms)} ms), and viz run takes each run found${bad.length ? `; ${bad.length} are not:\n       ${bad.slice(0, 3).join("\n       ")}` : ""}`);
   }
 
   // ---- 2
-  const list = cases(LONG ? 60 : 8, LONG ? 4 : 2, LONG ? 3000 : 600), bad = list.flatMap((c) => wrong(c, LIB) ?? []), ok = list.filter((c) => c.want === "accepted").length, form = list.filter((c) => c.want === "malformed").length, no = list.length - ok - form;
-  line(!bad.length && ok > 100 && no > 100, `${ok + no} short traces as the reference has them: ${ok} accepted, and ${no} rejected at the same entry; ${form} more are malformed (${big} more have too many states for it)${bad.length ? `; ${bad.length} not:\n       ${bad.slice(0, 5).join("\n       ")}` : ""}`);
+  const list = cases(LONG ? 60 : 8, LONG ? 4 : 2, LONG ? 3000 : 600), bad = list.flatMap((c) => wrong(c, LIB) ?? []), ok = list.filter((c) => /^(accepted|stopped)/.test(c.want)).length, stops = list.filter((c) => c.want.startsWith("stopped")).length, form = list.filter((c) => c.want === "malformed").length, no = list.length - ok - form;
+  line(!bad.length && ok > 100 && no > 100, `${ok + no} short traces as the reference has them: ${ok - stops} accepted, ${stops} explained up to the same dead letter, and ${no} rejected at the same entry; ${form} more are malformed (${big} more have too many states for it)${bad.length ? `; ${bad.length} not:\n       ${bad.slice(0, 5).join("\n       ")}` : ""}`);
 
   // ---- 3
   for (const c of [...byHand(), ...forms()]) { const no = wrong(c, LIB); line(!no, no ?? `${c.name}: ${c.want}`); }
@@ -708,8 +726,14 @@ if (!MUTATE) {
     { name: "one name is two messages", file: C, from: "if (had !== undefined && had !== tag) throw", to: "if (false) throw", unsound: true },
     // ---- the whole
     { name: "a trace with no entry is accepted", file: I, from: "if (!t.instances.size) open.push(", to: "if (false) open.push(" },
-    { name: "an instance of which nothing was checked is accepted", file: I, from: "if (!entries.length || entries[0].breach?.length) return open(", to: "if (false) return open(" },
-    { name: "where an entry says something else, what comes before it is not searched", file: I, from: 'if (r && (r.k !== "accepted" || r.stop)) return r;', to: "" },
+    { name: "an instance of which nothing was checked is accepted", file: I, from: "if (entries[0].breach?.length) return open(", to: "if (false) return open(" },
+    { name: "where an entry says something else, what comes before it is not searched", file: I, from: 'if (r && r.k !== "accepted") return r;', to: "" },
+    { name: "a trace of which an instance stopped is accepted", file: I, from: 'open.length || stopped.length ? "inconclusive"', to: 'open.length ? "inconclusive"' },
+    { name: "an instance that stopped is told before one that no run explains", file: I, from: 'rejected.length ? "rejected" : open.length || stopped.length ? "inconclusive"', to: 'open.length || stopped.length ? "inconclusive" : rejected.length ? "rejected"' },
+    { name: "an instance that stopped is one that is explained", file: I, from: 'else if (c.k === "stopped") {', to: 'else if (c.k === "stopped") { accepted++;' },
+    { name: "an instance that stopped in its last entry is explained", file: I, from: "return end ? {", to: "return end && end.e + 1 < entries.length ? {" },
+    { name: "the entry where an instance stopped is counted as explained", file: I, from: "const n = all - c.stop.entry + 1;", to: "const n = all - c.stop.entry;" },
+    { name: "the entries that are not read are not counted where an instance stopped", file: I, from: "const n = all - c.stop.entry + 1;", to: "const n = c.stop.unchecked;" },
     { name: "the moves of a timeline that no limit has", file: C, from: "this.moved += moves - 1", to: "this.moved += moves > 100 ? 100 : 0" },
     { name: "the moves of a timeline have the limit at each reading", file: C, from: "this.moved += moves - 1", to: "this.moved = moves - 1" },
     { name: "the one move that a reading shows is counted too", file: C, from: "this.moved += moves - 1", to: "this.moved += moves" },
@@ -790,7 +814,7 @@ if (!MUTATE) {
   const these = chosen(MUTATIONS, ONLY, PART, PARTS);
   // (the quick ones first; the runs of the model last, which a change that only takes more does not fail)
   // (runs that chance gives seldom, each of which one of the changes needs)
-  const seldom = ([["dead letters of two conversations, which break a property", 24], ["a dead letter, and then a copy of its message", 2], ["messages in any order", 4]] as const).map(([name, seed]) => { const pair = pairOf(programs.find((p) => p.name === name)!); return one(`${name}, run ${seed}`, pair, write(pair, seed, { steps: 9 + (seed % 3) * 8, units: true }).entries, "accepted"); });
+  const seldom = ([["dead letters of two conversations, which break a property", 24], ["a dead letter, and then a copy of its message", 2], ["messages in any order", 4]] as const).map(([name, seed]) => { const pair = pairOf(programs.find((p) => p.name === name)!); return run(`${name}, run ${seed}`, pair, write(pair, seed, { steps: 9 + (seed % 3) * 8, units: true }).entries); });
   // (without the two that take seconds: shorter ones find the same)
   const gate = [...byHand().filter((c) => !c.name.startsWith("three that wait")), ...forms(), ...seldom, ...cases(LONG ? 14 : 4, 2, LONG ? 500 : 200), ...written([...programs, ...corpus(), ...ledgerPrograms])];
   const bad = gate.flatMap((c) => wrong(c, LIB) ?? []);
@@ -800,10 +824,10 @@ if (!MUTATE) {
     let first: string | null = null, taken = 0;
     for (const c of gate) {
       // (one that takes too much is asked of every trace that is no run)
-      if (first && c.want.startsWith("accepted")) continue;
+      if (first && c.want === "accepted") continue;
       const got = gotOf(c, lib);
       if (got !== c.want) first ??= `${c.name}: ${got}, and not ${c.want}`;
-      if (got.startsWith("accepted") && !c.want.startsWith("accepted")) taken++;
+      if (/^(accepted|stopped)/.test(got) && got !== c.want && c.want !== "accepted") taken++;
       if (first && !(m as { unsound?: true }).unsound) break;
     }
     line(!!first && !((m as { unsound?: true }).unsound && taken), `mutation "${m.name}" fails: ${first ?? "NOT FOUND"}${taken && (m as { unsound?: true }).unsound ? `; and ${taken} traces are ACCEPTED that are no run` : ""}`);

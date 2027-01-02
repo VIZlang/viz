@@ -40,7 +40,7 @@ says so; section 9 lists the dependency as an open item.
   step's record is committed, and an answer that asserts no step was taken (a deferral, a refusal before any step)
   changes no committed state and tells nothing the log lacks (Lemma W), and every record that a run with a trace committed is in the
   export or still in the store (Lemma X; of a run with no trace, 2.3 says what is kept), at every point and across crashes, given SA3 for the store and for the export file. With Theorem 1
-  (and 1'), every log the durable runtime writes is accepted up to the first breach of a monitored assumption
+  (and 1'), every log the durable runtime writes is explained up to the first breach of a monitored assumption
   (Corollary 4.1); so a log the checker rejects is evidence of a breach no monitor reported, or of a fault outside the
   proof boundary.
 - **PO3 closes on the small examples in a sharper form than the design's sentence, and edge by edge elsewhere** (Theorem
@@ -279,7 +279,7 @@ To export them is not enough: the next commit on `x` marks them, and the one aft
 number (`<store>.<n>.viztrace`); its first line is a header: `{"viz-trace": 1, "runtime": "durable", "store": <id>, "service": <SHA-256 of the service's canonical
 form>, "component": <the same for the component>, "generated": <SHA-256 of the canonical form of `{"init", "handlers"}`, the source text of the module's `init` and of each of its handlers,
 by name (`headerOf`); the runtime does not know the bytes of the module that viz gen wrote>, "options":
-{"horizon", "idHorizon", "recordHorizon"}}` (in process `{"retention"}`). The checker refuses a log whose header names another program (the log is about the
+{"horizon", "idHorizon", "recordHorizon"}}` (in process `{"retention"}`, of which the two numbers are written, where they are whole: the object is the host's, and may hold anything). The checker refuses a log whose header names another program (the log is about the
 program it ran, as the tz pin of item 4 is about its rules). A write that stops in the middle (a full disk), or a sync that fails, is put back to where the last sync left
 the file, so that it has whole lines only; the entries since then are written again by the next export. Where the file cannot be put back either (the disk is away), it may end in half a line, and a line after that would spoil both: so it takes no more lines. Each export of that run then throws and marks nothing,
 the store keeps the entries, and the next run exports them to a file of its own, which it does from the start. The same holds for a file of the host's own (`TraceSink`): it can say how it is put back (`cut`, called after a `write` or a `sync` that threw), and where it does not, or `cut` throws too, the run gives it no line more
@@ -555,8 +555,9 @@ A change of another part may be accepted too, when the changed trace is one that
 value from a peer where no step depends on it, another instant before the next deadline, one name for another everywhere.
 
 `L` is followed up to its first breach of a monitored assumption (Q10, 3.7), or up to a step whose event breaks a
-property (a dead letter that is one is a fact, and the run of the model ends with it). Where nothing comes before the
-breach, or the trace has no entry, nothing was checked, and the answer is `inconclusive` (`trace.nothing_checked`).
+property (a dead letter that is one is a fact, and the run of the model ends with it). The entries before that one are then
+explained, and the answer is `inconclusive` (`trace.partly_checked`, 3.5). Where nothing comes before the
+breach, or the trace has no entry, nothing was checked, and the answer is `inconclusive` too (`trace.nothing_checked`).
 
 The **trace checker** `TC(P, L)` answers `accepted(ρ)`, `rejected(k, why)`, `malformed(rule)` or `inconclusive(k, code)`.
 
@@ -753,7 +754,9 @@ same with a line changed.
 
 **How a line is read.** A trace is a file that anybody can write, and each text has one of the four answers. So a line is taken for any JSON value, and no step of the checker reads that value: it reads what `form.ts` makes of it, part by part, which has the parts of form 1 alone, each of its
 type (`ENTRY`, a table that the compiler holds against the types of an entry: one without a part, or with a part of another type, does not compile). Where a part is not there or is not of its type the trace is `malformed`, and the part is named. What comes before that, the canonical text of the line, the parts of each form (2.6) and the
-words that a later version may have added, is read by functions that take any value. A line has at most 100 lists and objects, one in another: no entry has as many (the values of a `map` are the deepest), and one with enough of them would end the reader itself. The gate is `test/trace-damage.ts` (7.1).
+words that a later version may have added, is read by functions that take any value. A line has at most 100 lists and objects, one in another, since one with enough of them would end the reader itself. No runtime writes as many. How deep an entry is, form 1 says, and not the program: a type of a program has no list and no object within another but a `map` with the fields of its values,
+and the deepest place, a value of a message in a record (`steps[].after.dd[].r[].a[]`), is in 9 of them. What a host gives is a text, a flag or a whole number wherever it is in a line: of its `RuntimeError` the values that the code names, of its `retention` the two numbers, and a number that is not whole is a text, or is left out.
+(Before, a `retention` with a part of its own 200 deep gave a trace that the checker refused; one of `Infinity` made each delivery throw; and after an error with the value 0.5 `exportTrace` of a store threw: shown.) The gates are `test/trace-damage.ts` and, for what the runtimes write, `test/trace-runtime.ts` (7.1).
 
 **The budget of the checker.** A set of more than `--limit` configurations (20,000), or as many ways to share the
 budgets, ends the search of that instance with `inconclusive` and the entry: never with one of the other two answers.
@@ -858,17 +861,29 @@ The words of (h) are then those that follow from `L`, since they follow in the s
 (3) At the first entry where no choice is left, by Lemma C no run records the first `k` entries, and one records `k -
 1`. A run that records a longer trace records its first `k` entries (cut it there), so none exists. ∎
 
-`inconclusive` is an answer of three kinds: the budget of the search ended (3.2); the trace has an entry that this
-version does not read, or starts late; and `trace.replay`, a fault of the checker itself: no trace of the gates gives it.
+So `accepted` is of each entry of the trace, from the first to the last, with no exception. `inconclusive` is an answer of
+four kinds: the budget of the search ended (3.2); the trace has an entry that this version does not read, or starts late; the
+trace was checked in part, or not at all; and `trace.replay`, a fault of the checker itself: no trace of the gates gives it.
+
+*Checked in part* (`trace.partly_checked`). At the first entry `k` with a breach on record, or with a dead letter or a late
+answer that breaks a property (3.1), the check of the instance stops. By (1), for the first `k - 1` entries, the run given
+records them; by (3), had no run recorded them, the answer would be `rejected`. Of the rest nothing is said. `viz check` ends with 0
+where all is proved and for nothing else, and so does this command. The report keeps what was found: `accepted` counts the
+instances that are explained as a whole, and `stopped` has each of the others with `k`, why, what the runtime told, and how many
+entries there are from `k` on. `rejected` and `malformed` go before it. It is so also where `k` is the last entry:
+- an entry with a breach is not compared. Its step may be one that no run has (a timer that fired beyond its lag), and where a run has it, the runtime said that the assumptions did not hold as it was made;
+- a late answer ends the run before the step of `k`, by the instant at which that step is;
+- a dead letter that breaks a property is compared as a step: its event, the properties and the state after it are the model's. But the run has no state after a violation, of which the rest of `k` could be asked (the steps behind it in the same commit, what it
+  takes off its queues, what it settles), so the entry as a whole is not explained. And the answer does not go from 0 to 3 by the next entry, whatever that one says.
 
 The rejection names entry `k`, its step where it has several, a code and a sentence of what is not so (the outcome, an
 event, a variable, a call, a message sent, a settlement, the time, the budgets), what the model has there and what the
 entry has, and the configurations of the conversation before the entry (three at most, with how many more there are).
 The report is versioned JSON (`viz-trace-check/1`), as every output of 0.2 (principle 6), and `--text` says it in
-lines. An `accepted` may be of a part of the trace: `unchecked` is then the number of entries that come after a breach, or after the end of the run, and were not checked, and `stopped` says where.
+lines.
 
 *What is not asked.* That a deadline of `respond within` passed is known when a step or a `tick` comes: a trace that
-ends, or is silent, with a response due is accepted up to its last entry. The model says more of such a program than
+ends, or is silent, with a response due is accepted. The model says more of such a program than
 its trace can (`viz check` has every run), and the runtime reports the late response when it makes the next step.
 
 ### 3.6 Write-ahead and the completeness of the log
@@ -935,7 +950,8 @@ complete. With Lemma W: no effect leaves without its step in the log, and no ste
 
 **Corollary 4.1.** Let `E` be a finite execution of the durable runtime under the hypotheses of Theorem 1 (or 1'),
 and `L` its log. For each instance, the prefix of `L` up to the first entry that records a breach of a monitored
-assumption (or the whole of `L` if none) is accepted by the checker.
+assumption, or whose dead letter or late answer breaks a property (or the whole of `L` if none), is accepted by the checker.
+Of the whole of `L` it then says `inconclusive`, stopped at that entry.
 
 *Proof.* By Lemma W' the log passes W1 to W8. Let `ρ` be the run Theorem 1 gives for `E` cut at that breach. Each
 visible step of `E` is committed, and its entry is the step (Lemma E), whose observation is `ρ`'s (case 4 of 4.6),
@@ -1308,7 +1324,7 @@ these rest):
 | Gate | What | For |
 |---|---|---|
 | G9 | the injector: (i) every schedule it plays is replayed by `viz run` with the same fault projection; (ii) the enumeration covers `Runs_d(P)` (in process) and `R_d(P)` (over HTTP) on the small examples, and every fault edge of the state graph on every example and conformance case (Q6); (iii) every realization's image is in the runtime's log, and nothing else is; (iv) each schedule crossed with the crash points and the other directives (Q7), the runtime compared with `viz run` after every action (as G1, G1'); (v) the breach gates of 4.8 | PO3 |
-| G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted (Corollary 4.1), each witness replayed by `viz run`; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on those of the two runtimes as they are, also after a breach, and with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`); (v) what `accepted` rests on, with no search before it: every kind of change of each part of a right trace is refused, or is of what 3.1 does not compare, or has a run of its own; and each condition of `says.ts` and `witness.ts` is needed (`test/trace-witness.ts`, 7.2); (vi) any text has one of the four answers, and none of them is `trace.replay` (`test/trace-damage.ts`): each part of an entry as a value of each other kind, or taken out, is `malformed` and named; a part that form 1 does not have changes no answer; and right traces damaged at random, as JSON and as bytes | PO4 |
+| G10 | the trace checker (`test/trace-check.ts`, `test/trace-runtime.ts`): (i) the traces of the two runtimes on the corpus, in process and durable over crashes (also within a line of the file, so that the trace goes on in another one), and those that a writer of its own makes of random runs of the corpus, of random programs with a broker and of small programs, accepted, or explained up to the entry with a breach or a violation (Corollary 4.1), each witness replayed by `viz run`; no line of the two runtimes is deeper than 9; (ii) every changed trace (7.2) rejected at the first entry no run explains, as the bounded reference computes it, or `malformed` with the rule; the two readings of the form, the checker's and `wellFormed`, agree on those of the two runtimes as they are, also after a breach, and with a line changed; (iii) the bounded check PO4-B (7.3); (iv) the sets of a long trace are no larger than those of a short one; the command, with each of its results and exit codes (`test/trace-cli.ts`); (v) what `accepted` rests on, with no search before it: every kind of change of each part of a right trace is refused, or is of what 3.1 does not compare, or has a run of its own; and each condition of `says.ts` and `witness.ts` is needed (`test/trace-witness.ts`, 7.2); (vi) any text has one of the four answers, and none of them is `trace.replay` (`test/trace-damage.ts`): each part of an entry as a value of each other kind, or taken out, is `malformed` and named; a part that form 1 does not have changes no answer; and right traces damaged at random, as JSON and as bytes | PO4 |
 | G11 | write-ahead and the export: at every effect, its record is in the store (the observer of tests sees the commit before the effect); a crash at every point of 3.8 and 2.3, then the exporter run to the end: the export and the store together hold every commit the test recorded, each once by key, and are well formed (2.4); each thing that a broker, a unit, a count of copies, a person's word and a refusal do is in its entry as 2.2 says; each rule of 2.4 and each thing that a reader does not know (2.6) against a trace that breaks it; in process, the same steps as on the durable runtime, each entry before any effect. On the reference store and the engine (the gates `trace` and `trace-form` of `test/durable-runtime.ts`); and on a real folder, a run that is killed after any step of the file system or within a line, and a full disk (the gate `trace` of `test/store-folder.ts`) | PO4 |
 | G12 | measurement: every example and conformance case run with an observer and without, the logs, commits, effects and reports byte for byte equal; an observer that throws at every call changes nothing | Lemma M |
 
@@ -1331,6 +1347,7 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | the checker does not compare a variable, an event, a call, a message sent, or `after` (each by itself) | G10 (ii); and the same of `witness.ts` and `says.ts`: G10 (v) |
 | the checker takes any fate for the one that an entry tells (a loss for `taken`, an `Ack` settled as lost that the broker takes after all, the take that ended the message for an `Ack` that is refused) | G10 (ii) and (iii): a trace that no run records is not rejected |
 | a refused `Nack`, a message that a contract timeout discarded, or an `Ack` that changed nothing is `lost` only by a loss (3.1 (e)) | G10 (ii): a right trace is rejected |
+| a trace of which an instance stopped is `accepted`, or is told before one that no run explains; such an instance, or the entry where it stopped, is counted as explained; a breach in the last entry is none | G10 (ii): a trace of several instances, by hand |
 | the checker identifies configurations by a hash of 8 bits | G10 (i) and (iii): a colliding pair is one, and a right trace is rejected |
 | the checker drops a condition of Lemma B (keeps the configuration that used more, or that keeps more names) | G10 (ii) and (iii): a trace that needs the other one is rejected |
 | of two ways to have had room one is dropped whatever the others had, or a room is forgotten that alone tells two ways apart (Lemma O) | G10 (i) and (iii) |
@@ -1702,7 +1719,7 @@ durable-proof.md 2.1, 2.2 and 5.6 amended when it lands.
   **Recommended: (a)**: they are cheap to check and catch a runtime that rejects or discards what the model takes.
 - **Q10. After the first breach.** (a) The checker stops on that instance and reports the prefix checked and how many
   entries follow. (b) It goes on, and reports later rejections as outside the proof. **Recommended: (a)**: Theorem 1
-  says nothing after a breach, and a rejection there would only repeat the breach.
+  says nothing after a breach, and a rejection there would only repeat the breach. (Built: the answer is then `inconclusive`, with the exit code 3, 3.5.)
 - **Q11. The formats.** The export as canonical JSON lines with the header of 2.3 (`"viz-trace": 1`), one file per store and
   exporter run; the checker's answer as `viz-trace-check/1` with the witness in the trace format; the command `viz trace
   check <service> <component> <trace...>`; the schedule as `{"schedule": 1}` in the trace format (4.2). **Recommended:

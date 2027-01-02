@@ -1030,6 +1030,12 @@
       "summary": "viz trace check: the header of the trace names another service or component than the files given."
     },
     {
+      "code": "trace.partly_checked",
+      "area": "trace",
+      "rule": "spec.md#checking-a-trace",
+      "summary": "viz trace check: inconclusive from an entry of an instance on, since the runtime noted a breach of the assumptions of the proof there, or the run of the model ends there, at a dead letter or a late answer that breaks a property. The entries before it are explained."
+    },
+    {
       "code": "trace.refusal",
       "area": "trace",
       "rule": "spec.md#checking-a-trace",

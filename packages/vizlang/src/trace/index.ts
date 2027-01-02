@@ -1,7 +1,8 @@
 // The trace checker (docs/design/item2-proof.md, section 3): whether the trace that a runtime wrote is a run of the model.
 // Of each instance, a run that explains every entry is searched (./check.ts) and played against the trace (./witness.ts);
-// the trace is accepted when that is so for all of them, up to the first breach that each records. It is rejected at the
-// first entry that no run explains. Where the search ends at its own limit, nothing is concluded.
+// the trace is accepted when that is so for all of them, from the first entry to the last. It is rejected at the
+// first entry that no run explains. Where an entry records a breach of the assumptions, or the run ends at a violation, the
+// entries before it are explained and no more is said (`stopped`). Where the search ends at its own limit, nothing is concluded.
 import { Semantics, entryTimersOf } from "../run/step.js";
 import { DslComponent, type ComponentImpl } from "../check/impl.js";
 import type { RService, RComponent, Value } from "../lang/typecheck.js";
@@ -32,17 +33,19 @@ export interface TraceRejection {
   /** what the runtime noted at this entry */
   notes?: string[];
 }
-/** An instance of which only the first entries are checked: what comes after is outside the assumptions of the proof, or outside the run */
-export interface TraceStop { instance: string; entry: number; why: "breach" | "dead_letter" | "late_response"; texts: string[]; /** the entries from there on, which are not checked */ unchecked: number }
+/** An instance of which only the first entries are explained: from `entry` on the trace is outside the assumptions of the proof, or the run of the model has ended, at a violation.
+ *  So it is also where `entry` is the last one. A step with a breach is compared with none, and a late answer ends the run before the step. A dead letter that breaks a property is compared, and its event and its state are the model's;
+ *  but the run has no state after it that the rest of the entry, as what it takes off its queues, could be asked of */
+export interface TraceStop { instance: string; entry: number; code: "trace.partly_checked"; why: "breach" | "dead_letter" | "late_response"; texts: string[]; /** the entries from that one on: none of them is explained as a whole */ unchecked: number }
 /** What is not concluded, and why; without `instance`, of the whole trace */
 export interface TraceOpen { instance?: string; entry?: number; code: Code; message: string }
 export interface TraceReport {
   format: "viz-trace-check/1";
   result: "accepted" | "rejected" | "malformed" | "inconclusive";
   files: number; instances: number; entries: number;
-  /** how many instances have a run that explains them, up to where each is checked */
+  /** how many instances have a run that explains each of their entries */
   accepted: number;
-  /** how many of their entries come after that place (`stopped`) and were not checked; not there where all were */
+  /** how many entries the instances in `stopped` have from there on; not there where none stopped */
   unchecked?: number;
   malformed?: { rule: string; file?: string; line?: number; instance?: string; entry?: number; message: string };
   rejected?: TraceRejection[]; more_rejected?: number;
@@ -55,7 +58,9 @@ export interface TraceReport {
 }
 /** What was found of one instance */
 export type Checked =
-  | { k: "accepted"; run: Played; stop?: TraceStop }
+  | { k: "accepted"; run: Played }
+  /** `run` is of the entries before the one in `stop`, and of its dead letter */
+  | { k: "stopped"; run: Played; stop: TraceStop }
   | { k: "rejected"; why: TraceRejection }
   | { k: "inconclusive"; why: TraceOpen };
 
@@ -76,7 +81,8 @@ export function checkInstance(service: RService, component: RComponent, x: strin
   });
   const open = (entry: number, code: Code, message: string): Checked => ({ k: "inconclusive", why: { instance: x, entry, code, message } });
   // (an assumption that broke before anything was done leaves nothing that the proof is about)
-  if (!entries.length || entries[0].breach?.length) return open(1, "trace.nothing_checked", "the first entry of the instance records a breach of the assumptions of the proof, which is about what comes before one: nothing was checked");
+  if (!entries.length) return open(1, "trace.nothing_checked", "the instance has no entry: nothing was checked");
+  if (entries[0].breach?.length) return open(1, "trace.nothing_checked", `the first entry of the instance records a breach of the assumptions of the proof, which is about what comes before one: nothing was checked. The breach: ${entries[0].breach.flatMap((b) => b.breach).join("; ")}`);
   const search = (entries: TraceEntry[], key: Value): Checked => {
     // the trace to come says where to look first; what that does not find is searched for without it, and where an opening may find less room later, without putting one off
     let r: Checked | undefined, early = false;
@@ -87,7 +93,7 @@ export function checkInstance(service: RService, component: RComponent, x: strin
       const first = "early" in way && r?.k === "rejected" ? on(entries.slice(0, r.why.entry)) : null, { s, f } = first && first.f.k !== "explained" ? first : on(entries);
       if (f.k === "limit") { r = open(f.e + 1, "limit.trace_states", f.moves ? `the run of the trace up to this entry has more than ${limit} moves back of a timeline beyond one for each reading: give a larger limit` : `more than ${limit} configurations of one conversation, or ways to share the faults, explain the trace up to this entry: give a larger limit`); continue; }
       if (f.k === "rejected") { r = { k: "rejected", why: rejection(s, x, entries, f) }; continue; }
-      try { return { k: "accepted", run: new Player({ service, component, impl }, entries, per, key).play(f, (port, k) => s.at(port, k)), ...stopOf(x, entries, f) }; } catch (e) {
+      try { const run = new Player({ service, component, impl }, entries, per, key).play(f, (port, k) => s.at(port, k)), stop = stopOf(x, entries, f); return stop ? { k: "stopped", run, stop } : { k: "accepted", run }; } catch (e) {
         if (!(e instanceof Refused)) throw e;
         r = open(Math.min(f.n + 1, entries.length), "trace.replay", `a run was found, and played again it is not one that the trace is of: ${e.message}. Please report it with the trace`);
       }
@@ -107,7 +113,7 @@ export function checkInstance(service: RService, component: RComponent, x: strin
  *  (The words of an entry are compared as a whole: those of a step that comes after the run's end in the same entry too) */
 function before({ e, s, why }: Unlike, entries: TraceEntry[], search: (entries: TraceEntry[]) => Checked): Checked {
   const x = entries[e], r = e ? search(entries.slice(0, e)) : null;
-  if (r && (r.k !== "accepted" || r.stop)) return r;
+  if (r && r.k !== "accepted") return r;
   const n = (x.steps?.length ?? 0) + (x.refusal?.steps.length ?? 0), { code, text, expected, found } = why;
   return { k: "rejected", why: { instance: x.x, entry: e + 1, commit: x.c, kind: x.kind, ...(n > 1 ? { step: s + 1 } : {}), code, message: text, ...(expected !== undefined ? { expected } : {}), ...(found !== undefined ? { found } : {}), ...(x.notes?.length ? { notes: x.notes } : {}) } };
 }
@@ -118,8 +124,8 @@ function keysOf(entries: TraceEntry[]): Value[] {
   for (const e of entries) for (const s of e.refusal?.steps ?? []) for (const v of s.message?.values ?? []) if (typeof v === "string" && v[0] === "#") named.add(v);
   return [...named, "#"];
 }
-function stopOf(x: string, entries: TraceEntry[], f: Found & { k: "explained" }): { stop?: TraceStop } {
-  return f.end ? { stop: { instance: x, entry: f.end.e + 1, why: f.end.why, texts: f.end.texts, unchecked: entries.length - f.end.e } } : {};
+function stopOf(x: string, entries: TraceEntry[], { end }: Found & { k: "explained" }): TraceStop | null {
+  return end ? { instance: x, entry: end.e + 1, code: "trace.partly_checked", why: end.why, texts: end.texts, unchecked: entries.length - end.e } : null;
 }
 function rejection(s: Search, x: string, entries: TraceEntry[], f: Found & { k: "rejected" }): TraceRejection {
   const e = entries[f.e], n = (e.steps?.length ?? 0) + (e.refusal?.steps.length ?? 0), all = f.last.flatMap(({ at, states }) => states.map((y) => s.shown(at, y)));
@@ -141,14 +147,15 @@ export function checkRead(service: RService, component: RComponent, t: ReadTrace
     const no = t.unread.get(x), all = es.length + (no?.rest ?? 0);
     entries += all;
     // (what this version cannot read may come after an entry that no run explains)
-    const r: Checked = no && !es.length ? unreadable(no) : checkInstance(service, component, x, es, o), c = no && r.k === "accepted" && !r.stop ? unreadable(no) : r;
+    const r: Checked = no && !es.length ? unreadable(no) : checkInstance(service, component, x, es, o), c = no && r.k === "accepted" ? unreadable(no) : r;
     o.each?.(x, c);
     if (c.k === "rejected") rejected.push(c.why);
     else if (c.k === "inconclusive") open.push(c.why);
-    else { accepted++; if (c.stop) { const n = all - c.stop.entry + 1; unchecked += n; stopped.push({ ...c.stop, unchecked: n }); } }
+    else if (c.k === "stopped") { const n = all - c.stop.entry + 1; unchecked += n; stopped.push({ ...c.stop, unchecked: n }); }
+    else accepted++;
   }
   return {
-    format: "viz-trace-check/1", result: rejected.length ? "rejected" : open.length ? "inconclusive" : "accepted", files, instances: t.instances.size, entries, accepted, ...(unchecked ? { unchecked } : {}),
+    format: "viz-trace-check/1", result: rejected.length ? "rejected" : open.length || stopped.length ? "inconclusive" : "accepted", files, instances: t.instances.size, entries, accepted, ...(unchecked ? { unchecked } : {}),
     ...list("rejected", rejected), ...list("inconclusive", open), ...list("stopped", stopped), ...(t.cut.length ? { cut: t.cut } : {}), ...(t.empty.length ? { empty: t.empty } : {}),
   } as TraceReport;
 }

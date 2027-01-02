@@ -73,7 +73,7 @@ function right(name: string, pair: Pair, entries: TraceEntry[], small: boolean, 
   const play = Plain.prototype.play, x = entries[0]?.x;
   let got: Right[] = [];
   Plain.prototype.play = function (this: Plain, found: Explained, at: Places) { const { p } = this as unknown as { p: ConstructorParameters<typeof Plain>[0] }; got = [{ name, pair, entries, found, at, args: [p, entries, pair.component.per?.type as RType | undefined, keyOf(entries)], small, durable }]; return play.call(this, found, at); };
-  try { const r = checkInstance(pair.service, pair.component, x ?? "", entries); if (r.k !== "accepted") throw new Error(`trace-witness: ${name} is no right trace: ${JSON.stringify(r)}`); } finally { Plain.prototype.play = play; }
+  try { const r = checkInstance(pair.service, pair.component, x ?? "", entries); if (r.k !== "accepted" && r.k !== "stopped") throw new Error(`trace-witness: ${name} is no right trace: ${JSON.stringify(r)}`); } finally { Plain.prototype.play = play; }
   return entries.length ? got : [];
 }
 /** Runs of the two runtimes that together have every field, and every outcome, reason and kind, that the runs of test/trace-runtime.ts have (chosen of these, the shortest first), by program and number: with time,
@@ -570,10 +570,10 @@ await eachMutant([{ name: "a switch at each condition", file: "trace/witness.ts"
       let whole: Checked | undefined;
       try { whole = clock("whole", () => checkInstance(r.pair.service, r.pair.component, es[0]?.x ?? "", es)); } catch (e) { errors.push(`${where}: ${(e as Error).message}`); }
       if (whole?.k === "inconclusive" && whole.why.code !== "trace.nothing_checked") faults.push(`${where}: ${whole.why.code}: ${whole.why.message.slice(0, 200)}`);
-      if (whole?.k === "accepted") {
+      if (whole?.k === "accepted" || whole?.k === "stopped") {
         const of = FREE.filter((f) => f.kind.test(c.kind));
         // (the entry that ends the run is compared where it is a dead letter, and up to its step where an answer is late: the first step of it before which time passed)
-        const end = whole.stop, x = end && stepsOf(es[end.entry - 1]), from = x?.findIndex((st, k) => st.now !== (k ? x[k - 1] : stepsOf(es[end!.entry - 2] ?? {}).at(-1))?.now) ?? 0;
+        const end = whole.k === "stopped" ? whole.stop : undefined, x = end && stepsOf(es[end.entry - 1]), from = x?.findIndex((st, k) => st.now !== (k ? x[k - 1] : stepsOf(es[end!.entry - 2] ?? {}).at(-1))?.now) ?? 0;
         if (end && (c.e >= end.entry || (c.e === end.entry - 1 && (end.why === "breach" || (end.why === "late_response" && (c.s ?? Infinity) >= from))))) { later++; row.past++; continue; }
         row.taken++;
         if (!of.length) free.set(c.kind, [...(free.get(c.kind) ?? []), where]);
@@ -581,7 +581,7 @@ await eachMutant([{ name: "a switch at each condition", file: "trace/witness.ts"
         if (r.small) { judges++; const j = clock("judge", () => judged(r.pair, es, LONG ? 2000 : 150)); if (j.k === "rejected") wrong.push(`${where}: accepted, and the reference has no run from entry ${j.e + 1} on`); }
       } else { row.refused++; no1(c.kind); }
       // the run that was found for the right trace, without a search
-      if (needs(r, es, c.found ?? r.found, where, c.at) === "taken" && whole?.k !== "accepted" && !(whole?.k === "inconclusive" && whole.why.code === "trace.nothing_checked")) wrong.push(`${where}: taken, and the checker says ${whole ? `${whole.k}: ${"why" in whole ? whole.why.message : ""}` : "nothing"}`);
+      if (needs(r, es, c.found ?? r.found, where, c.at) === "taken" && whole?.k !== "accepted" && whole?.k !== "stopped" && !(whole?.k === "inconclusive" && whole.why.code === "trace.nothing_checked")) wrong.push(`${where}: taken, and the checker says ${whole ? `${whole.k}: ${"why" in whole ? whole.why.message : ""}` : "nothing"}`);
     }
     // (the trace is right, so a run that is taken for it is right too, and only the conditions are looked at)
     if (!ALONE) for (const c of few([...runs(r)], 2)) { others++; if (needs(r, r.entries, c.found!, `${r.name}: ${c.kind} (${c.what})`) === "taken") { same++; if (!runnable(r)) wrong.push(`${r.name}: ${c.kind} (${c.what}): taken, and viz run does not take it`); } }

@@ -1029,8 +1029,8 @@ service S { provides c: C  provides l: L  faults { loss 1 }  time { timer lag 0m
     const buy = (b: boolean, id: string): Given => ({ port: "c", msg: "Buy", values: [b], id });
     const trace = (code: string, list: Given[], change: (es: TraceEntry[]) => TraceEntry[] | void, limit?: number) => {
       const es = given(pair, list), r = checkTrace(pair.service, pair.component, [{ name: "t", text: text(chained(change(es) ?? es)) }], { limit });
-      const why = r.rejected?.[0] ?? r.inconclusive?.[0];
-      expect(code, `viz trace check (${r.result})`, why, why?.message ?? "");
+      const why = r.rejected?.[0] ?? r.inconclusive?.[0], stop = r.stopped?.[0];
+      expect(code, `viz trace check (${r.result})`, why ?? stop, why?.message ?? stop?.texts.join() ?? "");
     };
     const about = (e: TraceEntry, more: object): TraceEntry => { const { steps: _, ...rest } = e; return { ...rest, ...more } as TraceEntry; };
     const one = [buy(true, "m1")], timed: Given[] = [buy(false, "m1"), { ms: 5 }, { timer: "late" }];
@@ -1046,6 +1046,7 @@ service S { provides c: C  provides l: L  faults { loss 1 }  time { timer lag 0m
     trace("trace.refusal", [buy(true, "m1"), buy(true, "m2")], (es) => { es[1].refusal!.violation.property = "other"; es[1].refusal!.steps[0].violation = es[1].refusal!.violation; });
     trace("trace.newer_form", one, (es) => { (es[0] as { form: number }).form = 2; });
     trace("trace.starts_later", one, (es) => [about(es[0], { kind: "start" }), ...es]);
+    trace("trace.partly_checked", [buy(true, "m1"), buy(false, "m2")], (es) => { es[1].breach = [{ id: "b1", breach: ["a breach"] }]; });
     trace("trace.nothing_checked", one, (es) => { es[0].breach = [{ id: "b1", breach: ["a breach"] }]; });
     trace("trace.not_kept", one, (es) => { (es[0] as { short?: boolean }).short = true; });
     trace("limit.trace_states", timed, () => {}, 1);

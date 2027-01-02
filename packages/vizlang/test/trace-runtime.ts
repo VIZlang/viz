@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Runtime, type Generated } from "../src/runtime/index.js";
+import { Runtime, RuntimeError, type Generated } from "../src/runtime/index.js";
 import { DurableRuntime } from "../src/runtime/durable/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
 import { canonical } from "../src/runtime/store/canonical.js";
@@ -82,7 +82,14 @@ function moreCopies(pair: Pair, t: Trace, files: TraceFile[]): boolean {
 
 /** A host whose `fresh` gives a text that is no opaque value, and then one that is */
 const NO_OPAQUE = { svc: "type T = opaque\ncontract A { message Ask  message Give(t: T)  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A }", comp: "component C for S { on c?Ask { send c!Give(new) } }",
-  messages: ["m1", "m2"].map((id): Parameters<Runtime["receive"]> => ["one", "c", "Ask", [], { id }]), more: () => { let n = 0; return { fresh: () => (n++ ? "#a" : "tok") }; } };
+  messages: ["m1", "m2"].map((id): Parameters<Runtime["receive"]> => ["one", "c", "Ask", [], { id }]), more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : "tok") }; } };
+const deep = (n: number): unknown => { let v: unknown = 1; for (let k = 0; k < n; k++) v = [v]; return v; };
+/** hosts that give what no line can hold: an error of an external with a number that is not whole, a `retention` with no end, and one with more than its two numbers */
+const ASKS = { svc: "contract A { message Ask  message Give  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A  external ok(): bool }", comp: "component C for S { on c?Ask { if ok() { send c!Give } } }", messages: NO_OPAQUE.messages };
+const HALF = { ...ASKS, more: (E = RuntimeError) => ({ externals: { ok: () => { throw new E("no", undefined, { code: "runtime.capacity_exceeded", values: { collection: "x", max: 0.5, more: deep(200) } }); } } }) };
+const ENDLESS = { ...ASKS, more: (_E?: typeof RuntimeError) => ({ externals: { ok: () => true }, retention: { ids: Infinity, records: 9 } }) }, NOTED = { ...ASKS, more: (_E?: typeof RuntimeError) => ({ externals: { ok: () => true }, retention: { ids: 9, records: 9, note: deep(200) } }) };
+/** how many lists and objects a value has, one in another */
+const depth = (v: unknown): number => (typeof v === "object" && v !== null ? 1 + Object.values(v).reduce((n: number, x) => Math.max(n, depth(x)), 0) : 0);
 /** what the in-process runtime `R` says of these messages of one instance, and its trace */
 function inProcessOf(g: Generated, messages: Parameters<Runtime["receive"]>[], more: object, R = Runtime): { outcomes: string[]; text: string } {
   let text = "";
@@ -93,7 +100,7 @@ function inProcessOf(g: Generated, messages: Parameters<Runtime["receive"]>[], m
 if (!MUTATE) {
   const none = { runs: 0, entries: 0, unknown: 0, apart: 0, stopped: 0, beyond: 0, silent: 0, crashes: 0, files: 0, cut: 0, refused: 0, resent: 0, resentBefore: 0, random: 0, randomApart: 0 }, sums = { "in process": { ...none }, durable: { ...none } };
   const bad: Record<keyof typeof sums | "forms", string[]> = { "in process": [], durable: [], forms: [] };
-  let read = 0, damaged = 0, after = 0;
+  let read = 0, damaged = 0, after = 0, deepest = 0;
   for await (const [name, pair, g] of programs(tmp, ONLY)) for (const [k, t] of [...runsOf(pair, ...usual(name, LONG)).entries(), ...(MORE.get(name) ?? []).map(([n, seed]): [number, Trace] => [n, { target: `random ${seed}`, steps: write(pair, seed, { steps: 60 }).run }])]) for (const how of ["in process", "durable"] as const) {
     // (the durable runtime takes no service with request clauses)
     if (how === "durable" && pair.service.ports.some((q) => q.contract.requests)) continue;
@@ -107,12 +114,14 @@ if (!MUTATE) {
     }
     const r = checkTrace(pair.service, pair.component, files), own = readTrace(files, alone(pair.service)), other = r.entries ? otherProgram(pair.service, pair.component, own as never) : null;
     sum.runs++; sum.entries += r.entries; sum.files += files.length; if (diff) sum.apart++; if (t.target.startsWith("random")) { sum.random++; if (diff) sum.randomApart++; } if (r.stopped) sum.stopped++; for (const x of r.stopped ?? []) after += x.unchecked; if (!r.entries) sum.silent++;
+    for (const f of files) for (const l of f.text.split("\n")) try { deepest = Math.max(deepest, depth(JSON.parse(l))); } catch { /* the line that a crash cut */ }
     for (const es of own.k === "malformed" ? [] : own.instances.values()) { const [all, before] = resent(es); sum.resent += all; sum.resentBefore += before; }
     sum.unknown += files.reduce((n, f) => n + f.text.split('"how":"unknown"').length - 1, 0);
     if (name.startsWith("openings past max") && files.some((f) => /"mon":\[[1-9]/.test(f.text) && f.text.includes('"outcome":"refused"'))) sum.refused++;
+    const over = own.k !== "malformed" && [...own.instances.values()].some((es) => es.some((e) => e.breach || e.steps?.some((st) => st.violated)));
     if (how === "durable" && r.rejected?.[0].code === "trace.copies" && moreCopies(pair, t, files)) sum.beyond++;
-    // (a run of which the component does nothing has no entry, and nothing is said of it)
-    else if (r.result !== (r.entries ? "accepted" : "inconclusive") || other) bad[how].push(`${name}, run ${k + 1}${diff ? ` (${diff})` : ""}: ${other ?? why(r)}`);
+    // (a run of which the component does nothing has no entry, and nothing is said of it; and of one with a breach, or with a dead letter that breaks a property, only what comes before)
+    else if (r.result !== (r.entries && !over ? "accepted" : "inconclusive") || (r.inconclusive && r.entries) || (over && !r.stopped) || other) bad[how].push(`${name}, run ${k + 1}${diff ? ` (${diff})` : ""}: ${other ?? why(r)}`);
     // (as they are, those with a whole line put together as one file, and with a line changed)
     if (r.entries) for (let n = -2; n < 4; n++) {
       const fs = n < -1 ? [{ name: "all", text: files.filter((f) => f.text.includes("\n")).map((f, i, all) => (f.text.endsWith("\n") || i === all.length - 1 ? f.text : `${f.text}\n`)).join("") }] : n < 0 ? files : damage(files, rnd);
@@ -148,11 +157,17 @@ if (!MUTATE) {
       [["one", "a", "P", [], { id: "m1", key: "#19" }]], () => ({ instanceKey: () => "#1" }), ([e]) => e.steps![0].message!.key, 'received,"#19",accepted');
     // (a value of `new` is the host's where it gives `fresh`: one that is no opaque value is an error of its own, at the line that uses it, and no step of the model has it)
     await both("a value that the host gave for 'new', which is no opaque value, is refused where it is sent", NO_OPAQUE.svc, NO_OPAQUE.comp, NO_OPAQUE.messages, NO_OPAQUE.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.where, e.refusal!.violation.host], 'violation,received,["runtime.not_opaque","line 1",true],accepted');
+    // (what a host gives may be anything, and a line holds whole numbers, and no more lists and objects than the checker reads)
+    await both("an error of a host's external with a number that is not whole is written, and exported", HALF.svc, HALF.comp, HALF.messages, HALF.more, ([e]) => e.refusal!.violation.values, 'violation,violation,{"collection":"x","max":"0.5"},accepted');
+    for (const [name, h, want] of [["with no end", ENDLESS, '{"records":9}'], ["with a part of the host's own", NOTED, '{"ids":9,"records":9}']] as const) {
+      const pair = load(h.svc, h.comp), { outcomes, text } = inProcessOf(await loadGenerated(pair, tmp, `retention-${want.length}`), h.messages, h.more()), got = `${outcomes.join()}, ${JSON.stringify((JSON.parse(text.split("\n")[0]) as { options: { retention: unknown } }).options.retention)}, ${checkTrace(pair.service, pair.component, [{ name: "t", text }]).result}`;
+      line(got === `received,received, ${want}, accepted`, `a retention ${name}: ${got}`);
+    }
   }
   const tell = (xs: string[]) => (xs.length ? `; ${xs.length} are not:\n       ${xs.slice(0, 5).map((x) => x.slice(0, 900)).join("\n       ")}` : "");
   for (const how of ["in process", "durable"] as const) {
     const s = sums[how];
-    line(!bad[how].length, `${how}: the traces of ${s.runs - s.beyond - s.silent} runs are accepted, ${s.entries} entries in ${s.files} files${how === "durable" ? `, over ${s.crashes} crashes, ${s.cut} within a line of the trace` : ""} (${s.stopped} of them up to a breach of the assumptions, or to a dead letter that breaks a property), and ${s.silent} more have no entry${tell(bad[how])}`);
+    line(!bad[how].length, `${how}: the traces of ${s.runs - s.beyond - s.silent} runs are accepted, ${s.entries} entries in ${s.files} files${how === "durable" ? `, over ${s.crashes} crashes, ${s.cut} within a line of the trace` : ""} (of ${s.stopped} of them what comes before a breach of the assumptions, or up to a dead letter that breaks a property, and the answer is "inconclusive"), and ${s.silent} more have no entry${tell(bad[how])}`);
     if (ONLY) continue; // (these are of all the programs together)
     line(s.refused > 0 && (how !== "durable" || s.cut > 0), `${how}: ${s.refused} of them have openings that were refused and that a property counts`);
     if (how === "durable") line(s.beyond > 0, `${how}: ${s.beyond} of them have more copies than the service declares, after a crash, and are rejected for that`);
@@ -161,12 +176,16 @@ if (!MUTATE) {
     // (a crash may take a run where the model's did not go: a pure external is asked once more, or a unit that the run before handed over cannot be lost. A random run is long, and meets more of them: one in seven leaves, and of the others about one in thirty)
     line(s.runs - s.stopped > s.runs / 2 && s.apart - s.randomApart < (s.runs - s.random) / 10 && s.randomApart < s.random / 5, `${how}: most are checked whole, and ${s.apart} of the runs leave the model's run that they are played from, ${s.randomApart} of the ${s.random} random ones`);
   }
+  line(deepest > 4 && deepest <= 9, `no line of either runtime has more than 9 lists and objects, one in another: ${deepest}`);
   line(!bad.forms.length && damaged > read / 4 && (!!ONLY || after > 100), `the two readings of the form agree on ${read} traces, of which ${damaged} are malformed, also on the ${after} entries that are after a breach${tell(bad.forms)}`);
 } else {
   const T = "runtime/trace.ts";
-  /** `on`: the program that shows it, with all its runs; `host`: the host of NO_OPAQUE does */
-  const MUTATIONS: (Mutation & { on?: string; host?: true })[] = [
-    { name: "a value of the host's that is no opaque one is said to be the program's", host: true, file: T, from: ', "runtime.not_opaque"]', to: "]" },
+  /** `on`: the program that shows it, with all its runs; `host`: the host that shows it, whose trace is then not accepted, or not written */
+  const MUTATIONS: (Mutation & { on?: string; host?: typeof NO_OPAQUE | typeof HALF | typeof ENDLESS | typeof NOTED })[] = [
+    { name: "a number that is not whole is written as it is", host: HALF, file: T, from: 'typeof x === "number" && !Number.isSafeInteger(x)', to: "false" },
+    { name: "a retention with no end is written as it is", host: ENDLESS, file: T, from: "return Number.isSafeInteger(n) ?", to: "return true ?" },
+    { name: "a retention is written with all that the host gave", host: NOTED, file: T, from: "=> r ? Object.fromEntries(", to: "=> r ? r as unknown as Json : r ? Object.fromEntries(" },
+    { name: "a value of the host's that is no opaque one is said to be the program's", host: NO_OPAQUE, file: T, from: ', "runtime.not_opaque"]', to: "]" },
     { name: "an entry has no answers of its externals", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, externals: [] }], ...leftOf(left) }" },
     { name: "an entry names the answers given again as new ones", on: "answers from a record", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, sent: st.sent.map((m) => (m.ref ? { ...m, id: m.ref } : m)) }], ...leftOf(left) }" },
     { name: "an entry has no instant", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, now: undefined }], ...leftOf(left) }" },
@@ -174,10 +193,19 @@ if (!MUTATE) {
     { name: "a step that is refused is written as one that is made", file: T, from: 'if (st.outcome === "violation") this.refused(x, [st], st.violation!, seen);\n    else', to: 'if (st.outcome === "violation") st = { ...st, outcome: "received", after: {} };' },
   ];
   await eachMutant(MUTATIONS, async (m, _c, from) => {
-    const { Runtime: R } = (await from("runtime/index.ts")) as { Runtime: typeof Runtime };
+    const { Runtime: R, RuntimeError: E } = (await from("runtime/index.ts")) as { Runtime: typeof Runtime; RuntimeError: typeof RuntimeError };
     let first: string | null = null;
     const { on, host } = m as typeof MUTATIONS[number];
-    if (host) { const pair = load(NO_OPAQUE.svc, NO_OPAQUE.comp), r = checkTrace(pair.service, pair.component, [{ name: "t", text: inProcessOf(await loadGenerated(pair, tmp, "no-opaque"), NO_OPAQUE.messages, NO_OPAQUE.more(), R).text }]); if (r.result === "rejected") first = why(r).slice(0, 300); }
+    if (host) {
+      // (an error of the host's is of the runtime that it is thrown in)
+      const pair = load(host.svc, host.comp), g = await loadGenerated(pair, tmp, `host-${MUTATIONS.indexOf(m as typeof MUTATIONS[number])}`);
+      const wrong = (R1: typeof Runtime, E1: typeof RuntimeError): string | null => {
+        try { const r = checkTrace(pair.service, pair.component, [{ name: "t", text: inProcessOf(g, host.messages, host.more(E1), R1).text }]); return r.result === "accepted" ? null : why(r).slice(0, 300); } catch (e) { return String(e).slice(0, 300); }
+      };
+      const before = wrong(Runtime, RuntimeError);
+      if (before) line(false, `the host of "${m.name}", with no mutation: ${before}`);
+      first = wrong(R, E);
+    }
     else for await (const [name, pair, g] of programs(tmp, on)) {
       for (const [k, t] of (on ? runsOf(pair, 1000, 0) : runsOf(pair, 4, 1)).entries()) { const r = checkTrace(pair.service, pair.component, (await inMemory(g, pair, t, R)).files); if (r.result === "rejected" || r.result === "malformed") { first = `${name}, run ${k + 1}: ${why(r).slice(0, 300)}`; break; } }
       if (first) break;

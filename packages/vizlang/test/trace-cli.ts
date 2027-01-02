@@ -77,7 +77,7 @@ says("an entry of a later form", [service, component, changed("later.viztrace", 
 // (what comes before a breach is checked, so an instance that begins with one, and a file with no entry, are no answer)
 const nothing = file("nothing.viztrace", `${lines[0]}\n`);
 says("a trace with no entry", [service, component, nothing], 3, { result: "inconclusive", instances: 0, entries: 0, accepted: 0 }, (r) => r.inconclusive?.[0].code === "trace.nothing_checked" && r.inconclusive[0].instance === undefined);
-says("a breach in the first entry", [service, component, changed("breach.viztrace", (es) => { es[0].breach = [{ id: "b1", breach: ["the clock went back"] }]; })], 3, { result: "inconclusive", accepted: 0 }, (r) => r.inconclusive?.[0].code === "trace.nothing_checked" && r.inconclusive[0].entry === 1);
+says("a breach in the first entry", [service, component, changed("breach.viztrace", (es) => { es[0].breach = [{ id: "b1", breach: ["the clock went back"] }]; })], 3, { result: "inconclusive", accepted: 0 }, (r) => r.inconclusive?.[0].code === "trace.nothing_checked" && r.inconclusive[0].entry === 1 && r.inconclusive[0].message.endsWith("The breach: the clock went back"));
 // (two exports may have one entry, also where nothing crashed between them)
 says("an entry that is there twice", [service, component, file("v/a.1.viztrace", `${lines.slice(0, 3).join("\n")}\n`), file("v/a.2.viztrace", `${[lines[0], ...lines.slice(1)].join("\n")}\n`)], 0, { result: "accepted", entries: 3 });
 says("room for one state", ["--limit", "1", service, component, whole], 3, { result: "inconclusive", accepted: 0 }, (r) => r.inconclusive?.every((x: { code: string }) => x.code === "limit.trace_states"));
@@ -88,14 +88,20 @@ says("the files of a component with another handler", [service, file("body.viz",
 says("a component with an error", [service, file("broken.viz", COMPONENT.replace("seen = n", "seen = ")), whole], 2, { result: "error" }, (r) => Array.isArray(r.errors));
 
 // ---- the run that explains it
-const taken = (what: string, svc: string, comp: string, trace: string, more: string[], first: (s: Record<string, unknown>) => boolean): void => {
+const taken = (what: string, svc: string, comp: string, trace: string, more: string[], first: (s: Record<string, unknown>) => boolean, [exit, result] = [0, "accepted"] as [number, string]): void => {
   const w = path.join(tmp, "witness.json");
   fs.rmSync(w, { force: true });
-  says(`${what}, and its run`, ["--witness", w, ...more, svc, comp, trace], 0, { result: "accepted" });
+  says(`${what}, and its run`, ["--witness", w, ...more, svc, comp, trace], exit, { result });
   const run = viz("run", "--trace", w, svc, comp), steps = (JSON.parse(fs.readFileSync(w, "utf8")) as { steps: Record<string, unknown>[] }).steps;
   line(run.status === 0 && first(steps[0]), `viz run takes the run of ${what}: exit code ${run.status}, ${steps.length} steps${run.status === 0 && first(steps[0]) ? "" : `: ${JSON.stringify(steps[0])} ${run.stdout.slice(0, 400)}`}`);
 };
 taken("one instance", service, component, whole, ["--instance", "one"], (s) => "act" in s);
+const late = changed("late-breach.viztrace", (es) => { es[1].breach = [{ id: "b1", breach: ["the clock went back"] }]; });
+taken("the entries before a breach", service, component, late, [], (s) => "act" in s, [3, "inconclusive"]);
+{
+  const acts = (JSON.parse(fs.readFileSync(path.join(tmp, "witness.json"), "utf8")) as { steps: { act: { type: string; values?: unknown[] } }[] }).steps.map(({ act }) => `${act.type}${act.values ? ` ${act.values.join()}` : ""}`).join("; ");
+  line(acts === "env_send 1; deliver", `that run is of the first message alone: ${acts}`);
+}
 says("the run of a trace with two instances", ["--witness", path.join(tmp, "no.json"), service, component, whole], 2, { result: "error", code: "trace.no_instance" });
 line(!fs.existsSync(path.join(tmp, "no.json")), "no file is written where there is no run to give");
 {
@@ -113,10 +119,19 @@ const lineText = viz("trace", "check", "--text", service, component, wrong);
 line(lineText.status === 1 && /rejected/.test(lineText.stdout) && /trace\.step/.test(lineText.stdout) && !lineText.stdout.startsWith("{"), `--text: ${lineText.stdout.split("\n")[0]}`);
 const noText = viz("trace", "check", "--text", service, component, nothing);
 line(noText.status === 3 && /inconclusive/.test(noText.stdout) && /the trace \[trace\.nothing_checked\]/.test(noText.stdout) && !/undefined/.test(noText.stdout), `--text, of a trace with no entry: ${noText.stdout.split("\n").slice(0, 2).join(" / ")}`);
-const late = changed("late-breach.viztrace", (es) => { es[1].breach = [{ id: "b1", breach: ["the clock went back"] }]; });
-says("a breach in the second entry, which is not checked", [service, component, late], 0, { result: "accepted", entries: 2, accepted: 1, unchecked: 1 }, (r) => r.stopped?.length === 1 && r.stopped[0].unchecked === 1);
+// (a trace is accepted where each entry of it is explained, and the exit code is 0 for nothing else)
+says("a breach in the last entry", [service, component, late], 3, { result: "inconclusive", entries: 2, accepted: 0, unchecked: 1 }, (r) => r.inconclusive === undefined && r.stopped?.length === 1 && r.stopped[0].code === "trace.partly_checked" && r.stopped[0].entry === 2 && r.stopped[0].unchecked === 1);
+/** the instances `xs`, each with a change of its entries `es`, as one trace */
+const several = (name: string, ...xs: [x: string, es: TraceEntry[], f: (es: TraceEntry[]) => void][]): string => file(name, text(xs.flatMap(([x, es, f]) => { const mine = structuredClone(es).map((e) => ({ ...e, x })); f(mine); return chained(mine); }), header));
+const broken = (es: TraceEntry[]): void => { es[1].breach = [{ id: "b1", breach: ["the clock went back"] }]; }, same = (): void => {}, another = (es: TraceEntry[]): void => { es[0].steps![0].sent[0].values = [3]; };
+const both = several("both.viztrace", ["a", one, same], ["b", one, broken], ["c", one, broken]), worse = several("worse.viztrace", ["a", one, another], ["b", one, broken]);
+says("one instance explained as a whole, and two up to a breach", [service, component, both], 3, { result: "inconclusive", instances: 3, accepted: 1, unchecked: 2 });
+says("one instance up to a breach, and one that no run explains", [service, component, worse], 1, { result: "rejected", accepted: 0, unchecked: 1 }, (r) => r.rejected?.[0].instance === "a" && r.stopped?.[0].instance === "b");
+says("the one of them that is explained as a whole", ["--instance", "a", service, component, both], 0, { result: "accepted", accepted: 1 });
 says("a trace with nothing that is not checked", [service, component, whole], 0, { result: "accepted", entries: 3 }, (r) => r.unchecked === undefined && r.stopped === undefined);
-for (const [what, path, want] of [["a breach", late, /^accepted: 1 instance explained, 2 entries in 1 file, of which 1 was not checked\n  one, entry 2: .*the clock went back.*from there on 1 entry is not checked/], ["a name that is empty", changed("bad.viztrace", (es) => { for (const e of es) e.x = ""; es[0].steps![0].sent[0].values = [3]; }), /\n  "", entry 1 /]] as const) {
+for (const [what, path, want] of [["a breach", late, /^inconclusive: 0 of 1 instance explained as a whole, 2 entries in 1 file, of which 1 was not checked; one is explained up to the breach of entry 2 \(the clock went back\)\n  one, entry 2 \[trace\.partly_checked\]: .*the clock went back.*from there on 1 entry is not checked/],
+  ["two breaches", both, /^inconclusive: 1 of 3 instances explained as a whole, 6 entries in 1 file, of which 2 were not checked; b is explained up to the breach of entry 2 \(the clock went back\), and 1 more up to such an entry\n  b, entry 2 .*\n  c, entry 2 /], ["a breach, and an instance that no run explains", worse, /^rejected: 0 of 2 instances explained as a whole, .*; b is explained up to the breach of entry 2 /],
+  ["a name that is empty", changed("bad.viztrace", (es) => { for (const e of es) e.x = ""; es[0].steps![0].sent[0].values = [3]; }), /\n  "", entry 1 /]] as const) {
   const { stdout } = viz("trace", "check", "--text", service, component, path);
   line(want.test(stdout), `--text, of a trace with ${what}: ${stdout.split("\n").slice(0, 2).join(" / ")}`);
 }

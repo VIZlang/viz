@@ -29,8 +29,8 @@ const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /** what the checker says of a text, in short, or what it threw */
 const said = (lib: Lib, pair: Pair, text: string): { got: string; report?: TraceReport } => {
   try {
-    const report = lib.checkTrace(pair.service, pair.component, [{ name: "t", text }]), { result, malformed: no, inconclusive } = report;
-    return { got: `${result}${no ? ` by ${no.rule}: ${no.message}` : ""}${inconclusive ? ` (${inconclusive.map((x) => x.code).join()})` : ""}`, report };
+    const report = lib.checkTrace(pair.service, pair.component, [{ name: "t", text }]), { result, malformed: no, inconclusive, stopped } = report, codes = [...inconclusive ?? [], ...stopped ?? []].map((x) => x.code);
+    return { got: `${result}${no ? ` by ${no.rule}: ${no.message}` : ""}${codes.length ? ` (${codes.join()})` : ""}`, report };
   } catch (e) { return { got: `an error: ${String((e as Error).stack).split("\n").slice(0, 2).map((x) => x.trim().replace(/\(.*[\\/](?=\w+[\\/]\w+\.ts)/, "(")).join(" ")}` }; }
 };
 

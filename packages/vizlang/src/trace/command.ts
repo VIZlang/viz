@@ -8,7 +8,7 @@ import { alone, checkRead, malformedReport, otherProgram, readTrace, type RunSte
 export interface TraceCheckOptions extends Pick<TraceOptions, "limit"> {
   /** check this instance alone */
   instance?: string;
-  /** give the run that explains the instance (the only one of the trace, where `instance` names none) */
+  /** give the run that explains the instance, or its entries up to where it stopped (the only one of the trace, where `instance` names none) */
   witness?: boolean;
 }
 /** The run that explains an instance, in the form that `viz run --trace` takes: with dates, its first step says where it starts */
@@ -30,7 +30,7 @@ export function traceCheck(serviceSrc: string, componentSrc: string, files: Trac
   if (x === undefined && o.witness && t.instances.size !== 1) return error("trace.no_instance", `the run of one instance can be given, and the trace has ${t.instances.size}: name one with --instance`);
   let witness: TraceWitness | undefined;
   const report = checkRead(service, component, x === undefined ? t : { ...t, instances: new Map([[x, t.instances.get(x)!]]) }, files.length, {
-    limit: o.limit, each: (instance, c) => { if (o.witness && c.k === "accepted") witness = { instance, steps: [...(c.run.start !== undefined ? [{ step: 0 as const, start: c.run.start }] : []), ...c.run.steps] }; },
+    limit: o.limit, each: (instance, c) => { if (o.witness && (c.k === "accepted" || c.k === "stopped")) witness = { instance, steps: [...(c.run.start !== undefined ? [{ step: 0 as const, start: c.run.start }] : []), ...c.run.steps] }; },
   });
   return { report, ...(witness ? { witness } : {}) };
 }

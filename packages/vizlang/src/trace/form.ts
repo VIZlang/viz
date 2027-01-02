@@ -88,8 +88,10 @@ export function sameText(a: string, b: string, is: (a: string, b: string) => boo
   return x.length === y.length && x.every((t, k) => t === y[k] || (k % 2 === 1 && is(t, y[k])));
 }
 
-/** The canonical JSON of the store (section 2.2): keys in order, no spaces, whole numbers only. No entry has lists and objects `DEEP` times one in another, and one that had
- *  enough of them would end the reader where it has no room for more calls: what comes of any JSON value is a text, or an error that says what it holds */
+/** The canonical JSON of the store (section 2.2): keys in order, no spaces, whole numbers only. A line with enough lists and objects, one in another, would end the reader where it has no room for
+ *  more calls: what comes of any JSON value is a text, or an error that says what it holds. How deep an entry is, form 1 says, and not the program: no type of a program has a list or an object within
+ *  another but a `map` with the fields of its values, and the deepest place is a value of a message in a record (`steps[].after.dd[].r[].a[]`, 9 of them). What the host gives is a text, a number or a
+ *  flag wherever it is in a line (`violationOf` and `retentionOf` in ../runtime/trace.ts). So no runtime writes a line that is refused for `DEEP` (test/trace-runtime.ts) */
 const DEEP = 100;
 export function canonical(v: unknown, deep = 0): string {
   if (v === null || typeof v === "boolean" || typeof v === "string") return JSON.stringify(v);

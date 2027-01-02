@@ -114,7 +114,9 @@ whether the component, with peers and a network that keep to the contracts, may 
 what each entry says. <trace> is a file, or a folder of them (*.viztrace); all the
 files of a store together are its trace, in any order. The result is "accepted";
 "rejected", with the first entry of each instance that no run explains; "malformed",
-when a line is damaged or an entry is missing; or "inconclusive".
+when a line is damaged or an entry is missing; or "inconclusive", when not every entry
+was checked: at a breach of the assumptions that the runtime noted, say, the check of
+an instance stops, and the report says where.
   --instance NAME  check this instance of the trace alone
   --witness FILE   write the run that explains the instance to FILE, in the form
                    that viz run --trace takes; with --instance when the trace has
@@ -129,7 +131,7 @@ usage, or an output that could not be written in full, whatever the result: a fu
 disk, or a reader that closes the pipe before the end, such as "head"), 3
 inconclusive (a limit was met: the state budget, the runs of one step, the 12
 external results of a run, the states of a trace, or another that "reason" or
-"code" names), 4 internal error (a bug in the checker: "result":
+"code" names; or a trace that was not checked to its end), 4 internal error (a bug in the checker: "result":
 "internal_error" on stdout, details on stderr; or viz gen refusing a module its
 validator rejects: "result": "refused", nothing written).
 Every JSON output has "version", the version of viz that printed it, and every

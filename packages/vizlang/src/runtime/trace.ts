@@ -143,11 +143,14 @@ export function componentPart(s: State, sem: Semantics): Json {
 }
 
 /** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives. (Each opaque value of the model is one, and the runtime takes no other in a message:
- *  one that is none came from the host's `fresh`) */
+ *  one that is none came from the host's `fresh`. An error that a function of the host threw may have a number that is not whole among its values, which no line can hold: it is written as a text) */
 const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer", "runtime.not_opaque"]);
 export const violationOf = (v: { kind: string; code?: string }): TraceViolation => ({
-  ...JSON.parse(JSON.stringify(v)) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
+  ...JSON.parse(JSON.stringify(v, (_k, x: unknown) => (typeof x === "number" && !Number.isSafeInteger(x) ? String(x) : x))) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
 });
+
+/** What the header says of the host's option `retention`: its two numbers, and nothing else that the object has, which may be anything. One that is not whole is left out, `Infinity` say: no line can hold it */
+export const retentionOf = (r: { ids: number; records: number } | undefined): Json => r ? Object.fromEntries((["ids", "records"] as const).flatMap((k) => { const n = r[k]; return Number.isSafeInteger(n) ? [[k, n]] : []; })) : null;
 
 /** What an entry of the runtime has found so far, for its breaches and its notices: two lists that only grow while it goes on */
 export interface Seen { breach: readonly string[]; notes: readonly string[] }

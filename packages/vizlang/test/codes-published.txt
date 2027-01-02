@@ -361,6 +361,7 @@ trace.no_instance
 trace.not_kept
 trace.nothing_checked
 trace.other_program
+trace.partly_checked
 trace.refusal
 trace.replay
 trace.settlement

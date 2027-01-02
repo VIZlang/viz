@@ -65,7 +65,7 @@ import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHos
 import { bare } from "./store/plain.js";
 import type { Json } from "./store/canonical.js";
 import { VERSION } from "../version.js";
-import { TraceLines, componentPart, headerOf, keeping, saidDone, tapOf, violationOf, type Kept as Told, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
+import { TraceLines, componentPart, headerOf, keeping, retentionOf, saidDone, tapOf, violationOf, type Kept as Told, type Seen, type Tap, type TraceAct, type TraceMessage, type TraceReply, type TraceSent, type TraceStep } from "./trace.js";
 export { traceFile, traceFiles, type EntryKind, type TraceAct, type TraceAnswered, type TraceEntry, type TraceHeader, type TraceMessage, type TraceReply, type TraceSent, type TraceSink, type TraceStep, type TraceViolation } from "./trace.js";
 import { type Log, asWas, endLog, hold as heldMap, logsTo, putBack, roomOnStack, saved } from "./undo.js";
 
@@ -1061,7 +1061,7 @@ export class Runtime {
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
     const tap = tapOf.get(opts), trace = this.opts.trace;
-    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
+    if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: retentionOf(this.opts.retention) }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
