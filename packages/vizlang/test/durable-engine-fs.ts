@@ -36,6 +36,8 @@ export class Emu implements EngineFS {
   private nextFd = 3;
   /** the bytes that the disk has for files: an append beyond it writes what fits, and a new file is not made (`ENOSPC`) */
   room = Infinity;
+  /** an older run may be alive: it writes to a file that a later one has cut, behind the seal. No crash images are made then */
+  older = false;
   /** called before every operation (G4 takes its crash images there) */
   before?: (e: OpEvent) => void;
   /** called after every operation that returned */
@@ -94,7 +96,7 @@ export class Emu implements EngineFS {
     const e: OpEvent = { op: "append", arg: String(fd), bytes: data };
     this.run(e, () => {
       const n = this.node(fd), fits = Math.min(data.length, Math.max(0, this.free()));
-      if (n.was !== undefined) throw new Error("a file that was cut is written again");
+      if (n.was !== undefined) { if (!this.older) throw new Error("a file that was cut is written again"); n.was = undefined; }
       n.data = Buffer.concat([n.data, Buffer.from(data.subarray(0, fits))]); e.end = n.data.length;
       if (fits < data.length) throw err("ENOSPC", String(fd));
     });
@@ -115,7 +117,7 @@ export class Emu implements EngineFS {
     const e = new Emu();
     for (const [i, n] of this.inodes) e.inodes.set(i, { data: Buffer.from(n.data), dur: Buffer.from(n.dur), nlink: n.nlink, ...(n.was !== undefined && { was: n.was }) });
     e.dir = new Map(this.dir); e.durDir = new Map(this.durDir); e.pend = [...this.pend]; e.fds = new Map(this.fds);
-    e.nextIno = this.nextIno; e.nextFd = this.nextFd; e.room = this.room;
+    e.nextIno = this.nextIno; e.nextFd = this.nextFd; e.room = this.room; e.older = this.older;
     return e;
   }
   /** the names and contents, for memoization */

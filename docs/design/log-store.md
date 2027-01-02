@@ -148,6 +148,41 @@ number of the component, when it is not the first. A stop record of several comp
 
 **A store without a log, and with one component, has none of this.** Its frames are those of before, byte for byte.
 
+### What is deleted or shortened, and what keeps a fenced run from it
+
+A run can be held up at any operation, for any time, and a later run may have the folder when it goes on. What it does
+then rests on what it read before. So for each thing that a run takes away this says why the later run does not need it.
+
+| What goes | By whom, and when | Why a later run does not need it |
+|---|---|---|
+| `log-k.viz`, a segment | a start: those that the snapshot covers which it read. A compaction: those that its own covers, once that has its name | The highest snapshot is never deleted, and a later one covers at least as much. So nobody reads the segment, whoever deletes it. Its number does not come back: a segment at or below a snapshot is none of the log (durable-op6.md 4.1) |
+| `BASE-m`, a snapshot | the same two: those below that snapshot | The same |
+| `body-n.viz`, at a start | a start: each one in which, by what it read, no log has a body | **The start asks whether it is the last run still,** after its seals are on record and after it has listed the files. If so, each later run reads the log up to these seals, as this start did, and the files of a later run are not in the list. If not, the start is `fenced`, and deletes nothing |
+| `body-n.viz`, at a compaction | those up to its own segment in which, by its snapshot, no log has a body | That snapshot is on record by then. A later run reads it, or the frames that it was made of, and finds the same. A file above that segment may be a later run's, and is left |
+| `body-n.viz`, at a frame | the run that wrote it: those in which no log had a body before that frame | The run has found itself the last one after the frame before. So a later run reads that one too |
+| the end of a segment, or of a file of bodies | the run whose frame found no room: what is there of it. A start on a full disk, and each step that makes room there: what is behind the seals | It is behind a seal that is on record, or that is owed (section 6). The seals of a start are covered by the question above |
+| `tmp-g-…`, `ROOM-g` | the run itself. A start: those of lower generations, before it writes anything where it finds the owner of the lock dead, and after its fence | They are of run g alone. Should that run be alive, its next link finds no file, and it ends. Or it has no reserve, which is an answer `full` more |
+| `RUN-g`, the mark of a run | a run that has fenced the store: those below its own | Its own mark says the same of a higher generation |
+| `LOCK-g`, with its mark and its temporary file | a start that has taken a higher one | The highest is never deleted, and it alone counts (Lemma G0) |
+| the files with which a start tries the file system; a folder that it has made and cannot keep | that start | The names have a number of its own, drawn at random. A folder in which there is a file is not deleted |
+| `STOP-g`, `tail-N-L.viz` | nobody | |
+
+Nothing is renamed: a file gets a name by a link, which fails where there is one. A start also gives a file of bodies
+its second name again, where something else deleted it. Should a later run have let that file go, the name stays until
+its next compaction.
+
+*Who can meet this.* `serveDurable` and `serveFolder` take the lock before they read the log, and a start that sees a
+live owner is refused (`runtime.store_in_use`). So two starts are in one folder at once where the lock does not say it:
+in two containers, which do not see each other's processes (durable-folder.md, section 3), or after somebody deleted the
+lock by hand while its owner was alive. The second was tried with two processes and `serveFolder`.
+
+*A start that is fenced says that,* and not that the store is damaged: it asks before it misses a file. And the start that is
+the last run does not say so either because one before it still writes: it reads the segments from the last one down
+(durable-op6.md 4.4).
+
+Gate `fence` of `test/log-engine.ts`: a start that is held up at each of its operations, while a later run answers
+messages and, or not, writes the files anew. The run before both is alive, before its append, within it, or after it.
+
 ### How a later version knows the older form
 
 0.2.0 is the first version that writes a store, so what it writes has to be read for ever. The rules:
@@ -328,6 +363,11 @@ turn of its own:
 How long the next snapshot is, is a guess from the last one and from how many things the logs and instances have now and
 had then. Only the question when to try rests on it. What a compaction takes is measured before anything is written.
 
+*Each of these steps has the reserve.* It is given up before the step asks for room. That matters where the disk is full
+only beside the reserve, for a message that is longer than what is free there. A frame that makes room has it too: when
+there is no room for it beside the reserve it is answered `full` once, as any other, and finds the room of the reserve
+when it is tried again.
+
 **What is promised.** *If the disk is full and N bytes could be given back, they are, after that answer `full` or that
 start, without a restart and without another message.* They come in the turns that follow at once: one for each MiB of
 bodies that is written again, one for the frame that moves nothing, and one for a compaction. As soon as there is 1 MiB
@@ -344,7 +384,13 @@ stays full costs nothing at rest.
 
 *A message that is longer than what is free beside the reserve* is answered `full` too, and asks in the same way for
 what is of no use. Shorter ones are taken meanwhile. After the first such message the room is asked for before a part of
-one is written.
+one is written. This is asked of messages alone, and of steps that bring one: not of a frame that makes room, however
+long it is.
+
+*Where the step takes more than the reserve has,* what is of no use stays on a full disk. That is so with a few thousand
+short messages in the files: 4,000 of 300 bytes take 2.5 MB at once, for their records in the snapshot and for their
+bodies. The host is told once how much is of no use, how much the step takes, and after how much more of what is sent
+it is made, if the disk has room for both by then. OS-10 in section 11 has the ways to do better.
 
 **Why a file may be cut, and what a crash leaves of it.** What is cut off lies behind the seal of its segment, or behind
 the place where the seal will be.
@@ -353,15 +399,21 @@ the place where the seal will be.
   So it reads the same when the file has its old length, the new one, or one between. That is all that a loss of power
   can leave (P2), so the cut needs no `fsync`.
 - *While the seal is owed* (see below) the rest is a part of a frame, and a shorter part is a part: a start seals the
-  segment at the same place. The seal stays owed after the cut, so nothing is appended to a file that was cut. That no
-  byte of a segment is written twice holds as before.
+  segment at the same place. The seal stays owed after the cut, so the run appends nothing to a file that it
+  has cut.
 - *A start cuts only what its own seals cover, once they are on record and it has found itself to be the last run after
-  that.* A run before it may have gone on writing in the meantime, and a third one may have read more of that file
-  before the seal was there, and have sealed it further on. The second run would cut off what the third one reads.
+  that* (section 4). A run before it may have gone on writing in the meantime, and a third one may have read more of that
+  file before the seal was there, and have sealed it further on. The second run would cut off what the third one reads.
   Three runs of the gate `fence` do that, and a cut before the check is found there.
+- *A run before it that is alive may write to the file after the cut.* It appends, so what it writes lies behind the seal
+  too, and it finds itself fenced after that, before it answers.
 - *A damaged frame that may have been answered* has its bytes in a side file before its segment is sealed
   (`tail-N-L.viz`, section 5). That file is not touched. While the disk is not full, the rests that other runs left stay
   as they are.
+
+*Nothing rests on a cut, so no error of the disk in it ends a run or a start.* On Windows a file that another program has
+mapped into its memory cannot be cut, and the error has no name of its own (`UNKNOWN`). The bytes stay then, count as
+room that could be given back, and are tried again with the next step that makes room.
 
 No form of a file changed for any of this: a folder that was cut is one that an older build of 0.2.0 reads.
 
@@ -432,7 +484,8 @@ The gate `full` cuts the append at each part of a frame, lets each operation tha
 "no room" and "input/output error", and crashes each of these runs before each of its operations. It has the cases of a
 reserve that another program took or has open, of a whole frame with "no room", and of a start on a full disk.
 
-*What the host is told:* once, that the disk is full, and once, that there is room again.
+*What the host is told:* once, that the disk is full, and once, that there is room again. And once, until the files are
+written anew, how much room is missing for the step that would give some back, where the reserve is not enough for it.
 
 ## 7. Several components in one folder
 
@@ -590,9 +643,9 @@ What follows from it:
 | Gate | What |
 |---|---|
 | `test/log-store.ts`: `model`, `sum`, `fence`, `clock`; 48 mutations | The reference model against a second writing of the definition, on random frames. Then a store that breaks its promises: each thing of a log changed, lost or repeated; each case of the table in log-proof.md 1.7; and random runs in which any part of any commit applies late, twice or never |
-| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 103 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
+| `test/log-engine.ts`: `model`, `crash`, `full`, `fence`, `parts`, `edges`, `form`, `back`; 111 mutations | The engine beside the reference model, on the emulated file system and in a real folder. What each gate does is at the head of the file |
 | its gate `killed` (`--real`) | a process that appends, compacts and writes bodies again, killed 40 times at random moments |
-| `components` in `test/store-folder.ts`; 46 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
+| `components` in `test/store-folder.ts`; 50 mutations | the table of section 7, a full disk, what makes room on it and how often that is tried, also one on which a run was killed and the next one starts, and a file system without second names, in real folders with the durable runtime |
 | `form` and `program` there; 7 and 15 mutations | the record of a program: its texts, and 37 pairs of programs, each after an upgrade and on one version; those that are refused, also in a folder of several components |
 
 *The crash points that were asked for.* A commit that pushes out a held message; the time between the second name and
@@ -628,6 +681,10 @@ frame twice, every body that is needed, and no file that nobody reads; and it go
   17 records past their age stayed until there was room. Nothing is lost by it, and a compaction that wins nothing no longer takes a part of it (section 6). Ways: (a) while the disk is full, the run takes away what is over by age in one frame for each beat,
   with up to 256 records, in place of one as soon as a record is due; the 97 would take 5 KB; (b) the clock is then put on record with such a frame alone; (c) the store keeps the last part of the room (64 KB of the reserve) for the frames that
   let a whole file go. (a) and (b) are in the run (`ages` and `beat` of log/reader.ts), (c) is in the store. *Recommended:* (a) in 0.2.x, since it is small and changes no form; then (c), which is the one that gives a bound, with a gate that fills the disk to the last byte.
+- **OS-10. On a full disk what is of no use stays where the step that lets it go takes more than the reserve has** (section 6). Once there is room again it goes when 16 MB of messages have come, or as much as the last snapshot if that is more. If
+  the disk is full before that, it stays. Nothing is lost by it, and the host is told how much is missing. Ways: (a) when the disk has room again after such a step found none, the files are written anew at once, and not after 16 MB. The room for the snapshot and for all
+  the bodies has to be asked for first. Tried without that, with 1 MB made free beside 9 MB that were of no use, the snapshot took that 1 MB and nothing went; (b) the reserve is as large as such a step takes, which is known from the last snapshot and the files.
+  This alone gives a bound, and it takes that room on every disk. *Recommended:* (a) in 0.2.x, since it changes no form and costs nothing on a disk that has room; (b) with the larger sizes of 0.4, where a snapshot is longer than 1 MiB as a rule.
 - **OS-9. Who reads a stopped log from outside is not told: closed.** `read` of the handle is refused, with the reason that an append gets, so the place of the reader stays where it was. With `{ damaged: true }` an operator gets what
   is there, and the answer has `damaged`. Cases and mutations are in `test/log-host.ts` (gate `start`).
 - **OS-6. Not every line on standard error names its component.** Of several components in one folder, a notice and a breach have the name of theirs before them where no hook of the host takes them. What has not: an

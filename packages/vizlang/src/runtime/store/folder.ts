@@ -491,7 +491,7 @@ class Watched implements Store {
       const more = log + Math.max(this.floor, base, need) / 4;
       if (this.engine.full) this.idles(more); else this.wait = more;
       if (!again && this.engine.hindered !== undefined) this.tell(`the files of the store could not be written anew, which needs room for all that is alive beside them (${(this.engine.hindered as Error).message}): they grow until there is; it is tried again as they do. The service goes on. Delete nothing in the folder to make room`);
-    } else if (r === "ok") { this.wait = this.idle = 0; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
+    } else if (r === "ok") { this.wait = this.idle = 0; this.short = false; this.room(); if (again) this.tell("the files of the store were written anew: there is room again"); }
     // (the next commit would find it too; a run to which no message comes would keep its port, and its timers)
     if (r === "fenced") this.beaten();
     this.leftovers();
@@ -624,7 +624,16 @@ class Watched implements Store {
     else if (tight) this.idles(log + this.floor / 4);
   }
   /** On a full disk no step gave room: none is asked for before so much counts, or there is one of those that are cheaper, and there was none (`had`), or as many bytes were written in vain for answers `full` as the step lacked */
-  private idles(least: number): void { const { lack, vain } = this.engine; this.least = least; this.had = this.engine.sizes().spare; this.idle = lack ? vain + lack : Infinity; this.engine.lack = 0; }
+  private idles(least: number): void {
+    const { lack, vain } = this.engine, kb = (n: number): number => Math.ceil(n / 1024);
+    this.least = least; this.had = this.engine.sizes().spare; this.idle = lack ? vain + lack : Infinity; this.engine.lack = 0;
+    if (lack <= SIZES.room || this.short) return;
+    this.short = true;
+    const { bytes, base } = this.engine.unused();
+    this.tell(`about ${kb(bytes)} KB of the files of the store are of no more use, and stay: to let them go, the store has to write anew what is still of use beside them. That takes ${kb(lack)} KB at once, and on a full disk it has ${kb(SIZES.room)} KB for it. It is done by itself once ${kb(Math.max(COMPACT.floor, base))} KB more have been sent, or before, if the disk has room for both by then. Nothing is lost by it. Delete nothing in the folder to make room`);
+  }
+  /** the host was told that such a step takes more than the reserve has, and the files have not been written anew since */
+  private short = false;
   private least = 0;
   private had = false;
   private idle = 0;
