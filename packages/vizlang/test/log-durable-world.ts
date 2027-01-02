@@ -15,7 +15,7 @@ import { type Kit, Killed, type Program, type Served, type Setting, World, Wrong
 export interface DurableKit extends Kit { durable: typeof DurableModule; trace: typeof TraceModule }
 type Timer = Parameters<NonNullable<DurableModule.DurableOptions["schedule"]>>[0];
 const J = JSON.stringify;
-interface Its { dr: DurableModule.DurableRuntime; timers: Map<string, Timer>; units: DurableModule.HandOff[]; owed: Set<string>; lines: string[] }
+interface Its { dr: DurableModule.DurableRuntime; timers: Map<string, Timer>; units: DurableModule.HandOff[]; owed: Set<string>; /** those whose outcome the runtime says it does not know */ unknown: DurableModule.HandOff[]; lines: string[] }
 
 export class DurableWorld extends World {
   override readonly one: string = "main";
@@ -27,6 +27,11 @@ export class DurableWorld extends World {
   private dead = false;
   /** nobody takes what is handed to a peer */
   away = false;
+  /** the peers act on a message that comes again; and the breaches that were told, in a story where one is to come */
+  copies = false;
+  breaches: string[] | undefined;
+  /** a peer that was learned binds its port */
+  binds = false;
   /** the names of instances that are not their keys */
   readonly named = new Map<string, string>();
   /** the store does not do what it is asked for, so the book says nothing of it; and who hears of a store breach, where one is to come */
@@ -61,14 +66,14 @@ export class DurableWorld extends World {
     const turn = this.logs.turn.bind(this.logs);
     this.logs.turn = () => this.go(turn);
     this.served = this.programs.map((prog): Served => {
-      const name = prog.name!, store = this.store.view(name), it: Its = { dr: undefined as never, timers: new Map(), units: [], owed: new Set(), lines: this.its.get(name)?.lines ?? [] };
+      const name = prog.name!, store = this.store.view(name), it: Its = { dr: undefined as never, timers: new Map(), units: [], owed: new Set(), unknown: [], lines: this.its.get(name)?.lines ?? [] };
       const key = (t: Timer): string => J([t.entity, "timer" in t ? t.timer : [t.port, t.msg], t.key ?? null, t.generation]), bad = (why: string): void => { this.wrong ??= `${name}: ${why}`; };
       this.its.set(name, it);
       it.dr = new kit.durable.DurableRuntime(prog.generated, {
-        store, generation: this.g, clock: () => this.now, fresh: "model", copies: () => false,
+        store, generation: this.g, clock: () => this.now, fresh: "model", copies: () => this.copies, binds: () => this.binds,
         externals: { pay: (b: Value) => this.answer("pay", String(b)), slow: (b: Value) => this.answer("slow", String(b)) },
-        schedule: (t) => { it.timers.set(key(t), t); }, unschedule: (t) => { it.timers.delete(key(t)); }, transport: (h) => { it.units.push(h); }, onOwed: (x) => { it.owed.add(x); }, onUnknown: () => {},
-        onBreach: (x, b) => { bad(`${x}: ${b.join(", ")}`); }, onStoreBreach: (x, b) => { if (this.breach) this.breach(x, b.failed); else bad(`${x}: ${b.failed.join("; ")}`); }, onNotice: (n) => { this.notices.push(n); },
+        schedule: (t) => { it.timers.set(key(t), t); }, unschedule: (t) => { it.timers.delete(key(t)); }, transport: (h) => { it.units.push(h); }, onOwed: (x) => { it.owed.add(x); }, onUnknown: (_x, h) => { it.unknown.push(h); },
+        onBreach: (x, b) => { if (this.breaches) this.breaches.push(`${x}: ${b.join(", ")}`); else bad(`${x}: ${b.join(", ")}`); }, onStoreBreach: (x, b) => { if (this.breach) this.breach(x, b.failed); else bad(`${x}: ${b.failed.join("; ")}`); }, onNotice: (n) => { this.notices.push(n); },
         hook: (p) => { this.passed.set(p, (this.passed.get(p) ?? 0) + 1); this.point(); },
         trace: () => this.file?.(it.lines) ?? { write: (line: string) => { it.lines.push(line); }, sync: () => {} },
       }, { logs: { run: this.logs, served: this.bound(prog) } });
@@ -146,6 +151,8 @@ export class DurableWorld extends World {
     return did;
   }
   protected override hears(): string { return this.notices.slice(-2).map((n) => `; notice: ${n}`).join(""); }
+  /** (what has to be written of the mail may wait for the disk) */
+  override idle(): boolean { return super.idle() && (this.away || this.served.every((s) => s.store.list().every((x) => !this.read(s, x).was?.out.length))); }
   override stop(): void { for (const { dr } of this.its.values()) dr.stop(); super.stop(); }
   /** At the end of a run: what the book asks, and the trace of each component */
   override end(): void { super.end(); this.traced(); }

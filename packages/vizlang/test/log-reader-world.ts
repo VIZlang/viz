@@ -168,6 +168,41 @@ contract W { key m: MsgKey  message Entry(v: ${field})  message Truncated  messa
 service Window { provides jobs: W${more}  faults { log on jobs } }`,
   component: `component Win for Window per m: MsgKey { on jobs?Entry(v) { send jobs!Ack } on jobs?Truncated { send jobs!Ack } }`,
 });
+/** A message of the log, and one of a client, are each told to a peer, on a port of its own */
+export const POSTS: Source = {
+  service: `${TYPES}
+${ENTRIES}
+contract Put { key m: MsgKey  message Put(b: Body)  message Done  queue 2  protocol { initial Idle  Idle ? Put -> Wait  Wait ! Done -> Idle } }
+contract Mail { message Send(b: Body)  queue 4  protocol { initial Idle  Idle ? Send -> Idle } }
+service Posts { provides jobs: Entries  provides adm: Put dedup  requires mail: Mail  requires fax: Mail  faults { log on jobs } }`,
+  component: `component Post for Posts per m: MsgKey {
+  on jobs?Entry(b) { send mail!Send(b)  send jobs!Ack }
+  on jobs?Truncated { send jobs!Ack }
+  on adm?Put(b) { send fax!Send(b)  send adm!Done }
+}`,
+};
+/** A message of a client is told to a peer, which answers with one of its own. No log is here */
+export const PLAIN: Source = {
+  service: `${TYPES}
+contract Put { key m: MsgKey  message Put(b: Body)  message Done  queue 2  protocol { initial Idle  Idle ? Put -> Wait  Wait ! Done -> Idle } }
+contract Fax { message Send(b: Body)  message Sent  queue 4  protocol { initial Idle  Idle ? Send -> Wait  Wait ! Sent -> Idle } }
+service Plain { provides adm: Put dedup  requires fax: Fax }`,
+  component: `component Alone for Plain per m: MsgKey {
+  on adm?Put(b) { send fax!Send(b)  send adm!Done }
+  on fax?Sent { }
+}`,
+};
+/** Each message of a client is told to a peer in a conversation of its own, in two messages, which go together; the peer answers once it has the first. No log is here */
+export const PAIR: Source = {
+  service: `${TYPES}
+contract Put { key m: MsgKey  message Put(b: Body)  message Done  queue 2  protocol { initial Idle  Idle ? Put -> Wait  Wait ! Done -> Idle } }
+contract Fax { key b: Body  message Send  message More  message Sent  queue 4  protocol { initial Idle  Idle ? Send -> Wait  Wait ? More -> Both  Wait ! Sent -> Late  Both ! Sent -> Done  Late ? More -> Done } }
+service Pairs { provides adm: Put dedup  requires fax: Fax max 4 }`,
+  component: `component Pair for Pairs per m: MsgKey {
+  on adm?Put(b) { send fax[b]!Send  send fax[b]!More  send adm!Done }
+  on fax?Sent { }
+}`,
+};
 /** The reader of what the others append */
 export const SINK: Source = {
   service: `${TYPES}

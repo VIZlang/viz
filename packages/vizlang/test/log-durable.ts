@@ -5,6 +5,7 @@
 //             and a settlement that found no room, in a run that is killed at each point of what comes after it: the peer is told the same again
 //   trips     the same with one call that throws, of those that the reader makes to the store, to a clock and to its host. --trips N: about so many runs of each (60), 0 for every call
 //   own       what only this runtime has to do with a log: log-durable-own.ts
+//   kept      what a hand-over has to write while the disk is full: log-durable-kept.ts
 //   turns     the stories of log-reader-turns.ts
 //   both      random runs, and the actions that the model took beside them in `viz run`: --count N of them
 //   tsx test/log-durable.ts [section...] [--mutations [the beginning of a name, with a space in it]]
@@ -20,11 +21,12 @@ import * as trace from "../src/runtime/trace.js";
 import * as store from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { forth } from "./log-reader-both.js";
+import { stories as kept } from "./log-durable-kept.js";
 import { own } from "./log-durable-own.js";
 import { stories } from "./log-reader-turns.js";
 import { type DurableKit, DurableWorld } from "./log-durable-world.js";
 import { type Mutation, eachMutant } from "./mutant.js";
-import { ALL, ASKS, COPY, type Kit, LATE, type Program, SINK, type Setting, SOME, type Source, TIMED, script } from "./log-reader-world.js";
+import { ALL, ASKS, COPY, type Kit, LATE, PAIR, PLAIN, POSTS, type Program, SINK, type Setting, SOME, type Source, TIMED, script } from "./log-reader-world.js";
 
 const worlds = (k: DurableKit): DurableKit => { const kit: DurableKit = { ...k, world: (p, o) => new DurableWorld(kit, p, o) }; return kit; };
 const KIT = worlds({ reader, rules, native, runtime, store, durable, trace });
@@ -42,6 +44,7 @@ const copy = await program(COPY, "copy", { jobs: "in" }, { out: "out", tries: "t
 const all = await program(ALL, "all", { jobs: "in" }, { out: "out" });
 const sink = await program(SINK, "sink", { jobs: "out" }, {});
 const asks = await program(ASKS, "asks", { jobs: "in" }, { out: "out" });
+const posts = await program(POSTS, "posts", { jobs: "in" }, {}), plain = await program(PLAIN, "plain", {}, {}), pair = await program(PAIR, "pair", {}, {});
 const some = await program(SOME, "some", { jobs: "in" }, { out: "out", tries: "tries" });
 const timed = await program(TIMED, "timed", { jobs: "in" }, {}), late = await program(LATE, "late", { jobs: "in" }, {});
 const bad = (f: () => void): string | null => { try { f(); return null; } catch (e) { return (e as Error).message; } };
@@ -78,6 +81,25 @@ const mutations: Mutation[] = [
   { name: "OL-18: the length of a text is that of its letters", file: R, from: "Buffer.byteLength(JSON.stringify(v), \"utf8\")", to: "JSON.stringify(v).length" },
   { name: "OL-18: half of a surrogate pair is a text", file: R, from: "return \"a text with half", to: "if (!v) return \"a text with half" },
   { name: "OL-18: the name of an instance has any length", file: D, from: "    ask(this.inner.sem.opts.per, Runtime.instanceKey(x), \"the name of the instance\");\n", to: "" },
+  { name: "kept: an answer that finds no room is given up", file: D, from: "if (mine && !committed && p.full) {", to: "if (!mine && !committed && p.full) {" },
+  { name: "kept: what an error of the store cut waits for the disk too", file: D, from: "if (mine && !committed && p.full) {", to: "if (mine && !committed) {" },
+  { name: "kept: an answer that finds no room is an error of the entry that it came by", file: D, from: "        p.late = { token, how, from, seen, bare };\n        this.free(p);\n        yield* this.drainWaiting(x);\n        return;", to: "        p.late = { token, how, from, seen, bare };\n        this.free(p);\n        yield* this.drainWaiting(x);\n        throw e;" },
+  { name: "kept: it is not known any more who answered", file: D, from: "p.late = { token, how, from, seen, bare };", to: "p.late = { token, how, seen, bare: false };" },
+  { name: "kept: nor who turned an earlier try away", file: D, from: "p.late = { token, how, from, seen, bare };", to: "p.late = { token, how, from, seen: [], bare };" },
+  { name: "kept: nor whether the answer had the headers of a peer", file: D, from: "p.late = { token, how, from, seen, bare };", to: "p.late = { token, how, from, seen, bare: false };" },
+  { name: "kept: the message goes again instead of its answer", file: D, from: "if (p.late?.token === p.token) {", to: "if (p.late?.token === -1) {" },
+  { name: "kept: a settlement does not wait in the line", file: D, from: "step: \"settlement\", owes: true, pub: p, entry:", to: "step: \"settlement\", owes: true, entry:" },
+  { name: "kept: nor does the count of a copy", file: D, from: "step: \"observation\", owes: true, pub: p, breach:", to: "step: \"observation\", owes: true, breach:" },
+  { name: "kept: the count of a copy that finds no room is an error of the wake", file: D, from: "          if (p.full) return; // (it waits for the disk)\n", to: "" },
+  { name: "kept: a count that is written by now waits for the disk for ever", file: D, from: "      p.told = undefined;\n      p.late = p.full = undefined;", to: "      p.told = undefined;\n      p.late = undefined;" },
+  { name: "kept: what was refused once is taken to be so at each later try", file: D, from: "      line.free();\n      p.full = undefined;", to: "      line.free();", also: [["p.late = p.full = undefined;\n        D = u", "p.late = undefined;\n        D = u"]] },
+  { name: "kept: the unit is not held while its answer waits", file: D, from: "    line.free = this.holdUnit(p, p.unit, true);\n", to: "" },
+  { name: "kept: a step of the instance does not try its answer", file: D, from: "line.free = this.holdUnit(p, p.unit, true);", to: "line.free = this.holdUnit(p, p.unit);" },
+  { name: "kept: a step of the instance tries its answer in its turn", file: D, from: "did!, o.who, commit)", to: "did!, who, commit)" },
+  { name: "kept: in its turn the unit is held", file: D, from: "      line.free();\n      p.full = undefined;", to: "      p.full = undefined;" },
+  { name: "kept: what somebody else settled stays in the line", file: D, from: "p.line.free(); this.logs!.run.gone(p.line.who); p.line = undefined;", to: "p.line.free(); p.line = undefined;" },
+  { name: "kept: a unit is held, and has no place in the line", file: D, from: "line: Pub[\"line\"] = { who, free: () => {} };", to: "line: Pub[\"line\"] = { who, free: this.holdUnit(p, p.unit, true) };", also: [["    line.free = this.holdUnit(p, p.unit, true);\n", ""]] },
+  { name: "kept: all the answers of an instance have one place", file: D, from: "this.nameOf(x, \"queue\", p.qk), line:", to: "this.nameOf(x, \"queue\", p.queue.port), line:", also: [["this.nameOf(x, \"queue\", o.pub.qk)", "this.nameOf(x, \"queue\", o.pub.queue.port)"]] },
   { name: "trace: an entry of a message of a log need not say from where it is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind !== \"log\" && e.log !== undefined) return" },
   { name: "trace: any entry may say from where in a log a message is", file: T, from: "if ((e.kind === \"log\") !== (e.log !== undefined)) return", to: "if (e.kind === \"log\" && e.log === undefined) return" },
   { name: "trace: what was appended is in no step", file: I, from: "          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });\n", to: "" },
@@ -108,6 +130,9 @@ const mutations: Mutation[] = [
 /** each part of the gate, short: what it finds, or null */
 function short(kit: DurableKit): string | null {
   for (const s of own) { const why = bad(() => { s.run(kit, { copy, all, sink, asks }); }); if (why) return `own, ${s.name}: ${why}`; }
+  const keeps = (long: boolean): string | null => { for (const s of kept) if (!s.long !== long) { const why = bad(() => { s.run(kit, { posts, plain, pair, asks }); }); if (why) return `kept, ${s.name}: ${why}`; } return null; };
+  const first = keeps(false);
+  if (first) return first;
   for (const programs of [[copy, sink], [all, sink]]) {
     const why = bad(() => {
       const base = run(programs, {}, kit), seen = new Map<string, number>();
@@ -119,7 +144,7 @@ function short(kit: DurableKit): string | null {
     if (why) return `crash: ${why}`;
   }
   for (const s of stories) if (!s.alone) { const why = told(kit, s); if (why) return `turns, ${s.name}: ${why}`; }
-  return null;
+  return keeps(true);
 }
 /** the run whose call `k` throws comes to the same */
 function trip(programs: Program[], k: number, want: string, o: Setting = {}, kit = KIT): string | null {
@@ -138,6 +163,11 @@ try {
     const t0 = performance.now();
     for (const s of own) { const why = bad(() => { s.run(KIT, { copy, all, sink, asks }); }); ok(why === null, `${s.name}: ${why}`); }
     console.log(`own: ${own.length} stories, ${took(t0)}`);
+  }
+  if (only("kept")) {
+    const t0 = performance.now();
+    for (const s of kept) { const why = bad(() => { s.run(KIT, { posts, plain, pair, asks }); }); ok(why === null, `${s.name}: ${why}`); }
+    console.log(`kept: ${kept.length} stories, ${took(t0)}`);
   }
   if (only("both")) {
     const t0 = performance.now(), met = { steps: 0, gaps: 0, kills: 0 }, sets = [[copy, sink], [all, sink], [some, sink], [copy, all, sink], [copy]];

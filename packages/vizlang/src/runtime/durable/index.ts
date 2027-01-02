@@ -723,6 +723,11 @@ interface Pub {
   asked?: number;
   /** the last attempt that its transport gave an answer to, whatever became of the answer. (Set by an assignment too: an error may come before it is kept) */
   got?: number;
+  /** what the unit has to have written found no room on the disk (`inLine`): this try of it did not (an assignment too); its place in the line of those that wait for it, until somebody settles the unit; and the answer
+   *  that is to be written, of the last attempt. Of that one no other attempt is made: what is tried again is its settlement, which judges it by what is on record then */
+  full?: true;
+  line?: { who: string; free: () => void };
+  late?: { token: number; how: Answer; from?: Peer; seen: Peer[]; bare: boolean };
 }
 
 /** One turn of a publisher: whether it handed its unit, or another says for it; its attempt (`by`, the publisher that made it, and `token`); and `more`, whether the queue goes on after it (`step`: `publishUnit`'s) */
@@ -2916,7 +2921,7 @@ export class DurableRuntime {
    * it, which every lemma admits, and what the store shows of x is what its operator finds).
    */
   private *commitSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload, inst: InstanceData | null,
-    o: { step: string; /** what the step was given by a log; its name among those that wait for room; and where nobody sends it again and it has none, `x` owes what it was to do (rule O) */ hand?: Hand; who?: string; owes?: true; breach: string[]; broke?: Told[]; id?: string; occ?: string[]; mon?: Monitors; callers?: boolean; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; entry?: Body; settles?: RecordKey[]; lost?: Omit<Lost, "id">; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer }; still?: () => void }): Gen<CommitId> {
+    o: { step: string; /** what the step was given by a log; its name among those that wait for room; and where nobody sends it again and it has none, `x` owes what it was to do (rule O) */ hand?: Hand; who?: string; owes?: true; /** the publisher whose unit it is for: without room it waits in the line of the disk (`inLine`) */ pub?: Pub; breach: string[]; broke?: Told[]; id?: string; occ?: string[]; mon?: Monitors; callers?: boolean; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; entry?: Body; settles?: RecordKey[]; lost?: Omit<Lost, "id">; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer }; still?: () => void }): Gen<CommitId> {
     const m = this.mem(x);
     const c = commitId(this.nonce, ++this.n);
     const v = D.state?.v ?? 0;
@@ -3041,11 +3046,14 @@ export class DurableRuntime {
     const noRoom = (): Error => {
       if (!o.owes) return new NoRoom(x);
       const e = new Error(plain(`the disk has no room for a commit on '${x}': nothing was changed, and it is tried again`));
+      // (before the host is told, who may enter from there)
+      if (o.pub && this.reader) this.inLine(x, o.pub);
       this.storeError(e);
       this.owe(x);
       return e;
     };
-    const part = did && this.logsPart(x, v + 1, c, did, o.who, noRoom);
+    // (the commit for a unit is asked for without this name: only its turn and a step taken come so far while it waits, and that step has just found room)
+    const who = o.pub ? this.nameOf(x, "queue", o.pub.qk) : o.who, part = did && this.logsPart(x, v + 1, c, did, who, noRoom);
     if (part) T = prepare({ ...spec, clock: part.clock, ...(part.logs && { logs: part.logs }) });
     // (before the commit: were an error of the engine to cut the entry between the two, no export would look for this commit until the next one on x)
     this.unfiled?.set(x, ++this.commits);
@@ -3447,6 +3455,19 @@ export class DurableRuntime {
       const again = rest || u.keys.some((k) => m.unknown.has(k));
       // (its last unit is settled, so that attempt is over, as one of a queue with nothing left (`leave`): said now, since the host, asked below, may throw before the next is handed)
       if (!rest && p.unit.length) { p.unit = []; p.h = undefined; this.over(p); }
+      // (its receiver has answered, and only the settlement found no room: that one is made now, as it was as the answer came)
+      if (p.late?.token === p.token) {
+        if (this.holding(x)) return;
+        const { token, how, from, seen, bare } = p.late;
+        s.by = p;
+        s.token = token;
+        s.handed = true;
+        p.busy = true;
+        p.late = p.full = undefined;
+        D = u = null as never;
+        yield* this.settleSteps(x, p, token, how, from, seen, bare, s);
+        return;
+      }
       // PUBLISH line 3 (4.7, Q16): a unit that may have been handed before is, to a receiver that acts on copies, a copy
       // of each of its messages; they are counted against the port's `dup` budgets by a commit before the hand-off, so
       // that no copy is handed uncounted, even across a crash. That commit needs the window: a wake nested in a step
@@ -3490,6 +3511,7 @@ export class DurableRuntime {
       p.bare = undefined;
       p.past = undefined;
       p.told = undefined;
+      p.late = p.full = undefined;
       s.by = p;
       const token = s.token = p.token;
       const errs: HostErrors = { first: null, x };
@@ -3502,6 +3524,7 @@ export class DurableRuntime {
           // threw came after it), which then stands for the next hand-off, its breach owed as any committed one (rule O)
           p.counted = n.done === undefined ? undefined : { keys: [...u.keys] };
           this.free(p);
+          if (p.full) return; // (it waits for the disk)
           throw e;
         }
         const done = n.done!;
@@ -3632,6 +3655,20 @@ export class DurableRuntime {
     return () => { if (p.hold === hold) p.hold = undefined; };
   }
 
+  /** Rule O on a full disk (3.9; log-proof.md 6): what the unit of `p` has to have written, that its receiver has answered or that a copy goes out, waits in the line of the steps that the disk had no room for, and is tried in its
+   *  turn there. The unit is held meanwhile: no wake hands it, or asks the disk, and a step taken does. (Its place first: were its hold made and its place not, nobody would have the unit) */
+  private inLine(x: string, p: Pub): void {
+    const who = this.nameOf(x, "queue", p.qk), line: Pub["line"] = { who, free: () => {} };
+    this.reader!.waits(who, () => {
+      line.free();
+      p.full = undefined;
+      this.alone(x, who, `what '${x}' has to write of a message on '${p.queue.port}'`, () => { this.drive(x, this.publishSteps(x, p.qk)); return { outcome: "deferred", events: [], sent: [] }; });
+    });
+    p.line = line;
+    line.free = this.holdUnit(p, p.unit, true);
+    p.full = true;
+  }
+
   /** reports the unit of `h`, the attempt `token` of `p`, as one whose outcome is unknown: the host, or the adapter, hands it again */
   private askAgain(x: string, p: Pub, h: HandOff, token: number): void {
     this.opts.onUnknown?.(x, h);
@@ -3653,6 +3690,7 @@ export class DurableRuntime {
   /** OU: ends the last attempt of `p`, its unit settled: no answer to it is one any more, and it is live no more. While it is
    *  counted or handed, its publisher goes on from there, and frees `p` */
   private over(p: Pub): void {
+    if (p.line) { p.line.free(); this.logs!.run.gone(p.line.who); p.line = undefined; }
     p.token = ++this.tokens;
     if (!p.handing) this.free(p);
     this.end(p);
@@ -3720,7 +3758,7 @@ export class DurableRuntime {
       if (id !== undefined && !m.reported.has(id)) found = had ?? { id, breach };
       // the commit record's trace entry names the copies it counted (the audit of Q16's count), and the finding of those
       // beyond the budget
-      yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", owes: true, breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, entry: { kind: "observation", counted, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });
+      yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", owes: true, pub: p, breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, entry: { kind: "observation", counted, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });
     } finally {
       // (the expectation moves when the commit is answered ok, to its id)
       if (m.expect !== at && m.expect) s.done = found;
@@ -3849,6 +3887,13 @@ export class DurableRuntime {
       const mine = p.token === token && p.busy;
       // (the expectation moved from the commit its check read: the settlement was committed, and what threw came after)
       const committed = s.at !== undefined && m.expect !== s.at;
+      // (the disk had no room for it: the answer is kept, and its settlement made again, which hands nothing. That is a wait and no error, and nobody is asked for the next try of the unit)
+      if (mine && !committed && p.full) {
+        p.late = { token, how, from, seen, bare };
+        this.free(p);
+        yield* this.drainWaiting(x);
+        return;
+      }
       if (mine) {
         if (!committed && !(how === "lost" && s.judged)) for (const k of p.unit) m.unknown.add(k);
         this.free(p);
@@ -3995,7 +4040,7 @@ export class DurableRuntime {
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", owes: true, entry: { kind: "settlement", settles: { queue: p.queue as unknown as Json, keys: open, ids: refs, how: fate, ...(not.length ? { rejected: refs.filter((_r, k) => not.includes(ids[k])) } : {}), ...(blind && { unread: true as const }) } },
+          step: "settlement", owes: true, pub: p, entry: { kind: "settlement", settles: { queue: p.queue as unknown as Json, keys: open, ids: refs, how: fate, ...(not.length ? { rejected: refs.filter((_r, k) => not.includes(ids[k])) } : {}), ...(blind && { unread: true as const }) } },
           breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(blind ? { unread: true as const } : how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }

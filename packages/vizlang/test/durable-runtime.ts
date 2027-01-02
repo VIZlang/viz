@@ -700,7 +700,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
     edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","!learned"]] },
   { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
-    edits: [["{ step: \"observation\", owes: true, breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, entry: { kind: \"observation\", counted, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });","{ step: \"observation\", breach, mon: P.mon, entry: { kind: \"observation\", counted } });"]] },
+    edits: [["{ step: \"observation\", owes: true, pub: p, breach: found && !had ? breach : [], ...(id !== undefined ? { id } : {}), mon, entry: { kind: \"observation\", counted, ...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });","{ step: \"observation\", breach, mon: P.mon, entry: { kind: \"observation\", counted } });"]] },
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
     edits: [["      if (count) {\n        const had = p.counted,","      yield \"pi1\";\n      if (count) {\n        const had = p.counted,"],["      yield \"pi1\";\n      // (OU: with `steps`","      // (OU: with `steps`"]] },
   { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
@@ -983,7 +983,7 @@ const MUTATIONS: Mutation[] = [
   { name: "heard-dropped-in-part", what: "Q16: what was heard of a unit's attempts forgotten once a part of it settled (its rest counted to the VIZ peer)", file: DUR,
     edits: [["      if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();\n", ""]] },
   { name: "count-error-wedges", what: "after a store that throws at the count commit the unit counts as handed once more: a later loss does not settle it", file: DUR,
-    edits: [["          this.free(p);\n          throw e;", "          throw e;"]] },
+    edits: [["          this.free(p);\n          if (p.full) return; // (it waits for the disk)\n", "          if (p.full) return; // (it waits for the disk)\n"]] },
   { name: "settlement-error-wedges", what: "a store or a clock that throws at a settlement leaves the publisher busy while the host is told: a wake from onUnknown hands nothing", file: DUR,
     edits: [["        this.free(p);\n      }\n      this.keep(errs, e);", "      }\n      this.keep(errs, e);"]] },
   { name: "settlement-error-forgotten", what: "D-FT-1: an answer taken whose settlement did not commit is forgotten: a later attempt answered lost settles the unit", file: DUR,
@@ -14856,6 +14856,9 @@ interface OwesHost {
   fire: (name: string) => void;
   /** a turn of the logs of its store (`svc: "logs"`): a step of x on the next message that the log has for it. One that came to nothing by an error is made again at once */
   takes?: () => void;
+  /** the disk of its store has no room while `f` runs; and then the turn of what waits for it (`svc: "logs"`) */
+  full: (f: () => void) => void;
+  turn: () => void;
 }
 interface OwesEntry {
   name: string;
@@ -14923,6 +14926,11 @@ const owesEntries: OwesEntry[] = [
   // (after the others: its reads are the last ones that a mutation of them all fails at, so each of these has its own check before)
   { name: "the export of the trace", via: "exportTrace", at: 1300, opts: { trace: () => ({ write: () => {}, sync: () => {} }) }, still: { asks: 2 }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.exportTrace(); } },
 ];
+/** what waited for a full disk, in its turn (3.9): it found no room, is owed and told, and the host wakes x. Played after all the other checks: each mutation of the holds comes to these too, and has a check of its own there */
+const owesTurns: OwesEntry[] = [
+  { name: "the answer that a full disk kept, in its turn", via: "inLine", svc: "logs", at: 1300, before: (h) => { h.send("Go", "a1"); h.full(() => { answered1("taken")(h); }); h.dr.wake("x"); }, run: (h) => { h.turn(); } },
+  { name: "the count of a copy that found no room, in its turn", via: "inLine", svc: "logs", at: 1300, opts: { copies: () => true }, before: (h) => { h.send("Go", "a1"); h.handed.shift()!.done("unknown"); h.full(() => { h.dr.wake("x"); }); h.dr.wake("x"); }, run: (h) => { h.turn(); } },
+];
 
 async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const gens = {
@@ -14940,14 +14948,15 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const of = async (file: string) => await import(pathToFileURL(path.join(mod.src, "runtime", "log", file)).href) as unknown;
   const { Logs } = await of("reader.ts") as typeof import("../src/runtime/log/reader.js"), rules = await of("rules.ts") as typeof import("../src/runtime/log/rules.js");
   type Served = import("../src/runtime/log/reader.js").Served;
+  let logs: InstanceType<typeof Logs> | undefined;
   /** the logs of `st` for a run of the generation `g`: one, which the port `jobs` reads, with three messages for x. They are there once the runtime has the store */
   const logsOf = (st: StoreT.Store, g: number, now: () => number): DurT.InternalOptions => {
-    let logs: InstanceType<typeof Logs> | undefined, n = 0;
+    let n = 0;
     const id = () => `log${g}.${++n}`, frame = (r: { changes: StoreT.Change[] } | { refused: string }) => {
       const c = id(), { part } = mod.S.partOf("in", st.log!("in"), (r as { changes: StoreT.Change[] }).changes, { gen: g, c });
       if (st.change!(g, { c, clock: { now: now(), next: now() + 1000 }, log: part }) !== "ok") throw new Error("the log is not made");
     };
-    const run = { lost: () => {}, serve: (c: Parameters<InstanceType<typeof Logs>["serve"]>[0]) => {
+    const run = { lost: () => {}, gone: (who: string) => { logs!.gone(who); }, serve: (c: Parameters<InstanceType<typeof Logs>["serve"]>[0]) => {
       if (!st.logs!().length) { frame(rules.make({ id: "log-in", limits: { largest: 1000 }, type: null })); frame(rules.register(st.log!("in")!, { name: "C.jobs", id: "g", component: "C", set: "s", tells: true, place: "beginning" })); }
       logs = new Logs({ store: st, g, id, now, lasts: now });
       if (!st.log!("in")!.pieces[0]!.records.count) for (const b of ["j1", "j2", "j3"]) logs.append("in", [{ key: '"#x"', body: b }]);
@@ -14961,7 +14970,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const fn = Object.getOwnPropertyDescriptor(proto, n)?.value as unknown;
     return typeof fn === "function" && n !== "constructor" && n !== "drive" && /\bthis\.drive\(/.test(String(fn));
   });
-  const played = new Set(owesEntries.map((e) => e.via));
+  const played = new Set([...owesEntries, ...owesTurns].map((e) => e.via));
   f.ok(entries.length >= 8 && entries.every((n) => played.has(n)), `[${b}] every entry of the runtime is played with the store throwing (${entries.filter((n) => !played.has(n)).join() || "all"}; of ${entries.length})`);
   // the next entry, every kind that reads the instance: what is owed is judged once it is done, before any other. `some`:
   // played after a few of the entries only
@@ -15001,7 +15010,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   type Got = { ops: number; failed: string; looked: boolean; text: string; error: string; owing: boolean; told: number; hands: number; left: string[]; wrong: string[]; errors: string[] };
   const play = (e: OwesEntry, close: Closing, n: number, at: "store" | "clock" = "store"): Got => {
     const be = backendOf(mod, b);
-    let t = 1000, ops = -1, failed = "", error = "", told = 0, fenced = false, looked = false;
+    let t = 1000, ops = -1, failed = "", error = "", told = 0, fenced = false, looked = false, full = false;
     const real = be.forRun();
     const op = (k: string) => { if (ops >= 0 && ++ops === n) { failed = k; looked = !fenced; throw new Error("EIO once"); } };
     // a new method of the store is thrown at too, but for what makes no operation for an entry
@@ -15011,7 +15020,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       if (k === "fence") return (g: number) => { fenced = true; return o.fence(g); };
       return (...a: unknown[]) => {
         if (at === "store") op(String(k));
-        return (v as (...z: unknown[]) => unknown).apply(o, a);
+        return full && k === "commit" ? "full" : (v as (...z: unknown[]) => unknown).apply(o, a);
       };
     } });
     const reports: string[] = [], errors: string[] = [], units = new Map<string, string>();
@@ -15059,6 +15068,12 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
           if (d === "refused" && done() === was) d = turn();
           h.out = typeof d === "object" ? d.outcome : done() > was ? "received" : d;
         },
+        full: (f) => { full = true; try { f(); } finally { full = false; } },
+        turn: () => {
+          const line = [...(logs as unknown as { waiting: Map<string, { again: () => void }> }).waiting.values()];
+          if (line.length !== 1) throw new Error(`${line.length} wait for the disk`);
+          line[0]!.again();
+        },
         fire: (name) => {
           const s = timers.get(name) as (RtT.Scheduled & { timer?: string; port?: string; msg?: string }) | undefined;
           if (!s) return;
@@ -15076,6 +15091,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (e.restart) { t = 1300; h.send("Beat", "b1"); h.handed.splice(0); units.clear(); h = host(store(be.forRun()), 2, false); if (e.restart === "before") h.dr.start(); }
     t = e.at;
     reports.length = 0;
+    told = 0;
     ops = 0;
     h.out = undefined;
     guarded(() => e.run(h));
@@ -15116,32 +15132,37 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   };
   let n = 0;
   const kinds = new Set<string>(), looks = new Set<string>();
-  // an entry that makes no operation of the store and reads no clock is played with no error at all
-  for (const e of owesEntries) {
-    const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
-    if (e.still) f.ok(plays.every((p) => !p.told && !p.error && !p.owing), `[${b}] ${e.name}, with no error, leaves the instance owing (${JSON.stringify(plays.map((p) => [p.told, p.error, p.owing]))})`);
-    f.ok(e.still ? made === Number(e.still.asks) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? `${e.still.asks === true ? "one operation" : `${e.still.asks} operations`} of the store and reads no clock` : "no operation of the store and reads no clock") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
-  }
-  for (const e of owesEntries) for (const at of ["store", "clock"] as const) for (const close of closings) {
-    if (f.full) return;
-    if (close.some && !["a message", "a timer", "a timeout", "a tick", "a settlement taken", "the restart"].includes(e.name)) continue;
-    const how = close.name;
-    const want = play(e, close, 0, at);
-    f.ok(!want.error && !want.left.length && !want.wrong.length && !want.errors.length, `[${b}] ${e.name}, then ${how}: played with no error, everything is given (${want.error}; ${[...want.left, ...want.wrong, ...want.errors].join("; ")})`);
-    for (let k = 1; k <= want.ops && !f.full; k++) {
-      const got = play(e, close, k, at);
-      n++;
-      (got.looked ? looks : kinds).add(got.failed);
-      // (the error reaches the caller, but the stop record's, whose failure is a notice, and that of a start's look before its fence, which cuts
-      // nothing: it is made again, item9-proof.md 3.13)
-      f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
-        `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
+  const playAll = (list: OwesEntry[]): void => {
+    // an entry that makes no operation of the store and reads no clock is played with no error at all
+    for (const e of list) {
+      const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
+      if (e.still) f.ok(plays.every((p) => !p.told && !p.error && !p.owing), `[${b}] ${e.name}, with no error, leaves the instance owing (${JSON.stringify(plays.map((p) => [p.told, p.error, p.owing]))})`);
+      f.ok(e.still ? made === Number(e.still.asks) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? `${e.still.asks === true ? "one operation" : `${e.still.asks} operations`} of the store and reads no clock` : "no operation of the store and reads no clock") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
     }
-  }
+    for (const e of list) for (const at of ["store", "clock"] as const) for (const close of closings) {
+      if (f.full) return;
+      if (close.some && !["a message", "a timer", "a timeout", "a tick", "a settlement taken", "the restart"].includes(e.name)) continue;
+      const how = close.name;
+      const want = play(e, close, 0, at);
+      f.ok(!want.error && !want.left.length && !want.wrong.length && !want.errors.length, `[${b}] ${e.name}, then ${how}: played with no error, everything is given (${want.error}; ${[...want.left, ...want.wrong, ...want.errors].join("; ")})`);
+      for (let k = 1; k <= want.ops && !f.full; k++) {
+        const got = play(e, close, k, at);
+        n++;
+        (got.looked ? looks : kinds).add(got.failed);
+        // (the error reaches the caller, but the stop record's, whose failure is a notice, and that of a start's look before its fence, which cuts
+        // nothing: it is made again, item9-proof.md 3.13)
+        f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
+          `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
+      }
+    }
+  };
+  playAll(owesEntries);
+  if (f.full) return;
   f.ok(n > 200 && ["read", "commit", "stops", "clock"].every((k) => kinds.has(k)), `[${b}] the store and the clock thrown at in every operation (${n}: ${[...kinds].join()})`);
   f.ok(f.full || (b === "memory" ? "list,read" : "look") === [...looks].join(), `[${b}] a start's look before its fence thrown at in every operation (${[...looks].join()})`);
   f.ok(f.full || closings.every((c) => !c.is || (were.get(c.name) ?? 0) >= 5), `[${b}] each next entry was the one its name says, after some error (${[...were].map(([c, k]) => `${c}: ${k}`).join("; ")})`);
   await owesEdges(mod, f, b, gens.roomy);
+  playAll(owesTurns);
 }
 
 /** The gate `owes`, continued: a payment that must give nothing (a later run's state, a store breach); the errors of the

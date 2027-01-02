@@ -835,21 +835,25 @@ of these steps wait for the same disk, so the reader does it for all of them tog
   The disk is not asked for that one. But its handler has run, so what it asks for is known as of the others. A timer
   tries at once when it is due, and is in the line only if there was no room. A step on a message of another port is
   never in it: it tries at once, and whoever sent the message is told.
+- *And what a hand-over to a peer has to write,* which is no step: that the peer has answered, or that a copy goes out
+  (durable-proof.md 3.9, "A full disk"). It tries at once as the answer comes, and then waits here, with one place for
+  each queue of an instance. Each component of the folder has this one line, also one that has no log of its own.
 - *Who tries:* they do so in rounds. First the smallest, if it asks for less than each one that is older, and as long
   as it finds room the next such one at once. Then the oldest, and as long as it finds room the next one at once. Where
   the oldest finds none, the next round begins a second later. Once a round has lasted a second, nobody goes before the
   oldest any more. A step is as large as what its commit writes, in blocks of 4 KB.
 
 (a) *The disk is asked in vain at most twice in a second,* however many wait. In a round that is once for the smallest,
-since none goes first after that, and once for the oldest, with which the round ends. (Timers that become due, and
-messages of other ports, ask once each.) (b) *No step on a message goes before an older one that asks for no more.* Who
-has a turn is the oldest, or asks for less than each that is older; and who comes later goes into the line. (c) *Each
-has its try, and no pause comes between two that find room.* The oldest has one in each round, a second after its begin
-at the latest, however many smaller ones come. So once there is room for all, the last one is made after a second and
-the time that the steps themselves take. Where the disk is full again at the third of them, that one is the oldest by
-then: the next round begins a second later, and with it, or with a smaller one. (d) *None waits for room that it does
-not need:* in each round a small one comes before the large one that is older, whatever that asks for. It does, since a
-write that finds no room uses up what there is: what was written of it stays until the store writes its files anew.
+since none goes first after that, and once for the oldest, with which the round ends. (Timers that become due, messages
+of other ports and the answers of peers ask once each, as they come.) (b) *No step on a message goes before an older
+one that asks for no more.* Who has a turn is the oldest, or asks for less than each that is older; and who comes later
+goes into the line. (c) *Each has its try, and no pause comes between two that find room.* The oldest has one in each
+round, a second after its begin at the latest, however many smaller ones come. So once there is room for all, the last
+one is made after a second and the time that the steps themselves take. Where the disk is full again at the third of
+them, that one is the oldest by then: the next round begins a second later, and with it, or with a smaller one. (d)
+*None waits for room that it does not need:* in each round a small one comes before the large one that is older,
+whatever that asks for. It does, since a write that finds no room uses up what there is: what was written of it stays
+until the store writes its files anew.
 
 *What a step asks for is an estimate,* since its handler is run anew at each try, and can ask for something else then.
 Nothing but the order of the tries rests on it. (b) and (d) speak of what each asked for the last time. (a) and (c) hold
@@ -860,6 +864,11 @@ else is. But by a step a record leaves only to make room for what it appends the
 body. So none of these steps could find room where the others find none, unless it is smaller. What makes room are turns
 of the reader (1.4), which wait for no step. Should a rule ever let a record leave by a step that appends nothing there,
 that step needs a try of its own; the tests ask it of every commit that they see.
+
+*An answer of a peer has no rule of its own.* While it is not written the next message of its queue waits, so it is
+tempting to let each of them go first. But then a stream of answers would keep the oldest step from its try; and if the
+steps went first, they would keep the answers. In the one line each has its bound, (c). And by (d) an answer goes first
+where that costs nobody: it brings no body, so mostly it is the smallest.
 
 *The marker for a message whose window is over* (`pass`) is a frame without a step. Each of many keys can need one. So
 where the disk has no room for one of them, none is asked for in the next second.
