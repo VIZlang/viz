@@ -143,7 +143,7 @@ export const asked = <T>(f: () => T): T => { try { return f(); } catch (e) { if 
 const layers = new WeakSet<object>();
 /** an error of the engine, a full stack say, that no function of the host threw: the runtime's own */
 export const ownError = (e: unknown): boolean => isA(e, RangeError) && !threw.has(e);
-/** the violations that an error let through by an external of the host made: the host is told each (another says what the message or the component did) */
+/** the violations that the host made, with an error that a function of its own let through, or with what it gave or did not give (`HOST` of trace.ts): it is told each (another says what the message or the component did) */
 export const refusing = new WeakSet<object>();
 /** the breaches that a unit ends with, one list, and the lists of its steps, each of which `onBreach` is given: an adapter tells the host those alone that no `onBreach` had */
 export const ofSteps = new WeakMap<object, readonly object[]>();

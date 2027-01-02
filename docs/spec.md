@@ -2199,8 +2199,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
   when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
-  the last message the runtime took from each client (a message on its way to the runtime is not in it), so the
-  runtime asks the adapter again only where the semantics would; a pure adapter must answer alike. With `checkPure: true`
+  the last message the runtime took from each client. A message on its way to the runtime is not in it, and neither is a copy
+  of one: where a copy waited in the queue, the semantics has kept the results for its values, and the runtime asks
+  again. So a pure adapter must answer alike also in different steps, as it promises. If it does not,
+  what `viz check` proved still holds, but there may be no run in which that message is a copy, and nothing tells it. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
   the results differ, which is also a breach (see "Breaches"); the conformance suite runs with it. It compares only those two calls, one right after the
   other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of
@@ -2246,7 +2248,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   What the runtime itself says of the request has its own text there: a message that the port does not take (400), and a refusal of the runtime. An error that a function of the host lets through, or that a store of its own throws, is the host's, and not the runtime's word on the request, whatever its class: a refusal
   of a message that the function itself delivered, to another instance or another runtime (a `BadMessage`, a `StaleGeneration`, an `IdReuse`, a quarantine), is not of the request, which gets the 500, never the 400, 409, 412, 422 or 503
   of that refusal, by which a sender would stop its run or give its message up. A `RuntimeError` that an external predicate lets through (that of a delivery to an entity whose step is going on, `runtime.reentrant_delivery`, or an `OtherRules`) refuses the step as any runtime error in it does:
-  the 500 of a violation, of kind `runtime_error`, with the error's `code` and without its text. The host is told that step in every way to serve: `onViolation` is, or without it `onRequestError` (a `RefusedStep`), by default standard error. What `fresh` throws refuses the step so too, whatever it is but `null` or `undefined`, which end it as an error of a step does. (Another refused step, without `authenticate` and `cors`, is told to `onViolation` alone.)
+  the 500 of a violation, of kind `runtime_error`, with the error's `code` and without its text. The host is told that step in every way to serve: `onViolation` is, or without it `onRequestError` (a `RefusedStep`), by default standard error. What `fresh` throws refuses the step so too, whatever it is but `null` or `undefined`, which end it as an error of a step does. So does an external that has no implementation, that returns what is no boolean, or that answers in two ways under `checkPure`, and a value of `fresh` that `new` cannot be. (Another refused step, without `authenticate` and `cors`, is told to `onViolation` alone.)
   Two are this run's own by whatever way they come: its stop, after which nothing is sent and which `onRequestError` is not told, and a store breach that it found of the request's instance. A body whose reading fails in the engine (one longer than its longest text, under a `maxBody` that lets it in)
   is answered 400 `{"error": "the body could not be read"}`, and the host is told. The `breach` in an answer has the text that `onBreach` has, but for a pure external that answered two ways: what it
   answered is for `onBreach` alone. A request the runtime refuses
@@ -2522,8 +2524,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.
 - Copies that a receiver acts on (Theorem 1', docs/design/durable-proof.md 4.7). On a `provides` port without
-  `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
-  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
+  `dedup`, the runtime keeps the ids taken and, of each queue, the last messages: a message whose id was taken before runs its
+  handler as a copy, and is a breach when more than N other messages of its queue were taken for the first time since (N is below; a copy out of place; not under `order
   none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
   the original, or, on a keyed port, when the original's commit has left the response horizon, so that its conversation
   is no longer known) or when no
@@ -2531,8 +2533,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation, which then has `copy` when no `dup` is left, see "Monitors"). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
-  too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
-  of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
+  too). N is 0 with `queue 1`; else `queue` - 1 + min(`loss`, `dup` - 1), with the port's budgets; where the two ends take strict turns, at most `dup` - 1 (Lemmas CP
+  and CP2 there). Once a port has forgotten a message of which a copy may still come, as a keyed port may after `idHorizon` others, `queue` - 1 is added to `loss` (Lemma CP3). Only a message taken for the first time counts as a later one; a copy does not, so a message is among the last
+  of one queue at most, and what is kept of the queues is at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known; one that made no connection does not count) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach, and the copies of one unit beyond it
   are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies

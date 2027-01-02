@@ -67,7 +67,7 @@
 //             handed, answered `lost` after its clean stop, or handed from a report of the restart, not settled (Lemma
 //             U); a held unit behind the head one; what a lazy receipt leaves of a unit marked again and counted; a
 //             store that throws once in the count, a settlement or the check after a hand-off leaving the publisher
-//             free; a step taken from the count's report; copies under `order none` and `reorder`; `lastId` after a
+//             free; a step taken from the count's report; copies under `order none` and `reorder`; the place of a copy after a
 //             copy out of place; a unit deferred by a VIZ store before the port learned it; a count committed whose check cannot read, not counted
 //             twice, its breach reported once; an entry from a report of the restart's checks (a read that throws, a store
 //             breach), refused; a store that cannot read one instance at the restart, which cuts no other; a unit the
@@ -636,7 +636,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-input-unmonitored", what: "Theorem 1': an input copy on a provides port without dedup is not monitored", file: DUR,
     edits: [["      return mon;\n    }\n    const seen = [...(own(mon.seen, inp.port) ?? [])];","      return mon;\n    }\n    return mon;\n    const seen = [...(own(mon.seen, inp.port) ?? [])];"]] },
   { name: "copy-out-of-place-unchecked", what: "Theorem 1': a copy that is not the queue's last message (no resend makes it) is not a breach", file: DUR,
-    edits: [["        if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(k, ","        if (false) found(k, "]] },
+    edits: [["if (!own(mon.near, q)?.some(([x]) => x === id) && !(anyOrder && ofQueue(id)))\n", "if (false)\n"]] },
   { name: "copy-budget-unspent", what: "Theorem 1': an input copy spends no dup of its port's budget", file: DUR,
     edits: [["        if (this.spend(mon, inp.port, 1)) found(k, ","        if (false) found(k, "]] },
   { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
@@ -644,7 +644,7 @@ const MUTATIONS: Mutation[] = [
   { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
     edits: [["Infinity : this.opts.idHorizon ?? 4096;\n    const queues", "Infinity : Infinity;\n    const queues"]] },
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
-    edits: [["      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];\n", ""]] },
+    edits: [["      if (gone.size) for (const o of queues) without(mon.near, o, gone);\n", ""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
     edits: [["    const count = again && !u.entries.every((e) => this.absorbed(e, u)) && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));","    const count = false;"]] },
   { name: "copies-default-none", what: "Theorem 1': by default no receiver acts on copies (a peer that does is not monitored)", file: DUR,
@@ -976,7 +976,7 @@ const MUTATIONS: Mutation[] = [
   { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
     edits: [["const n = highestOf(seen) + 1;", "const n = Math.max(0, ...seen.values()) + 1;"]] },
   { name: "queues-per-id-unbounded", what: "Q10: a message the last of several queues (one id in many conversations keeps a queue each)", file: DUR,
-    edits: [["      // a redelivery (`redelivers`): no copy\n      else if (!redelivers) {", "      else if (!redelivers) {\n        const last = own(mon.last, q);\n        setEntries(mon.last, q, id);"], ["        if (own(mon.last, q) !== id && ", "        if (last !== id && "]] },
+    edits: [["      // a redelivery (`redelivers`): no copy\n      else if (!redelivers) {", "      else if (!redelivers) {\n        const before = own(mon.near, q);\n        setEntries(mon.near, q, behind((before ?? []).filter(([x]) => x !== id), id, reach, false));"], ["        if (!own(mon.near, q)?.some(", "        if (!before?.some("]] },
   // the publisher and the monitors past one hand-off and one run (gate `settle`)
   { name: "lost-after-clean-stop", what: "Lemma U: a unit an earlier run may have handed is settled lost once its stop record lifted the hold", file: DUR,
     edits: [RESTART_UNNOTED] },
@@ -1005,11 +1005,11 @@ const MUTATIONS: Mutation[] = [
   { name: "handed-after-report", what: "PUBLISH line 4: the unit read before the count is handed whatever the host did from the count's report", file: DUR,
     edits: [["        if (done) {\n          // the report ran", "        if (false) {\n          // the report ran"]] },
   { name: "copy-order-ignored", what: "Theorem 1': a copy the contract's order allows (`order none`, a `reorder` budget) reported out of place", file: DUR,
-    edits: [["const anyOrder = !this.inner.inOrder(this.inner.sem.ports.findIndex((p) => p.name === inp.port));", "const anyOrder = false;"]] },
+    edits: [["const anyOrder = !this.inner.inOrder(", "const anyOrder = false && !this.inner.inOrder("]] },
   { name: "copy-conversation-ignored", what: "Theorem 1': under `order none`, a copy in another conversation than its original not reported", file: DUR,
     edits: [["!(anyOrder && ofQueue(id))", "!anyOrder"]] },
-  { name: "last-id-by-copy", what: "Theorem 1': a copy out of place becomes its queue's last message (`lastId`): the next one passes, and the client's own resend is reported", file: DUR,
-    edits: [["      // a redelivery (`redelivers`): no copy\n      else if (!redelivers) {", "      else if (!redelivers) {\n        const last = own(mon.last, q);\n        for (const j of Object.keys(mon.last)) if (mon.last[j] === id) delete mon.last[j];\n        setEntries(mon.last, q, id);"], ["        if (own(mon.last, q) !== id && ", "        if (last !== id && "]] },
+  { name: "last-id-by-copy", what: "Theorem 1': a copy out of place counts as a message of its queue (`near`): the next one passes, and the client's own resend is reported", file: DUR,
+    edits: [["      // a redelivery (`redelivers`): no copy\n      else if (!redelivers) {", "      else if (!redelivers) {\n        const before = own(mon.near, q);\n        for (const j of Object.keys(mon.near)) if (j !== q) without(mon.near, j, new Set([id]));\n        setEntries(mon.near, q, behind((own(mon.near, q) ?? []).filter(([x]) => x !== id), id, reach, false));"], ["        if (!own(mon.near, q)?.some(", "        if (!before?.some("]] },
   { name: "copies-first-deferral-counted", what: "Q16: a unit the port's one VIZ store deferred counted when handed again, as long as no unit was taken on the port", file: DUR,
     edits: [["p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);", "peer !== undefined && p.heard.store === peer;"]] },
   { name: "hold-listing-once", what: "O2 (b): the stop records listed again only while a tombstone waits, not a hold (a later stop record never lifts it)", file: DUR,
@@ -2697,8 +2697,44 @@ const MUTATIONS: Mutation[] = [
     edits: [["{ hold(t, t.at - now, a); return; }", "{ hold(t, t.at - now, armedNow()); return; }"]] },
   { name: "timer-four-pauses", what: "a timer whose clock read low is late by four pauses", file: HTTP,
     edits: [["Math.max(pause, part)", "Math.max(4 * pause, part)"]] },
+  { name: "place-unknown-said-sure", what: "Theorem 1': a copy whose original's conversation is not known told as one that no run of the model has", file: DUR,
+    edits: [["${anyOrder ? \"that is not shown", "${!anyOrder ? \"that is not shown"]] },
+  { name: "place-wide", what: "Lemma CP: a copy behind as many later messages as the queue has places is not told", file: "runtime/place.ts",
+    edits: [["most = queue - 1 + (", "most = queue + ("]] },
+  { name: "place-last-only", what: "Lemma CP: a copy behind any later message is told (the rule before)", file: "runtime/place.ts",
+    edits: [["return takeTurns(sem, i) ? Math.min(most, others) : most;", "return 0;"]] },
+  { name: "place-loss-ignored", what: "Lemma CP: a message that was lost keeps its place", file: "runtime/place.ts",
+    edits: [["(queue > 1 ? Math.min(lost, others) : 0)", "0"]] },
+  { name: "place-loss-needs-no-copy", what: "Lemma CP: a message that was lost needs no copy to come", file: "runtime/place.ts",
+    edits: [["Math.min(lost, others)", "lost"]] },
+  { name: "place-loss-unbounded", what: "Lemma CP: more messages are lost than the budget has", file: "runtime/place.ts",
+    edits: [["Math.min(lost, others)", "(lost ? others : 0)"]] },
+  { name: "place-loss-anywhere", what: "Lemma CP: a loss of another port counts", file: "runtime/place.ts",
+    edits: [["f.kind === kind && f.ports.includes(i) ? (f.n", "f.kind === kind ? (f.n"]] },
+  { name: "place-loss-queue-one", what: "Lemma CP: a queue of one place has a place for a message lost", file: "runtime/place.ts",
+    edits: [["(queue > 1 ? Math.min(lost, others) : 0)", "Math.min(lost, others)"]] },
+  { name: "place-turns-unread", what: "Lemma CP: a client that waits for each answer is taken for one that does not", file: "runtime/place.ts",
+    edits: [["return takeTurns(sem, i) ? Math.min(most, others) : most;", "return most;"]] },
+  { name: "place-turns-zero", what: "Lemma CP: where the ends take turns, no copy is behind a later message whatever the budget", file: "runtime/place.ts",
+    edits: [["takeTurns(sem, i) ? Math.min(most, others)", "takeTurns(sem, i) ? 0"]] },
+  { name: "place-away-counted", what: "Lemma CP: a message that was turned away counts as a later one", file: "runtime/place.ts",
+    edits: [["anew ? n : n + 1", "n + 1"]] },
+  { name: "place-forgot-unread", what: "Lemma CP3: a copy of a message whose id has gone counts as a later one, and the bound is as before", file: "runtime/place.ts",
+    edits: [["(forgot ? queue - 1 : 0)", "0"]] },
+  { name: "place-forgot-plain", what: "Lemma CP3: the bound is wider on a port with one queue too, once an id has gone", file: "runtime/place.ts",
+    edits: [["sem.kind[i] === \"keyed\" || horizon <= copyReach(sem, i, true)", "true"]] },
+  { name: "place-forgot-keyed-only", what: "Lemma CP3: a port with one queue forgets nothing of which a copy may still come, however few ids it keeps", file: "runtime/place.ts",
+    edits: [["sem.kind[i] === \"keyed\" || horizon <= copyReach(sem, i, true)", "sem.kind[i] === \"keyed\""]] },
+  { name: "place-forgot-unbounded", what: "Lemma CP3: any number of messages answered before can come again", file: "runtime/place.ts",
+    edits: [["(forgot ? queue - 1 : 0)", "(forgot ? Infinity : 0)"]] },
+  { name: "place-forgot-always", what: "Lemma CP3: the bound is the wider one before anything has gone", file: "runtime/place.ts",
+    edits: [["(forgot ? queue - 1 : 0)", "(sem.kind[i] === \"keyed\" ? queue - 1 : 0)"]] },
+  { name: "place-id-gone-untold", what: "Lemma CP3: that an id has left the horizon is not noted", file: DUR,
+    edits: [["if (gone.size) { this.forgets(mon, inp.port, keep); reach = reachNow(); }", ""]] },
+  { name: "place-mark-gone-untold", what: "Lemma CP3: that the mark of a message turned away has left the horizon is not noted", file: DUR,
+    edits: [["    if (dropped) this.forgets(next, inp.port, keep);\n", ""]] },
   { name: "copy-in-place-reported", what: "Theorem 1': the client's own resend, a copy of the last message of its queue, reported out of place", file: DUR,
-    edits: [["if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(", "if (!(anyOrder && ofQueue(id))) found("]] },
+    edits: [["if (!own(mon.near, q)?.some(([x]) => x === id) && !(anyOrder && ofQueue(id)))", "if (!(anyOrder && ofQueue(id)))"]] },
   { name: "commit-without-last-message", what: "PO1: a step's commit has no outbox entry for the last message that the step sent", file: DUR,
     edits: [["outbox: (o.sent ?? []).map(", "outbox: (o.sent ?? []).slice(0, -1).map("]] },
   { name: "commit-without-timers", what: "PO1: a step's commit leaves out the timers that the step started (none fires after it)", file: DUR,
@@ -2939,7 +2975,8 @@ function allPairs(): Named[] {
 }
 /** Traces that go on past what the explorer's do, which are the shortest to each target. Each shows a fault whose difference comes only
  *  later: a crossing message rejected, then one that would say that the message in flight was taken (`crossed`); a conversation opened
- *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`); a reply given again by a copy, taken after the first (`replay-taken`).
+ *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`) and after more than any order would let it (`order-none-far`);
+ *  a copy that waited in a queue in order, behind a message that waited there too (`copy-behind`); a reply given again by a copy, taken after the first (`replay-taken`).
  *  Of the faults of Theorem 1' and L0-F8 that g1 does not see, `again-whole-unit` and `unknown-first-entry` need a unit answered in part
  *  and then handed again, or lost, which this transport does not do (it answers a unit once, whole); `copy-origin-by-index` needs one id
  *  in two conversations, and no copy of the model changes its own; `rejected-id-copy-dedup` counts a copy that ρ' has as a `dup` as
@@ -2955,6 +2992,7 @@ function longPairs(): Named[] {
   const send = (port: string, msg: string, key?: string, values: Value[] = []) => act({ type: "env_send", port, ...k(key), msg, values });
   const deliver = (port: string, key?: string, externals?: boolean[], index?: number) => act({ type: "deliver", port, ...k(key), ...(index ? { index } : {}) }, externals);
   const resend = (port: string, key?: string) => act({ type: "resend", port, ...k(key) }), take = (port: string, key?: string) => act({ type: "env_receive", port, ...k(key) });
+  const AGAIN = "component C for S { var again: bool = false  on cli?A { if again { send cli!Ok } else { again = true } }  on cli?B { } }";
   const long = (name: string, svc: string, comp: string, steps: S[]): Named => ({ name, pair: load(svc, comp), own: [{ target: "long", steps }] });
   return [
     long("crossed", CROSS_SVC, CROSS_COMP, [send("cli", "Open"), deliver("cli"), send("adm", "Stop"), deliver("adm"), send("cli", "Ask"), deliver("cli"), send("cli", "Again"), deliver("cli"), take("cli")]),
@@ -2966,6 +3004,12 @@ service S { provides cli: Api  faults { dup 2 on cli } }`, `component C for S {
   on cli?A { if again { send cli!Ok } else { again = true } }
   on cli?B { send cli!Ok }
 }`, [send("cli", "A"), resend("cli"), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
+    long("order-none-far", `contract Api { message A  message B  message Ok  order none  queue 1  protocol { initial I  I ? A -> I  I ? B -> I  I ! Ok -> I } }
+service S { provides cli: Api  faults { dup 1 on cli } }`, AGAIN, [send("cli", "A"), act({ type: "dup", port: "cli", queue: "to_component", index: 0 }), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1),
+      send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
+    // Lemma CP: queue 2, so a copy may come behind one later message
+    long("copy-behind", `contract Api { message A  message B  message Ok  queue 2  protocol { initial I  I ? A -> I  I ? B -> I  I ! Ok -> I } }
+service S { provides cli: Api  faults { dup 1 on cli } }`, AGAIN, [send("cli", "A"), send("cli", "B"), act({ type: "dup", port: "cli", queue: "to_component", index: 0 }), deliver("cli"), deliver("cli"), deliver("cli"), take("cli")]),
     // the room of a queue out of order: the peer takes one message of a unit of two, and its next one shows that it did (L0-F23)
     long("out-of-order", `contract Api { message M  message N  message A  order none  queue 2
   protocol { initial I  I ? M -> P  P ! A -> Q  Q ! A -> R  Q ? N -> T  R ? N -> S  T ! A -> S  S ! A -> E } }
@@ -7536,6 +7580,7 @@ type N = int[0..3]
 contract Front {
   message Go(n: N)
   message Beat
+  queue 1
   protocol { initial I  I ? Go -> I  I ? Beat -> I }
 }
 contract Log {
@@ -7709,7 +7754,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     bound.start();
     for (const id of ["b1", "b2", "b3", "b4"]) bound.receive("y", "cli", "Go", [1], { id, ack: () => {} });
     const monB = bound.payload("y")?.mon;
-    f.ok(monB?.seen.cli?.join() === "b3,b4" && Object.keys(monB.last).length === 1,
+    f.ok(monB?.seen.cli?.join() === "b3,b4" && Object.values(monB.near).map((l) => l.map(([id]) => id).join()).join("|") === "b4",
       `[${b}] the ids seen on a port are bounded by the id horizon (Q10), and a queue's last id goes with them (${JSON.stringify(monB)})`);
     // a delivery the protocol rejects is no receipt: its id is no copy's when the message is taken later
     {
@@ -7750,7 +7795,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     kb.start();
     for (const [id, key] of [["k1", "#a"], ["k2", "#b"], ["k3", "#b"]]) kb.receive("w", "cli", "Go", [], { id, key, ack: () => {} });
     const monK = kb.payload("w")?.mon;
-    f.ok(monK?.seen.cli?.join() === "k2,k3" && Object.keys(monK.last).length === 1 && Object.values(monK.last).join() === "k3",
+    f.ok(monK?.seen.cli?.join() === "k2,k3" && Object.values(monK.near).map((l) => l.map(([id]) => id).join()).join("|") === "k2,k3",
       `[${b}] a keyed port's queue whose last id left the ids seen goes with it (Q10: the queues kept are bounded by the ids) (${JSON.stringify(monK)})`);
     // one id sent in many conversations (each a copy out of place after the first): a message is the last of one queue
     // only, so the queues kept stay bounded by the ids kept, whatever keys a client chooses
@@ -7758,7 +7803,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     ks.start();
     const kOuts = ["#a", "#b", "#c", "#d", "#e"].map((key) => { try { return ks.receive("v", "cli", "Go", [], { id: "s", key, ack: () => {} }).outcome; } catch (e) { return String(e); } });
     const monS = ks.payload("v")?.mon;
-    f.ok(kOuts.filter((o) => o === "received").length >= 2 && monS?.seen.cli?.join() === "s" && Object.keys(monS.last).length === 1 && Object.values(monS.last).join() === "s",
+    f.ok(kOuts.filter((o) => o === "received").length >= 2 && monS?.seen.cli?.join() === "s" && Object.values(monS.near).map((l) => l.map(([id]) => id).join()).join("|") === "s",
       `[${b}] one id in many conversations: one queue kept per id kept (${JSON.stringify(kOuts)}; ${JSON.stringify(monS)})`);
   }
   // output copies: a unit handed again to a receiver that acts on copies is counted by a commit before its hand-off;
@@ -8553,7 +8598,7 @@ service S { provides cli: Cli max 1  provides adm: Admin }`, `component C for S 
   }
   // copies the contract's order allows (rule 7: `dup` of a message not the last): no copy out of place, each still a
   // `dup`; a copy in another conversation than its original is one under any order
-  const F = (order: string, faults: string) => `contract F { message Go ${order} queue 4 protocol { initial I  I ? Go -> I } }
+  const F = (order: string, faults: string, queue: number) => `contract F { message Go ${order} queue ${queue} protocol { initial I  I ? Go -> I } }
 service S { provides cli: F faults { ${faults} } }`;
   const FC = `component C for S { on cli?Go { } }`;
   const takes1 = (g: Generated, ids: [string, string?][]) => {
@@ -8561,29 +8606,30 @@ service S { provides cli: F faults { ${faults} } }`;
     r.dr.start();
     return { r, per: ids.map(([id, key]) => { r.breaches.length = 0; r.dr.receive("x", "cli", "Go", [], { id, ...(key !== undefined ? { key } : {}), ack: () => {} }); return r.breaches.map((t) => (/out of place/.test(t) ? "place" : "budget")).join("+"); }) };
   };
-  for (const [name, order, faults, want] of [
-    ["none", "order none", "dup 1 on cli", ",,,budget"], ["reorder", "", "dup 1 on cli, reorder 1 on cli", ",,,budget"], ["kept", "", "dup 1 on cli", ",,place,place+budget"],
+  for (const [name, order, faults, queue, want] of [
+    ["none", "order none", "dup 1 on cli", 1, ",,,budget"], ["reorder", "", "dup 1 on cli, reorder 1 on cli", 1, ",,,budget"], ["kept, a queue of one place", "", "dup 1 on cli", 1, ",,place,place+budget"], ["kept", "", "dup 1 on cli", 2, ",,,budget"],
   ] as const) {
-    const g = await generatedFor(mod, load(F(order, faults), FC), `settle-order-${name}`);
+    const g = await generatedFor(mod, load(F(order, faults, queue), FC), `settle-order-${name.replace(/\W+/g, "-")}`);
     const { per } = takes1(g, [["m1"], ["m2"], ["m1"], ["m1"]]);
     f.ok(per.join() === want, `[${b}] order ${name}: m1, m2, and two copies of m1 under dup 1: the breaches ${JSON.stringify(per)}, not ${want}`);
   }
   {
-    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
+    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none queue 1").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
     const { per } = takes1(g, [["k1", "#a"], ["k2", "#a"], ["k1", "#a"], ["k1", "#b"], ["k1", "#b"]]);
     f.ok(per.join() === ",,,place,place", `[${b}] order none, a copy in another conversation than its original stays out of place (${JSON.stringify(per)})`);
   }
   // the original's conversation is that of its first take, never that of a copy's or a rejected message's entry; once
   // its commit left the response index, the copy is reported
   {
-    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
-    const play = (ids: [string, string][], horizon?: number) => {
+    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none queue 1").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
+    const said: string[] = [], play = (ids: [string, string][], horizon?: number) => {
       const r = runOf(g, backendOf(mod, b), 1, horizon ? { horizon } : {});
       r.dr.start();
-      return ids.map(([key, id]) => { r.breaches.length = 0; r.dr.receive("x", "cli", "Go", [], { id, key, ack: () => {} }); return r.breaches.length; }).join("");
+      return ids.map(([key, id]) => { r.breaches.length = 0; r.dr.receive("x", "cli", "Go", [], { id, key, ack: () => {} }); said.push(...r.breaches); return r.breaches.length; }).join("");
     };
     const got = [play([["#a", "x"], ["#b", "x"], ["#b", "y"], ["#b", "x"]], 2), play([["#a", "x"], ["#a", "y"], ["#a", "x"], ["#a", "x"]]), play([["#a", "x"], ["#a", "y"], ["#a", "z"], ["#a", "x"]], 2)];
     f.ok(got.join() === "0101,0000,0001", `[${b}] order none, copies by their original's first take: ${got.join()}, not 0101,0000,0001`);
+    f.ok(said.length === 3 && said.every((s) => /not shown to be in the conversation of its original/.test(s) && !/no run of the model/.test(s)), `[${b}] order none, a copy whose original's conversation is not known is not told as one that no run has (${JSON.stringify(said)})`);
     const oc = await generatedFor(mod, load(`type K = opaque
 contract OC { key k: K message Open message Close order none protocol { initial I  I ? Open -> O  O ? Close -> I } }
 service S { provides cli: OC max 4 faults { dup 9 on cli } }`, OC_COMP), "order-keyed-reject");
@@ -8593,11 +8639,66 @@ service S { provides cli: OC max 4 faults { dup 9 on cli } }`, OC_COMP), "order-
       .map(([key, m, id]) => r.dr.receive("x", "cli", m, [], { id, key, ack: () => {} }).outcome);
     f.ok(outs[2] === "rejected" && outs[6] === "received" && r.breaches.length === 1 && /out of place/.test(r.breaches[0]), `[${b}] order none, a message rejected in one conversation and taken in another: its copy in the first is out of place (${outs.join()}; ${JSON.stringify(r.breaches)})`);
   }
-  // `lastId` is the client's last message: a copy out of place does not move it
+  // where a copy may come on a queue in order (Lemma CP): each row, the queue, the contract, the budgets, what comes (a capital: the message; `!`: turned away), and what is told of each
   {
-    const g = await generatedFor(mod, load(F("", "dup 9 on cli"), FC), "last-id");
-    const { per, r } = takes1(g, [["m1"], ["m2"], ["m1"], ["m1"], ["m2"]]);
-    f.ok(per.join() === ",,place,place,", `[${b}] after a copy out of place, the next one is reported too, and the resend of the last message is not (${JSON.stringify(per)}; ${JSON.stringify(r.dr.payload("x")?.mon.last)})`);
+    const any = "message A(n: int[0..9]) initial I I ? A -> I", turns = "message A(n: int[0..9]) message R initial I I ? A -> W W ! R -> I";
+    const openClose = "message P(n: int[0..9]) message C(n: int[0..9]) message D(n: int[0..9]) initial I I ? P -> O O ? C -> I I ? D -> I O ? D -> O";
+    for (const [what, q, proto, faults, ids, want] of [
+      ["as many later messages as the queue has other places, and one more", 4, any, "dup 9 on cli", "A1 A2 A3 A4 A1 A5 A1 A1 A2 A5", ",,,,,,place,place,,"],
+      ["a queue of one place", 1, any, "dup 9 on cli", "A1 A1 A2 A1 A2", ",,,place,"],
+      ["a message lost, which came by a copy, has left its place", 2, any, "dup 2 on cli, loss 1 on cli", "A1 A2 A3 A1", ",,,"],
+      ["no dup left for the message lost", 2, any, "dup 1 on cli, loss 9 on cli", "A1 A2 A3 A1", ",,,place"],
+      ["as many lost as the budget has", 2, any, "dup 9 on cli, loss 1 on cli", "A1 A2 A3 A4 A1", ",,,,place"],
+      ["a loss budget without end: as many as the dup budget has", 2, any, "dup 3 on cli, loss any on cli", "A1 A2 A3 A4 A1 A5 A1", ",,,,,,place"],
+      ["a queue of one place, and a loss", 1, any, "dup 9 on cli, loss 9 on cli", "A1 A2 A1", ",,place"],
+      ["a loss on another port", 2, any, "dup 2 on cli, loss 1 on log", "A1 A2 A3 A1", ",,,place"],
+      ["a message that was turned away was sent before those taken since", 2, openClose, "dup 3 on cli", "P0 C1 P0 !P2 C3 P2 D4 C3", ",,,,,,,"],
+      ["a client that waits for each answer, one dup", 4, turns, "dup 1 on cli", "A1 A2 A1", ",,place"],
+      ["a client that waits for each answer, another dup for the answer", 4, turns, "dup 2 on cli", "A1 A2 A1", ",,"],
+    ] as const) {
+      const at = proto.indexOf("initial"), g = await generatedFor(mod, load(`contract F { ${proto.slice(0, at)} queue ${q} protocol { ${proto.slice(at)} } } contract L { message Put queue 1 protocol { initial I I ? Put -> I } }
+service S { provides cli: F requires log: L faults { ${faults} } }`, `component C for S { ${[...new Set(proto.match(/\? (\w)/g))].map((m) => `on cli${m.replace(" ", "")}(n) { ${proto === turns ? "send cli!R " : ""}}`).join(" ")} }`), `place-${what.replace(/\W+/g, "-")}`);
+      const be = backendOf(mod, b);
+      let r = runOf(g, be, 1, { copies: () => false });
+      r.dr.start();
+      const outs: string[] = [], per = ids.split(" ").map((w, n, all) => {
+        // (each of the last one's monitors is read from the store by a new run)
+        if (n === all.length - 1) { r = runOf(g, be, 2, { copies: () => false }); r.dr.start(); }
+        r.breaches.length = 0;
+        const id = w.replace("!", "");
+        outs.push(r.dr.receive("x", "cli", id[0], [Number(id.slice(1))], { id, ack: () => {} }).outcome);
+        return r.breaches.map((t) => (/out of place/.test(t) ? "place" : /dup budget/.test(t) ? "budget" : t)).join("+");
+      });
+      f.ok(per.join() === want && outs.every((o, n) => (o === "rejected") === (ids.split(" ")[n][0] === "!")), `[${b}] the place of a copy: ${what}: queue ${q}, ${faults}: ${ids}: told ${JSON.stringify(per)}, not ${want} (${outs.join()})`);
+    }
+    const kg = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go queue 2").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "place-keyed");
+    const { per } = takes1(kg, [["k1", "#a"], ["k2", "#b"], ["k3", "#b"], ["k4", "#a"], ["k1", "#a"], ["k2", "#a"], ["k2", "#b"]]);
+    f.ok(per.join() === ",,,,,place,", `[${b}] the place of a copy: in its own conversation, by the later messages of that conversation alone (${JSON.stringify(per)})`);
+    // once the id of a message has left the horizon, or what is kept of one turned away, its copy is taken for a new message: one that a run has is not told (Lemma CP3). Each row: whether the port has a key (the letter before the point),
+    // the queue, the budgets, the ids kept, what comes, and whether the last of it is told. (S is answered by G, which crosses each D that is turned away: the next D is taken once a P was)
+    for (const [what, key, q, faults, idHorizon, ids, told] of [
+      ["the copy of one whose id has gone is no later message", true, 2, "dup 2 on cli", 4, "a.P1 b.P2 b.P3 b.P4 b.P5 a.P6 a.P1 a.P7 a.P6", false],
+      ["the copy of one that was turned away, and whose mark went since", true, 2, "dup 2 on cli", 4, "a.S1 !a.D2 a.P3 b.S4 !b.D5 !b.D6 !b.D7 !b.D8 a.D2 a.P9 a.P3", false],
+      ["the copy of one that was turned away, and whose mark went before", true, 2, "dup 2 on cli", 4, "a.S1 !a.D2 b.S4 !b.D5 !b.D6 !b.D7 !b.D8 a.P3 a.D2 a.P9 a.P3", false],
+      ["more of them than can come again", true, 2, "dup 3 on cli", 4, "a.P1 a.P2 b.P3 b.P4 b.P5 b.P6 a.P7 a.P1 a.P2 a.P8 a.P7", true],
+      ["nothing has gone yet", true, 2, "dup 2 on cli", 4096, "b.P3 b.P4 b.P5 b.P6 a.P1 a.P2 a.P7 a.P1", true],
+      ["one queue, where only what no copy can be of has gone", false, 2, "dup 2 on cli", 4, ".P1 .P2 .P3 .P4 .P5 .P6 .P7 .P5", true],
+      ["one queue, and as few ids kept as a copy can come behind", false, 3, "dup 4 on cli", 4, ".S0 !.D1 !.D2 .P3 .D1 .D2 .P4 .P5 .P3 .P6 .P4", false],
+    ] as const) {
+      const at = key ? "[k]" : "", g = await generatedFor(mod, load(`type K = opaque contract F { ${key ? "key k: K " : ""}message S(n: int[0..9]) message P(n: int[0..9]) message D(n: int[0..9]) message G queue ${q} protocol { initial I I ? S -> I I ? P -> I I ? D -> I I ! G -> J J ? P -> I } }
+service S { provides cli: F${key ? " max 9" : ""} faults { ${faults} } }`, `component C for S { on cli${at}?S(n) { send cli${at}!G } on cli${at}?P(n) { } on cli${at}?D(n) { } }`), `place-gone-${what.replace(/\W+/g, "-").slice(0, 40)}`);
+      const be = backendOf(mod, b), opts = { copies: () => false, idHorizon };
+      let r = runOf(g, be, 1, opts);
+      r.dr.start();
+      const all = ids.split(" "), outs: string[] = [], per = all.map((w, n) => {
+        if (n === all.length - 1) { r = runOf(g, be, 2, opts); r.dr.start(); }
+        r.breaches.length = 0;
+        const [k, id] = w.replace("!", "").split(".");
+        outs.push(r.dr.receive("x", "cli", id[0], [Number(id.slice(1))], { id, ...(key ? { key: `#${k}` } : {}), ack: () => {} }).outcome);
+        return r.breaches.join("+");
+      });
+      f.ok(per.every((w, n) => (n === all.length - 1 && told ? /out of place/.test(w) : !w)) && outs.every((o, n) => (o === "rejected") === (all[n][0] === "!")), `[${b}] the place of a copy: ${what}: ${ids}: ${told ? "the last is told" : "nothing is told"} (${JSON.stringify(per)}; ${outs.join()})`);
+    }
   }
   // Q16: a unit whose every attempt one VIZ store deferred, before the port learned any peer, is not counted; with one
   // attempt answered without the headers, or by another store, it is
@@ -8894,7 +8995,7 @@ async function settleErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
   }
   // copies under `order none` that a unit holds, and an id taken anew once it left the ids kept
   {
-    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
+    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none queue 1").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
     const play = (steps: [string, ...string[]][], o: Partial<DurT.DurableOptions> = {}) => {
       const r = runOf(g, backendOf(mod, b), 1, o);
       r.dr.start();
@@ -12357,7 +12458,7 @@ const isHeader = (l: string) => l.includes('"viz-trace":');
 /** the line of a commit record, as the exporter writes it (2.2) */
 const entryLine = (mod: Mod, x: string, r: StoreT.CommitRecord) =>
   mod.S.canonical({ x, v: r.v, c: r.c, g: r.gen, hprev: r.hprev, hstate: r.hstate, ...(JSON.parse(r.trace as string) as Record<string, StoreT.Json>) } as StoreT.Json);
-/** what Lemma W says, seen from outside: each commit, and each effect that came before the commit of what it says or carries */
+/** what Lemma CP says, seen from outside: each commit, and each effect that came before the commit of what it says or carries */
 function writeAhead(mod: Mod) {
   const committed = new Map<string, string>(); // `x|key` of each commit record: its line; of each outbox entry: ""
   const fails: string[] = [], newest = new Map<string, string>();
@@ -13024,7 +13125,7 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
       ["W2", "a version that is missing", (ls) => ls.filter((e) => e !== on(ls, "x", 2))], ["W2", "a link that is not the hash before it", (ls) => { on(ls, "x", 3).hprev = "0".repeat(64); }],
       ["W2", "a tail that is lost", (ls) => ls.filter((e) => e !== last(ls, "x")), /a lost tail/], ["W2", "another state at the head than the store has", (ls) => { last(ls, "x").hstate = "0".repeat(64); }, /the store's head/],
       ["W3", "a generation that goes back", (ls) => { on(ls, "x", 3).g = 0; }],
-      ["W4", "an id that is taken again, and was not the last", (ls) => { taken(ls, "a3").message.id = "a1"; }],
+      ["W4", "an id that is taken again behind more messages than a copy can be", (ls) => { taken(ls, "a4").message.id = "a1"; }],
       ["W6", "a settlement of a message that was never sent", (ls) => { first(ls, (e) => e.settles).settles.keys[0] = "O:99:zz:1"; }, /never sent/], ["W6", "a settlement by another id", (ls) => { first(ls, (e) => e.settles).settles.ids[0] = "nobody"; }, /not by its/],
       ["W6", "a message that is settled twice", (ls) => { const [p, q] = ls.filter((e) => e.settles && e.x === "x"); q.settles = p.settles; }, /settled before/], ["W6", "a message that is taken off twice", (ls) => { const e = first(ls, (y) => y.left); e.left = { keys: [e.left.keys[0], ...e.left.keys], ids: [e.left.ids[0], ...e.left.ids] }; }],
       ["W6", "a settlement of a message that was taken off", (ls) => { const e = first(ls, (y) => y.left), q = ls.find((y) => y.x === e.x && y.v > e.v && y.settles)!; q.settles = { ...q.settles, ...e.left }; }, /taken off before/],
@@ -13044,13 +13145,28 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
     };
     const give = (dr: DurT.DurableRuntime, msg: string, id: string, port = "cli", key?: string) => { dr.receive("x", port, msg, [], { id, ...(key ? { key, delivery: 1 } : {}), ack: () => {} }); };
     const copies = (order: string, faults: string, ids = "aba"): [string, string, (dr: DurT.DurableRuntime) => void] => [`contract Api { message Go  ${order}  queue 4  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: Api  faults { ${faults} } }`, "component C for S { on cli?Go { } }", (dr) => { for (const id of ids) give(dr, "Go", id); }];
-    await small("a copy under order none", ...copies("order none", "dup 1 on cli"));
-    await small("a copy with a reorder budget", ...copies("", "dup 1 on cli, reorder 1 on cli"));
-    await small("a copy out of place", ...copies("", "dup 1 on cli"), [["W4", "such a copy with no breach that says so", (ls) => { delete on(ls, "x", 3).breach; }, /not the last taken on its queue/]]);
-    await small("the copy of a message after a copy out of place", ...copies("", "dup 2 on cli", "abab"), [["W4", "another than the last message, after it", (ls) => { on(ls, "x", 4).steps[0].message.id = "a"; }, /'a' received again on 'cli', taken before and not the last/]]);
+    await small("a copy under order none", ...copies("order none", "dup 1 on cli", "abcdea"));
+    await small("a copy with a reorder budget", ...copies("", "dup 1 on cli, reorder 1 on cli", "abcdea"));
+    await small("a copy behind as many later messages as a copy can be", ...copies("", "dup 1 on cli", "abcda"));
+    await small("a copy behind one that was turned away", `contract Api { message P  message C  message D  queue 2  protocol { initial I  I ? P -> O  O ? C -> I  I ? D -> I  O ? D -> O } }\nservice S { provides cli: Api  faults { dup 3 on cli } }`, "component C for S { on cli?P { } on cli?C { } on cli?D { } }",
+      (dr) => { for (const id of ["P0", "C1", "P0", "P2", "C3", "P2", "D4", "C3"]) give(dr, id[0], id); });
+    await small("a copy out of place", ...copies("", "dup 1 on cli", "abcdea"), [["W4", "such a copy with no breach that says so", (ls) => { delete on(ls, "x", 6).breach; }, /behind more later messages of its queue than a copy can be/]]);
+    await small("the copy of a message after a copy out of place", ...copies("", "dup 2 on cli", "abcdeab"), [["W4", "another than one that may have a copy, after it", (ls) => { on(ls, "x", 7).steps[0].message.id = "a"; }, /'a' received again on 'cli', taken before, and behind more later messages/]]);
     // an id that the runtime forgot is that of a new message, and the header says how many it keeps
     const where = (what: string, options: Any): Parameters<typeof wrongs>[3][number] => ["W4", `an id that is taken again where ${what}`, (ls) => { Object.assign(ls[0].options, options); }, /^'a' received again on/];
     await small("an id that left the ids kept", "contract Up { message M  queue 2  protocol { initial I  I ! M -> I } }\nservice S { requires up: Up }", "component C for S { on up?M { } }", (dr) => { for (const id of "abca") give(dr, "M", id, "up"); }, [where("one more is kept", { idHorizon: 3 })], { idHorizon: 2 });
+    // (what the runtime has forgotten, it may take a copy of for a new message: then a copy may come behind more)
+    const keyed = (ids: string): [string, string, (dr: DurT.DurableRuntime) => void] => [`type K = opaque\ncontract Api { key k: K  message S  message P  message D  message G  queue 2  protocol { initial I  I ? S -> I  I ? P -> I  I ? D -> I  I ! G -> J  J ? P -> I } }\nservice S { provides cli: Api max 9  faults { dup 2 on cli } }`, "component C for S { on cli[k]?S { send cli[k]!G } on cli[k]?P { } on cli[k]?D { } }",
+      (dr) => { for (const w of ids.split(" ")) { const [k, id] = w.split("."); dr.receive("x", "cli", id[0], [], { id, key: `#${k}`, ack: () => {} }); } }];
+    await small("a copy behind one whose id has gone", ...keyed("a.P1 b.P2 b.P3 b.P4 b.P5 a.P6 a.P1 a.P7 a.P6"), [], { idHorizon: 4 });
+    await small("a copy where a message turned away was forgotten", ...keyed("a.S1 a.D2 a.D3 a.D4 a.D5 a.D6 a.P7 a.P8 a.P9 a.P7"), [], { idHorizon: 4 });
+    await small("a copy out of place on a keyed port", ...keyed("b.P2 b.P3 a.P1 a.P4 a.P5 a.P1"), [["W4", "a copy as far with no breach, where nothing was forgotten", (ls) => { delete on(ls, "x", 6).breach; }, /behind more later messages/]]);
+    // (an id is the port's: a copy of it in another conversation is out of place there, and is no later message of that queue)
+    await small("a copy behind one that came in another conversation", ...keyed("a.P1 b.P2 b.P3 b.P1 b.P2"), [["W4", "an id taken in one conversation and again in another, with no breach", (ls) => { delete on(ls, "x", 4).breach; }, /^'P1' received again on 'cli', taken before/]]);
+    // (whether a message is turned away as a new one is by what the port has on record then: an id that it forgot is none of it, and one that another conversation took is)
+    await small("a copy behind one that was turned away once its id had gone", "contract Api { message P  message C  queue 1  protocol { initial I  I ? P -> O  O ? C -> I } }\nservice S { provides cli: Api  faults { dup 3 on cli } }", "component C for S { on cli?P { } on cli?C { } }",
+      (dr) => { for (const id of ["P0", "C1", "P2", "P0", "C3", "P0", "C3"]) give(dr, id[0], id); }, [], { idHorizon: 2 });
+    await small("a copy out of place behind one whose id another conversation had", ...keyed("a.D1 b.S0 b.D1 b.P2 b.P3 b.P4 b.P5 b.D1 b.P3"), [["W4", "such a copy behind one that was turned away while its id was on record", (ls) => { delete on(ls, "x", 9).breach; }, /^'P3' received again on 'cli', taken before, and behind more later messages/]], { idHorizon: 4 });
     const record: [string, string] = ["contract Api { message Go  message Ok  queue 2  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S { provides cli: Api dedup }", "component C for S { on cli?Go { send cli!Ok } }"];
     await small("an id that left with its record", ...record, (dr, hands) => { for (const id of "abca") { give(dr, "Go", id); hands.shift()!.done("taken"); } }, [where("its record is kept", { recordHorizon: 3 }), where("it is kept, and its record is not", { idHorizon: 3 })], { idHorizon: 1, recordHorizon: 1 });
     // (in process too an id is new only once it has gone with its record, and a port with no count of records keeps its last 64)
@@ -13088,8 +13204,8 @@ async function gateTraceForm(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // in process no id says that a message is a copy: one that the host gives again is a message as any other, whatever came between
     {
-      const r = inProcessRun(mod, scenario, () => ({ script: [go("x", 1, "a1"), go("x", 1, "a2"), go("x", 1, "a1")], opts: {} })), w = W(r.lines, { sem: semOf(scenario) }), took = entriesOn(r.lines, "x").flatMap((e) => (e.steps ?? []).map((s) => `${s.message?.id} ${s.outcome}`)).join();
-      f.ok(w.ok && took === "a1 received,a2 received,a1 received", `in process an id that the host gives again is taken again (${took}; ${w.ok ? "" : w.why})`);
+      const r = inProcessRun(mod, scenario, () => ({ script: [go("x", 1, "a1"), go("x", 1, "a2"), go("x", 1, "a3"), go("x", 1, "a1")], opts: {} })), w = W(r.lines, { sem: semOf(scenario) }), took = entriesOn(r.lines, "x").flatMap((e) => (e.steps ?? []).map((s) => `${s.message?.id} ${s.outcome}`)).join();
+      f.ok(w.ok && took === "a1 received,a2 received,a3 received,a1 received", `in process an id that the host gives again is taken again (${took}; ${w.ok ? "" : w.why})`);
     }
     const bt = traceOf(mod, broker.exp.files, broker.be.now());
     wrongs("the broker's script", jobs, bt.lines, [
@@ -19635,7 +19751,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a new id among 300000 ids seen gets the next number, with no error": ["ids-max-spread"],
     "the monitors survive a restart: the budget spent stays spent, and the queue's last id stays known": [
       "queues-per-id-unbounded",
-      "last-id-by-copy",
     ],
     "one id in many conversations: one queue kept per id kept": ["queues-per-id-unbounded"],
     "with holds and no tombstone, an operator's stop record written after the run's first reads is found by the next commit, which lifts the holds (O2": ["hold-listing-once"],
@@ -19671,7 +19786,25 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "order none, copies by their original's first take": ["copy-origin-by-index"],
     "the check after a hand-off cannot read, the answer come: handed again, not settled lost": ["check-error-wedges"],
     "a unit settled from the report of its count is not handed, the next one is, and the report's error is thrown": ["handed-after-report"],
+    "order none, a copy whose original's conversation is not known is not told as one that no run has": ["place-unknown-said-sure"],
     "order none: m1, m2, and two copies of m1 under dup 1: the breaches": ["copy-order-ignored"],
+    "order kept, a queue of one place: m1, m2, and two copies of m1 under dup 1: the breaches": ["last-id-by-copy", "place-wide"],
+    "order kept: m1, m2, and two copies of m1 under dup 1: the breaches": ["place-last-only"],
+    "the place of a copy: a message lost, which came by a copy, has left its place": ["place-loss-ignored"],
+    "the place of a copy: no dup left for the message lost": ["place-loss-needs-no-copy"],
+    "the place of a copy: as many lost as the budget has": ["place-loss-unbounded"],
+    "the place of a copy: a queue of one place, and a loss": ["place-loss-queue-one"],
+    "the place of a copy: a loss on another port": ["place-loss-anywhere"],
+    "the place of a copy: a message that was turned away was sent before those taken since": ["place-away-counted"],
+    "the place of a copy: the copy of one whose id has gone is no later message": ["place-forgot-unread", "place-id-gone-untold"],
+    "the place of a copy: the copy of one that was turned away, and whose mark went since": ["place-forgot-unread", "place-mark-gone-untold"],
+    "the place of a copy: the copy of one that was turned away, and whose mark went before": ["place-forgot-unread"],
+    "the place of a copy: more of them than can come again": ["place-forgot-unbounded"],
+    "the place of a copy: nothing has gone yet": ["place-forgot-always"],
+    "the place of a copy: one queue, where only what no copy can be of has gone": ["place-forgot-plain"],
+    "the place of a copy: one queue, and as few ids kept as a copy can come behind": ["place-forgot-keyed-only"],
+    "the place of a copy: a client that waits for each answer, one dup": ["place-turns-unread"],
+    "the place of a copy: a client that waits for each answer, another dup for the answer": ["place-turns-zero"],
     "order none, a copy in another conversation than its original stays out of place": ["copy-conversation-ignored"],
     "an entry taken from the report of a store breach during the restart's checks is refused, and no unit of an earlier run is settled lost": [
       "restart-cut-started",
@@ -20822,7 +20955,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "cases/faults \"…\" crashed at …: the unit … handed again on '…' as a first hand-off, its copies uncounted": ["unknown-first-queue"],
     "crossed \"long\": step 8: in flight the runtime holds ": ["rejected-moves-nothing"],
     "reopened \"long\": step 11: in flight the runtime holds ": ["starts-at-initial"],
-    "order-none \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-order-ignored"],
+    "order-none-far \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-order-ignored"],
+    "copy-behind \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["place-last-only"],
     "cases/keyed-max \"…\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-in-place-reported"],
     "dedup-reply \"…\" crashed at …: the unit … handed again on '…' with no count of its … copies by the commit before it": ["count-not-committed"],
     "dedup-reply \"…\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["g1x-spend-past-budget"],
@@ -21150,7 +21284,7 @@ MUTATIONS.push(
   { name: "records-queue-unread", what: "Lemma D2: the queue's places count for nothing", file: PLACE_TS, edits: [["queue + dup - 1 + all(\"reorder\")", "dup + all(\"reorder\")"]] },
   { name: "records-dup-unread", what: "Lemma D2: a dup budget counts as one copy", file: PLACE_TS, edits: [["queue + dup - 1 + all(\"reorder\")", "queue + all(\"reorder\")"]] },
   { name: "records-reorder-unread", what: "Lemma D2: a take out of order counts for nothing", file: PLACE_TS, edits: [["queue + dup - 1 + all(\"reorder\")", "queue + dup - 1"]] },
-  { name: "records-budget-anywhere", what: "Lemma D2: the budget of another port counts", file: PLACE_TS, edits: [["f.kind === kind && f.ports.includes(i)", "f.kind === kind"]] },
+  { name: "records-budget-anywhere", what: "Lemma D2: the budget of another port counts", file: PLACE_TS, edits: [["f.kind === kind && f.ports.includes(i) ? Number(", "f.kind === kind ? Number("]] },
   { name: "records-without-dup", what: "Lemma D2: a port with no dup budget keeps records for copies", file: PLACE_TS, edits: [["!dup ? 0 : orderNone", "orderNone"]] },
   { name: "records-any-order-all", what: "Lemma D2: under order none each record is kept for ever", file: "runtime/index.ts", edits: [[".map((n) => (n === Infinity ? 0 : n))", ""]] },
   { name: "records-one-less", what: "Lemma D2: one record less is kept than a copy can need", file: "runtime/index.ts", edits: [["(behind < this.withCopies[r.p]", "(behind + 1 < this.withCopies[r.p]"]] },
@@ -21418,7 +21552,7 @@ MUTATIONS.push(
   { name: "trace-cut-line-refused", what: "a last line that a crash cut is an error", file: TRACE_TS, edits: [["return es.filter(({ e }, i) => e !== undefined || (i < es.length - 1 && !isHead(es[i + 1].e))); });", "return es.filter((_e, i) => i < es.length - 1 || ls[i] !== \"\"); });"]] },
   { name: "trace-cut-line-of-one-file", what: "the last line of the last file alone may be cut", file: TRACE_TS, edits: [["(i < es.length - 1 && !isHead(es[i + 1].e))", "i < es.length - 1"]] },
   { name: "trace-cut-line-anywhere", what: "a line that is cut is left out wherever it stands", file: TRACE_TS, edits: [["e !== undefined || (i < es.length - 1 && !isHead(es[i + 1].e))", "e !== undefined"]] },
-  { name: "trace-w4-in-process", what: "W4: in process an id may be given again only by the message after it", file: TRACE_TS, edits: [["(copy && (!durable || last.get(conv) === id || anyOrder(pi) || outOfPlace))", "(copy && (last.get(conv) === id || anyOrder(pi) || outOfPlace))"]] },
+  { name: "trace-w4-in-process", what: "W4: in process an id may be given again only by the message after it", file: TRACE_TS, edits: [["(copy && (!durable || near.get(conv)?.some(([y]) => y === id) || anyOrder(pi) || outOfPlace))", "(copy && (near.get(conv)?.some(([y]) => y === id) || anyOrder(pi) || outOfPlace))"]] },
   { name: "trace-w4-order", what: "W4: a copy behind a later message is refused where the contract has no order", file: TRACE_TS, edits: [["=> sem.ports[i].contract.orderNone || sem.faults", "=> sem.faults"]] },
   { name: "trace-w4-reorder", what: "W4: a copy behind a later message is refused where the network may reorder", file: TRACE_TS, edits: [["f.kind === \"reorder\" && f.ports.includes(i) && f.n !== 0", "f.kind === \"reorder\" && f.n === 0"]] },
   { name: "trace-w4-no-order", what: "W4: a copy behind a later message is taken on a queue in order", file: TRACE_TS, edits: [["|| anyOrder(pi) || outOfPlace)", "|| anyOrder(pi) || copy)"]] },
@@ -21438,7 +21572,13 @@ MUTATIONS.push(
   { name: "trace-owed-notices-pile-up", what: "a notice waits for the file once for each try of its message", file: TRACE_TS, edits: [["const more = notes.filter((n) => !this.owed.some((o) => o.x === x && o.seen.notes.includes(n)));", "const more = notes;"]] },
   { name: "trace-unit-refused-with-no-line", what: "a unit is refused although the trace has no line of it", file: "runtime/index.ts", edits: [["seen); } catch (e) { threw = { e }; }\n", "seen); } catch (e) { met.push({ hook: \"trace\", args: [], e }); }\n"]] },
   { name: "trace-unit-refusal-told", what: "the host is told of a violation that the trace has no line of", file: "runtime/index.ts", edits: [["if (!t.step && !(threw && violation && t.refused === violation)) t.tell(met);", "if (!t.step) t.tell(met);"]] },
-  { name: "trace-w4-copy-is-last", what: "W4: a copy is the last message of its queue", file: TRACE_TS, edits: [["if (s.outcome === \"received\" && !again) last.set(conv, id);", "if (s.outcome === \"received\") last.set(conv, id);"]] },
+  { name: "trace-w4-last-only", what: "W4: a copy is taken behind no later message", file: TRACE_TS, edits: [["behind(near.get(conv) ?? [], id, copyReach(", "behind([], id, copyReach("]] },
+  { name: "trace-w4-away-counted", what: "W4: a message that was turned away counts as a later one", file: TRACE_TS, edits: [["copyReach(sem, pi, forgets(p.name)), away.delete(name))", "copyReach(sem, pi, forgets(p.name)), false)"]] },
+  { name: "trace-w4-away-by-taken", what: "W4: a message that is turned away is noted so unless its conversation ever took it", file: TRACE_TS, edits: [["s.outcome === \"refused\") && !again) away.add(name);", "s.outcome === \"refused\") && !t.has(id)) away.add(name);"]] },
+  { name: "trace-w4-forgot-ids", what: "W4: that the runtime forgot the id of a message that it took counts for nothing", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "s.turned > keeps.ids &&"]] },
+  { name: "trace-w4-forgot-turned", what: "W4: that the runtime forgot a message that it turned away counts for nothing", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "s.n > keeps.ids &&"]] },
+  { name: "trace-w4-forgot-always", what: "W4: the runtime may have forgotten a message from the start", file: TRACE_TS, edits: [["(s.n > keeps.ids || s.turned > keeps.ids) &&", "!!s &&"]] },
+  { name: "trace-w4-copy-is-last", what: "W4: a copy is the last message of its queue", file: TRACE_TS, edits: [["if (s.outcome === \"received\" && !again) { near.set(", "if (s.outcome === \"received\") { near.set("]] },
   { name: "trace-w4-ids-for-ever", what: "W4: a store keeps each id for ever", file: TRACE_TS, edits: [["durable ? { ids: o.idHorizon ?? Infinity,", "durable ? { ids: Infinity,"]] },
   { name: "trace-w4-ids-unread", what: "W4: how many ids the header says are kept counts for nothing", file: TRACE_TS, edits: [["return at === undefined || s.n - at > keeps.ids; };", "return at === undefined || keeps.ids < 99; };"]] },
   { name: "trace-w4-records-for-ever", what: "W4: a store keeps each record for ever", file: TRACE_TS, edits: [["records: o.recordHorizon ?? Infinity }", "records: Infinity }"]] },
@@ -21501,8 +21641,13 @@ OWN_GATE["trace-form"] = {
   "W2 refuses a tail that is lost (": ["trace-w2-tail"],
   "W2 refuses another state at the head than the store has (": ["trace-w2-head"],
   "W3 refuses a generation that goes back (": ["trace-w3-any"],
-  "W4 refuses an id that is taken again, and was not the last (": ["trace-w4-any", "trace-w4-no-order"],
+  "W4 refuses an id that is taken again behind more messages than a copy can be (": ["trace-w4-any", "trace-w4-no-order"],
   "the trace of a copy under order none is well formed: ": ["trace-w4-order"],
+  "the trace of a copy behind as many later messages as a copy can be is well formed: ": ["trace-w4-last-only"],
+  "the trace of a copy behind one that was turned away is well formed: ": ["trace-w4-away-counted"],
+  "the trace of a copy behind one whose id has gone is well formed: ": ["trace-w4-forgot-ids"],
+  "the trace of a copy where a message turned away was forgotten is well formed: ": ["trace-w4-forgot-turned"],
+  "W4 refuses a copy as far with no breach, where nothing was forgotten (": ["trace-w4-forgot-always"],
   "the trace of a copy with a reorder budget is well formed: ": ["trace-w4-reorder"],
   "W5 refuses a copy with another id (": ["trace-w5-other"],
   "W5 refuses a copy that is not marked as one (": ["trace-w5-unmarked"],
@@ -21546,7 +21691,11 @@ OWN_GATE["trace-form"] = {
   "W4 refuses an id that is taken again where it is kept, and its record is not (": ["trace-w4-record-alone", "trace-w4-in-process-ids"],
   "the trace of a record that went for that of a rejected request is well formed: ": ["trace-w4-rejected-request-unrecorded"],
   "the trace of a record past the 64 that are kept is well formed: ": ["trace-w4-no-count"],
-  "the trace of a runtime that has forgotten an id is well formed when the id is taken again": ["trace-w4-rejected-unnumbered", "trace-w4-ids-of-a-conversation", "trace-w5-first-answers"],
+  "the trace of a runtime that has forgotten an id is well formed when the id is taken again": ["trace-w4-rejected-unnumbered", "trace-w5-first-answers"],
+  "the trace of a copy behind one that was turned away once its id had gone is well formed: ": ["trace-w4-away-by-taken"],
+  "W4 refuses such a copy behind one that was turned away while its id was on record (": ["trace-w4-away-by-taken"],
+  "the trace of a copy behind one that came in another conversation is well formed: ": ["trace-w4-ids-of-a-conversation"],
+  "W4 refuses an id taken in one conversation and again in another, with no breach (": ["trace-w4-ids-of-a-conversation"],
   "W6 refuses a settlement of a message that its own entry sends (": ["trace-w6-own-message"],
   "W7 refuses an answer that adds a record (": ["trace-w7-records-any"],
   "the trace of a message that another one replaced, and that comes again is well formed: ": ["trace-w7-no-record-back"],
@@ -21582,7 +21731,8 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "unknown-first-queue": { pair: "cases/faults", trace: "deliver cli Get: received" },
   "rejected-moves-nothing": { pair: "crossed", trace: "long" },
   "starts-at-initial": { pair: "reopened", trace: "long" },
-  "copy-order-ignored": { pair: "order-none", trace: "long" },
+  "copy-order-ignored": { pair: "order-none-far", trace: "long" },
+  "place-last-only": { pair: "copy-behind", trace: "long" },
   "copy-in-place-reported": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
   "count-not-committed": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "g1x-spend-past-budget": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
