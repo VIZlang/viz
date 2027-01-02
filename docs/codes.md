@@ -364,7 +364,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | `limit.step_runs` | One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger. |  | [what-the-checker-explores-with-collections](spec.md#what-the-checker-explores-with-collections) |
 | `limit.timeline_zones` | A limit of the timeline zones of 0.1. |  | [timelines-01](spec.md#timelines-01) |
 | `limit.trace_rebuild` | A violation was found, and rebuilding its trace past a cut needs more runs than the state budget. |  | [checker-output](spec.md#checker-output) |
-| `limit.trace_states` | viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry. |  | [checking-a-trace](spec.md#checking-a-trace) |
+| `limit.trace_states` | viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry, or its run has more moves back of a timeline. |  | [checking-a-trace](spec.md#checking-a-trace) |
 
 ## Warnings
 

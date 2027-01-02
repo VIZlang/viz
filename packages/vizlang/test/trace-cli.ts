@@ -59,6 +59,14 @@ says("a trace that the runtime wrote", [service, component, whole], 0, { format:
 says("its folder", [service, component, path.join(tmp, "t")], 0, { result: "accepted" });
 says("one instance of it", ["--instance", "two", service, component, whole], 0, { result: "accepted" });
 says("an instance that it does not have", ["--instance=three", service, component, whole], 2, { result: "error", code: "trace.no_instance" });
+// (a name is any text that the host gives)
+let unnamed = "";
+const other = new Runtime(g, { trace: (l) => { unnamed += `${l}\n`; } });
+for (const x of ["", "one"]) other.receive(x, "cli", "Ping", [1], { id: "m1" });
+const nameless = file("nameless.viztrace", unnamed);
+says("an instance whose name is the empty text", ["--instance=", service, component, nameless], 0, { result: "accepted", instances: 1, accepted: 1 });
+says("the same, as an argument of its own", ["--instance", "", service, component, nameless], 0, { result: "accepted", instances: 1, accepted: 1 });
+says("the same, of a trace that has no such instance", ["--instance=", service, component, whole], 2, { result: "error", code: "trace.no_instance" });
 const wrong = changed("wrong.viztrace", (es) => { const s = es[1].steps![0]; s.sent[0].values = [3]; s.events[1].values = [3]; });
 says("a step that sends another value", [service, component, wrong], 1, { result: "rejected" }, (r) => JSON.stringify(r).includes("trace.step"));
 says("a trace with an entry left out", [service, component, file("gap.viztrace", [lines[0], ...lines.slice(2)].map((l) => `${l}\n`).join(""))], 2, { result: "malformed", code: "trace.malformed" }, (r) => r.malformed?.rule === "W2");
@@ -105,6 +113,13 @@ const lineText = viz("trace", "check", "--text", service, component, wrong);
 line(lineText.status === 1 && /rejected/.test(lineText.stdout) && /trace\.step/.test(lineText.stdout) && !lineText.stdout.startsWith("{"), `--text: ${lineText.stdout.split("\n")[0]}`);
 const noText = viz("trace", "check", "--text", service, component, nothing);
 line(noText.status === 3 && /inconclusive/.test(noText.stdout) && /the trace \[trace\.nothing_checked\]/.test(noText.stdout) && !/undefined/.test(noText.stdout), `--text, of a trace with no entry: ${noText.stdout.split("\n").slice(0, 2).join(" / ")}`);
+const late = changed("late-breach.viztrace", (es) => { es[1].breach = [{ id: "b1", breach: ["the clock went back"] }]; });
+says("a breach in the second entry, which is not checked", [service, component, late], 0, { result: "accepted", entries: 2, accepted: 1, unchecked: 1 }, (r) => r.stopped?.length === 1 && r.stopped[0].unchecked === 1);
+says("a trace with nothing that is not checked", [service, component, whole], 0, { result: "accepted", entries: 3 }, (r) => r.unchecked === undefined && r.stopped === undefined);
+for (const [what, path, want] of [["a breach", late, /^accepted: 1 instance explained, 2 entries in 1 file, of which 1 was not checked\n  one, entry 2: .*the clock went back.*from there on 1 entry is not checked/], ["a name that is empty", changed("bad.viztrace", (es) => { for (const e of es) e.x = ""; es[0].steps![0].sent[0].values = [3]; }), /\n  "", entry 1 /]] as const) {
+  const { stdout } = viz("trace", "check", "--text", service, component, path);
+  line(want.test(stdout), `--text, of a trace with ${what}: ${stdout.split("\n").slice(0, 2).join(" / ")}`);
+}
 for (const [what, args, code] of [
   ["no command", ["trace"], "usage.unknown_command"],
   ["another command", ["trace", "see", service, component, whole], "usage.unknown_command"],
@@ -112,6 +127,8 @@ for (const [what, args, code] of [
   ["a limit that is none", ["trace", "check", "--limit", "0", service, component, whole], "usage.bad_value"],
   ["an option that is none", ["trace", "check", "--all", service, component, whole], "usage.unknown_option"],
   ["an option with no value", ["trace", "check", service, component, whole, "--instance"], "usage.bad_value"],
+  ["a file to write with no name", ["trace", "check", "--witness=", service, component, whole], "usage.bad_value"],
+  ["a limit that is the empty text", ["trace", "check", "--limit", "", service, component, whole], "usage.bad_value"],
   ["a folder with no trace", ["trace", "check", service, component, path.dirname(file("none/readme.txt", ""))], "usage.bad_value"],
 ] as const) {
   const s = viz(...args);

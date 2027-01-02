@@ -362,7 +362,8 @@ function traceArgs(args: string[]): { files: string[]; instance?: string; witnes
     const a = args[i], name = ["--instance", "--witness", "--limit"].find((n) => a === n || a.startsWith(`${n}=`));
     if (name !== undefined) {
       const v = a === name ? args[++i] : a.slice(name.length + 1);
-      if (v === undefined || v === "") usage(`${name} needs a value`, "usage.bad_value");
+      // (the name of an instance is any text that its host gave, and may be empty)
+      if (v === undefined || (v === "" && name !== "--instance")) usage(`${name} needs a value`, "usage.bad_value");
       got[name] = v;
     } else if (a === "--text") textMode = true;
     else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });

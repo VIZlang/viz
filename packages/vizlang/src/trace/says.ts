@@ -5,7 +5,7 @@ import { checkValue } from "../check/impl.js";
 import { isFinal, isRR, type RComponent, type RType, type Value } from "../lang/typecheck.js";
 import { Semantics, type Ded, type Memo, type State } from "../run/step.js";
 import type { Code } from "../codes/index.js";
-import { canonical, unmodelled, type TraceEntry, type TraceMessage, type TraceStep } from "./form.js";
+import { canonical, unmodelled, type After, type TraceEntry, type TraceMessage, type TraceStep } from "./form.js";
 
 /** The first step that says something else than the rest of the trace, and what */
 export interface Unlike { e: number; s: number; why: { code: Code; text: string; expected?: unknown; found?: unknown } }
@@ -97,7 +97,7 @@ class Reader {
       const all = new Map(this.took), here = new Map<string, string>();
       for (const x of steps.slice(0, -1)) this.takes(x, all);
       this.takes({ ...st, outcome: "received" }, here);
-      must(m?.id === v.copy && [...here].every(([of, said]) => all.get(of) === said), "trace.refusal", `the message is refused as a copy of '${v.copy}', and no such message of that name was taken before on its port`, undefined, v);
+      must(m?.id === v.copy && [...here].every(([of, said]) => all.get(of) === said), "trace.refusal", `the message is refused as a copy of '${v.copy}', and the component took no such message before: none of that id on its port, or one with another name, other values or another key, and a sender gives each message an id of its own`, undefined, v);
     }
     if (v.kind === "outside_date_range") {
       const c = sem.clocks, end = c ? c.from + c.span : 0, reply = m && sem.ports[this.port((st.act as { port: string }).port)].contract.requests?.find((r) => r.msg === m.msg);
@@ -159,8 +159,8 @@ class Reader {
   }
   /** Why a message is rejected (W7): a value is outside its window, or else the protocol does not have it there */
   private reason(st: TraceStep, i: number): string {
-    const m = st.message!, after = (st.after ?? {}) as unknown as State;
-    return this.outside(st, i, "timeline") ? "window" : this.outside(st, i, "time") ? "late" : after.dk && this.sem.ports[i].contract.messages.has(m.msg) && this.sem.outOfWindow(after, i, { m: m.msg, a: m.values }) ? "window" : "protocol";
+    const m = st.message!, after = st.after;
+    return this.outside(st, i, "timeline") ? "window" : this.outside(st, i, "time") ? "late" : after?.dk && this.sem.ports[i].contract.messages.has(m.msg) && this.sem.outOfWindow(after as unknown as State, i, { m: m.msg, a: m.values }) ? "window" : "protocol";
   }
 
   /** The key of each message that the step sends: that of its conversation, of the instance, or the name of the exchange, which the first message that the component sends in one gives it */
@@ -191,7 +191,7 @@ class Reader {
       const j = this.port(m.port), a = m.answers, of = this.past.work.get(this.place(j, m.key));
       must(!!a === (this.broker(j) && (m.msg === "Ack" || m.msg === "Nack")), "trace.step", "a message says which delivery of a broker it answers and is no answer to one, or the reverse");
       // (an answer before any message is about a first one that nobody names)
-      if (a) must(a.id === of?.id && a.enqueued === of?.enqueued && (of && of.delivery === undefined ? whole(a.delivery) && a.delivery > 0 : a.delivery === (of?.delivery ?? 1)) && typeof a.stale === "boolean", "trace.step", "the answer to the broker is about another delivery than the one that the component has", { ...(of?.id !== undefined ? { id: of.id } : {}), ...(of?.enqueued !== undefined ? { enqueued: of.enqueued } : {}), delivery: of?.delivery ?? 1 }, a);
+      if (a) must(a.id === of?.id && a.enqueued === of?.enqueued && (of && of.delivery === undefined ? whole(a.delivery) && a.delivery > 0 : a.delivery === (of?.delivery ?? 1)), "trace.step", "the answer to the broker is about another delivery than the one that the component has", { ...(of?.id !== undefined ? { id: of.id } : {}), ...(of?.enqueued !== undefined ? { enqueued: of.enqueued } : {}), delivery: of?.delivery ?? 1 }, a);
     }
   }
   /** A reply on a port with request clauses is in the events, and on the record of its request: in no queue */
@@ -204,7 +204,7 @@ class Reader {
 
   /** The state after a step has the ports of the service, and the conversations of those that have some */
   private ports({ after }: TraceStep): void {
-    const { mv, cv } = after as unknown as State, n = this.sem.ports.length;
+    const { mv, cv } = after!, n = this.sem.ports.length;
     must(mv.length === n && (cv !== undefined) === this.sem.kind.some((k) => k !== "plain") && (cv?.length ?? n) === n, "trace.state", "the state after the step has other ports than the service, or no conversations where it has some", n, [mv.length, cv?.length ?? null]);
   }
 
@@ -221,9 +221,9 @@ class Reader {
   }
   /** The answers of the pure externals after a step: each that the step found or got, in order, but for those that are about a value which is nowhere in the state any more */
   private memos(st: TraceStep): void {
-    const { px, ...rest } = st.after as unknown as State, pure = this.sem.pure, all = [...this.asks(st, false)].map(([k, r]) => ({ k, r, of: JSON.parse(k) as [string, Value[]] }));
+    const { px, ...rest } = st.after!, pure = this.sem.pure, all = [...this.asks(st, false)].map(([k, r]) => ({ k, r, of: JSON.parse(k) as [string, Value[]] }));
     must((px !== undefined) === pure.size > 0, "trace.state", "the state has answers of pure externals, and the program has no such external, or the reverse");
-    const here = new Set(textsIn(rest)), left = [...(px ?? [])] as Memo[];
+    const here = new Set(textsIn(rest)), left = [...(px ?? [])];
     this.memo = new Map();
     for (const { k, r, of: [n, a] } of all) {
       if (left.length && JSON.stringify([left[0].n, left[0].a]) === k && left[0].r === r) { this.memo.set(k, r); left.shift(); }
@@ -235,7 +235,7 @@ class Reader {
   /** The records of `dedup` after a step: that of the last message of each conversation is there while the component is in it, until another message comes. One that is gone answers nothing, and does not come back: a broker may send the message of
    *  one again that another took the place of, and the runtime then told a breach when the other came, so no entry after that is read here */
   private records(st: TraceStep): void {
-    const { act, message: m } = st, { sem } = this, after = st.after as unknown as State, dd = after.dd ?? [], name = (r: Ded): string => `${this.place(r.p, r.k)} ${r.id}`;
+    const { act, message: m } = st, { sem } = this, after = st.after!, dd = after.dd ?? [], name = (r: Ded): string => `${this.place(r.p, r.k)} ${r.id}`;
     must((after.dd !== undefined) === sem.ports.some((p) => p.dedup), "trace.state", "the state has records of 'dedup', and no port has that, or the reverse");
     for (const r of dd) must(this.there.has(name(r)) || !this.every.has(name(r)), "trace.state", "a record of 'dedup' that was gone is there again", undefined, r);
     const i = act.type === "deliver" ? this.port(act.port) : -1;
@@ -255,7 +255,7 @@ class Reader {
     for (const [q, x] of this.last) if (!this.open(after, q)) this.last.delete(q); else must(this.there.has(x), "trace.state", "the record of the last message of a conversation is gone, and the component is still in it");
   }
   /** whether the component is in the conversation: on a port without any it always is */
-  private open(s: State, q: string): boolean {
+  private open(s: After, q: string): boolean {
     const [i, ...key] = q.split(" "), n = Number(i), k = key.join(" ");
     return this.sem.kind[n] === "plain" || s.cv![n].some((c) => this.sem.kind[n] !== "keyed" || JSON.stringify(c.k) === k);
   }

@@ -126,6 +126,7 @@ The output is one JSON object, the same on every run and every machine, so an ag
 Each error and each limit has a stable `code`; an `internal_error` has none.
 
 `viz trace check` says of the trace that a runtime wrote whether it is a run of the model: `accepted` (exit code 0), `rejected` (1), `malformed` (2) or `inconclusive` (3).
+An `accepted` is of the entries up to the first breach of the assumptions, or up to the end of the run: where some come after it, `unchecked` is how many, and `stopped` says where. So look at `unchecked` too, and not at the exit code alone.
 
 ## Run what you checked
 

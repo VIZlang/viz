@@ -5,7 +5,10 @@
 import { createHash } from "node:crypto";
 import type { Action, Conv, Ded, Event, Msg, Semantics, State, StepResult } from "../src/run/step.js";
 import { isRR, type Value } from "../src/lang/typecheck.js";
-import type { TraceAct, TraceEntry, TraceReply, TraceSent, TraceStep, TraceViolation } from "../src/trace/form.js";
+import type { After, TraceAct, TraceEntry, TraceReply, TraceSent, TraceStep, TraceViolation } from "../src/trace/form.js";
+import type { Played } from "../src/trace/witness.js";
+import { DslComponent } from "../src/check/impl.js";
+import { run } from "../src/run/run.js";
 import { domains, semantics, type Pair } from "../../../test/conformance/harness.js";
 
 /** numbers below n, the same for a seed on every machine */
@@ -33,10 +36,17 @@ export function chained(entries: readonly TraceEntry[]): TraceEntry[] {
 export const HEADER = { "viz-trace": 1, runtime: "in-process", service: "0", component: "0", generated: "0", options: {} };
 export const text = (entries: readonly TraceEntry[], header: object = HEADER): string => [header, ...entries].map((x) => `${canonical(x)}\n`).join("");
 
+/** Why `viz run` does not take the run that the checker found as the checker says it does, which is after every action of it, or at the violation that it is said to have; null where it does. `breaks`: the trace ends with that violation, so that it has to be there */
+export function unplayed(pair: Pair, { start, steps, replay }: Played, breaks = false): string | null {
+  const r = run(pair.service, new DslComponent(pair.component, pair.service), { trace: JSON.parse(JSON.stringify([...(start !== undefined ? [{ step: 0, start }] : []), ...steps])) as object[] });
+  const at = r.result === "stopped" || r.result === "violation" ? r.steps.length - 1 : -1, end = replay === "whole" ? steps.length : replay.at;
+  return at === end && (r.result === "violation" || (r.result === "stopped" && r.code === "stop.end_of_trace" && replay === "whole" && !breaks)) ? null : `viz run ends with ${r.result}${"code" in r ? ` (${r.code})` : ""} after ${at} of ${steps.length} actions, and the checker said ${JSON.stringify(replay)}`;
+}
+
 /** What the component has of a state, as the runtime writes it (3.1) */
-export function component(s: State): Record<string, unknown> {
+export function component(s: State): After {
   const { ci: _a, co: _b, ev: _c, last: _d, fb: _e, uk: _f, cv, ...rest } = s;
-  return structuredClone({ ...rest, ...(cv ? { cv: cv.map((cs) => cs.filter((c) => c.o === 1).map(({ ci: _g, co: _h, ev: _i, last: _j, rd: _k, nk: _l, gu: _m, ...c }) => c)) } : {}) });
+  return structuredClone({ ...rest, ...(cv ? { cv: cv.map((cs) => cs.filter((c) => c.o === 1).map(({ ci: _g, co: _h, ev: _i, last: _j, rd: _k, nk: _l, gu: _m, ...c }) => c)) } : {}) } as After);
 }
 
 /** What the violation `r` is, as an entry has it */
@@ -118,7 +128,7 @@ export function write(pair: Pair, seed: number, o: WriteOptions): Written {
   /** the moves back that are left of each timeline, as a runtime counts them: from the readings that its steps have */
   const counters = s.tl && { h: [...s.tl.h], r: [...s.tl.r] };
   /** the component's part; a runtime gives each message a number of its own, where the model takes one again that is free */
-  const part = (): Record<string, unknown> => ({ ...component(s), ...(s.dd ? { dd: records() } : {}), ...(counters ? { tl: structuredClone(counters) } : {}) });
+  const part = (): After => ({ ...component(s), ...(s.dd ? { dd: records() } : {}), ...(counters ? { tl: structuredClone(counters) } : {}) });
   /** the record of the last message that was taken in each conversation: a runtime keeps it until the next one comes, the model only while a copy of it may */
   let taken = new Map<string, Ded>();
   const records = (): Ded[] => {

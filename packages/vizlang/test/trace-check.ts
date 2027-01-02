@@ -10,18 +10,17 @@
 //   tsx test/trace-check.ts [--long]            --long: more runs, some minutes
 //   tsx test/trace-check.ts --mutations [K/N] [name]  each change of the checker fails 2 or 3, or rejects a trace of 1. K/N: part K of N
 import { deepStrictEqual } from "node:assert";
-import { DslComponent } from "../src/check/impl.js";
-import { run } from "../src/run/run.js";
-import type { TraceEntry, TraceStep } from "../src/trace/form.js";
+import type { After, TraceEntry, TraceStep } from "../src/trace/form.js";
 import { alone, checkInstance, checkTrace, readTrace, type Checked } from "../src/trace/index.js";
-import { load, type Pair } from "../../../test/conformance/harness.js";
+import type { State } from "../src/run/step.js";
+import { load, semantics, type Pair } from "../../../test/conformance/harness.js";
 import { corpus } from "./broker-corpus.js";
 import { named, program } from "./broker-gates.js";
 import { ledgerPrograms } from "./broker-ledger-programs.js";
-import { eachMutant, type Mutation } from "./mutant.js";
+import { chosen, eachMutant, type Mutation } from "./mutant.js";
 import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, change, dated, job, late as LATE, later, nacks, outside, programs, refused } from "./trace-programs.js";
 import { judged } from "./trace-reference.js";
-import { HEADER, chained, given, rng, settlement, text, wild, write, type Given } from "./trace-writer.js";
+import { HEADER, chained, component, given, rng, settlement, text, unplayed, wild, write, type Given } from "./trace-writer.js";
 
 const LONG = process.argv.includes("--long"), at = process.argv.indexOf("--mutations"), MUTATE = at > 0, [PART, PARTS] = (/^\d+\/\d+$/.test(process.argv[at + 1] ?? "") ? process.argv[at + 1] : "1/1").split("/").map(Number), ONLY = MUTATE ? process.argv.slice(at + 1).find((x) => !/^\d+\/\d+$/.test(x)) : undefined;
 let failures = 0;
@@ -55,6 +54,9 @@ function casesOf(p: typeof programs[number], seed: number, changes: number, most
   };
   add(`${p.name}, run ${seed}`, entries);
   for (let n = 0; n < changes; n++) { const c = entries.length ? change(entries, rnd) : null; if (c) add(`${p.name}, run ${seed}, ${c[0]} (${n + 1})`, c[1]); }
+  // (one record of 'dedup', wherever the trace has it, with another answer than the one that was sent)
+  const xs = structuredClone(entries), records = xs.flatMap((e) => e.steps ?? []).flatMap((s) => s.after?.dd ?? []), d = records.find((r) => r.r.length);
+  if (d) { for (const r of records.filter((r) => r.p === d.p && r.k === d.k && r.id === d.id && r.r.length)) r.r[0].m += "x"; add(`${p.name}, run ${seed}, another answer in a record`, chained(xs)); }
   for (let n = 0; n < changes; n++) add(`${p.name}, no run ${seed} (${n + 1})`, given(pair, wild(pair, rnd, 3 + rnd(4))));
   return out;
 }
@@ -97,7 +99,7 @@ function byHand(): Case[] {
   add("the settlement of the first answer left out", "accepted", (es) => [es[0], ...es.slice(2)]);
   add("the second purchase left out", "rejected at 3", (es) => [es[0], es[1], ...es.slice(3)]);
   add("two entries exchanged", "rejected at 3", (es) => [es[0], es[1], es[3], es[2], es[4]]);
-  add("another state after a step", "rejected at 3", (es) => { (step(es, 3).after as { v: { sold: boolean } }).v.sold = false; });
+  add("another state after a step", "rejected at 3", (es) => { step(es, 3).after!.v.sold = false; });
   add("another state of the timer", "rejected at 3", (es) => { (step(es, 3).after as { tm: (number | null)[] }).tm[0]!++; });
   add("an answer that nothing was asked for", "rejected at 4", (es) => { step(es, 4).sent.push({ port: "cli", msg: "Ok", values: [], id: "o9" }); });
   add("an answer that the entry does not say", "rejected at 1", (es) => { step(es, 1).sent = []; });
@@ -321,11 +323,31 @@ service S { provides talk: Talk max 1  provides adm: Adm  faults { dup 1 on talk
   hosts("the same, of a name that came on another port", ONCE, twice("m1"), "rejected at 2 (trace.refusal)", [none("m1", "z"), none("m1")]);
   hosts("the same, of a message that came in no step", ONCE, twice("m1"), "rejected at 1 (trace.refusal)", [none("m1")]);
   hosts("the same, which says something else", { ...ONCE, svc: ONCE.svc.replace("message P ", "message P  message Q ").replace("I ? P -> I", "I ? P -> I  I ? Q -> I"), comp: ONCE.comp.replace("on a?P { }", "on a?P { }  on a?Q { }").replace("on z?P { }", "on z?P { }  on z?Q { }") }, twice("m1"), "rejected at 2 (trace.refusal)", [none("m1"), none("m1", "a", "Q")]);
+  // (one id for the messages of two conversations: the runtime tells a copy by the port and the id, and this is a sender that breaks the contract of ids)
+  const keyed = { ...ONCE, svc: `type K = opaque\n${ONCE.svc.replace("contract A {", "contract A { key k: K ").replace("provides a: A", "provides a: A max 3").replace("provides z: A", "provides z: A max 3")}`, comp: ONCE.comp.replace("on a?P", "on a[k]?P").replace("on z?P", "on z[k]?P") }, to = (key: string, id: string): Given => ({ port: "a", key, msg: "P", values: [], id });
+  hosts("a copy that no 'dup' is left for, in a conversation", keyed, twice("m1"), "accepted", [to("#1", "m1"), to("#2", "m2"), to("#1", "m1")]);
+  hosts("the same, of a message that was taken in another conversation", keyed, twice("m1"), "rejected at 3 (trace.refusal)", [to("#1", "m1"), to("#2", "m2"), to("#2", "m1")]);
   hosts("a copy of a message of the same unit, which no 'dup' is left for", ONCE, twice("m1"), "accepted", [none("m1"), none("m1")], ([a, b]) => { const { after: _, ...st } = a.steps![0]; b.refusal!.steps.unshift(st); return [b]; });
   const copied = (why: string, p: { name: string; svc: string; comp: string }, list: Given[] = [none("m1"), none("m1")], id = "m1"): void => hosts(`a copy that is refused where ${why}`, p, { ...twice(id), property: "p" }, "rejected at 2 (trace.refusal)", list);
   copied("it is answered from a record", { ...ONCE, svc: ONCE.svc.replace("provides a: A ", "provides a: A dedup ") });
   copied("the component requires the port", { ...ONCE, svc: ONCE.svc.replace("service S { provides a: A ", "contract B { message P  queue 2  protocol { initial I  I ! P -> I } }\nservice S { requires a: B ") });
   copied("a broker sends it once more", BEHIND, [job("j0", 0), job("j0", 0)], "j0");
+  // a timeline that goes back by one at a time: the run has an action for each, so that two readings may ask for any number of them
+  const TIDE = pairOf({ name: "a timeline that goes back by one", svc: "type H = timeline back 1 max 1000000000\ncontract A { message P  queue 1  protocol { initial I  I ? P -> I } }\nservice S { provides a: A }", comp: "component C for S { var h: H  on a?P { h = now(H) } }" });
+  const tide = (name: string, readings: number[], want: string): void => {
+    const first = semantics(TIDE).initial(), s = component((first as { state: State }).state);
+    let r = s.tl!.r[0], h = 0;
+    out.push(one(name, TIDE, chained(readings.map((at, n) => {
+      if (at < h) r -= h - at;
+      h = at;
+      return { form: 1, x: "one", g: 1, kind: "delivery", notes: [], steps: [{ act: { type: "deliver", port: "a" }, message: { msg: "P", values: [], id: `m${n + 1}` }, lines: [at], outcome: "received", events: [{ dir: "?", port: "a", msg: "P", values: [] }], externals: [], sent: [], after: { ...s, v: { h: at }, tl: { h: [at], r: [r] } } }] } as unknown as TraceEntry;
+    })), want, 4));
+  };
+  tide("a timeline that is back by the moves that there is room for", [9, 4, 9], "accepted");
+  tide("the same, each reading back by one", [9, 8, 7, 6, 5, 4, 3], "accepted");
+  tide("the same, back by one more", [9, 3, 9], "inconclusive (limit.trace_states)");
+  tide("the same, by several readings", [9, 6, 3, 0], "inconclusive (limit.trace_states)");
+  tide("the same, by as many as no run can hold", [999_999_999, 0], "inconclusive (limit.trace_states)");
   hosts("a step outside the range of dates that the program has not", PAIR, { kind: "outside_date_range", message: "late", host: true }, "rejected at 2 (trace.refusal)", [none("m1", "z"), none("m2", "z")]);
   const day = (name: string, p: { name: string; svc: string; comp: string }, at: number, want: string): void => { const x = pairOf(p); out.push(one(name, x, chained([dated(p), outside(at)]), want)); };
   day("a step after the range of the dates", DATED, DAY3 + 29 * DAY, "accepted");
@@ -504,6 +526,8 @@ function forms(): Case[] {
   fails("the same, with the code of an error of the handler's", { ...threw, code: "runtime.out_of_range" }, "accepted");
   fails("the same, with a code that this version does not know", { ...threw, code: "runtime.none_of_these" }, "inconclusive at 2 (trace.newer_form)");
   fails("an error of the handler's, as one of the host's", { ...threw, where: "line 1" }, "malformed by form at 2");
+  fails("an error about a value that the host gave, where the handler sends it", { ...threw, code: "runtime.not_opaque", where: "line 1" }, "accepted");
+  fails("the same, which is not said to be the host's: no step of the model gives it", { kind: "runtime_error", message: "no opaque value", code: "runtime.not_opaque", where: "line 1" }, "rejected at 2 (trace.refusal)");
   fails("a property that is broken, as an error of the host's", { ...threw, property: "p" }, "malformed by form at 2");
   fails("a queue that is full, as an error of the host's", { kind: "queue_full", host: true }, "malformed by form at 2");
   fails("an error that is said not to be the host's", { ...threw, host: false }, "malformed by form at 2");
@@ -519,7 +543,7 @@ function forms(): Case[] {
   shaped("a message that was taken, and broke a property", 1, (_e, st) => { st.violated = ["sold"]; });
   shaped("a timer that was rejected", 4, (_e, st) => { Object.assign(st, { outcome: "rejected", reason: "protocol" }); });
   shaped("a fate of one message twice", 2, (e) => { e.settles!.ids.push("o1"); });
-  shaped("a state without its variables", 1, (_e, st) => { delete (st.after as Record<string, unknown>).v; });
+  shaped("a state without its variables", 1, (_e, st) => { delete (st.after as Partial<After>).v; });
   shaped("a refusal whose last step is another violation", 4, (e, st) => { const { after: _, ...x } = st; delete e.steps; Object.assign(e, { kind: "refusal", refusal: { steps: [{ ...x, outcome: "violation", violation: { kind: "queue_full" } }], violation: { kind: "property", property: "sold" } } }); });
   form("a breach of the assumptions before anything was done", text(chained([{ ...es[0], breach: [{ id: "b1", breach: ["x"] }] }, es[1]])), "inconclusive, 2 entries (trace.nothing_checked at 1)");
   form("an entry written while no trace was kept", text(chained(es.map((e, n) => (n === 3 ? { ...e, short: true } : e)))), "inconclusive, 5 entries (trace.not_kept at 4)");
@@ -559,9 +583,8 @@ if (!MUTATE) {
         if (r.result !== "accepted" || (w.entries.length && found?.k !== "accepted")) { bad.push(`${p.name}, run ${seed}: ${JSON.stringify(r.rejected?.[0] ?? r.inconclusive?.[0] ?? r.malformed)}`); continue; }
         if (found?.k !== "accepted") continue;
         // the run, as a file: `viz run` takes it to its end (where it may find what a run that stops there has: no step that it can take, or a duty that is open), or to the violation that it is said to have
-        const { steps, replay } = found.run, again = run(pair.service, new DslComponent(pair.component, pair.service), { trace: JSON.parse(JSON.stringify(steps)) as object[] });
-        const as = again.result === "stopped" ? replay === "whole" && (!found.stop || found.stop.why === "breach") : again.result === "violation" && again.steps.length === (replay === "whole" ? steps.length : replay.at) + 1;
-        if (!as) bad.push(`${p.name}, run ${seed}: viz run ends with ${again.result}, and the checker said ${JSON.stringify(replay)}`);
+        const no = unplayed(pair, found.run, !!found.stop && found.stop.why !== "breach");
+        if (no) bad.push(`${p.name}, run ${seed}: ${no}`);
       }
     }
     line(!bad.length, `${what}: the traces of ${traces} runs are accepted, ${entries} entries (${Math.round(ms)} ms), and viz run takes each run found${bad.length ? `; ${bad.length} are not:\n       ${bad.slice(0, 3).join("\n       ")}` : ""}`);
@@ -582,6 +605,11 @@ if (!MUTATE) {
     const r = checkInstance(p.service, p.component, "one", es(p)), says = r.k === "rejected" ? r.why.message : r.k;
     line(text.test(says), `what is said of ${what}: ${says}`);
   }
+  // (what the traces of the model's runs, above, are held against: a run that stops before its end is not one that was played)
+  const asks = pairOf(asksFirst), called = given(asks, [none("m1"), none("m2")]), found = checkInstance(asks.service, asks.component, "one", called), played = found.k === "accepted" ? found.run : undefined, short = structuredClone(played!);
+  short.steps.find((x) => x.externals.length)!.externals.pop();
+  const ends = [unplayed(asks, played!), unplayed(asks, short), unplayed(asks, { ...played!, replay: { at: 1, kind: "property" } }), unplayed(asks, played!, true)];
+  line(ends[0] === null && /stop\.external_needed/.test(ends[1] ?? "") && !!ends[2] && !!ends[3], `a run found is taken to its end, and not where an answer is left out, or where it has to end with a violation: ${ends[1]}`);
 
   // ---- 4. a long trace: what it costs by entry does not grow with it
   for (const [name, most] of [["messages that overtake", 10_000], ["three keys, and two places", 10_000], ["a broker, and two conversations at its max", 4000], ["a late Ack", 4000], ["a broker and records", 4000]] as const) {
@@ -655,7 +683,7 @@ if (!MUTATE) {
     { name: "an opening comes before the room is made for it", file: C, from: "    ask.turn = ++this.turns;\n", to: "" },
     { name: "the actions before a step are in the order of the conversations", file: P, from: ".sort((a, b) => a.item.turn! - b.item.turn!)", to: "" },
     { name: "what a step does to a conversation that it sends to is not in the run", file: C, from: "use: this.sets.spent(S, y.use), from: y, items: o ?", to: "use: this.sets.spent(S, y.use), from: o ? y : y.from, items: o ?" },
-    { name: "what a refused step needs is not what the run has", file: C, from: "if (ids.reduce((n, id) => n + Math.max(", to: "if (true || ids.reduce((n, id) => n + Math.max(", unsound: true },
+    { name: "what a refused step needs is not what the run has", file: C, from: "if (ids.reduce((n, id) => n + most(", to: "if (true || ids.reduce((n, id) => n + most(", unsound: true },
     { name: "a message that a refused step took has no values after it", file: C, from: "binds.push(...(c.binds ?? []).filter((b) => x.sent.includes(b.of)));", to: "{ }", unsound: true },
     { name: "a refused step sends to a full queue", file: C, from: "if (here && ![...room.values()].every((xs) => xs.length))", to: "if (false)", unsound: true },
     { name: "no step is refused for the full queue of another conversation", file: C, from: "const full = !at && ev && ", to: "const full = false && ev && " },
@@ -682,16 +710,19 @@ if (!MUTATE) {
     { name: "a trace with no entry is accepted", file: I, from: "if (!t.instances.size) open.push(", to: "if (false) open.push(" },
     { name: "an instance of which nothing was checked is accepted", file: I, from: "if (!entries.length || entries[0].breach?.length) return open(", to: "if (false) return open(" },
     { name: "where an entry says something else, what comes before it is not searched", file: I, from: 'if (r && (r.k !== "accepted" || r.stop)) return r;', to: "" },
+    { name: "the moves of a timeline that no limit has", file: C, from: "this.moved += moves - 1", to: "this.moved += moves > 100 ? 100 : 0" },
+    { name: "the moves of a timeline have the limit at each reading", file: C, from: "this.moved += moves - 1", to: "this.moved = moves - 1" },
+    { name: "the one move that a reading shows is counted too", file: C, from: "this.moved += moves - 1", to: "this.moved += moves" },
     { name: "the limit is a rejection", file: I, from: 'if (f.k === "limit") {', to: 'if (f.k === "limit") { r = { k: "rejected", why: { instance: x, entry: f.e + 1, commit: "", kind: "", code: "", message: "" } }; continue; }\n      if (f.k === "limit") {' },
     { name: "the trace to come chooses, and nothing else is tried", file: I, from: "{ guided: false }, { guided: false, early: true as const }]", to: "{ guided: false, early: true as const }].slice(0, 1)" },
     { name: "the entries after a breach are checked", file: C, from: "this.n = at < 0 ? entries.length : at;", to: "this.n = entries.length;" },
     { name: "the run is not in the order that viz run lists", file: P, from: "for (const x of this.listed()) steps.push(", to: "for (const x of this.steps) steps.push(" },
     // ---- the form
     { name: "W1: of two entries of one commit, the first", file: F, from: "if (had !== text) return bad(\"W1\"", to: "if (false) return bad(\"W1\"" },
-    { name: "W2: a version is missing", file: F, from: "if (e.v !== k + 1) return bad(", to: "if (false) return bad(" , also: [["if (e.hprev !== (k ? es[k - 1].hstate : null)) return bad(", "if (e.hprev !== (k ? es[k - 1].hstate : null) && es[k - 1]?.v === e.v - 1) return bad("]] },
-    { name: "W2: an entry follows any other", file: F, from: "if (e.hprev !== (k ? es[k - 1].hstate : null)) return bad(", to: "if (false) return bad(" },
-    { name: "W2: the hash of an entry is not read", file: F, from: 'if (hstate !== sha256(rest)) return bad(', to: "if (false) return bad(" },
-    { name: "W3: an earlier run writes after a later one", file: F, from: "if (k && e.g < es[k - 1].g) return bad(", to: "if (false) return bad(" },
+    { name: "W2: a version is missing", file: F, from: "if (e.v !== k + 1) return bad(", to: "if (false) return bad(" , also: [["if (e.hprev !== (before?.hstate ?? null)) return bad(", "if (e.hprev !== (before?.hstate ?? null) && before?.v === e.v - 1) return bad("]] },
+    { name: "W2: an entry follows any other", file: F, from: "if (e.hprev !== (before?.hstate ?? null)) return bad(", to: "if (false) return bad(" },
+    { name: "W2: the hash of an entry is not read", file: F, from: 'if (header!.runtime === "in-process" && e.hstate !== hash()) return bad(', to: "if (false) return bad(" },
+    { name: "W3: an earlier run writes after a later one", file: F, from: "if (before && e.g < before.g) return bad(", to: "if (false) return bad(" },
     { name: "W6: a message that no step sent", file: F, from: "if (never !== undefined) return", to: "if (false) return" },
     { name: "W6: a message of another queue", file: F, from: "if (other !== undefined) return", to: "if (false) return" },
     { name: "W6: a message has two fates", file: F, from: "if (m.off && !(", to: "if (false && !(" },
@@ -709,13 +740,14 @@ if (!MUTATE) {
     { name: "the witness takes a copy for that of the message that was first sent with its id", file: P, from: "const id = this.copyOf(c)", to: "const id = c.id" },
     { name: "the key of a message is compared with that of its instance", file: W, from: 'if (kind === "keyed") must(m.key === act.key,', to: 'if (kind === "inst") must((m.key ?? this.ik) === this.ik, "trace.message", ""); if (kind === "keyed") must(m.key === act.key,' },
     { name: "an error of the host's is of any kind", file: F, from: '(kind !== "runtime_error" && !dates) || ', to: "" },
-    { name: "an error of the host's has a property", file: F, from: "property !== undefined || where !== undefined", to: "where !== undefined" },
-    { name: "an error of the host's has a line of the program", file: F, from: " || where !== undefined)) return", to: ")) return" },
-    { name: "an error is said not to be the host's", file: F, from: "host !== undefined && (host !== true || ", to: "host && (" },
+    { name: "an error of the host's has a property", file: F, from: 'property !== undefined || (where', to: '(where' },
+    { name: "an error of the host's has a line of the program", file: F, from: '(where !== undefined && !AT_LINE.has(code ?? ""))', to: "false" },
+    { name: "an error about a value of the host's has no line of the program", file: F, from: 'where !== undefined && !AT_LINE.has(code ?? "")', to: 'where !== undefined' },
+    { name: "an error is said not to be the host's", file: F, from: 'copy: may(text), host: may(yes)', to: 'copy: may(text), host: may(flag as Type<true>)' },
     { name: "any step is outside the range of the dates", file: F, from: "dates && (!host || ", to: "dates && (" },
     { name: "a step outside the range of the dates has the code of an error", file: F, from: "code !== undefined || copy !== undefined)) return", to: "copy !== undefined)) return" },
     { name: "a step outside the range of the dates is of a copy", file: F, from: "code !== undefined || copy !== undefined)) return", to: "code !== undefined)) return" },
-    { name: "an error of the host's with a code that this version does not know", file: F, from: "if (host && code !== undefined && !Object.hasOwn(RUNTIME, code))", to: "if (false)" },
+    { name: "an error of the host's with a code that this version does not know", file: F, from: 'if (part(failed, "host") === true && typeof code === "string" && !Object.hasOwn(RUNTIME, code))', to: "if (false)" },
     { name: "an error of the host's in a program that asks it nothing", file: W, from: "must(asksHost(sem, this.component)", to: "must(true" },
     { name: "an error of the host's for an external alone", file: W, from: "sem.service.externals.size > 0 || has([...component.handlers.values()])", to: "sem.service.externals.size > 0" },
     { name: "an error of the host's for 'new' alone", file: W, from: "sem.service.externals.size > 0 || has([...component.handlers.values()])", to: "has([...component.handlers.values()])" },
@@ -723,8 +755,9 @@ if (!MUTATE) {
     { name: "a copy is refused on a port that the component requires", file: W, from: "acts = provided && !dedup && !this.broker(i)", to: "acts = !dedup && !this.broker(i)" },
     { name: "a copy is refused on a port of a broker", file: W, from: "acts = provided && !dedup && !this.broker(i)", to: "acts = provided && !dedup" },
     { name: "the run begins at a step outside the range of the dates, which is not in it", file: P, from: "...(e.refusal && !unmodelled(e.refusal.violation) ? e.refusal.steps : [])", to: "...(e.refusal?.steps ?? [])" },
-    { name: "a refusal has no step", file: F, from: " || !e.refusal.steps.length", to: "" },
+    { name: "a refusal has no step", file: F, from: "if (!steps.length) return", to: "if (false) return" },
     { name: "a copy of a message of another name", file: W, from: "m?.id === v.copy && ", to: "" },
+    { name: "a copy of a message of another conversation", file: W, from: "values: m.values, key: act.key })", to: "values: m.values })" },
     { name: "a copy of a message that never came", file: W, from: "[...here].every(([of, said]) => all.get(of) === said)", to: "true" },
     { name: "a copy says something else", file: W, from: "all.get(of) === said", to: "all.has(of)" },
     { name: "a copy of a message of its own unit is none", file: W, from: "for (const x of steps.slice(0, -1)) this.takes(x, all);", to: "" },
@@ -733,27 +766,28 @@ if (!MUTATE) {
     { name: "a step outside the range of the dates at any instant", file: W, from: "(reply?.within ?? 0) >= end", to: "(reply?.within ?? 0) >= 0" },
     { name: "an answer that may be due after the range of the dates", file: W, from: "st.now! + (reply?.within ?? 0) >= end", to: "st.now! >= end" },
     { name: "an entry of any kind has any steps", file: F, from: "  return kindFault(e);", to: "  return null;" },
-    { name: "an act has the words of another", file: F, from: "if (word) return", to: "if (false) return" },
-    { name: "any step breaks a property", file: F, from: "if ((violated !== undefined || inferred !== undefined) && (", to: "if (false && (" },
-    { name: "a timer has the outcome of a message", file: F, from: '(act.type === "timer" || act.type === "timeout") && outcome !== "received"', to: "false" },
-    { name: "a message is twice in one settlement", file: F, from: " && new Set(v as string[]).size === (v as string[]).length", to: "" },
-    { name: "a refusal and its last step have two violations", file: F, from: "canonical(violation ?? null) !== canonical(e.refusal.violation)", to: "false" },
-    { name: "the parts of a state have any types", file: F, from: "if (part) return", to: "if (false) return" },
+    { name: "an act has the words of another", file: F, from: "return other !== undefined ?", to: "return false ?" },
+    { name: "any step breaks a property", file: F, from: "return (violated || inferred) && (outcome", to: "return false && (outcome" },
+    { name: "a timer has the outcome of a message", file: F, from: '(s.act.type === "timer" || s.act.type === "timeout") && s.outcome !== "received"', to: "false" },
+    { name: "a message is twice in one settlement", file: F, from: "(!e.settles.ids.length || !names(e.settles.ids))", to: "!e.settles.ids.length" },
+    { name: "a refusal and its last step have two violations", file: F, from: "canonical(s.violation ?? null) !== canonical(of)", to: "false" },
+    { name: "the parts of a state have any types", file: F, from: "after: may(AFTER)", to: "after: may(any as Type<After>)" },
     { name: "W8: a breach has two texts", file: F, from: "if (had !== undefined && had !== t) return bad(\"W8\"", to: "if (false) return bad(\"W8\"" },
     { name: "a line may be cut in the last file only", file: F, from: ": !whole && n > 0));", to: ": !whole && n > 0 && f === files.at(-1)));" },
     { name: "a last line that is cut is a fault of the trace", file: F, from: ": !whole && n > 0));", to: ": false));" },
-    { name: "a line that is cut before the header of another run is a fault of the trace", file: F, from: "begins(all[n + 1].e)", to: "false" },
-    { name: "a line that is cut anywhere is left out", file: F, from: "begins(all[n + 1].e)", to: "true" },
+    { name: "a line that is cut before the header of another run is a fault of the trace", file: F, from: "begins(rows[n + 1].e)", to: "false" },
+    { name: "a line that is cut anywhere is left out", file: F, from: "begins(rows[n + 1].e)", to: "true" },
     { name: "a file that a crash left empty is a fault of the trace", file: F, from: "if (f.text === \"\" || (!f.text.includes(\"\\n\") && headerPart(f.text))) {", to: "if (false) {" },
     { name: "any file is one that a crash left empty", file: F, from: "if (!first.startsWith(line) && !line.startsWith(first)) return false;", to: "" },
-    { name: "the files are of any program", file: F, from: "if (first && (first.service !== h.service", to: "if (false && (first!.service !== h.service" },
-    { name: "the parts of an entry have any types", file: F, from: "if (shape) return bad(", to: "if (false) return bad(" },
+    { name: "the files are of any program", file: F, from: "return first && (first.service !== h.service", to: "return first && !h && (first.service !== h.service" },
+    { name: "the parts of an entry have any types", file: F, from: "return e instanceof Amiss ? `the part", to: "return e instanceof Amiss && !e ? `the part" },
     { name: "an entry of a later form is read as one of this", file: F, from: "if (e.form !== 1) return no(", to: "if (false) return no(" },
-    { name: "a step from a log need not say where in it", file: F, from: 'e.kind === "log" ? !isObject(e.log) :', to: 'e.kind === "log" ? false :' },
-    { name: "an entry of any kind may have a place in a log", file: F, from: "KINDS.has(e.kind) && e.log !== undefined", to: "false" },
-    { name: "the place in a log is asked of a later form too", file: F, from: 'if (e.form === 1 && (e.kind === "log"', to: 'if ((e.kind === "log"' },
-    { name: "an entry with no steps kept is read as one with none", file: F, from: "if (e.short) return no(", to: "if (false) return no(" },
+    { name: "a step from a log need not say where in it", file: F, from: 'e.kind === "log" ? !isObject(read.log) :', to: 'e.kind === "log" ? false :' },
+    { name: "an entry of any kind may have a place in a log", file: F, from: "KINDS.has(e.kind) && read.log !== undefined", to: "false" },
+    { name: "the place in a log is asked of a later form too", file: F, from: 'if (read.form === 1 && (e.kind === "log"', to: 'if ((e.kind === "log"' },
+    { name: "an entry with no steps kept is read as one with none", file: F, from: "if (e.short === true) return no(", to: "if (false) return no(" },
   ];
+  const these = chosen(MUTATIONS, ONLY, PART, PARTS);
   // (the quick ones first; the runs of the model last, which a change that only takes more does not fail)
   // (runs that chance gives seldom, each of which one of the changes needs)
   const seldom = ([["dead letters of two conversations, which break a property", 24], ["a dead letter, and then a copy of its message", 2], ["messages in any order", 4]] as const).map(([name, seed]) => { const pair = pairOf(programs.find((p) => p.name === name)!); return one(`${name}, run ${seed}`, pair, write(pair, seed, { steps: 9 + (seed % 3) * 8, units: true }).entries, "accepted"); });
@@ -761,7 +795,7 @@ if (!MUTATE) {
   const gate = [...byHand().filter((c) => !c.name.startsWith("three that wait")), ...forms(), ...seldom, ...cases(LONG ? 14 : 4, 2, LONG ? 500 : 200), ...written([...programs, ...corpus(), ...ledgerPrograms])];
   const bad = gate.flatMap((c) => wrong(c, LIB) ?? []);
   line(!bad.length, `the checker as it is: ${gate.length} traces as expected${bad.length ? `; ${bad.length} not: ${bad[0]}` : ""}`);
-  await eachMutant(MUTATIONS.filter((m, k) => (!ONLY || m.name.includes(ONLY)) && k % PARTS === PART - 1), async (m, _c, from) => {
+  await eachMutant(these, async (m, _c, from) => {
     const lib = (await from("trace/index.ts")) as Lib;
     let first: string | null = null, taken = 0;
     for (const c of gate) {

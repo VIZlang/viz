@@ -136,13 +136,11 @@ export async function inStore(g: Generated, pair: Pair, t: Trace, k: number, rnd
   d.end();
   return { files: d.files, diff, store: d.store, crashes: d.crashes(), cut: d.cut() };
 }
-/** the trace that a run of the in-process runtime `R` writes, and where the run went another way than the model's */
+/** the trace that a run of the in-process runtime `R` writes, and where the run went another way than the model's: what it throws is no such way, and ends the test */
 export async function inMemory(g: Generated, pair: Pair, t: Trace, R: typeof Runtime): Promise<{ files: TraceFile[]; diff: string | null }> {
   const f = { name: "t", text: "" };
   class Traced extends R { constructor(x: Generated, o: object) { super(x, { ...o, trace: (l: string) => { f.text += `${l}\n`; } } as never); } }
-  let diff: string | null;
-  try { diff = await compare(pair, t, inProcess(g, pair.service, "one", Traced)); } catch (e) { diff = (e as Error).message; }
-  return { files: [f], diff };
+  return { files: [f], diff: await compare(pair, t, inProcess(g, pair.service, "one", Traced)) };
 }
 /** the program whose answers are given again from a record, where the network may make three copies of a message: what the runtime hands once more after a crash is then within the assumptions */
 export const THREE = "answers from a record, and three copies";

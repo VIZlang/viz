@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Runtime } from "../src/runtime/index.js";
+import { Runtime, type Generated } from "../src/runtime/index.js";
 import { DurableRuntime } from "../src/runtime/durable/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
 import { canonical } from "../src/runtime/store/canonical.js";
@@ -51,12 +51,13 @@ function readings(pair: Pair, files: TraceFile[], store: MemoryStore | undefined
   const theirs = wellFormed(files.map((f) => f.text.split("\n")), { sem: semantics(pair), ...(heads ? { heads } : {}) });
   return [mine.k === "malformed" && BOTH.has(mine.rule) ? mine.rule : "ok", theirs.ok || !BOTH.has(theirs.rule) ? "ok" : theirs.rule];
 }
+const HAS = ["form", "x", "v", "c", "g", "hprev", "hstate", "kind"];
 /** one line of a file changed as a fault of a disk or of a writer would change it */
 function damage(files: TraceFile[], rnd: (n: number) => number): TraceFile[] | null {
   const out = files.map((f) => ({ ...f })), f = out[rnd(out.length)], all = f.text.split("\n"), rest = all.pop()!, lines = all, at = 1 + rnd(Math.max(1, lines.length - 1));
   if (lines.length < 2) return null;
   const e = JSON.parse(lines[at]) as Record<string, unknown>, put = (x: object) => canonical(x as Json);
-  switch (rnd(8)) {
+  switch (rnd(10)) {
     case 0: lines.splice(at, 1); break;
     case 1: lines.splice(at, 0, put({ ...e, c: `${String(e.c)}x` })); break;
     case 2: lines.splice(at, 0, put({ ...e, notes: ["x"] })); break;
@@ -64,6 +65,8 @@ function damage(files: TraceFile[], rnd: (n: number) => number): TraceFile[] | n
     case 4: lines[at] = put({ ...e, g: Number(e.g) + 9 }); break;
     case 5: lines[at] = put({ ...e, v: Number(e.v) + 1 }); break;
     case 6: lines.splice(at, 0, lines[at].slice(0, -1 - rnd(20))); break; // (a cut line that is not the last one of its file)
+    // (what each entry has, taken out or as another kind of value)
+    case 7: case 8: { const { [HAS[rnd(HAS.length)]]: _, ...more } = e, k = Object.keys(e).find((x) => !(x in more))!; lines[at] = put(rnd(2) ? more : { ...more, [k]: [{}, null, true][rnd(3)] }); break; }
     default: lines[at] = "{}";
   }
   f.text = lines.map((l) => `${l}\n`).join("") + rest;
@@ -75,6 +78,16 @@ function damage(files: TraceFile[], rnd: (n: number) => number): TraceFile[] | n
 function moreCopies(pair: Pair, t: Trace, files: TraceFile[]): boolean {
   const sem = semantics(pair), r = readTrace(files, alone(pair.service)), counted = r.k === "malformed" ? [] : [...r.instances.values()].flat().flatMap((e) => e.counted ?? []);
   return sem.faults.some((f) => f.kind === "dup" && f.n !== "any" && t.steps.filter((s) => s.act?.type === "dup" && f.ports.includes(sem.ports.findIndex((p) => p.name === (s.act as { port: string }).port))).length + counted.length > f.n);
+}
+
+/** A host whose `fresh` gives a text that is no opaque value, and then one that is */
+const NO_OPAQUE = { svc: "type T = opaque\ncontract A { message Ask  message Give(t: T)  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A }", comp: "component C for S { on c?Ask { send c!Give(new) } }",
+  messages: ["m1", "m2"].map((id): Parameters<Runtime["receive"]> => ["one", "c", "Ask", [], { id }]), more: () => { let n = 0; return { fresh: () => (n++ ? "#a" : "tok") }; } };
+/** what the in-process runtime `R` says of these messages of one instance, and its trace */
+function inProcessOf(g: Generated, messages: Parameters<Runtime["receive"]>[], more: object, R = Runtime): { outcomes: string[]; text: string } {
+  let text = "";
+  const rt = new R(g, { ...more, trace: (l: string) => { text += `${l}\n`; } });
+  return { outcomes: messages.map((m) => rt.receive(...m).outcome), text };
 }
 
 if (!MUTATE) {
@@ -109,19 +122,32 @@ if (!MUTATE) {
       if (mine !== theirs || (n < 0 && mine !== "ok")) bad.forms.push(`${name}, run ${k + 1}, ${how}${n < -1 ? ", as one file" : n < 0 ? "" : `, change ${n + 1}`}: ${mine}, and the runtime's reading says ${theirs}`);
     }
   }
-  // (a port whose key is the instance's: neither runtime reads the key that a message has, and its entry has it)
   if (!ONLY) {
-    const pair = load("type K = opaque\ncontract A { key m: K  message P  message Q  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I } }\nservice S { provides a: A max 1 }", "component C for S per m: K { on a?P { send a!Q } }"), g = await loadGenerated(pair, tmp, "another-key"), got: string[] = [];
-    for (const how of ["in process", "durable"]) {
-      let text = "";
-      const write = (l: string): void => { text += `${l}\n`; }, said = { instanceKey: () => "#1", onBreach: () => { got.push("a breach"); }, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {} }, m: Parameters<Runtime["receive"]> = ["one", "a", "P", [], { id: "m1", key: "#19" }];
-      if (how === "durable") {
-        const dr = new DurableRuntime(g, { ...said, store: new MemoryStore(), generation: 1, transport: (h) => { h.done("taken"); }, trace: () => ({ write, sync: () => {} }) });
-        dr.start(); got.push(dr.receive(...m).outcome); dr.exportTrace();
-      } else got.push(new Runtime(g, { ...said, trace: write }).receive(...m).outcome);
-      got.push(JSON.parse(text.split("\n")[1]).steps[0].message.key, checkTrace(pair.service, pair.component, [{ name: "t", text }]).result);
+    // (what a runtime throws is no other way than the model's: the test ends with it)
+    class Throws extends Runtime { override receive(): never { throw new Error("a fault of the runtime"); } }
+    for await (const [, pair, g] of programs(tmp, (n) => n === "a late Ack")) {
+      const t = runsOf(pair, 1, 0)[0], why = await inMemory(g, pair, t, Throws).then(() => "nothing", (e: Error) => e.message);
+      line(why === "a fault of the runtime", `a runtime that throws fails the test: ${why}`);
     }
-    line(got.join() === "received,#19,accepted,received,#19,accepted", `a message that names another conversation than its instance's is taken by both, with no breach, and the traces are accepted (${got.join()})`);
+    /** what each runtime says of these messages of one instance, what `also` reads in the entries, and what the checker says of the trace */
+    const both = async (name: string, svc: string, comp: string, messages: Parameters<Runtime["receive"]>[], more: () => object, also: (entries: TraceEntry[]) => unknown, want: string): Promise<void> => {
+      const pair = load(svc, comp), g = await loadGenerated(pair, tmp, name.replace(/\W+/g, "-")), got: string[] = [];
+      for (const how of ["in process", "durable"]) {
+        let text = "";
+        const write = (l: string): void => { text += `${l}\n`; }, said = { onBreach: () => { got.push("a breach"); }, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {}, ...more() };
+        if (how === "durable") {
+          const dr = new DurableRuntime(g, { ...said, store: new MemoryStore(), generation: 1, transport: (h) => { h.done("taken"); }, trace: () => ({ write, sync: () => {} }) });
+          dr.start(); for (const m of messages) got.push(dr.receive(...m).outcome); dr.exportTrace();
+        } else { const r = inProcessOf(g, messages, said); got.push(...r.outcomes); text = r.text; }
+        got.push(JSON.stringify(also(text.split("\n").slice(1, -1).map((l) => JSON.parse(l) as TraceEntry))), checkTrace(pair.service, pair.component, [{ name: "t", text }]).result);
+      }
+      line(got.join() === `${want},${want}`, `${name}: both runtimes say so, with no breach, and the traces are accepted (${got.join()})`);
+    };
+    // (a port whose key is the instance's: neither runtime reads the key that a message has, and its entry has it)
+    await both("a message that names another conversation than its instance's is taken", "type K = opaque\ncontract A { key m: K  message P  message Q  queue 1  protocol { initial I  I ? P -> J  J ! Q -> I } }\nservice S { provides a: A max 1 }", "component C for S per m: K { on a?P { send a!Q } }",
+      [["one", "a", "P", [], { id: "m1", key: "#19" }]], () => ({ instanceKey: () => "#1" }), ([e]) => e.steps![0].message!.key, 'received,"#19",accepted');
+    // (a value of `new` is the host's where it gives `fresh`: one that is no opaque value is an error of its own, at the line that uses it, and no step of the model has it)
+    await both("a value that the host gave for 'new', which is no opaque value, is refused where it is sent", NO_OPAQUE.svc, NO_OPAQUE.comp, NO_OPAQUE.messages, NO_OPAQUE.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.where, e.refusal!.violation.host], 'violation,received,["runtime.not_opaque","line 1",true],accepted');
   }
   const tell = (xs: string[]) => (xs.length ? `; ${xs.length} are not:\n       ${xs.slice(0, 5).map((x) => x.slice(0, 900)).join("\n       ")}` : "");
   for (const how of ["in process", "durable"] as const) {
@@ -138,8 +164,9 @@ if (!MUTATE) {
   line(!bad.forms.length && damaged > read / 4 && (!!ONLY || after > 100), `the two readings of the form agree on ${read} traces, of which ${damaged} are malformed, also on the ${after} entries that are after a breach${tell(bad.forms)}`);
 } else {
   const T = "runtime/trace.ts";
-  /** `on`: the program that shows it, with all its runs */
-  const MUTATIONS: (Mutation & { on?: string })[] = [
+  /** `on`: the program that shows it, with all its runs; `host`: the host of NO_OPAQUE does */
+  const MUTATIONS: (Mutation & { on?: string; host?: true })[] = [
+    { name: "a value of the host's that is no opaque one is said to be the program's", host: true, file: T, from: ', "runtime.not_opaque"]', to: "]" },
     { name: "an entry has no answers of its externals", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, externals: [] }], ...leftOf(left) }" },
     { name: "an entry names the answers given again as new ones", on: "answers from a record", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, sent: st.sent.map((m) => (m.ref ? { ...m, id: m.ref } : m)) }], ...leftOf(left) }" },
     { name: "an entry has no instant", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, now: undefined }], ...leftOf(left) }" },
@@ -149,8 +176,9 @@ if (!MUTATE) {
   await eachMutant(MUTATIONS, async (m, _c, from) => {
     const { Runtime: R } = (await from("runtime/index.ts")) as { Runtime: typeof Runtime };
     let first: string | null = null;
-    const on = (m as { on?: string }).on;
-    for await (const [name, pair, g] of programs(tmp, on)) {
+    const { on, host } = m as typeof MUTATIONS[number];
+    if (host) { const pair = load(NO_OPAQUE.svc, NO_OPAQUE.comp), r = checkTrace(pair.service, pair.component, [{ name: "t", text: inProcessOf(await loadGenerated(pair, tmp, "no-opaque"), NO_OPAQUE.messages, NO_OPAQUE.more(), R).text }]); if (r.result === "rejected") first = why(r).slice(0, 300); }
+    else for await (const [name, pair, g] of programs(tmp, on)) {
       for (const [k, t] of (on ? runsOf(pair, 1000, 0) : runsOf(pair, 4, 1)).entries()) { const r = checkTrace(pair.service, pair.component, (await inMemory(g, pair, t, R)).files); if (r.result === "rejected" || r.result === "malformed") { first = `${name}, run ${k + 1}: ${why(r).slice(0, 300)}`; break; } }
       if (first) break;
     }

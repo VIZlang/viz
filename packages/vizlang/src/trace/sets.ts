@@ -135,8 +135,8 @@ export interface Ask {
    *  nothing is found all are tried */
   worth?(y: Cfg, a: Hidden): boolean;
 }
-/** More configurations than the limit: nothing is concluded */
-export class TooMany extends Error {}
+/** More configurations than the limit, or more `moves` of the timelines: nothing is concluded */
+export class TooMany extends Error { constructor(readonly moves?: true) { super(); } }
 
 export class Sets {
   private readonly blank: State;

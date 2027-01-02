@@ -333,7 +333,7 @@ export class Player {
   }
   /** The component's part of the state is what the entry `st` has after it (3.1) */
   private state(st: TraceStep, q: Place | null, places: (port: string, key: Value | undefined) => Place): void {
-    const s = this.s, a = st.after as unknown as State;
+    const s = this.s, a = st.after!;
     // (the records may be less in the run, which forgets what nothing asks for again: what the entry has is what the trace gave them. The answers of pure externals: ./says.ts)
     const numbers = new Set<string>();
     for (const r of a.dd ?? []) {

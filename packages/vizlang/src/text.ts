@@ -55,13 +55,13 @@ const STOPS: Record<string, string> = { breach: "the runtime noted a breach of t
 function traceReport(r: Obj): string[] {
   const count = (n: unknown, what: string, many = `${what}s`) => `${str(n)} ${n === 1 ? what : many}`, out: string[] = [];
   const more = (n: unknown, what: string) => { if (n !== undefined) out.push(`  and ${count(n, "more instance")} ${what}`); };
-  const at = (o: Obj) => (o.instance === undefined ? "  the trace" : `  ${str(o.instance)}${o.entry === undefined ? "" : `, entry ${str(o.entry)}`}`);
+  const at = (o: Obj) => (o.instance === undefined ? "  the trace" : `  ${o.instance === "" ? '""' : str(o.instance)}${o.entry === undefined ? "" : `, entry ${str(o.entry)}`}`);
   const m = r.malformed as Obj | undefined;
   if (m) {
     const where = [m.file !== undefined ? `${str(m.file)}${m.line !== undefined ? `:${str(m.line)}` : ""}` : "", m.instance !== undefined ? `${str(m.instance)}${m.entry !== undefined ? `, entry ${str(m.entry)}` : ""}` : ""].filter((x) => x);
     return [`malformed${coded(r)}: ${str(m.message)}`, `  rule ${str(m.rule)}${where.length ? ` at ${where.join(", ")}` : ""}`];
   }
-  out.push(`${str(r.result)}: ${r.accepted === r.instances ? "" : `${str(r.accepted)} of `}${count(r.instances, "instance")} explained, ${count(r.entries, "entry", "entries")} in ${count(r.files, "file")}`);
+  out.push(`${str(r.result)}: ${r.accepted === r.instances ? "" : `${str(r.accepted)} of `}${count(r.instances, "instance")} explained, ${count(r.entries, "entry", "entries")} in ${count(r.files, "file")}${r.unchecked !== undefined ? `, of which ${str(r.unchecked)} ${r.unchecked === 1 ? "was" : "were"} not checked` : ""}`);
   for (const x of list(r.rejected)) {
     const o = x as Obj;
     out.push(`${at(o)} (${str(o.kind)}${o.step !== undefined ? `, step ${str(o.step)}` : ""})${coded(o)}: ${str(o.message)}`);

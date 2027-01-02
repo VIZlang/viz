@@ -147,7 +147,7 @@
       "code": "limit.trace_states",
       "area": "limit",
       "rule": "spec.md#checking-a-trace",
-      "summary": "viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry."
+      "summary": "viz trace check: more states of one conversation, or ways to share the faults, than --limit explain the trace of an instance up to an entry, or its run has more moves back of a timeline."
     },
     {
       "code": "runtime.adapter_not_boolean",

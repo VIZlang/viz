@@ -142,8 +142,9 @@ export function componentPart(s: State, sem: Semantics): Json {
   return JSON.parse(JSON.stringify(part)) as Json;
 }
 
-/** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives */
-const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer"]);
+/** The violation `v` as an entry writes it: JSON, with the mark of one that no step of the model gives. (Each opaque value of the model is one, and the runtime takes no other in a message:
+ *  one that is none came from the host's `fresh`) */
+const HOST = new Set(["runtime.no_adapter", "runtime.adapter_not_boolean", "runtime.impure_answer", "runtime.not_opaque"]);
 export const violationOf = (v: { kind: string; code?: string }): TraceViolation => ({
   ...JSON.parse(JSON.stringify(v)) as TraceViolation, ...(v.kind === "outside_date_range" || refusing.has(v) || HOST.has(v.code ?? "") ? { host: true as const } : {}),
 });
@@ -431,7 +432,8 @@ export function wellFormed(lines: string[] | string[][], o: { sem: Semantics; he
   for (const { e: read, at } of ls.slice(1)) {
     if (isHead(read)) continue; // the header of another file of the store
     const e = read as TraceEntry | undefined;
-    if (!e || typeof e !== "object" || typeof e.x !== "string" || !Number.isSafeInteger(e.v) || typeof e.c !== "string" || typeof e.kind !== "string")
+    if (!e || typeof e !== "object" || typeof e.x !== "string" || !Number.isSafeInteger(e.v) || typeof e.c !== "string" || typeof e.kind !== "string"
+      || !Number.isSafeInteger(e.g) || typeof e.hstate !== "string" || (e.hprev !== null && typeof e.hprev !== "string"))
       return { ok: false, rule: "form", why: `line ${at} is not an entry` };
     const known = unknownIn(e);
     if (known) return { ok: false, rule: "form", x: e.x, v: e.v, why: known };

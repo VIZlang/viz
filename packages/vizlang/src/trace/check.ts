@@ -6,7 +6,7 @@
 import { AnswerStop, Semantics, opaqueIn, type Action, type Conv, type Ded, type Event, type Memo, type Msg, type State, type StepResult } from "../run/step.js";
 import { isRR, type RType, type Value } from "../lang/typecheck.js";
 import type { TraceState } from "./index.js";
-import type { TraceAct, TraceEntry, TraceMessage, TraceSent, TraceStep } from "./form.js";
+import type { After, TraceAct, TraceEntry, TraceMessage, TraceSent, TraceStep } from "./form.js";
 import { countedIn, sameText, unmodelled, violationText } from "./form.js";
 import { untyped } from "./says.js";
 import { Cfgs, Sets, TooMany, covers, itself, normal, placeId, type Ask, type Cfg, type Fate, type Hidden, type Item, type Place } from "./sets.js";
@@ -28,7 +28,7 @@ export type Found =
   /** the run explains the entries before `n`, and the first `s` steps of that one; `tries`: for an entry of a refusal, what goes on from there to the violation */
   | { k: "explained"; n: number; s: number; end?: End; scripts: Script[]; tries: Map<number, Script[]> }
   | { k: "rejected"; e: number; s: number; why: Why; last: { at: Place; states: Cfg[] }[] }
-  | { k: "limit"; e: number };
+  | { k: "limit"; e: number; moves?: true };
 
 /** Whether two values of the model's form are equal; `bind`: whether the first, a name that `new` gave in this step and the entry does not say, may be the second */
 export function same(a: unknown, b: unknown, bind?: (a: string, b: unknown) => boolean): boolean {
@@ -201,7 +201,7 @@ export class Search {
       }
     } catch (r) {
       if (r instanceof Rejected) return { k: "rejected", e, s, why: r.why, last: r.seen };
-      if (r instanceof TooMany) return { k: "limit", e };
+      if (r instanceof TooMany) return { k: "limit", e, ...(r.moves ? { moves: true as const } : {}) };
       if (r instanceof Ended) return { k: "explained", n: e, s, end: r.end, ...this.chosen(w) };
       throw r;
     }
@@ -296,13 +296,13 @@ export class Search {
    *  the others leaves room for are left out, and a room that all ways leave is forgotten */
   private share(w: World): boolean {
     for (const [r, ids] of this.rooms) {
-      const use = (y: Cfg) => y.use[r] ?? 0, low = ids.map((id) => Math.min(...w.X.get(id)!.map(use))), sum = low.reduce((a, b) => a + b, 0);
+      const use = (y: Cfg) => y.use[r] ?? 0, low = ids.map((id) => w.X.get(id)!.reduce((n, y) => Math.min(n, use(y)), Infinity)), sum = low.reduce((a, b) => a + b, 0);
       let high = 0;
       for (const [k, id] of ids.entries()) {
         const X = w.X.get(id)!, ok = X.filter((y) => use(y) - low[k] + sum <= this.budget[r]);
         if (!ok.length) return false;
         if (ok.length < X.length) { w.X.set(id, ok); this.costsOf(w, id); }
-        high += Math.max(...ok.map(use));
+        high += most(ok, use);
       }
       // (what a try leaves is not what the run leaves)
       // (what the run itself has used by now of a budget is as much as the try did: the budget says the same)
@@ -390,6 +390,8 @@ export class Search {
 
   // ---- a step
 
+  /** the moves back of the timelines beyond one for each reading: the run has an action for each, and two readings alone may ask for any number of them */
+  private moved = 0;
   /** Time passes to the step's instant, and each counter moves to its reading */
   private time(w: World, e: number, st: TraceStep): void {
     const { sem } = this, no = (text: string, expected?: unknown, found?: unknown): never => { throw new Rejected({ code: "trace.time", text, ...(expected !== undefined ? { expected } : {}), ...(found !== undefined ? { found } : {}) }); };
@@ -410,7 +412,7 @@ export class Search {
       if (st.lines.length !== h.length) no(`the step has ${st.lines.length} readings, and the program has ${h.length} timelines`);
       st.lines.forEach((to, k) => {
         const back = h[k] - to, l = sem.lines[k];
-        if (back > 0) { const moves = Math.ceil(back / l.R); if (moves > r[k]) no(`${l.name} moved back by ${back}, and has ${r[k]} moves back of ${l.R} left`, h[k], to); r[k] -= moves; }
+        if (back > 0) { const moves = Math.ceil(back / l.R); if (moves > r[k]) no(`${l.name} moved back by ${back}, and has ${r[k]} moves back of ${l.R} left`, h[k], to); r[k] -= moves; if ((this.moved += moves - 1) > this.o.limit) throw new TooMany(true); }
         h[k] = to;
       });
       K = { ...K, tl: { ...K.tl, h, r } };
@@ -457,25 +459,24 @@ export class Search {
 
   /** Where the component's part of `K` is not the one that the entry has after the step, or null. The records of `dedup` and the memo may be fewer in
    *  the model (3.1), so each is compared one way */
-  private stateDiffers(K: State, after: Record<string, unknown>, st: TraceStep, bind: (a: string, b: unknown) => boolean): Why | null {
+  private stateDiffers(K: State, after: After, st: TraceStep, bind: (a: string, b: unknown) => boolean): Why | null {
     const no = (what: string, expected: unknown, found: unknown): Why => ({ code: "trace.state", text: `after the step, ${what} is another in the model`, expected, found });
-    const v = (after.v ?? {}) as Record<string, unknown>;
+    const { v, mv, cv } = after;
     if (Object.keys(v).sort().join() !== Object.keys(K.v).sort().join()) return no("the list of the variables", Object.keys(K.v), Object.keys(v));
     for (const k of new Set([...Object.keys(K.v), ...Object.keys(v)])) if (!same(K.v[k] ?? null, v[k] ?? null, bind)) return no(`the variable '${k}'`, K.v[k] ?? null, v[k] ?? null);
-    const mv = (after.mv ?? []) as unknown[], cv = after.cv as unknown[][] | undefined;
     if (mv.length !== K.mv.length || cv?.length !== K.cv?.length) return no("the number of ports", [K.mv.length, K.cv?.length ?? null], [mv.length, cv?.length ?? null]);
     for (const [i, p] of this.sem.ports.entries()) {
       // (the state of a port with conversations is that of each of them, and `mv` has its first one)
       if (mv[i] !== K.mv[i]) return no(`the state of port '${p.name}'`, K.mv[i], mv[i] ?? null);
       if (!K.cv) continue;
-      const by = (cs: unknown[]) => cs.map((c) => { const { k, o, mv, te } = c as { k: Value; o: number; mv: string; te?: number }; return { k, ...(o !== 1 ? { o } : {}), state: mv, ...(te !== undefined && te !== null ? { since: te } : {}) }; });
+      const by = (cs: NonNullable<After["cv"]>[number]) => cs.map(({ k, o, mv, te }) => ({ k, ...(o !== 1 ? { o } : {}), state: mv, ...(te !== undefined && te !== null ? { since: te } : {}) }));
       const mine = by(K.cv[i].filter((c) => c.o === 1)), got = by(cv![i]);
       if (mine.length !== got.length || !mine.every((c) => got.some((d) => same(c, d, bind)))) return no(`the conversations of port '${p.name}'`, mine, got);
     }
     for (const [name, what] of [["ik", "the instance's key"], ["now", "the instant"], ["tm", "the timers"], ["dk", "today's date"], ["tl", "the timelines"], ["mon", "the monitors of the properties"], ["tc", "the instants of the timed properties"], ["goal", "the progress of the goals"]] as const) {
       if (!same(K[name], after[name], bind)) return no(what, K[name] ?? null, after[name] ?? null);
     }
-    return this.recordsDiffer((after.dd ?? []) as Ded[], st);
+    return this.recordsDiffer(after.dd ?? [], st);
   }
   /** The records of `dedup` in the state after a step: the replies of each are those of the step that took its message, and, where a broker sends again, the
    *  `Ack` of a later step after them (rule 12). (A number is the message's name in the runtime: it is that of the message that the step took where it is first seen) */
@@ -531,7 +532,7 @@ export class Search {
     // (an answer that the runtime calls `stale` is one whose time was over as it was sent; that of another may have been, which the runtime learns later)
     if (c && (fresh.length !== mine.length || fresh.some((m, k) => m.m !== mine[k].msg || (mine[k].answers?.stale && !m.g)))) return null;
     // (the record of the message that a broker keeps has the `Ack` of a later step where the run has it so: rule 12)
-    const rec = c?.rd && now.dd.find((r) => r.id === c.rd!.id), has = rec && (this.entries[e].steps?.[s]?.after?.dd as Ded[] | undefined)?.find((r) => this.place(r.p, r.k ?? undefined) === q && this.words.get(`${q.id} ${this.dedups.get(`${q.id} ${r.id}`)}`) === c.rd!.a[0]);
+    const rec = c?.rd && now.dd.find((r) => r.id === c.rd!.id), has = rec && this.entries[e].steps?.[s]?.after?.dd?.find((r) => this.place(r.p, r.k ?? undefined) === q && this.words.get(`${q.id} ${this.dedups.get(`${q.id} ${r.id}`)}`) === c.rd!.a[0]);
     if (has && has.r.length !== rec.r.length) return null;
     let fates = y.fates, binds: Cfg["binds"];
     // (a conversation that a timeout closes takes what was on its way with it)
@@ -572,7 +573,7 @@ export class Search {
         const K = this.sets.bare(renamed(done.state, as) as State), wrong = w.tried ? null : this.stateDiffers(K, st.after!, st, bind) ?? this.notNew(w.K, st, as);
         if (wrong) { out.why = wrong; return null; }
         // (the runtime forgets an answer of a pure external where a value of it is nowhere: when that comes again, it is another value)
-        if (K.px && !w.tried) K.px = (st.after!.px ?? []) as Memo[];
+        if (K.px && !w.tried) K.px = st.after!.px ?? [];
         out.K = as.size ? renamed(K, as) as State : K;
         out.closed = (done.state.uk ?? []).map((ks) => [...ks]);
         base = { S, a };
@@ -775,7 +776,7 @@ export class Search {
     if (!w.tried) {
       const gate = this.stateDiffers(w.K, st.after!, st, () => false);
       if (gate) throw new Rejected({ ...gate, at: q });
-      if (w.K.px) w.K = { ...w.K, px: (st.after!.px ?? []) as Memo[] };
+      if (w.K.px) w.K = { ...w.K, px: st.after!.px ?? [] };
     }
     if (this.o.early) this.before(w, [q], e, s);
     const Y = this.closed(w, q, e, s), ask = this.asks(w, q, e, s), X = [...this.of(w, q)];
@@ -855,7 +856,7 @@ export class Search {
     const ids = [...new Set([...this.spenders, ...[...T.tried!.keys()].map((p) => p.id)])], more: [from: number, to: number][] = [];
     for (const r of [...this.sem.faults.keys(), ...this.rooms.keys()].filter((x) => this.budget[x] !== Infinity)) {
       if (![...T.tried!].some(([p, roots]) => F.X.get(p.id)!.some((y) => (y.use[r] ?? 0) > (roots[y.root!].use[r] ?? 0)))) continue;
-      if (ids.reduce((n, id) => n + Math.max(...F.X.get(id)!.map((y) => y.use[r] ?? 0)), 0) <= this.budget[r]) continue;
+      if (ids.reduce((n, id) => n + most(F.X.get(id)!, (y) => y.use[r] ?? 0), 0) <= this.budget[r]) continue;
       const to = this.free.pop() ?? this.budget.length;
       this.budget[to] = this.budget[r];
       more.push([r, to]);
@@ -988,6 +989,8 @@ const into = <K, V>(m: Map<K, V>, k: K, v: V): V => { const had = m.get(k); if (
 const withUse = (use: number[], r: number, n: number): number[] => { const u = [...use]; u[r] = n; return u; };
 const plus = (a: number[], b: number[]): number[] => { const n: number[] = []; for (let r = 0; r < Math.max(a.length, b.length); r++) n.push((a[r] ?? 0) + (b[r] ?? 0)); return n; };
 const below = (a: number[], b: number[]): boolean => { for (let r = 0; r < Math.max(a.length, b.length); r++) if ((a[r] ?? 0) > (b[r] ?? 0)) return false; return true; };
+/** the most that one of these uses. (With a large `--limit` they are more than a call takes arguments) */
+const most = (ys: readonly Cfg[], use: (y: Cfg) => number): number => ys.reduce((n, y) => Math.max(n, use(y)), 0);
 /** the least of these, of what has a limit */
 function least(us: number[][], budget: number[]): number[][] {
   const vs = us.map((u) => { const v: number[] = []; for (let r = 0; r < u.length; r++) v.push(budget[r] === Infinity ? 0 : u[r] ?? 0); return v; }), out: number[][] = [];

@@ -1035,7 +1035,7 @@ service S { provides c: C  provides l: L  faults { loss 1 }  time { timer lag 0m
     const about = (e: TraceEntry, more: object): TraceEntry => { const { steps: _, ...rest } = e; return { ...rest, ...more } as TraceEntry; };
     const one = [buy(true, "m1")], timed: Given[] = [buy(false, "m1"), { ms: 5 }, { timer: "late" }];
     trace("trace.step", one, (es) => { es[0].steps![0].events.pop(); es[0].steps![0].sent = []; });
-    trace("trace.state", one, (es) => { (es[0].steps![0].after as { v: { sold: boolean } }).v.sold = false; });
+    trace("trace.state", one, (es) => { es[0].steps![0].after!.v.sold = false; });
     trace("trace.message", [buy(true, "m1"), buy(true, "m1")], () => {});
     // (the client buys again once it has the answer, which then was not lost)
     trace("trace.settlement", [buy(true, "m1"), buy(false, "m2")], (es) => [...es, settlement(es, "o2", "lost")]);

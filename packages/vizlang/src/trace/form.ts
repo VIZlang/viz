@@ -3,8 +3,8 @@
 // knows how a trace is written, and it shares no code with the runtime, which writes it.
 import { createHash } from "node:crypto";
 import { RUNTIME } from "../codes/runtime.js";
-import type { Call, Event } from "../run/step.js";
-import type { Value } from "../lang/typecheck.js";
+import type { Call, Conv, Ded, Event, Memo, Msg, State } from "../run/step.js";
+import type { MapValue, Value } from "../lang/typecheck.js";
 
 /** What the step function was given: a `deliver` has no `index` (the runtime does not know where the model's queue had the
  *  message), and the offsets that the step took (`times`, `late`, `lines`). `redeliver`: the broker gives a message up */
@@ -22,6 +22,12 @@ export interface TraceReply { port: string; key?: Value; msg: string; id: string
 /** `host`: no step of the model gives it, since a function of the host failed in the step, or the step is outside the range of the dates. `copy`: the message refused is a copy that no `dup` is left for */
 export interface TraceViolation { kind: string; property?: string; message?: string; where?: string; code?: string; values?: Record<string, unknown>; copy?: string; host?: true }
 export type TraceOutcome = "received" | "rejected" | "discarded" | "replayed" | "refused" | "dead_letter" | "violation";
+/** the component's side of a conversation */
+type Mine = Pick<Conv, "k" | "o" | "mv" | "te">;
+/** The component part of the state after a step (3.1) */
+export interface After extends Pick<State, "mv" | "mon" | "goal" | "ik" | "px" | "now" | "tm" | "tc" | "dk"> {
+  v: Record<string, Value | Value[] | MapValue>; cv?: Mine[][]; dd?: Ded[]; tl?: { h: number[]; r: number[] };
+}
 export interface TraceStep {
   act: TraceAct; message?: TraceMessage; outcome: TraceOutcome; reason?: string; inferred?: true;
   /** the properties that a dead letter broke */
@@ -30,8 +36,7 @@ export interface TraceStep {
   /** the step's instant, and each counter's reading from its first one */
   now?: number; lines?: number[];
   sent: TraceSent[]; replies?: TraceReply[];
-  /** the component part after the step */
-  after?: Record<string, unknown>;
+  after?: After;
   violation?: TraceViolation;
 }
 export interface TraceEntry {
@@ -39,11 +44,15 @@ export interface TraceEntry {
   kind: string;
   steps?: TraceStep[];
   /** the deliveries that made no step */
-  answered?: { port: string; key?: Value; id?: string; outcome: string }[];
-  settles?: { queue: { port: string; conv?: Value }; keys?: string[]; ids: string[]; how: "taken" | "lost" | "unknown"; operator?: { reason: string; at: string } };
+  answered?: { port: string; key?: Value; id?: string; outcome: string; reason?: string; code?: string }[];
+  settles?: { queue: { port: string; conv?: Value }; keys?: string[]; ids: string[]; how: "taken" | "lost" | "unknown"; operator?: { unit: string; reason: string; at: string }; rejected?: string[]; unread?: true };
   left?: { keys?: string[]; ids: string[] };
   /** the messages that the runtime hands over again, each by the id that it was first sent with (`countedIn`) */
   counted?: { key?: string; id: string }[];
+  /** the finding that the copies past the budget are of, the losses counted, and what the monitors read: no run is asked for them */
+  beyond?: { id: string; copies: number };
+  losses?: { port: string; key?: Value; id?: string; n: number; over?: number; finding?: string }[];
+  readings?: unknown;
   /** the messages that the steps took for the first time, where a queue of the port may be out of order */
   first?: string[];
   refusal?: { steps: TraceStep[]; violation: TraceViolation };
@@ -57,12 +66,13 @@ export interface TraceHeader { "viz-trace": 1; runtime: "durable" | "in-process"
 
 /** What is wrong with the trace's own form: `rule` is that of 2.4, or `form` where a line is no entry. */
 export interface Malformed { k: "malformed"; rule: "form" | "W1" | "W2" | "W3" | "W6" | "W8"; file?: string; line?: number; x?: string; v?: number; why: string }
-/** What this version cannot read, in a trace that may be right: nothing is concluded from it. */
-export interface Unread { k: "unread"; code: "trace.newer_form" | "trace.starts_later" | "trace.not_kept"; x: string; v: number; why: string }
+/** What this version cannot read, in a trace that may be right: nothing is concluded from it. `rest`: how many entries the instance has from that one on */
+export interface Unread { k: "unread"; code: "trace.newer_form" | "trace.starts_later" | "trace.not_kept"; x: string; v: number; why: string; rest: number }
 export interface ReadTrace {
   k: "ok";
   /** none where every file was cut before its own was whole */
   header?: TraceHeader;
+  /** the entries of each instance, up to the first one that this version cannot read */
   instances: Map<string, TraceEntry[]>; unread: Map<string, Unread>;
   /** the files whose last line a crash cut, and those in which it left no header: these have no entries */
   cut: string[]; empty: string[];
@@ -78,60 +88,120 @@ export function sameText(a: string, b: string, is: (a: string, b: string) => boo
   return x.length === y.length && x.every((t, k) => t === y[k] || (k % 2 === 1 && is(t, y[k])));
 }
 
-/** The canonical JSON of the store (section 2.2): keys in order, no spaces, whole numbers only. */
-export function canonical(v: unknown): string {
+/** The canonical JSON of the store (section 2.2): keys in order, no spaces, whole numbers only. No entry has lists and objects `DEEP` times one in another, and one that had
+ *  enough of them would end the reader where it has no room for more calls: what comes of any JSON value is a text, or an error that says what it holds */
+const DEEP = 100;
+export function canonical(v: unknown, deep = 0): string {
   if (v === null || typeof v === "boolean" || typeof v === "string") return JSON.stringify(v);
   if (typeof v === "number") {
     if (!Number.isSafeInteger(v)) throw new TypeError(`${v} is no safe integer`);
     return String(v === 0 ? 0 : v);
   }
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
   if (typeof v !== "object") throw new TypeError(`a value of type ${typeof v}`);
+  if (deep === DEEP) throw new TypeError(`more than ${DEEP} lists and objects, one in another`);
+  if (Array.isArray(v)) return `[${v.map((x) => canonical(x, deep + 1)).join(",")}]`;
   const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(",")}}`;
+  return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k], deep + 1)}`).join(",")}}`;
 }
 export const sha256 = (v: unknown): string => createHash("sha256").update(canonical(v), "utf8").digest("hex");
 
-const KINDS = new Set(["delivery", "unit", "dead_letter", "timer", "timeout", "settlement", "observation", "refusal"]);
-const ACTS = new Set(["deliver", "redeliver", "timer", "timeout"]);
-/** what an act says besides its key, and those that have it */
-const WORDS: Record<string, string[]> = { port: ["deliver", "redeliver", "timeout"], msg: ["timeout"], timer: ["timer"], times: ["deliver"], lines: ["deliver"], late: ["deliver"] };
-const OUTCOMES = new Set(["received", "rejected", "discarded", "replayed", "refused", "dead_letter", "violation"]);
+// ---- what an entry is made of, in form 1
+//
+// A line is any JSON value, and what the checker reads is never that value: it is what `ENTRY` makes of it, which has the parts that form 1 has, each of its type,
+// and no other (2.6). Each function below takes any value and gives one of its type `T`, or says where it is none. The compiler asks for one for each part of
+// `TraceEntry`, and that it gives the type that this part has. What comes before, `unread` and the rules of the line itself, takes any value too.
 
-/** What this version does not know of entry `e`, and can conclude nothing from, or null. */
-function unread(e: TraceEntry): Unread | null {
-  const no = (code: Unread["code"], why: string): Unread => ({ k: "unread", code, x: e.x, v: e.v, why });
-  if (e.form !== 1) return no("trace.newer_form", `the entry has the form ${JSON.stringify(e.form) ?? "of no number"}, and this version reads form 1`);
+/** A value that is not what it should be, `at` the path to the part of it that is not */
+class Amiss { constructor(readonly at: string) {} }
+type Type<T> = (v: unknown, at: string) => T | Amiss;
+type Parts<T> = { [K in keyof T]-?: Type<T[K]> };
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const one = <T>(is: (v: unknown) => v is T): Type<T> => (v, at) => (is(v) ? v : new Amiss(at));
+const word = <const T extends Value>(...of: T[]): Type<T> => one((v): v is T => (of as unknown[]).includes(v));
+const either = <A, B>(a: Type<A>, b: Type<B>): Type<A | B> => (v, at) => { const x = a(v, at); return x instanceof Amiss ? b(v, at) : x; };
+const may = <T>(t: Type<T>): Type<T | undefined> => (v, at) => (v === undefined ? undefined : t(v, at));
+const list = <T>(t: Type<T>): Type<T[]> => (v, at) => {
+  if (!Array.isArray(v)) return new Amiss(at);
+  const out: T[] = [];
+  for (const [k, e] of v.entries()) { const x = t(e, `${at}[${k}]`); if (x instanceof Amiss) return x; out.push(x); }
+  return out;
+};
+const pair = <A, B>(a: Type<A>, b: Type<B>): Type<[A, B]> => (v, at) => {
+  if (!Array.isArray(v) || v.length !== 2) return new Amiss(at);
+  const x = a(v[0], `${at}[0]`), y = b(v[1], `${at}[1]`);
+  return x instanceof Amiss ? x : y instanceof Amiss ? y : [x, y];
+};
+/** an object of the parts `names`, each of them what `of` says. (A name may be any text, `__proto__` too: `fromEntries` makes a part of it) */
+const object = (v: unknown, at: string, names: (v: object) => string[], of: (name: string) => Type<unknown>): object => {
+  if (!isObject(v)) return new Amiss(at);
+  const out: [string, unknown][] = [];
+  for (const k of names(v)) { const x = of(k)(v[k], `${at}.${k}`); if (x instanceof Amiss) return x; if (x !== undefined) out.push([k, x]); }
+  return Object.fromEntries(out);
+};
+const dict = <T>(t: Type<T>): Type<Record<string, T>> => (v, at) => object(v, at, Object.keys, () => t) as Record<string, T> | Amiss;
+const record = <T extends object>(parts: Parts<T>): Type<T> => (v, at) => object(v, at, () => Object.keys(parts), (k) => parts[k as keyof T]) as T | Amiss;
+
+const text = one((v) => typeof v === "string"), whole = one((v): v is number => Number.isSafeInteger(v)), count = one((v): v is number => Number.isSafeInteger(v) && (v as number) > 0), flag = one((v) => typeof v === "boolean"), yes = word(true), mark = word(1), none = word(null);
+const value = one((v): v is Value => v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean"), any = one((_v): _v is unknown => true), texts = list(text), values = list(value), wholes = list(whole), key = may(value), instants = list(either(whole, none));
+const ACT: { [T in TraceAct["type"]]: Parts<Extract<TraceAct, { type: T }>> } = {
+  deliver: { type: word("deliver"), port: text, key, times: may(wholes), late: may(yes), lines: may(list(either(whole, text))) }, redeliver: { type: word("redeliver"), port: text, key },
+  timer: { type: word("timer"), timer: text, key }, timeout: { type: word("timeout"), port: text, msg: text, key },
+};
+const isAct = (t: unknown): t is TraceAct["type"] => typeof t === "string" && Object.hasOwn(ACT, t);
+const act: Type<TraceAct> = (v, at) => {
+  if (!isObject(v) || !isAct(v.type)) return new Amiss(`${at}.type`);
+  // (a word that another act has is none that a later version may have given to this one)
+  const mine: object = ACT[v.type], other = Object.keys(v).find((k) => !Object.hasOwn(mine, k) && Object.values(ACT).some((o) => Object.hasOwn(o, k)));
+  return other !== undefined ? new Amiss(`${at}.${other}`) : record(mine as Parts<TraceAct>)(v, at);
+};
+const OUTCOMES: TraceOutcome[] = ["received", "rejected", "discarded", "replayed", "refused", "dead_letter", "violation"];
+const AFTER = record<After>({
+  v: dict(either(value, either(values, list(pair(value, dict(value)))))), mv: texts, mon: list(either(whole, values)), goal: wholes, ik: key, now: may(whole), tm: may(instants), tc: may(list(instants)),
+  // (of the conversations, only those that the component takes part in are there)
+  cv: may(list(list(record<Mine>({ k: value, o: word<0 | 1>(1), mv: text, te: may(either(whole, none)) })))),
+  dd: may(list(record<Ded>({ p: whole, k: value, id: whole, r: list(record<Msg>({ m: text, a: values, d: may(mark), id: may(whole), g: may(mark), l: may(mark) })) }))),
+  px: may(list(record<Memo>({ n: text, a: values, r: flag }))), dk: may(record({ t: wholes, h: instants, ta: list(either(record({ c: whole, d: whole }), none)) })), tl: may(record({ h: wholes, r: wholes })),
+});
+const VIOLATION = record<TraceViolation>({ kind: text, property: may(text), message: may(text), where: may(text), code: may(text), values: may(dict(any)), copy: may(text), host: may(yes) });
+const STEP = record<TraceStep>({
+  act, message: may(record<TraceMessage>({ msg: text, values, id: may(text), key, delivery: may(count), enqueued: may(text) })), outcome: word(...OUTCOMES), reason: may(text), inferred: may(yes), violated: may(texts),
+  events: list(record<Event>({ port: text, dir: word("?", "!", "~", "is", "@"), msg: text, values, key })), externals: list(record<Call>({ name: text, args: values, result: flag, memo: may(yes) })), now: may(whole), lines: may(wholes),
+  sent: list(record<TraceSent>({ port: text, key, msg: text, values, id: text, ref: may(text), copy: may(yes), answers: may(record<NonNullable<TraceSent["answers"]>>({ id: may(text), enqueued: may(text), delivery: whole, stale: flag })) })),
+  replies: may(list(record<TraceReply>({ port: text, key, msg: text, id: text, request: text }))), after: may(AFTER), violation: may(VIOLATION),
+});
+type Head = Pick<TraceEntry, "form" | "x" | "v" | "c" | "g" | "hprev" | "hstate" | "kind">;
+/** What an entry of any form has: with these it has its place in the trace, and no more is read of one that this version does not know */
+const HEAD: Parts<Head> = { form: whole, x: text, v: whole, c: text, g: whole, hprev: either(text, none), hstate: text, kind: text };
+type Of<K extends keyof TraceEntry> = NonNullable<TraceEntry[K]>;
+const ENTRY = record<TraceEntry>({
+  ...HEAD, steps: may(list(STEP)), answered: may(list(record<Of<"answered">[number]>({ port: text, key, id: may(text), outcome: text, reason: may(text), code: may(text) }))),
+  settles: may(record<Of<"settles">>({ queue: record<Of<"settles">["queue"]>({ port: text, conv: key }), keys: may(texts), ids: texts, how: word("taken", "lost", "unknown"), operator: may(record({ unit: text, reason: text, at: text })), rejected: may(texts), unread: may(yes) })), left: may(record<Of<"left">>({ keys: may(texts), ids: texts })),
+  counted: may(list(record<Of<"counted">[number]>({ key: may(text), id: text }))), beyond: may(record({ id: text, copies: whole })), readings: may(any),
+  losses: may(list(record<Of<"losses">[number]>({ port: text, key, id: may(text), n: whole, over: may(whole), finding: may(text) }))), first: may(texts), refusal: may(record({ steps: list(STEP), violation: VIOLATION })), breach: may(list(record({ id: text, breach: texts }))), notes: may(texts), short: may(yes), log: may(one((v): v is object => isObject(v))),
+});
+
+const KINDS = new Set(["delivery", "unit", "dead_letter", "timer", "timeout", "settlement", "observation", "refusal"]);
+/** What this version does not know of the entry `e`, and can conclude nothing from, or null: of its parts, which may be anything, it reads the words alone that are there */
+function unread(e: Head & Record<string, unknown>): Omit<Unread, "rest"> | null {
+  const no = (code: Unread["code"], why: string): Omit<Unread, "rest"> => ({ k: "unread", code, x: e.x, v: e.v, why });
+  if (e.form !== 1) return no("trace.newer_form", `the entry has the form ${e.form}, and this version reads form 1`);
   if (e.kind === "start") return no("trace.starts_later", "the trace of this instance starts after its first step, which this version does not check");
   if (e.kind === "log") return no("trace.newer_form", "the entry is a step whose message comes from a log that VIZ keeps, which this version does not check");
   if (!KINDS.has(e.kind)) return no("trace.newer_form", `this version does not know an entry of the kind ${JSON.stringify(e.kind)}`);
-  if (e.short) return no("trace.not_kept", "the entry was written while no trace was kept, so its steps are not in it");
-  for (const s of [...(e.steps ?? []), ...(e.refusal?.steps ?? [])]) {
-    if (!ACTS.has(s.act?.type)) return no("trace.newer_form", `this version does not know a step of the act ${JSON.stringify(s.act?.type)}`);
-    if (!OUTCOMES.has(s.outcome)) return no("trace.newer_form", `this version does not know a step of the outcome ${JSON.stringify(s.outcome)}`);
+  if (e.short === true) return no("trace.not_kept", "the entry was written while no trace was kept, so its steps are not in it");
+  const part = (v: unknown, k: string): unknown => (isObject(v) ? v[k] : undefined), all = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  for (const s of [...all(e.steps), ...all(part(e.refusal, "steps"))]) {
+    const type = part(part(s, "act"), "type"), outcome = part(s, "outcome");
+    if (typeof type === "string" && !isAct(type)) return no("trace.newer_form", `this version does not know a step of the act ${JSON.stringify(type)}`);
+    if (typeof outcome === "string" && !(OUTCOMES as string[]).includes(outcome)) return no("trace.newer_form", `this version does not know a step of the outcome ${JSON.stringify(outcome)}`);
   }
   // (an error of the host's has any code that is published, and a later version may publish more)
-  const { host, code } = e.refusal?.violation ?? {};
-  if (host && code !== undefined && !Object.hasOwn(RUNTIME, code)) return no("trace.newer_form", `this version does not know an error of the code ${JSON.stringify(code)}`);
+  const failed = part(e.refusal, "violation"), code = part(failed, "code");
+  if (part(failed, "host") === true && typeof code === "string" && !Object.hasOwn(RUNTIME, code)) return no("trace.newer_form", `this version does not know an error of the code ${JSON.stringify(code)}`);
   return null;
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const texts = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
-const names = (v: unknown): boolean => texts(v) && new Set(v as string[]).size === (v as string[]).length;
-/** The part of the state after a step that is not of the type it has in form 1, or null */
-function stateFault(a: Record<string, unknown>): string | null {
-  const list = (v: unknown, f: (x: unknown) => boolean): boolean => Array.isArray(v) && v.every(f), word = (v: unknown): boolean => typeof v === "string", whole = (v: unknown): boolean => Number.isSafeInteger(v), any = (): boolean => true;
-  const parts: [name: string, needed: boolean, is: (v: unknown) => boolean][] = [
-    ["v", true, isObject], ["mv", true, (v) => list(v, word)], ["mon", true, (v) => list(v, any)], ["goal", true, (v) => list(v, whole)],
-    ["cv", false, (v) => list(v, (cs) => list(cs, (c) => isObject(c) && c.k !== undefined && c.o === 1 && word(c.mv)))],
-    ["dd", false, (v) => list(v, (r) => isObject(r) && whole(r.p) && r.k !== undefined && whole(r.id) && list(r.r, (m) => isObject(m) && word(m.m) && Array.isArray(m.a)))],
-    ["px", false, (v) => list(v, (m) => isObject(m) && word(m.n) && Array.isArray(m.a) && typeof m.r === "boolean")],
-    ["now", false, whole], ["tm", false, (v) => list(v, any)], ["tc", false, (v) => list(v, any)],
-    ["dk", false, (v) => isObject(v) && list(v.t, whole) && list(v.h, any) && list(v.ta, any)], ["tl", false, (v) => isObject(v) && list(v.h, whole) && list(v.r, whole)],
-  ];
-  return parts.find(([name, needed, is]) => (a[name] === undefined ? needed : !is(a[name])))?.[0] ?? null;
-}
+const names = (v: readonly string[]): boolean => new Set(v).size === v.length;
 /** What an entry of each kind has for steps, and whether `e` has that: a dead letter that the next message of its queue showed comes with any delivery, before its step */
 function kindFault(e: TraceEntry): string | null {
   const acts = (e.steps ?? []).map((s) => s.act.type), rest = acts.filter((a) => a !== "redeliver"), one = (type: string): boolean => acts.length === 1 && acts[0] === type;
@@ -140,62 +210,44 @@ function kindFault(e: TraceEntry): string | null {
   return ok && (e.kind === "settlement") === !!e.settles && (e.kind === "refusal") === !!e.refusal ? null : `an entry of the kind '${e.kind}' that has the steps or the words of another`;
 }
 
-/** Whether the parts of `e` that the checker reads have the types of form 1: where it says what is not, a field of an entry is damaged. */
+/** The codes of an error that is of a value of the host's own, where the handler uses it: the error says the line, as one of the handler's does */
+const AT_LINE = new Set(["runtime.not_opaque"]);
+/** The entry that a line holds, or what makes it none of form 1: a part that is not of its type, or one that says what another excludes */
+function entryOf(line: unknown): TraceEntry | string {
+  const e = ENTRY(line, "");
+  return e instanceof Amiss ? `the part '${e.at.slice(1)}' is not there, or is not as it is in form 1` : (shapeOf(e) ?? e);
+}
 function shapeOf(e: TraceEntry): string | null {
-  const text = (v: unknown): boolean => v === undefined || typeof v === "string", count = (v: unknown): boolean => v === undefined || (Number.isSafeInteger(v) && (v as number) > 0);
-  const message = (m: unknown): boolean => isObject(m) && typeof m.msg === "string" && Array.isArray(m.values) && text(m.id) && count(m.delivery) && text(m.enqueued);
-  const event = (m: unknown): boolean => isObject(m) && typeof m.msg === "string" && typeof m.port === "string" && typeof m.dir === "string" && Array.isArray(m.values);
-  const step = (s: unknown): string | null => {
-    if (!isObject(s) || !isObject(s.act)) return "a step without its act";
-    const a = s.act;
-    if (a.type === "timer" ? typeof a.timer !== "string" : typeof a.port !== "string") return "a step whose act names no port and no timer";
-    const word = Object.keys(WORDS).find((w) => a[w] !== undefined && !WORDS[w].includes(String(a.type)));
-    if (word) return `a step of the act '${String(a.type)}' with '${word}', which another act has`;
-    if (a.type === "timeout" && typeof a.msg !== "string") return "a timeout without its message";
-    if ((a.type === "deliver" || a.type === "redeliver") && !message(s.message)) return "a delivery without its message";
-    for (const list of ["times", "lines"] as const) if (a[list] !== undefined && !Array.isArray(a[list])) return `an act whose '${list}' is no list`;
-    const { outcome, violated, inferred } = s as unknown as TraceStep;
-    if ((outcome === "dead_letter") !== (a.type === "redeliver")) return "a dead letter that is no step of the broker, or the reverse";
-    if ((violated !== undefined || inferred !== undefined) && (outcome !== "dead_letter" || (violated !== undefined && (!texts(violated) || !violated.length)) || (inferred ?? true) !== true)) return "a step with what only a dead letter has, or a dead letter that breaks no property by name";
-    if (!Array.isArray(s.events) || !s.events.every(event)) return "a step without its events";
-    if (!Array.isArray(s.externals) || !s.externals.every((c) => isObject(c) && typeof c.name === "string" && Array.isArray(c.args) && typeof c.result === "boolean")) return "a step without the answers of its externals";
-    if (!Array.isArray(s.sent) || !s.sent.every((m) => message(m) && typeof (m as { port?: unknown }).port === "string" && typeof (m as { id?: unknown }).id === "string")) return "a step without what it sent";
-    if (s.replies !== undefined && (!Array.isArray(s.replies) || !s.replies.every((m) => isObject(m) && [m.port, m.msg, m.id, m.request].every((x) => typeof x === "string")))) return "a reply without its port, its message, its id or its request";
-    if (s.now !== undefined && !Number.isSafeInteger(s.now)) return "a step whose instant is no whole number";
-    if (s.lines !== undefined && (!Array.isArray(s.lines) || !s.lines.every((x) => Number.isSafeInteger(x)))) return "a step whose readings are no whole numbers";
-    return null;
+  const step = ({ act, message, outcome, violated, inferred }: TraceStep): string | null => {
+    if ((act.type === "deliver" || act.type === "redeliver") && !message) return "a delivery without its message";
+    if ((outcome === "dead_letter") !== (act.type === "redeliver")) return "a dead letter that is no step of the broker, or the reverse";
+    return (violated || inferred) && (outcome !== "dead_letter" || violated?.length === 0) ? "a step with what only a dead letter has, or a dead letter that breaks no property by name" : null;
   };
-  for (const s of (e.steps ?? []) as unknown[]) {
+  for (const s of e.steps ?? []) {
     const bad = step(s);
     if (bad) return bad;
-    const { after } = s as TraceStep;
-    if (!isObject(after)) return "a step without the state after it";
-    const part = stateFault(after);
-    if (part) return `the state after a step, of which the part '${part}' is not as it is in form 1`;
-    if ((s as TraceStep).outcome === "violation") return "a step that was kept, with the outcome of one that was refused";
-    const { outcome, act } = s as TraceStep;
-    if ((act.type === "timer" || act.type === "timeout") && outcome !== "received") return "a step that no message starts, with the outcome of one";
+    if (!s.after) return "a step without the state after it";
+    if (s.outcome === "violation") return "a step that was kept, with the outcome of one that was refused";
+    if ((s.act.type === "timer" || s.act.type === "timeout") && s.outcome !== "received") return "a step that no message starts, with the outcome of one";
   }
-  if (e.kind === "refusal" || e.refusal) {
-    if (!isObject(e.refusal) || !Array.isArray(e.refusal.steps) || !e.refusal.steps.length || !isObject(e.refusal.violation) || typeof e.refusal.violation.kind !== "string") return "a refusal without its steps and its violation";
-    for (const [k, s] of (e.refusal.steps as unknown[]).entries()) {
-      const bad = step(s), { after, outcome, violation } = s as TraceStep, last = k === e.refusal.steps.length - 1;
+  if (e.refusal) {
+    const { steps, violation: of } = e.refusal;
+    if (!steps.length) return "a refusal without the step that it refuses";
+    for (const [k, s] of steps.entries()) {
+      const bad = step(s), last = k === steps.length - 1;
       if (bad) return bad;
-      if (after !== undefined) return "a step that was not kept, with the state after it";
-      if ((outcome === "violation") !== last || (last ? canonical(violation ?? null) !== canonical(e.refusal.violation) : violation !== undefined)) return "a refusal whose last step is not the violation that it says, or that has another";
+      if (s.after) return "a step that was not kept, with the state after it";
+      if ((s.outcome === "violation") !== last || (last ? canonical(s.violation ?? null) !== canonical(of) : s.violation)) return "a refusal whose last step is not the violation that it says, or that has another";
     }
-    // (the property, the line and the handler's other words are the step function's: an error of the host's own has none of them)
-    const { host, kind, property, where, code, copy } = e.refusal.violation, dates = kind === "outside_date_range";
-    if (host !== undefined && (host !== true || (kind !== "runtime_error" && !dates) || property !== undefined || where !== undefined)) return "a refusal for the host's own error that has what only the model's has";
+    // (the property, the line and the handler's other words are the step function's: an error of the host's own has none of them, but one of a value that the host gave the handler)
+    const { host, kind, property, where, code, copy } = of, dates = kind === "outside_date_range";
+    if (host && ((kind !== "runtime_error" && !dates) || property !== undefined || (where !== undefined && !AT_LINE.has(code ?? "")))) return "a refusal for the host's own error that has what only the model's has";
     if (dates && (!host || code !== undefined || copy !== undefined)) return "a refusal for the range of the dates that is said to be of a step";
   }
-  if (e.kind === "settlement" || e.settles) if (!isObject(e.settles) || !isObject(e.settles.queue) || typeof e.settles.queue.port !== "string" || !names(e.settles.ids) || !e.settles.ids.length || !["taken", "lost", "unknown"].includes(e.settles.how)) return "a settlement without its queue, its messages or their fate";
-  if (e.left !== undefined && (!isObject(e.left) || !names(e.left.ids))) return "messages taken off without their ids";
-  if (e.counted !== undefined && (!Array.isArray(e.counted) || !e.counted.every((c) => isObject(c) && typeof c.id === "string"))) return "copies counted without their ids";
-  if (e.breach !== undefined && (!Array.isArray(e.breach) || !e.breach.length || !e.breach.every((b) => isObject(b) && typeof b.id === "string" && texts(b.breach)))) return "a breach without its id or its text";
-  if (e.first !== undefined && !names(e.first)) return "messages taken for the first time that are no ids, or are there twice";
-  if (e.notes !== undefined && !texts(e.notes)) return "notices that are no texts";
-  if (e.answered !== undefined && (!Array.isArray(e.answered) || !e.answered.length || !e.answered.every((a) => isObject(a) && typeof a.port === "string" && typeof a.outcome === "string" && text(a.id)))) return "a delivery that made no step, without its port or its answer";
+  if (e.settles && (!e.settles.ids.length || !names(e.settles.ids))) return "a settlement of no message, or of one twice";
+  if (e.left && !names(e.left.ids)) return "a message that is taken off twice";
+  if (e.first && !names(e.first)) return "a message that is taken for the first time twice";
+  if (e.breach?.length === 0 || e.answered?.length === 0) return "a list of breaches, or of deliveries that made no step, with nothing in it";
   return kindFault(e);
 }
 
@@ -259,15 +311,18 @@ function headerPart(line: string): boolean {
   try { JSON.parse(line); return false; } catch { return true; }
 }
 
-/** What is wrong with the header `h`, where `first` is that of the trace */
-function headerFault(h: unknown, first: TraceHeader | undefined): string | null {
-  if (!isObject(h) || h["viz-trace"] === undefined) return "the first line is not the header of a trace";
-  if (h["viz-trace"] !== 1) return `the header is of the format ${JSON.stringify(h["viz-trace"])}, and this version reads format 1`;
-  if (typeof h.service !== "string" || typeof h.component !== "string" || (h.runtime !== "durable" && h.runtime !== "in-process")) return "the header does not name its program and its runtime";
-  if (first && (first.service !== h.service || first.component !== h.component || first.store !== h.store || first.runtime !== h.runtime)) return "the files are not of one program and one store";
-  return null;
+const HEADER = record<TraceHeader>({ "viz-trace": word(1), runtime: word("durable", "in-process"), store: may(text), service: text, component: text, generated: text, options: may(any) });
+/** The header that a line holds, or what is wrong with it, where `first` is that of the trace */
+function headerOf(v: unknown, first: TraceHeader | undefined): TraceHeader | string {
+  if (!isObject(v) || v["viz-trace"] === undefined) return "the first line is not the header of a trace";
+  if (v["viz-trace"] !== 1) return `the header is of the format ${JSON.stringify(v["viz-trace"])}, and this version reads format 1`;
+  const h = HEADER(v, "");
+  if (h instanceof Amiss) return `the header does not name its program and its runtime: its part '${h.at.slice(1)}' is not there, or is not as each header has it`;
+  return first && (first.service !== h.service || first.component !== h.component || first.store !== h.store || first.runtime !== h.runtime) ? "the files are not of one program and one store" : h;
 }
 
+/** An entry as its line has it, whatever its form: `e`, what each has, and `entry`, where this version can read it */
+interface Line { e: Head; entry?: TraceEntry; /** the hash of what the line holds beside its own `hstate` */ hash: () => string }
 /**
  * Reads the files of one trace: each has its header, then an entry on each line; the last line of a file may be cut (a crash, 2.3) and is then
  * left out, and a file that a crash left without its header has no entries. W1: two entries of one key are one, and are equal. W2: the entries of an instance are its versions 1, 2, 3 and so on, each `hprev`
@@ -278,64 +333,65 @@ function headerFault(h: unknown, first: TraceHeader | undefined): string | null 
 export function readTrace(files: TraceFile[], apart: (port: string) => boolean, heads?: Map<string, { v: number; hstate: string } | null>): ReadTrace | Malformed {
   const bad = (rule: Malformed["rule"], why: string, at: Partial<Malformed> = {}): Malformed => ({ k: "malformed", rule, ...at, why });
   let header: TraceHeader | undefined;
-  const cut: string[] = [], empty: string[] = [], byKey = new Map<string, string>(), instances = new Map<string, TraceEntry[]>(), unreads = new Map<string, Unread>();
+  const cut: string[] = [], empty: string[] = [], byKey = new Map<string, string>(), all = new Map<string, Line[]>(), instances = new Map<string, TraceEntry[]>(), unreads = new Map<string, Unread>();
   for (const f of files) {
     // (the writer opens the file, then writes the header: a run that was stopped between the two leaves nothing, or a part of it)
     if (f.text === "" || (!f.text.includes("\n") && headerPart(f.text))) { empty.push(f.name); continue; }
     const lines = f.text.split("\n"), whole = lines.at(-1) === "";
     if (whole) lines.pop();
-    const all = lines.map((l, n) => { try { return { e: JSON.parse(l) as unknown, line: n + 1 }; } catch { return { e: undefined, line: n + 1 }; } });
+    const rows = lines.map((l, n) => { try { return { e: JSON.parse(l) as unknown, line: n + 1 }; } catch { return { e: undefined, line: n + 1 }; } });
     // (the files of two runs may have been put together as one: a header may come again, and the line before it is the last one of a file)
     const begins = (e: unknown): boolean => isObject(e) && e["viz-trace"] !== undefined;
     // (a line is whole when its end is there, and a last one without its end may still be: the writer syncs after it)
-    const parsed = all.filter(({ e }, n) => e !== undefined || !(n + 1 < all.length ? begins(all[n + 1].e) : !whole && n > 0));
-    if (parsed.length < all.length) cut.push(f.name);
+    const parsed = rows.filter(({ e }, n) => e !== undefined || !(n + 1 < rows.length ? begins(rows[n + 1].e) : !whole && n > 0));
+    if (parsed.length < rows.length) cut.push(f.name);
     for (const [n, { e: read, line }] of parsed.entries()) {
-      const e = read as TraceEntry, at = { file: f.name, line };
-      if (!n || begins(e)) {
-        const no = headerFault(e, header);
-        if (no) return bad("form", no, at);
-        header ??= e as unknown as TraceHeader;
+      const at = { file: f.name, line };
+      let text = "";
+      // (a line that is no JSON has no text, and is none of what follows)
+      try { if (read !== undefined) text = canonical(read); } catch (x) { return bad("form", `the line holds ${(x as Error).message}`, at); }
+      if (!n || begins(read)) {
+        const h = headerOf(read, header);
+        if (typeof h === "string") return bad("form", h, at);
+        header ??= h;
         continue;
       }
-      if (!isObject(e) || typeof e.x !== "string" || !Number.isSafeInteger(e.v) || typeof e.c !== "string" || typeof e.kind !== "string") return bad("form", "the line is not an entry", at);
-      const key = JSON.stringify([e.x, e.v, e.c]);
-      let text: string;
-      try { text = canonical(e); } catch (x) { return bad("form", `the entry holds ${(x as Error).message}`, { ...at, x: e.x, v: e.v }); }
-      const had = byKey.get(key);
+      const e = record(HEAD)(read, "");
+      if (e instanceof Amiss || !isObject(read)) return bad("form", e instanceof Amiss && e.at ? `the line is not an entry: its part '${e.at.slice(1)}' is not there, or is not as each entry has it` : "the line is not an entry", at);
+      const key = JSON.stringify([e.x, e.v, e.c]), had = byKey.get(key);
       if (had !== undefined) {
         if (had !== text) return bad("W1", "two entries of one commit differ", { ...at, x: e.x, v: e.v });
         continue;
       }
       byKey.set(key, text);
       // (the field and the kind are of one thing, which this version does not check, but one without the other is no entry of form 1)
-      if (e.form === 1 && (e.kind === "log" ? !isObject(e.log) : KINDS.has(e.kind) && e.log !== undefined)) return bad("form", e.kind === "log" ? "an entry of the kind 'log' that does not say where in the log its message is" : `an entry of the kind '${e.kind}' with the place of a message in a log`, { ...at, x: e.x, v: e.v });
-      const no = unread(e);
-      if (no) { const u = unreads.get(e.x); if (!u || e.v < u.v) unreads.set(e.x, no); }
-      else {
-        const shape = shapeOf(e);
-        if (shape) return bad("form", shape, { ...at, x: e.x, v: e.v });
-      }
-      const es = instances.get(e.x);
-      if (es) es.push(e); else instances.set(e.x, [e]);
+      if (read.form === 1 && (e.kind === "log" ? !isObject(read.log) : KINDS.has(e.kind) && read.log !== undefined)) return bad("form", e.kind === "log" ? "an entry of the kind 'log' that does not say where in the log its message is" : `an entry of the kind '${e.kind}' with the place of a message in a log`, { ...at, x: e.x, v: e.v });
+      const newer = unread({ ...read, ...e }), entry = newer ? undefined : entryOf(read);
+      if (typeof entry === "string") return bad("form", entry, { ...at, x: e.x, v: e.v });
+      if (newer) { const u = unreads.get(e.x); if (!u || e.v < u.v) unreads.set(e.x, { ...newer, rest: 0 }); }
+      const es = all.get(e.x), one: Line = { e, entry, hash: () => { const { hstate: _h, ...rest } = read; return sha256(rest); } };
+      if (es) es.push(one); else all.set(e.x, [one]);
     }
   }
   if (!files.length) return bad("form", "no file");
   const breaches = new Map<string, string>();
-  for (const [x, es] of instances) {
-    es.sort((a, b) => a.v - b.v);
-    // (up to the first entry that this version cannot read)
-    const sent = new Map<string, Sent>(), read = unreads.get(x)?.v ?? Infinity, named = countedIn(es.filter((e) => e.v < read));
-    for (const [k, e] of es.entries()) {
-      const at = { x, v: e.v };
-      if (e.v !== k + 1) return bad("W2", e.v === es[k - 1]?.v ? `two commits have the version ${e.v}` : `the entry of version ${k + 1} is missing`, at);
-      if (e.hprev !== (k ? es[k - 1].hstate : null)) return bad("W2", `the state that the entry of version ${e.v} says it follows is not the one that version ${k} left`, at);
+  for (const [x, es] of all) {
+    es.sort((a, b) => a.e.v - b.e.v);
+    // (up to the first entry that this version cannot read: of it, and of those after it, nothing is asked but what each entry has)
+    const newer = unreads.get(x), read = es.flatMap(({ entry }) => (entry && (!newer || entry.v < newer.v) ? [entry] : [])), sent = new Map<string, Sent>(), named = countedIn(read);
+    instances.set(x, read);
+    if (newer) newer.rest = es.length - read.length;
+    for (const [k, { e, hash }] of es.entries()) {
+      const at = { x, v: e.v }, before = k ? es[k - 1].e : undefined;
+      if (e.v !== k + 1) return bad("W2", e.v === before?.v ? `two commits have the version ${e.v}` : `the entry of version ${k + 1} is missing`, at);
+      if (e.hprev !== (before?.hstate ?? null)) return bad("W2", `the state that the entry of version ${e.v} says it follows is not the one that version ${k} left`, at);
       // (an in-process trace has no store: the hash is of the entry itself)
-      if (header!.runtime === "in-process") { const { hstate, ...rest } = e; if (hstate !== sha256(rest)) return bad("W2", "the hash of the entry is not that of what it holds", at); }
-      if (k && e.g < es[k - 1].g) return bad("W3", `the entry is of the run ${e.g}, after one of the run ${es[k - 1].g}`, at);
-      const names = e.v < read ? namesFault(e, sent, header!.runtime === "durable", apart, named) : null;
+      if (header!.runtime === "in-process" && e.hstate !== hash()) return bad("W2", "the hash of the entry is not that of what it holds", at);
+      if (before && e.g < before.g) return bad("W3", `the entry is of the run ${e.g}, after one of the run ${before.g}`, at);
+      if (k >= read.length) continue;
+      const names = namesFault(read[k], sent, header!.runtime === "durable", apart, named);
       if (names) return bad("W6", names, at);
-      for (const b of e.breach ?? []) {
+      for (const b of read[k].breach ?? []) {
         const t = canonical(b.breach), had = breaches.get(b.id);
         if (had !== undefined && had !== t) return bad("W8", `the breach ${b.id} has two contents`, at);
         breaches.set(b.id, t);
@@ -343,7 +399,7 @@ export function readTrace(files: TraceFile[], apart: (port: string) => boolean, 
     }
   }
   for (const [x, head] of heads ?? []) {
-    const last = instances.get(x)?.at(-1);
+    const last = all.get(x)?.at(-1)?.e;
     if (!head) { if (last) return bad("W2", "the store does not hold this instance", { x, v: last.v }); continue; }
     if (last?.v !== head.v) return bad("W2", `the last entry is of version ${last?.v ?? 0}, and the store is at version ${head.v}`, { x, v: last?.v ?? 0 });
     if (last.hstate !== head.hstate) return bad("W2", "the state that the last entry left is not the one of the store", { x, v: last.v });

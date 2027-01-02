@@ -18,7 +18,6 @@ import ts from "typescript";
 import type { RType, Value } from "../src/lang/typecheck.js";
 import { isRR } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
-import { run } from "../src/run/run.js";
 import { Runtime } from "../src/runtime/index.js";
 import type { Found, Script } from "../src/trace/check.js";
 import { readTrace, unmodelled, type TraceEntry, type TraceFile, type TraceStep, type TraceViolation } from "../src/trace/form.js";
@@ -33,7 +32,7 @@ import { ledgerPrograms } from "./broker-ledger-programs.js";
 import type { Action, Ded, Msg, State, StepResult } from "../src/run/step.js";
 import { judged } from "./trace-reference.js";
 import { inMemory, inStore, programs as withModules, runsOf, usual } from "./trace-runs.js";
-import { HEADER, chained, given, rng, settlement, text as textOf, write, type Given } from "./trace-writer.js";
+import { HEADER, chained, given, rng, settlement, text as textOf, unplayed, write, type Given } from "./trace-writer.js";
 
 const has = (x: string) => process.argv.includes(x), LONG = has("--long"), TABLE = has("--table"), ONLY = has("--only") ? process.argv[process.argv.indexOf("--only") + 1] : undefined;
 // (`conditions`: part 2 alone, with the traces of COVER. K/N: the rest, for part K of the traces. Neither: all of it, and that each line of FREE is of use)
@@ -495,6 +494,7 @@ const rights = [
   ...byHand(),
   ...await byRuntimes(),
 ], mine = rights.filter((r, k) => (CONDITIONS ? COVER.has(r.name) : k % PARTS === PART - 1)), ALONE = PARTS > 1;
+if (!mine.length) throw new Error(`no trace is chosen of ${rights.length}`);
 console.log(`${rights.length} right traces, ${rights.reduce((n, r) => n + r.entries.length, 0)} entries, ${ms()}${mine.length < rights.length ? `; of these ${mine.length} here` : ""}`);
 
 interface Row { n: number; form: number; refused: number; past: number; taken: number }
@@ -523,8 +523,7 @@ await eachMutant([{ name: "a switch at each condition", file: "trace/witness.ts"
   let played: Played | undefined;
   /** whether `viz run` takes the run that was played */
   const runnable = ({ pair }: Right): boolean => {
-    const { start, steps, replay } = played!, again = run(pair.service, new DslComponent(pair.component, pair.service), { trace: JSON.parse(JSON.stringify([...(start !== undefined ? [{ step: 0, start }] : []), ...steps])) as object[] });
-    return again.result === "stopped" ? replay === "whole" : again.result === "violation" && again.steps.length === (replay === "whole" ? steps.length : replay.at) + 1;
+    return unplayed(pair, played!) === null;
   };
   const no1 = (kind: string): void => { for (const f of FREE) if (f.run && f.kind.test(kind)) f.no = (f.no ?? 0) + 1; };
   const covers = new Map<string, Set<number>>();

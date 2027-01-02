@@ -42,6 +42,8 @@ export interface TraceReport {
   files: number; instances: number; entries: number;
   /** how many instances have a run that explains them, up to where each is checked */
   accepted: number;
+  /** how many of their entries come after that place (`stopped`) and were not checked; not there where all were */
+  unchecked?: number;
   malformed?: { rule: string; file?: string; line?: number; instance?: string; entry?: number; message: string };
   rejected?: TraceRejection[]; more_rejected?: number;
   inconclusive?: TraceOpen[]; more_inconclusive?: number;
@@ -83,7 +85,7 @@ export function checkInstance(service: RService, component: RComponent, x: strin
       const on = (es: TraceEntry[]): { s: Search; f: Found } => { const s = new Search(make, es, { limit, ...way }); early = s.early; return { s, f: s.run(key) }; };
       // (that no run is of the entries up to one, those after it do not change: they are looked at only where there is one)
       const first = "early" in way && r?.k === "rejected" ? on(entries.slice(0, r.why.entry)) : null, { s, f } = first && first.f.k !== "explained" ? first : on(entries);
-      if (f.k === "limit") { r = open(f.e + 1, "limit.trace_states", `more than ${limit} configurations of one conversation, or ways to share the faults, explain the trace up to this entry: give a larger limit`); continue; }
+      if (f.k === "limit") { r = open(f.e + 1, "limit.trace_states", f.moves ? `the run of the trace up to this entry has more than ${limit} moves back of a timeline beyond one for each reading: give a larger limit` : `more than ${limit} configurations of one conversation, or ways to share the faults, explain the trace up to this entry: give a larger limit`); continue; }
       if (f.k === "rejected") { r = { k: "rejected", why: rejection(s, x, entries, f) }; continue; }
       try { return { k: "accepted", run: new Player({ service, component, impl }, entries, per, key).play(f, (port, k) => s.at(port, k)), ...stopOf(x, entries, f) }; } catch (e) {
         if (!(e instanceof Refused)) throw e;
@@ -133,20 +135,20 @@ const list = <K extends string, T>(name: K, xs: T[]): Record<string, unknown> =>
 /** Checks a trace that was read: each instance on its own (the model's runs are of one instance). */
 export function checkRead(service: RService, component: RComponent, t: ReadTrace, files: number, o: TraceOptions = {}): TraceReport {
   const rejected: TraceRejection[] = [], open: TraceOpen[] = [], stopped: TraceStop[] = [];
-  let entries = 0, accepted = 0;
+  let entries = 0, accepted = 0, unchecked = 0;
   if (!t.instances.size) open.push({ code: "trace.nothing_checked", message: "the trace has no entry: nothing was checked" });
   for (const [x, es] of t.instances) {
-    entries += es.length;
-    const no = t.unread.get(x);
+    const no = t.unread.get(x), all = es.length + (no?.rest ?? 0);
+    entries += all;
     // (what this version cannot read may come after an entry that no run explains)
-    const r: Checked = no && no.v === 1 ? unreadable(no) : checkInstance(service, component, x, no ? es.slice(0, no.v - 1) : es, o), c = no && r.k === "accepted" && !r.stop ? unreadable(no) : r;
+    const r: Checked = no && !es.length ? unreadable(no) : checkInstance(service, component, x, es, o), c = no && r.k === "accepted" && !r.stop ? unreadable(no) : r;
     o.each?.(x, c);
     if (c.k === "rejected") rejected.push(c.why);
     else if (c.k === "inconclusive") open.push(c.why);
-    else { accepted++; if (c.stop) stopped.push({ ...c.stop, unchecked: es.length - c.stop.entry + 1 }); }
+    else { accepted++; if (c.stop) { const n = all - c.stop.entry + 1; unchecked += n; stopped.push({ ...c.stop, unchecked: n }); } }
   }
   return {
-    format: "viz-trace-check/1", result: rejected.length ? "rejected" : open.length ? "inconclusive" : "accepted", files, instances: t.instances.size, entries, accepted,
+    format: "viz-trace-check/1", result: rejected.length ? "rejected" : open.length ? "inconclusive" : "accepted", files, instances: t.instances.size, entries, accepted, ...(unchecked ? { unchecked } : {}),
     ...list("rejected", rejected), ...list("inconclusive", open), ...list("stopped", stopped), ...(t.cut.length ? { cut: t.cut } : {}), ...(t.empty.length ? { empty: t.empty } : {}),
   } as TraceReport;
 }

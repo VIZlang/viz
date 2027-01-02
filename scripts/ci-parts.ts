@@ -39,7 +39,7 @@ export const BESIDE: Readonly<Record<string, readonly string[]>> = {
   "f9-runtime-3": ["test/broker-answers.ts", "test/broker-small.ts", "test/broker-closed.ts", "test/broker-lemma-c.ts"],
   "f9-runtime-4": ["test/broker-lemmas.ts", "test/brokers-native.ts", "test/store-folder.ts"],
   "f9-runtime-5": ["test/trace-check.ts"],
-  "broker-units-1": ["test/trace-runtime.ts", "test/trace-witness.ts", "test/trace-cli.ts"],
+  "broker-units-1": ["test/trace-runtime.ts", "test/trace-witness.ts", "test/trace-cli.ts", "test/trace-damage.ts"],
   "broker-units-2": ["test/request-faults.ts", "test/host-hooks.ts"],
   "broker-units-3": ["test/timeline-zones.ts", "test/frontend-durable.ts", "test/frontend-http.ts", "test/http-sender.ts"],
   "broker-units-4": ["test/parallel.ts", "test/encode-timed.ts"],

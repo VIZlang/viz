@@ -194,7 +194,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
         if (!fits) continue;
         if (st.outcome === "received" && m) n.recs[`${place(i, k)} ${m.id}`] = st.sent.filter((x) => x.port === port.name && place(i, x.key) === place(i, k)).map((x) => x.id);
         later(n, st.sent);
-        if (((st.after?.dd ?? []) as Ded[]).some((d) => { const had = n.recs[numbers.get(`${place(d.p, d.k)} ${d.id}`) ?? ""]; return had && had.length !== d.r.length; })) continue;
+        if (((st.after?.dd ?? []) as Ded[]).some((d) => { const had = n.recs[numbers.get(`${place(d.p, d.k)} ${d.id}`) ?? ""]; return had && text(had.map((id) => words.get(id))) !== text(d.r.map((m) => [m.m, m.a])); })) continue;
         settle(n);
         out.push(n);
       }
@@ -204,6 +204,8 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
   /** the message of each record: that of the step after which its number is first there */
   const numbers = new Map<string, string>();
   for (const st of entries.flatMap((e) => e.steps ?? [])) for (const d of (st.after?.dd ?? []) as Ded[]) { const at = place(d.p, d.k), x = `${at} ${d.id}`; if (!numbers.has(x)) numbers.set(x, `${at} ${st.message?.id}`); }
+  /** what each message of the component says, by the id that it was first sent with */
+  const words = new Map(entries.flatMap((e) => e.steps ?? []).flatMap((st) => st.sent).map((m) => [m.id, [m.msg, m.values]] as const));
   /** the record of a message that a broker keeps has the `Ack` of a later step too (rule 12) */
   const later = (n: Point, sent: TraceSent[]) => {
     for (const d of n.s.dd ?? []) {
