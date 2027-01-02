@@ -109,7 +109,7 @@ Colors come from your theme. To change one, use `editor.tokenColorCustomizations
 | `type`, `contract`, `service`, `component`, `message`, `protocol`, `external`, `property`, `goal`, `faults`, `var`, `on`, `enum` | `storage.type.<word>.viz` (for example `storage.type.message.viz`; `on` is `storage.type.handler.viz`) |
 | `provides`, `requires` | `storage.modifier.port.viz` |
 | `queue`, `initial`, `idempotent`, `for` | `keyword.other.<word>.viz` |
-| `loss`, `dup` | `keyword.other.fault.viz` |
+| `loss`, `dup`, `reorder`, `redeliver`, `dead_letter`, `log`, in `faults` | `keyword.other.fault.viz` (`on` there is `keyword.other.on.viz`) |
 | temporal words (`never`, `at_most`, `precedes`, `each`, `after`, `until`, `respond`, `per`) | `keyword.control.temporal.viz` |
 | `reach`, `send`, `if` / `else` | `keyword.control.reach.viz`, `keyword.control.send.viz`, `keyword.control.conditional.viz` |
 | `and`, `or`, `not` | `keyword.operator.wordlike.viz` |

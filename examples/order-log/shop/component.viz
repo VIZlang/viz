@@ -1,0 +1,7 @@
+// One instance for each customer. Both messages are of one step: the order is in the log and the answer goes out, or neither happens.
+component Counter for Orders per customer: Customer {
+  on cli?Place(goods) {
+    send out[customer]!Ordered(goods)
+    send cli!Placed
+  }
+}

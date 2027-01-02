@@ -44,7 +44,8 @@
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
 // provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
 // "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), or whose step finds no room
-// on a broker's queue while messages there are not settled (f9-redelivery-proof.md 9.4), not taken: the
+// on a broker's queue while messages there are not settled (f9-redelivery-proof.md 9.4), or, with "reason": "room", one whose
+// step appends to a log of the store that has no room, or finds the disk full (log-proof.md 5.1), not taken: the
 // sender sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500
 // {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
@@ -109,9 +110,13 @@ import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNoti
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, inAnswer, leftOf, offEarly, readBy, readThere, type Reader } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
+import { ends } from "./ends.js";
 import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
+export { serveFolder, type ComponentOptions, type FolderOptions, type FolderService } from "./log/serve.js";
+export type { LogOptions, PortBinding } from "./log/bind.js";
+export type { Appended, GroupReport, LogHandle, LogReport, Message, NoRoom, PlaceOf, Read } from "./log/host.js";
 
 export interface HttpOptions extends FrontendOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -1079,11 +1084,15 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
       reason: "acknowledgement",
       error: `${port}?${msg}: the broker may have taken the Ack of the last message of this key, or have given that message up: hand this delivery over again once the Ack is answered, or the message is reported`,
     } : {}),
+    ...(d.outcome === "deferred" && d.reason === "room" ? {
+      reason: "room",
+      error: `${port}?${msg}: the step appends to a log that has no room for it now, or the disk is full; nothing has changed: send it again later`,
+    } : {}),
     ...(d.outcome === "ignored" ? { reason: d.reason } : {}),
     // F9': a dead letter's event is a fact: what it broke is told, and it is not refused. One that this message showed, before it
     ...(d.violated ? { violated: d.violated } : {}),
     ...(d.inferred ? { inferred: d.inferred } : {}),
-    ...(d.outcome === "deferred" && d.reason !== "receipt" && d.reason !== "retention" && d.reason !== "acknowledgement" ? {
+    ...(d.outcome === "deferred" && d.reason !== "receipt" && d.reason !== "retention" && d.reason !== "acknowledgement" && d.reason !== "room" ? {
       error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
         + "still in flight included; retry later",
     } : {}),
@@ -1507,9 +1516,9 @@ function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation
 }
 
 /** The durable adapter's onBreach when the host gives none: each breach written to standard error, with its id (the id
- *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`) */
-export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string): void {
-  line(() => `viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
+ *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`). `component`: its name, where one process serves several */
+export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string, component?: string): void {
+  line(() => `viz runtime: ${component !== undefined ? `${component}: ` : ""}a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
 }
 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
@@ -1517,13 +1526,11 @@ export function breachToStderr(entity: string, breach: string[], _d?: Delivery, 
 export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
   if (typeof opts !== "object" || !opts) throw new TypeError("serveDurable takes { folder, peers }: the folder of the service's state, and where its messages go");
   if (ownStore.has(opts)) return serveStore(generated, opts as unknown as StoreHttpOptions) as Promise<DurableHttp>;
-  return serveFolder(generated, opts);
+  return serveOne(generated, opts);
 }
 
-/** the ms that the folder and the notice of an end wait for the adapter to close */
-const CLOSES = 1000;
 /** `serveDurable` on a folder: opened, served, and given back in the one order that the proofs ask for (store/folder.ts) */
-async function serveFolder(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+async function serveOne(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
   for (const k of ["store", "generation"]) if ((opts as unknown as Record<string, unknown>)[k] !== undefined) throw new TypeError(`serveDurable takes no option '${k}': the state of the service is in a folder, which has a store and a generation of its own. Give its path: folder: "data"`);
   const folder = opts.folder, create = opts.create, replaces = opts.replaces;
   if (typeof folder !== "string" || !folder.trim() || folder.includes("\0")) throw new TypeError("folder is the path of the folder that holds the state of the service, a string");
@@ -1537,41 +1544,8 @@ async function serveFolder(generated: Generated, opts: DurableHttpOptions): Prom
     for (const n of held.notices) tell(() => n);
     served = await serveStore(generated, optionsOver(opts as unknown as StoreHttpOptions, { store: held.store, generation: held.generation, folder: undefined, create: undefined, replaces: undefined }));
   } catch (e) { const its = held.refusal(e); held.abandon("the start failed"); throw its; }
-  const its = served;
-  let over: (e: Ended) => void, closing: Promise<void> | undefined;
-  const ended = new Promise<Ended>((ok) => { over = ok; });
-  let last: Ended | undefined, late: ReturnType<typeof setTimeout> | undefined;
-  /** the end, once: the folder is freed, and then the host is told, who may start again as it is */
-  const free = (how: Ended | undefined, open = ""): Ended => {
-    if (last) return last;
-    // (the run may end by itself as its host closes it: its stop record cannot be written, say)
-    last = how ?? held.ending() ?? { why: "closed" };
-    for (const e of held.close()) line(() => `viz runtime: the end of the store: ${say(e)}`);
-    told(last, open);
-    return last;
-  };
-  /** The run is over, and writes nothing more. A connection that the host took from the server (an upgraded one, say) may keep the adapter from closing for ever: neither the folder nor the notice waits for it longer than this */
-  const soon = (how: Ended | undefined): void => {
-    if (!last) late ??= setTimeout(() => { free(how, ". The service has not closed yet (a connection that the host upgraded may be open): `ended` waits for that, and the port may be taken until then"); }, CLOSES);
-  };
-  /** once, whoever asks: the adapter first, which ends every answer and every timer, and with them all that uses the store */
-  const finish = (how: Ended | undefined, o?: { stop?: boolean }): Promise<void> => (closing ??= (async () => {
-    try {
-      const done = its.close(o);
-      // (with `stop: false` the run goes on, and may take a step of its host, until the adapter has closed)
-      if (how || o?.stop !== false) soon(how);
-      await done;
-    } catch (e) { line(() => `viz runtime: the end of the service: ${say(e)}`); }
-    clearTimeout(late);
-    over(free(how));
-  })());
-  const told = (e: Ended, open: string): void => {
-    if (e.why === "closed") return; // (by the host's own word)
-    tell(() => `the service has ended by itself (${e.why}): ${say(e.error)}${e.error.cause === undefined ? "" : `: ${say(e.error.cause)}`}. Nothing is served until it is started again; what was answered is kept${open}`);
-  };
-  void held.over.then((e) => { void finish(e); soon(e); });
-  // (a run that has ended already is not closed by its host, who may not have heard of it yet)
-  return { ...its, ended, close: (o) => finish(held.ending(), o) };
+  const { ended, close } = ends(held, served, tell);
+  return { ...served, ended, close };
 }
 
 async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise<StoreHttp> {

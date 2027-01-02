@@ -4,7 +4,7 @@
 // (docs/design/item2-proof.md 2.3: a commit record is released only once its entry is exported); and the chain link
 // of I2-F5 (a), `hprev` is the `hstate` of the commit that wrote the state record read (`stateHash`).
 import { canonical, sha256, sha256With, type Json } from "./canonical.js";
-import { commitKey, outboxKey, parseKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
+import { commitKey, outboxKey, parseKey, type Clock, type CommitId, type CommitRecord, type FrameName, type Input, type LiveEntry, type Logged, type LogPart, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
 
 /**
  * Whether the live set of the state record `read` releases the key of `e` (the deletion rule, 3.4): a commit computed
@@ -75,6 +75,8 @@ export interface StepSpec {
    *  the read `read` (never one made after it: a stop record listed after the check would lift a tombstone that names
    *  an effect made after that check) */
   r6?: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> };
+  /** what the step does to logs of the store (`partOf`, for each of them), and the clock, which every commit puts on record on a store that has a log */
+  logs?: { part: LogPart; logged: Logged; frame: FrameName }[]; clock?: Clock;
 }
 
 /** the generation of the commit that wrote key `k` (its commit record's `gen`), or 0 when that record is gone (every
@@ -264,12 +266,13 @@ export function prepare(s: StepSpec): Txn {
   const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // I2-F5 (a): the hash of the state record read, taken as the commit that wrote it took its `hstate`
   const hprev = read ? stateHash(read) : null;
-  const tomb = s.r6 ? tombstones(s, readGen) : [];
-  const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
+  const tomb = s.r6 ? tombstones(s, readGen) : [], parts = s.logs ?? [];
+  const logs = { ...read?.man.logs, ...Object.fromEntries(parts.map((p) => [p.part.log, p.frame])) }; // (an earlier frame of each log that this commit leaves alone)
+  const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}), ...(Object.keys(logs).length ? { logs } : {}) } };
   // (`stateHash` of the state record as it is stored: its commit's own entry has the empty hash until this record has its own)
   const commit: CommitRecord = {
-    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state),
+    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state), ...(parts.length ? { logs: parts.map((p) => p.logged) } : {}),
   };
   m.get(ck)!.hash = sha256(commit);
-  return { state, commit, outbox, del: K };
+  return { state, commit, outbox, del: K, ...(parts.length ? { logs: parts.map((p) => p.part) } : {}), ...(s.clock ? { clock: s.clock } : {}) };
 }

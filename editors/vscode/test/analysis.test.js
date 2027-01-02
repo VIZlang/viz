@@ -27,6 +27,23 @@ test("outline reads the role of a file, also with a syntax error", () => {
   assert.equal(a.outline("type T = int[0..1]\n").role, "none");
 });
 
+test("the grammar marks the words of faults where the parser takes them, and not a port of the same name", () => {
+  const g = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "syntaxes", "viz.tmLanguage.json"), "utf8"));
+  const words = new RegExp(g.repository.faults.patterns[1].patterns.find((p) => p.name === "keyword.other.fault.viz").match, "g");
+  const marked = (text) => text.match(words) ?? [];
+  assert.deepEqual(marked("loss 1 on a, dup any, reorder 2 on b, redeliver on jobs, dead_letter 3 on jobs, log on entries, log on out"), ["loss", "dup", "reorder", "redeliver", "dead_letter", "log", "log"]);
+  assert.deepEqual(marked("loss 1 on log, log on redeliver, dead_letter, logs on reorder"), ["loss", "log"]);
+});
+
+test("an error of a log is the service's, on the port that it names", () => {
+  const svc = 'type K = opaque\ncontract J { key k: K  message Job  message Ack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D } }\nservice S {\n  provides jobs: J\n  faults { log on jobs, redeliver on jobs }\n}\n';
+  const r = a.componentProblems("component C for S {\n  on jobs[k]?Job { send jobs[k]!Ack }\n}\n", svc);
+  assert.deepEqual(r.own, []);
+  assert.equal(r.service.range.line, 4);
+  assert.match(r.service.message, /^'redeliver on jobs' beside 'log on jobs'/);
+  assert.equal(a.componentProblems("component C for S {\n  on jobs[k]?Job { send jobs[k]!Ack }\n}\n", svc.replace(", redeliver on jobs", "")).service, null);
+});
+
 test("declaresService matches the declared name only", () => {
   assert.equal(a.declaresService(read("payment", "service.viz"), "Payments"), true);
   assert.equal(a.declaresService(read("payment", "service.viz"), "Rooms"), false);

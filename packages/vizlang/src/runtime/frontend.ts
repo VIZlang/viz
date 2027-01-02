@@ -1,7 +1,7 @@
 // Item 9 in the runtime (docs/design/item9-proof.md 3.1 and 3.8): what an instance keeps of the exchanges of its
 // request/response ports, in one field (`Instance.rr`), and the refusal of the durable runtime, which does not run these forms yet.
 import { RuntimeErr } from "../check/impl.js";
-import { type RPort, type Value } from "../lang/typecheck.js";
+import { type RPort, type RService, type Value } from "../lang/typecheck.js";
 
 /** The reply to a request: its message, its id, and its fields by name in wire form */
 export interface Reply { message: string; id: string; fields: Record<string, Value> }
@@ -34,8 +34,16 @@ export const exchangesOf = (d: ExchangesData): Exchanges => ({ x: new Map(d.x), 
 /** Whether a reply of the port is owed to the component's client: a `provides` port with request clauses. */
 export const pairsReplies = (p: RPort): boolean => p.provided && !!p.contract.requests;
 
-/** Until the third part of item 9's M3 is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. */
-export function refuseClauses(service: unknown): void {
-  const p = (service as { ports: RPort[] }).ports.find(pairsReplies);
+/** A port with `log on` that a runtime without a log cannot serve: one that appends, whose message is to be in the log with the step that sends it; and with `reads`, one that reads too */
+export function logPort(service: Pick<RService, "ports" | "broker">, reads: boolean): RPort | undefined {
+  const { ports, broker } = service;
+  return ports.find((p) => p.append || (reads && !!broker && Object.hasOwn(broker, p.name) && !!broker[p.name].log));
+}
+
+/** Until the third part of item 9's M3 is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. And without the logs
+ *  of a folder (log/serve.ts), each port with `log on`: what one appends has to be in the commit of its step. `logs`: it has them. */
+export function refuseClauses(service: unknown, logs = false): void {
+  const s = service as Pick<RService, "ports" | "broker">, log = logPort(s, true), p = s.ports.find(pairsReplies);
+  if (log && !logs) throw new RuntimeErr(`port '${log.name}' has 'log on ${log.name}', and serveDurable has no log: serveFolder serves the program, with the logs of its folder. Runtime runs it in process, and hands the host what it appends`, undefined, { code: "runtime.log_unsupported", values: { port: log.name } });
   if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, and the durable runtime does not keep the record of a reply yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });
 }

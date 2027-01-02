@@ -159,7 +159,7 @@ without asking the acquirer.
 - **Time:** timers, deadlines, timeouts in contracts, calendar dates, and time zones with daylight saving.
 - **Ordered data and timelines:** values compared by order, and offsets on an external counter such as a block height.
 - **External checks:** predicates whose outcomes properties can name (`only if`), and `pure` ones.
-- **Faults and brokers:** loss, reordering, duplication, redelivery and dead letters.
+- **Faults, brokers and logs:** loss, reordering, duplication, redelivery, dead letters, and a log that is read and appended to.
 - **The port of a frontend:** what a client may read, who may send, and which reply answers a request by when.
 
 The checker has options for large programs: `--workers N` (threads), `--accelerate` (periodic timers) and
@@ -193,6 +193,9 @@ await service.ended;
 - **With a broker** (`redeliver`, `dead_letter`), the runtime counts the deliveries and reports a dead letter to the
   properties. The adapter to your broker is yours to write. The result of `viz check` lists what it and the broker must do
   (`assumes`), and the runtime reports what it sees done otherwise. See [brokers](docs/spec.md#brokers-01).
+- **With a log** (`log on p`), `serveFolder` runs several components in one process, with their state and the logs between them in one
+  folder. A step, what it appends and its `Ack` are on the disk together, or not at all. See [the guide](docs/guide/logs.md), and
+  [examples/order-log](examples/order-log), which kills the service while orders come in. `serveHttp` serves a component that only reads a log.
 - **A program with `request`** in a contract runs in process only, for now: both adapters refuse it.
 
 ## Install

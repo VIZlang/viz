@@ -1,0 +1,40 @@
+// A shop that writes down each order in a log, and answers once it is there. What happens with an order then is the matter of whoever reads the log.
+// A log: docs/guide/logs.md. The contract Append is that of std/log.viz, with the message that this log takes.
+type Customer = opaque
+type Goods = opaque
+
+contract Shop {
+  key customer: Customer
+  message Place(goods: Goods)
+  message Placed
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Place -> Asked
+    Asked ! Placed -> Idle
+  }
+}
+
+contract Append {
+  key customer: Customer
+  message Ordered(goods: Goods)
+  queue 1
+  protocol {
+    initial Open
+    Open ? Ordered -> Open
+  }
+}
+
+service Orders {
+  provides cli: Shop
+  requires out: Append
+
+  faults { log on out }
+
+  // nobody is told that an order is placed when it is not in the log
+  property written: out!Ordered(_) precedes each cli!Placed
+  // and the log has what was ordered
+  property same: cli?Place(g) precedes each out!Ordered(g)
+
+  goal placed: reach cli!Placed
+}
