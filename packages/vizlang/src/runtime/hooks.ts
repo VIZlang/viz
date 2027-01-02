@@ -135,6 +135,8 @@ const layers = new WeakSet<object>();
 export const ownError = (e: unknown): boolean => isA(e, RangeError) && !threw.has(e);
 /** the violations that an error let through by an external of the host made: the host is told each (another says what the message or the component did) */
 export const refusing = new WeakSet<object>();
+/** the breaches that a unit ends with, one list, and the lists of its steps, each of which `onBreach` is given: an adapter tells the host those alone that no `onBreach` had */
+export const ofSteps = new WeakMap<object, readonly object[]>();
 /** a refusal by the runtime of what a caller asked: of the message itself (`BadMessage`), or another, whose text a caller may have. Not one that a function of the host or the store threw, whatever its class: it is of what the host asked */
 export const badMessage = (e: unknown): e is BadMessage => isA(e, BadMessage) && !ofHost(e);
 export const ownRefusal = (e: unknown): boolean => isA(e, RuntimeErr) && !ofHost(e);

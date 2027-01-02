@@ -101,7 +101,7 @@ import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, Run
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { UNIT_PATH, answerOf as stepOf, boundary, contentOf, fromDurable, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, toldOf, unitAnswered, unitNames, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, refusing } from "./hooks.js";
+import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, ofSteps, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { handedOf, leftOf, offEarly } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
@@ -174,7 +174,8 @@ class Told {
   private readonly given = new WeakSet<object>();
   /** `guard` makes each call of a hook, `call`, and says what an error of it does (by default it is the caller's) */
   constructor(private readonly guard: (hook: string, args: unknown[], call: () => void) => void = (_hook, _args, call) => { call(); }) {}
-  has(x: object): boolean { return this.given.has(x); }
+  /** (of a unit: what each of its steps told) */
+  has(x: object): boolean { const its = ofSteps.get(x); return this.given.has(x) || (!!its?.length && its.every((y) => this.given.has(y))); }
   /** the hook `tell` of `host` (none: none), called as its method, and noted */
   by<A extends object, R extends unknown[]>(host: object, tell: ((entity: string, x: A, ...rest: R) => void) | undefined): ((entity: string, x: A, ...rest: R) => void) | undefined {
     return tell && ((entity, x, ...rest) => { this.given.add(x); this.guard(Array.isArray(x) ? "onBreach" : "onViolation", [entity, x, ...rest], () => { tell.call(host, entity, x, ...rest); }); });
@@ -887,6 +888,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const cause = causeOf(e);
         const mine = !ofHost(e), breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
         if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        // (a VIZ sender takes the code for an outcome that nobody can tell, and does not send the message again)
+        if (runtime.recordedNotRun(e, entity)) {
+          reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach });
+          if (!hookOf("onBreach")) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
+          return;
+        }
         const its = mine && ownRefusal(cause);
         reply(500, { outcome: "error", error: its ? describeThrown(cause) : STEP_FAILED, ...breach });
         if (!its) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
@@ -1152,7 +1159,7 @@ export function scheduledName(t: Scheduled): string {
 //     told at the third (L0-F27: `isRefusal`). It is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, or a 3xx of it
-//     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
+//     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, a `serveHttp` too, an answer that vouches for nothing, below): its outcome is then not known, it
 //     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. While its receiver goes
 //     on refusing a unit no refusal settles (an earlier attempt may have reached it, durable-proof.md 3.5, Lemma U), each
 //     wait is twice the one before, up to 1,024 times `retryDelay`; one answered `runtime.recorded_not_run` is not
@@ -1849,8 +1856,8 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
         // D-FT-1: a VIZ receiver's 500 runtime.recorded_not_run says that it has recorded ids of the unit and has no
         // record to answer it from (Q10): no proof that the unit was not taken, so the outcome is unknown (the attempt was
         // answered with the peer's headers all the same: Q16's `heard`), and it is reported. A `serveHttp` says it too (L0-F27 of durable-l0.md), with no
-        // fencing headers, so anything on the way could: its word is taken only where a `serveHttp` can have said it (`ofServeHttp`), and of a unit of several messages. Anywhere else it is a 500 as any other, below
-        if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {
+        // fencing headers, so anything on the way could: its word is taken only where a `serveHttp` can have said it (`ofServeHttp`), of one message as of several (L0-F29). Anywhere else it is a 500 as any other, below
+        if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {
           // (where the unit was settled before this came, by a later message of the peer say, there is no wait to tell of)
           if (!h.live()) { done("unknown", r.from, undefined, !r.from); return; }
           // the unit is held, not handed again in this run. The record of a durable receiver never comes back, so no later answer of it can differ: a hand-off of the unit would only be
