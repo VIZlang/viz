@@ -887,6 +887,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const cause = causeOf(e);
         const mine = !ofHost(e), breach = mine && isA(e, StepError) ? { breach: answeredBreach(textsOf(breachOf(e))) } : {};
         if (mine && badMessage(cause)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        // (a VIZ sender takes the code for an outcome that nobody can tell, and does not send the message again)
+        if (runtime.recordedNotRun(e, entity)) {
+          reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach });
+          if (!hookOf("onBreach")) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });
+          return;
+        }
         const its = mine && ownRefusal(cause);
         reply(500, { outcome: "error", error: its ? describeThrown(cause) : STEP_FAILED, ...breach });
         if (!its) reportTo(opts, cause, path, { method: "POST", entity, port, event: msg });

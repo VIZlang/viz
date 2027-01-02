@@ -415,7 +415,7 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** the response horizon `R` (3.2, Q10): per port, the last commits that took inputs whose responses are kept */
   horizon?: number;
   /** Q10: per port, the ids seen that are kept (a safe integer of at least 1, by default 4,096), and the `dedup`
-   *  records kept beyond those the model keeps (a safe integer of at least 0, by default 64); another value is refused
+   *  records kept beyond those the model keeps and those of which a copy can still come (../place.ts; a safe integer of at least 0, by default 64); another value is refused
    *  when the runtime is made. A copy whose record was dropped is reported, not run; beyond the ids kept, a copy cannot be
    *  told (named, OP-4) */
   idHorizon?: number;

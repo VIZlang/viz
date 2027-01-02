@@ -534,14 +534,22 @@ service Orders {
     8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
     the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
     same instance (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter). It is replayed when a
-    record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
-    runs the handler if its protocol state allows it.
+    record exists for the same port, conversation and id. It is not run when its record has gone (since 0.2.0; next point). When there never
+    was one, since the first was rejected or refused, it is delivered like any message (rule 3), and runs the handler if its protocol state allows it.
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
-    none), kept in memory: every record the semantics keeps (the record of each conversation's last message from its
-    client, and of a broker's unacknowledged message), and at most 64 others per port. A copy whose record the
-    semantics no longer keeps and that arrives after 64 or more newer such records on its port, a copy in another
-    conversation than its original, and a copy that arrives after the runtime restarted find no record.
-    A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
+    none). Since 0.2.0 the runtime keeps, in memory or in the folder:
+    - while a conversation lives, the record of its client's last message, and of a broker's unacknowledged message;
+    - while a conversation lives, and where the port has a `dup` budget, the newest `queue` + `dup` - 1 + `reorder` records of it (each budget the sum of those that cover the port). With `queue 4`, `dup 1` and no `reorder` these are 4.
+      No copy comes further behind its message than that, as long as the network and the client stay within the contract and the budgets ([proof](design/durable-l0.md), Lemma D2);
+    - of the others, the last 64 of each port, or as many as `retention.records` says (`recordHorizon` of `serveDurable`).
+
+    So a copy that the semantics answers is answered by the runtime, but for two kinds, which can come later than any number says: a copy in a conversation that has closed, and a copy under `order none`. If 64 newer ones of the others came since, its record has gone.
+    Such a copy **is not run**, and neither is one that comes later than the budgets allow: the step throws a `StepError`, nothing changes, and `onBreach` is told `a copy of '<id>' on '<port>', whose dedup record left the retention (<n> records): not run (Q10)`. Over HTTP
+    the answer is 500 `runtime.recorded_not_run`. Where such copies can come, give a larger `retention.records`.
+  - **Copies that run all the same.** A copy is a new message, and runs its handler with no breach, in three cases: its id is no longer among the last `retention.ids` ids of its port (without `retention` every id is kept; `serveDurable`: `idHorizon`); it comes after the restart of a runtime that
+    keeps its state in memory (`Runtime`, `serveHttp`); or it comes in another conversation than its original (`serveDurable` does not run that one, and tells a breach).
+  - **Before 0.2.0** a runtime kept the last 64 records of each port and no other, and a copy without a record ran its handler, with no breach.
+  - **Window.** A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
     against its window before the record is looked up: a copy with one outside its window is rejected (outcome
     `rejected`, reason `window`), not replayed.
   - **The sender's part.** The original and every copy carry the same id and the same conversation key, and each
@@ -1330,7 +1338,8 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
 - **A request has an id**, the same on every retry; one without it is malformed (`BadMessage`). The first arrival runs a
   step. A later one runs nothing, whatever the clock reads: `outcome` is `replayed` with the same `reply`; `pending`
   while the request has none; or the refusal it got, with `replayed: true`. The runtime remembers a request as long as its
-  id: with `retention`, by its count, and never drops one that waits.
+  id: with `retention`, by its count, and never drops one that waits. (`retention: { ids, records }` of `new Runtime` and `serveHttp`: for each port `ids`, how many of the ids seen are kept, the oldest dropped first and none that has a record, and
+  `records`, how many `dedup` records are kept besides those that a copy within the budgets can need. A copy whose record has gone is not run while its id is kept, and is a new message once the id has gone too: so give `ids` a number that no copy comes behind. "Keys, conversations and instances", `dedup`, has the rule.)
 - **A reply is given, not sent.** `Delivery.reply` is the reply to the request just received; `Delivery.replies` has
   every reply the step sent, each with its `port`, `key` and `request` (the id), also from `fire`, `timeout` and a
   backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
@@ -2504,11 +2513,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   meets it by construction (each try is one request on one connection, and nothing below the runtime sends a request
   again), a proxy that replays requests breaks it, and with any other transport the host is responsible for it. Q10's bounds: per
   port, the ids kept (`idHorizon`: any safe integer of at least 1, by default 4,096; the oldest dropped first) and
-  the `dedup` records kept beyond the model's (`recordHorizon`: any safe integer of at least 0, by default 64); a
+  the `dedup` records kept beyond those that a copy within the budgets can need (`recordHorizon`: any safe integer of at least 0, by default 64); a
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max`,
+  own (`Runtime` and `serveHttp` run it as a new message). The ids of messages that were rejected, or refused past `max`,
   are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
   horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
   that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.

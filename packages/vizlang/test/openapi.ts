@@ -879,7 +879,7 @@ await gate("Lemma O3: the expression of a date takes the texts that its reader t
 /** the rows that this gate does not meet, each with the kind of request: they need a store under other rules of a time zone (zones-runtime.ts), an id
  *  whose record is gone (durable-runtime.ts), or closed conversations and receipts with messages still in flight (honest-peers.ts), or an instance from
  *  before the ledger of a broker's messages (f9-runtime.ts) */
-const UNMET = ["serveHttp message 503 deferred receipt", "serveHttp report 200 ignored before_upgrade", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable report 200 ignored before_upgrade", "serveDurable message 500 error runtime.recorded_not_run",
+const UNMET = ["serveHttp message 503 deferred receipt", "serveHttp report 200 ignored before_upgrade", "serveHttp message 500 error runtime.recorded_not_run", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable report 200 ignored before_upgrade", "serveDurable message 500 error runtime.recorded_not_run",
   ...["message", "read", "unit", "report", "places"].map((to) => `serveDurable ${to} 503 refused runtime.tz_stored_mismatch`)];
 /** what a client may conclude, by 3.6 of the document: the answers that say what became of the request itself, on any attempt; those that are of this
  *  attempt alone, so that on a retry the request may have been taken before; those of a request that was not taken yet; and those that say nothing */

@@ -299,7 +299,7 @@ replays, not late, not outside a window, and the protocol gate lets it in), it r
    redelivery also comes from each whose state does not send it, which it leaves as it is ("A broker's redelivery"
    below); one that holds `M` in `u` (sent before, on a queue that may be reordered, or discarded or given up since; a
    widened `u` holds every message) is also kept; if `M` may be a copy the runtime cannot tell (a `provides` port
-   without `dedup` with a `dup` budget, or on a `dedup` port a copy whose record is gone), the configurations of `cfg`
+   without `dedup` with a `dup` budget, or on a `dedup` port a copy that has no record: 6.5), the configurations of `cfg`
    as they are (the peer sent nothing new). If there is none, the peer broke its contract (E1) and nothing is implied;
 3. the messages in flight that every configuration after `M` passed are taken off the step's copy of the queue
    (`apply` drops their ids once the step commits): on a queue kept in order, the first `j` originals in flight, `j`
@@ -503,7 +503,7 @@ goes:
   behind it;
 - *a refused opening*: the port has `max` conversations open (the model's outcome `refused`, a committed step), and a
   second message is behind it;
-- *an opening by a copy whose record is gone*, on a `dedup` port or one with a `dup` budget: the component moves and
+- *an opening by a copy that has no record*, on a `dedup` port or one with a `dup` budget: the component moves and
   its peer does not;
 - the same four with any number of conversations of the key before.
 
@@ -1063,11 +1063,11 @@ in it" becomes "the model forgets it".
 ### 6.3 Lemma D (`dedup` records)
 
 *`α.dd` is the model's `dd` along `ρ`, and a delivery on a `dedup` port finds a record in the runtime if and only if
-the message is a copy of one whose handler ran in a committed step, and its record is one the model keeps or among the
-last 64 others of the port; when the model finds one, the runtime finds the same.*
+the message is a copy of one whose handler ran in a committed step, and its record is one the model keeps, one of those
+that Lemma D2 names, or among the last 64 others of the port; when the model finds one, the runtime finds the same.*
 
 *Proof.* The runtime keeps every record its handler made (`keepRecords: true`, so `tidy` never filters `dd`), and
-`prune` drops only records the model does not keep, beyond the last 64 of them per port; the model keeps a record
+`prune` drops only records the model does not keep and Lemma D2 does not name, beyond the last 64 of them per port; the model keeps a record
 while its id is in its conversation's `ci`, `last` or `rd` (`tidy`). With late sends `ci` is empty in `α`, so the
 model keeps exactly the records of the client's last messages and of the broker's unacknowledged ones, at most two
 per conversation entry; `prune` evaluates the same test on `I.state`, whose `last` and `rd` are `α`'s (I2) and whose
@@ -1077,6 +1077,69 @@ keeps is kept by the runtime, and when the model finds a record the runtime find
 model has dropped, it replays; a replay is no action of `ρ` (section 6.5), so the model's record is never needed
 there. The lookup is by port, conversation key and id on both sides (`deliver`); the id is the runtime's number,
 mapped by σ. ∎
+
+### 6.3a Lemma D2 (how far behind its message a copy can come)
+
+In `ρ` every send is late, so a queue to the component is empty between two steps, and the model keeps the records of `last` and `rd` alone.
+A network that holds a copy is another run of the model: there the copy waits in the queue, and `tidy` keeps the record of its message
+until it is taken, whatever was handled meanwhile. The runtime does not see the copy before it comes. Theorem L0 holds of it all the same,
+since `ρ` takes a copy without a record as one more message of the peer (6.5); but then its handler runs twice, which `dedup` says that it does not. This lemma says which
+records are needed so that it does not.
+
+*Let `i` be a port with `dedup` and without `redeliver`, whose queue is kept in order but for a `reorder` budget. Let `q` be its `queue`, and `D ≥ 1` and
+`N` the sums of the `dup` and of the `reorder` budgets that cover it. In each run of the model, between the step that makes the record of a message
+`m` and the take of a copy of `m`, at most `B = (q - 1) + (D - 1) + N` other records are made in the conversation of `m`. So a copy is answered by one of the
+last `B + 1 = q + D - 1 + N` records of its conversation.*
+
+(`recordsWithCopies` in `packages/vizlang/src/runtime/place.ts` is this number, in one place.)
+
+*What it uses of the rules* (docs/spec.md, "Actions"):
+1. At most `q` messages that are no copies are in the queue to the component (rule 1). Rules 7 and 8 make copies only, each for one `dup`, and no copy becomes an original again.
+2. A take of a message that is not the first of its queue costs one `reorder`, however many it passes.
+3. On a `dedup` port a copy that is taken before its original *is* the message, and the original, still in flight, becomes the copy. Rule 7 does not copy a
+   copy, so it makes none of that message from then on.
+
+*Proof.* Let `e0` be the entry of the queue whose take, at `T`, made the record of `m`; `c` the copy, which joined the queue at `t` and is taken at `T' > T`. Each other record between was
+made by the take of an entry `e(x)`, of a message `x`. A message makes one record, so the messages `x` differ from each other and from `m`.
+
+*Those that joined after `c`.* Each was taken while `c` was before it: one `reorder` each.
+
+*Those before `c`, with `t < T`.* Each was in the queue at `t`. If `e0` is no copy at `t`, it is in the queue then too, and has one of the `q` places: at most `q - 1` of them are
+originals. If one is a copy at `t`, a `dup` was spent on its message: on itself, or, where it is an original that became the copy, on the one that was taken before it. That makes at most `D - 1`, since
+`c` took one for `m`. If `e0` is a copy at `t`, or joined later, then two copies of `m` took a `dup` (`c`, and `e0` or the one that passed it): at most `D - 2` copies, and `q` originals. The sum is the same.
+
+*Those before `c`, with `T < t`.* At `t` the original of `m` is no longer in the queue, or is a copy, so rule 7 did not make `c`: rule 8 did, and `m` is the last message that the client sent in the
+conversation. So each `x` was sent before `m`. Those that are still originals when `m` was sent were in the queue then, beside which rule 1 let `m` in: at most `q - 1`. Each of the others is a copy, or became one, for a `dup` of its own: at most `D - 1`.
+
+Each `e(x)` is counted in one of these, and the sum is at most `N + (q - 1) + (D - 1)`. ∎
+
+*A message that was turned away first* makes no record when it is taken; a copy of it makes one, if the protocol allows it then. So `e(x)` may be a copy though nothing of `x` was lost. The proof counts it by its `dup`, and asks for no `loss`.
+
+*How tight it is.* The bound is met by some run for each `q ≥ 2`, and for `q = 1` with `D = 1`. With `q = 1` and `D > 1` the most is smaller (none with `N = 0`, and `B - 1` with `N ≥ 1`), and the runtime
+keeps more than it has to: one formula is simpler to hold than two. Found by a search of every run with these rules alone (`D` up to 2 with `q` from 5 to 7 and `N` up to 3; `D = 3` with `q` up to 4 and `N` up to 2; `D = 4` with `q` up to 3 and `N` up to 1), which found no run
+above it, and by the step function itself for small budgets, also with a `loss`, keys, messages that open and close, and messages that are turned away. The gate `records` of `test/durable-runtime.ts` does the last for seven contracts.
+
+*On a keyed port* the queue is that of the conversation. The model keeps the conversation while the copy is in it, also once it has closed for both sides and while its key opens again, so the lemma is on all the records of the port with that key, and that is what
+`pruneRecords` counts. What the runtime's use of it rests on, besides E1 (the client sends no more than `queue` lets it), E2 and the budgets of the whole run:
+- *A copy comes in the conversation of its original* (E3: with its key). One that comes with another key finds no record.
+- *The conversation lives in the runtime* at each step between: it is in `cv`, or a broker holds it (`rest`). A number of newer records only grows, so a record that is kept at the last of these steps was kept at each.
+
+**What no number answers.** Two kinds of copies come later than that, and the runtime cannot know that one is on its way:
+- *of a conversation that has closed*: the model keeps it while the copy is in its queue. The runtime has nothing in flight on it and forgets it (lemma T), as it must: it would otherwise keep each conversation that there ever was;
+- *under `order none`*: a copy can come behind any number of messages.
+
+Their records are among the others, of which the last 64 of the port are kept (`retention.records`; `recordHorizon` of the durable runtime). A copy whose record has gone from there is not run, and is told as a breach (Q10 of durable-proof.md; L0-F29), in both
+runtimes. The model answers it, so this is a difference of the two, seen by the sender and told to the host. It is open. Ways to close it:
+(a) retention by age, where a record stays for as long as a copy may be on its way, and a full port defers a new message (L9a of durable-proof.md; an internal option of the durable runtime until M3 of item 9);
+(b) the sender says with each message which older ones it may still send, and the runtime drops the records below that: exact, but a header that each client has to give;
+(c) a larger `retention.records`, which the host can set today where it knows its traffic.
+**Recommended: (a)**, with (c) until then. On a port with retention by age L9a takes the place of this lemma.
+
+The lemma is not claimed for a port with `redeliver`, where the broker sends from a queue of its own; the record of what it may send again is `rd`'s, which the model keeps.
+
+**What it costs.** A keyed port keeps up to `q + D - 1 + N` records for each conversation that lives, where it kept one. A record has about 55 bytes in the instance, and more with the values of the replies. With `queue 2` and `dup 1`: 264 records for 100 conversations (164 before), 664
+for 300 (364 before); with `queue 16` and `dup 1`, 1,664 for 100 conversations (164 before), a quarter of an instance of 380 kB. An in-process runtime with no `retention` also remembers the identity of each record that went, about 22 bytes beside the 25 of the id that it remembers already. A step (a message and
+the settlement of its answer) took 1.7 ms before in the last of these and takes 3.7 ms; in the others it is faster than before (100 conversations with `queue 2`: 2.0 ms, now 1.2), since a step no longer copies the records, which never change, and looks up each conversation once. Each is the least of many short measures, on a machine with other work.
 
 ### 6.4 Lemma M (the memo of pure externals)
 
@@ -1278,7 +1341,7 @@ of the model.
 - *`M` comes and is taken.* Either it is the send from the point (`peerMove`), and `u` stays, or it is one of those of
   `u` (`mayHaveSent`), and `less` takes one away. This is right if *one entry is taken once*: that no message comes twice
   as a new one. On a `requires` port the second is known by its id and discarded (rule 3: `lazyReceipt` returns before it
-  reads the side). On a port with `dedup` it is answered from its record, or, if the record is gone, has `d = 1`; on a
+  reads the side). On a port with `dedup` it is answered from its record, or is not run if the record has gone, or, if it never had one, has `d = 1`; on a
   `provides` port without `dedup` and with a `dup` budget it is a copy within the budget (E4). In these last two cases
   step 2 also keeps the whole of `cfg`, from before the arrival, so the explanation in which the peer sent nothing has
   its configuration, with the count that it had. On a `provides` port with none of the two no copy comes (E4), and a
@@ -1287,9 +1350,9 @@ of the model.
   `Message-Id` alone for a new message until L0-F23, on each of its two paths). Under a `Message-Id` alone it keeps the response of a
   message that was taken (200) and no other. That is all this case needs: a message answered 409 or 429 was not taken, and
   sent again it is the same message, on its way for longer (below, "`M` comes and is not taken").
-- *What must still be known for that.* The id: past `retention` (the bounds that a host sets on the ids), past the last
-  64 records of a `dedup` port, or past the last 1,024 responses that `serveHttp` keeps for each port of an instance (and, with
-  `authenticate`, each sender), a copy or a late retry is a new message to the runtime. (The answers of one unit are dropped together, and a unit of which a part is still on record runs none of its messages twice: L0-F27.) That breaks E4 on every port, in
+- *What must still be known for that.* The id: past `retention` (the bounds that a host sets on the ids), or past the last
+  1,024 responses that `serveHttp` keeps for each port of an instance (and, with
+  `authenticate`, each sender), a copy or a late retry is a new message to the runtime. (On a port with `dedup` the id is known for longer than its record: a copy whose record has gone is not run, L0-F29. The answers of one unit are dropped together, and a unit of which a part is still on record runs none of its messages twice: L0-F27.) That breaks E4 on every port, in
   order or not. (With none of `authenticate`, `cors`, a read or a sender, the 1,024 are those under a `Message-Id` alone, and every response under an
   `Idempotency-Key` is kept: OI-31 of item9-proof.md is open.)
 - *`M` comes and is not taken* (rejected, refused past `max`, late, outside its window). Nothing is written on a queue
@@ -1508,9 +1571,10 @@ next transition `t`:
     `G`, which the runtime takes off its count (section 6.7).
   - **The message is a copy** (`d: 1`). On a `requires` port the step discards it (rule 3): no change but `now`, `ρ`
     takes `advance` only. On a `dedup` port with a record the step replays it: the queue gets copies, which `α` leaves
-    out; `ρ` takes `advance` only. On a `dedup` port without a record there are two cases. Its original was taken, and
-    `prune` dropped the record since, which the model does not keep either (lemma D). Or its original was rejected, or
-    refused, and `tidy` dropped its conversation entry with the peer's side. The step treats it as a message, and so
+    out; `ρ` takes `advance` only. On a `dedup` port without a record there are three cases. Its original was taken in this conversation, and
+    `prune` dropped the record since (which the model does not keep either, in `ρ`: lemma D): it is not run, the step throws, and `ρ` takes nothing (Q10; L0-F29. Before, it ran in process, as in
+    the next two cases). Or its original was taken in another conversation (the durable runtime does not run it; in process it runs). Or its original was rejected, or
+    refused, and `tidy` dropped its conversation entry with the peer's side. In these two the step treats it as a message, and so
     does `ρ`: an `env_send` (enabled as for an original: the mirror sends it), then `deliver`. The original may be in
     `ρ` already, if the lineage `ρ` follows sent it (L0-F8): then one number of the runtime stands for two sends of
     the model, with two ids. σ is a map at each point of the execution, not one for all of it: it takes the number to
@@ -2234,7 +2298,7 @@ those and the last 64 others per port. The reproduction's copy on `#k1` is now `
 with two keys (`max 2`: one request on `#a`, then 64 on `#b`, each `Ok` settled at once; `#a`'s copy is replayed,
 `n = 65`), which a larger or per-conversation limit would not fix.
 A record goes once its conversation is gone (closed, nothing in flight) or a newer message of the client replaced it,
-and 64 newer such records are kept; that is when the model drops it too, but for the 64.
+and 64 newer such records are kept; that is when the model drops it too, but for the 64. This is the model along `ρ`, where no copy waits in the queue. Where one does, the model keeps the record for it: L0-F29.
 
 ### L0-F5. The memo of a pure external is kept by the component's part of the state only (C2)
 
@@ -3736,6 +3800,37 @@ on a port with `redeliver`, and each is handed once the one before it is settled
 The other ways were not taken. To hand the messages one by one after a 404 would guess at its cause, which may be another (a wrong `base`, a proxy), and would give one message two names. To hand every message alone, for every peer, opens L5 again for all.
 
 **Until then** the peer gets the path (it takes the messages of the list in one transaction, in their order, and answers 200), or the VIZ service at that end is upgraded first, or the component sends one message on that port in each step.
+
+### L0-F29. A copy ran its handler again after 64 newer records, while the model still had its record (closed in order, told elsewhere)
+
+**What.** The model keeps the record of a message while a copy of it is in the queue. The runtime kept the record of each conversation's last message (L0-F4) and the last 64 others of the port. So a copy that the network held, and that the fault budgets allow, found no record once 64 newer ones had come. In process
+its handler ran again, with no word to anybody. The durable runtime refused it, as a breach of what the peer may do (Q10), though the peer had done nothing wrong.
+
+**Reproduction.** One port with `dedup` and `dup 1`, a counter in the handler, no option; the last message is a copy. The model's answer is `replayed` in all six.
+
+| Case | In process, before | Durable, before | Both, since |
+|---|---|---|---|
+| `queue 2`, two keys: two messages on `#a`, 65 on `#b`, the copy of the first on `#a` | received: run twice | not run, a breach | replayed |
+| `queue 66`, no key: 66 messages, the copy of the first | run twice | not run, a breach | replayed |
+| `queue 2`, no key, `retention.records` 0: two messages, the copy of the first | run twice | not run, a breach | replayed |
+| `queue 1`, `reorder 1`, `retention.records` 0: the copy of the first behind the second | run twice | not run, a breach | replayed |
+| keys that close: one message on each of 66 keys, the copy of the first | run twice | not run, a breach | not run, a breach |
+| `order none`: 66 messages, the copy of the first | run twice | not run, a breach | not run, a breach |
+
+**What was at stake.** No property of the component. A second run of the handler is, to the component, one more message of its client, which the contract allows there, and `ρ` takes it so (6.5). Measured with few records kept, so that it happens often: 2,800 runs of seven programs that `viz check` proves with `dedup`
+on the port (a balance in order and under `order none`, sums and counts of payments compared, keys that close, a count of what is open), 19,728 steps, 6,594 of them the second run of a message. Each step was one of a run in which the client sent the message again as a new one; no property broke and no step was refused.
+What did not hold is what `dedup` says, that a message is handled once, and with it what the peer may assume: it got a second answer to one message, with an id of its own. Shown with two services, each proved alone: a shop that asks a till for payments. The till handles the first payment twice; the shop takes the second answer for that to its
+next request and says "done" for a payment of another sum, and the till has one payment more than the shop. Since the repair the copy is answered from its record, the shop ignores the answer by its id, and the sums agree.
+
+**Fixed**, in two steps.
+1. *The records that a copy can need are kept*: of each conversation that lives, the last `queue + dup - 1 + reorder` (Lemma D2), in both runtimes, beside the 64. `retention.records` counts the others only, as before.
+2. *A copy whose record has gone is not run, in process either.* A conversation that has closed and `order none` have no such number. `receive` throws a `StepError` with the breach that the durable runtime gives, in the same words; nothing changes; `serveHttp` answers 500 `runtime.recorded_not_run`, for which a VIZ sender does not send the message again. In process the breach is told at each
+   such copy, by the durable runtime once in a run.
+
+**What was stored before.** The durable runtime reads an instance that an earlier version of it wrote as it is: the records that went are gone, and a copy of one is a breach, as it was. From the next step on it keeps the larger number. Nothing is converted. The in-process runtime stores nothing.
+
+**What it does not change.** A message that was turned away never had a record: a copy of it is taken as the message. An id that `retention.ids` (or `idHorizon`) has let go is the id of a new message: its copy runs, with no breach. After a restart the in-process runtime knows no id. And in process a copy that comes in another conversation than its original still runs as a new message, where the
+durable runtime refuses it. That one is open: a way to close it is to look for the record of the number in each conversation of the port (`recordTaken` does), as the durable runtime does. Since E3 excludes such a copy, it is a check of the peer and not a step that the proof needs.
 
 ## 8. The bounded check (G7)
 
