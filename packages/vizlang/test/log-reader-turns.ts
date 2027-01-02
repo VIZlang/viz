@@ -164,13 +164,13 @@ export const stories: Story[] = [
     w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); w.end();
   } },
   { name: "a report: what waits, for what, and since when, as what it is now", run(kit, { some, copy }) {
-    const w = open(kit, [some], { limits: { in: { age: HOUR }, out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), from = w.now, all = (): unknown[] => w.logs.delayed().map((d) => [d.key, d.at[3], d.for, d.since - from, ...(d.mark ? ["gap"] : [])]), go = (): void => { w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); };
+    const w = open(kit, [some], { limits: { in: { age: HOUR }, out: { largest: 300, room: { bytes: 600, policy: "refuse" } } } }), from = w.now, all = (): unknown[] => w.logs.delayed().map((d) => [d.key, d.at[3], d.for, d.since - from, ...(d.mark ? ["gap"] : []), ...(d.older ? [`for ${d.older.at[3]}, at ${d.older.logs.join()}`] : [])]), go = (): void => { w.client(w.served[0]!, w.one, "adm", "Go", []); turns(w); };
     w.holds("out", "h1"); put(w, "out", "z", "0"); put(w, "out", "z", "1");
     put(w, "in", "a", "w1"); put(w, "in", "b", "w2"); until(w, from + 1); same(all(), [], "two have the two places, and nothing waits");
     put(w, "in", "c", "1"); until(w, from + 2); put(w, "in", "d", "w3"); until(w, from + 3); put(w, "in", "e", "w4"); until(w, from + 4);
     same([all(), w.logs.queued("out")], [[['"#c"', 2, "place", 1], ['"#d"', 3, "place", 2], ['"#e"', 4, "place", 3]], { count: 0 }], "no place is free");
     go(); put(w, "in", "f", "1"); until(w, from + 5);
-    same([all(), w.logs.queued("out"), w.logs.queued("in")], [[['"#c"', 2, "room", 1], ['"#e"', 4, "place", 3], ['"#f"', 5, "room", 4]], { count: 2, since: from + 1 }, { count: 0 }], "both places are free again: `d` has one, and the other is for `c` when it has room. Each waits since it first had to");
+    same([all(), w.logs.queued("out"), w.logs.queued("in")], [[['"#c"', 2, "room", 1], ['"#e"', 4, "place", 3, "for 2, at out"], ['"#f"', 5, "room", 4]], { count: 2, since: from + 1 }, { count: 0 }], "both places are free again: `d` has one, and the other is for `c` when it has room. Each waits since it first had to");
     until(w, from + HOUR + 10);
     same([w.order.slice(3), all()], [["some jobs c 2 gap", "some jobs e 4"], [['"#f"', 5, "place", 4, "gap"]]], "`c` has left by age, so it needs no place for long, and `e` has it; then `f` has left: its marker needs no room, and waits for a place");
     put(w, "in", "g", "1"); until(w, from + 2 * HOUR + 20);

@@ -111,6 +111,20 @@ $ viz check examples/order-log/parcels/service.viz examples/order-log/parcels/co
 If it runs all the same, the order is still not lost. The runtime asks the properties at each step too: it refuses that
 one, keeps nothing of it, and tells you. Then the log hands the order over again.
 
+Ask one more thing of a component that reads a log: that it ends each message, and *within a time*. For `Copy` above:
+
+```
+  time { timer lag 50ms }
+  property ends: after jobs?Entry respond jobs!Ack within 5s
+```
+
+Do not leave out the `within`. Without it the property is judged only where the component comes to rest, and one that
+asks another service again at each answer never does. It is `proved`, it never sends its `Ack`, and its key stands
+still. With the time, `viz check` shows you that run. Where the component can send a `Nack`, write
+`respond jobs!Ack or jobs!Nack within 1min`. So each try ends, and the notice `log_stalled` tells you of a message that
+is tried again and again. Where it waits for the answer of another service, the contract with that one needs a time as
+well: `Wait after 10s ! Late -> End`.
+
 Both components run in one process, with one folder for their state and for the logs. `serveFolder` starts them. This is
 the call in [service.ts](../../examples/order-log/service.ts):
 
@@ -177,6 +191,13 @@ A log without a limit keeps everything. Two limits are there, and a log can have
   component that writes waits until the readers have gone on, and no message is lost. With `"oldest"` the first ones
   leave, read or not, and a reader that has not had them is told `Truncated`.
 
+With `"refuse"` a step waits for its turn if it is one on a message of a log, or on a timer. A **request** does not. If
+its step writes to a log without room it is turned away with the status 503, and nothing of it is kept: who sent it
+sends it again, with the same id. So is an **answer** for which the component waits, if the step on it writes there.
+Another component of the same folder sends again by itself. But no turn is kept for it: while others write there all
+the time, it can come in late, or never. The notice `log_full` tells you that a log has no room, and who is in the way.
+So give a log that requests write to enough `room`, and look after its readers when that notice comes.
+
 Choose them so that no more than about 100,000 messages are there at a time. With 200 messages a minute and an `age` of
 seven days there are two million: too many. With an `age` of eight hours there are 96,000. What has to be known for
 longer belongs in the state of a component that reads the log, where it takes the room of what is known, and not of
@@ -185,14 +206,29 @@ everything that happened.
 ## When something does not go on
 
 `onNotice` tells of most of it: a log without room, a reader that is behind, a message that is given again and again.
-Each notice has its name first, and [the spec](../spec.md#components-and-logs-in-one-folder) has them all. To look for
-yourself, ask the log: `service.logs.orders.report()`. For each component that reads it you find
+Each notice has its name first, and [the spec](../spec.md#components-and-logs-in-one-folder) has them all.
+
+**One of them cannot wait: `log_clock`, if a log has an `age`.** The clock of the machine went ahead, or the process
+stood still. What is too old by the new time has 15 minutes more at most, and then it leaves, read or not. That is as it
+should be if the machine slept. If somebody set the clock by mistake, do this within the 15 minutes:
+
+1. Close the service: `await service.close()`.
+2. Start it again without the `age`: `logs: { orders: {} }`, or with its `room` alone if it has one. Do name the log
+   there: one that is not in `logs` keeps the limits that it had.
+
+Then nothing leaves for its age. To set the clock right is not enough, and with the same `age` a new start does not help
+either: the time of a log never goes back, so for the log these messages stay as old as the wrong clock made them. Give
+it its `age` again when the readers have done them.
+
+To look for yourself, ask the log: `service.logs.orders.report()`. For each component that reads it you find
 
 - `left` and `first`: how much it has not done, and the first message of that;
 - `stalled`: the messages that do not go on, how often each was given, and why;
 - `waits`: the messages whose step waits, and since when. `for: "room"` means that a log it writes to is full, or the
-  disk is. `for: "place"` means that the component works on as many keys as its port allows (`max`), or that the last
-  place is kept for an older step that waits for room.
+  disk is. `for: "place"` means that the component works on as many keys as its port allows (`max`), or that the next
+  place is kept for an older step that waits for room. You are told of both: `log_full` names the step that has waited
+  longest for room in a log, and `log_stalled` the message that has waited longest for a place, once that is an hour (or
+  the `lag` of the log).
 
 The log itself has a `waits` too: how many steps wait for room to write to it. So you can go from one to the next: if the
 parcels wait for room, look who reads the log `parcels`, and what is in its `stalled`.

@@ -89,6 +89,8 @@ const span = (ms: number): string => { const [of, what] = ms >= 2 * 86_400_000 ?
 const placeAt = (log: Log, offset: number): PlaceOf => `${log.id}:${offset}`;
 const typeOf = (log: Log): LogType => log.layouts.at(-1)!.type as unknown as LogType;
 const valueOf = (key: string): Json => JSON.parse(key) as Json;
+/** how the host is told of a message, or of the marker that stands for what has left */
+const messageOf = (log: Log | undefined, { at, mark }: Pick<Stalled, "at" | "mark">): string => { const place = log ? placeAt(log, at[3]) : at.join("."); return mark ? `the ${TRUNCATED} that stands for the missing messages of its key up to ${place}` : `the message ${place}`; };
 /** what refuses an append of `asked` bytes to the log, if there is no room for it */
 function noneFor(log: Log, asked: number): Full | undefined {
   const { largest } = log.limits, r = step(new Map([[log.name, log]]), { rows: [], appends: Array.from({ length: Math.ceil(asked / largest) }, (_, k) => ({ log: log.name, key: '""', body: null, size: Math.min(largest, asked - k * largest), time: 0 })) });
@@ -183,8 +185,8 @@ export class Host {
   private readonly told = new Map<string, number>();
   /** by log and group: what left, and when that was told last */
   private readonly left = new Map<string, { log: string; group: string; n: number; why: Set<string>; told?: number }>();
-  /** By log that has no room: since when, and how long it had lasted when the host was told last; `free`: since when there is room, `again`: not for the first time; `step`: the one that came last of those that wait for room there, and what it asks for */
-  private readonly full = new Map<string, { since: number; told?: number; free?: number | undefined; again?: true; step?: { who: string; asked: number } }>();
+  /** By log that has no room: since when, and how long it had lasted when the host was told last; `free`: since when there is room, `again`: not for the first time */
+  private readonly full = new Map<string, { since: number; told?: number; free?: number | undefined; again?: true }>();
 
   /** Throws what the binding refuses, and then nothing is changed */
   constructor(private readonly o: HostOptions) {
@@ -378,9 +380,11 @@ export class Host {
     this.go(0);
     const now = this.run.time();
     for (const [name, its] of this.full) {
-      const waits = its.step && this.run.inLine(its.step.who) ? its.step : undefined, log = this.store.log(name)!, f = noneFor(log, waits?.asked ?? log.limits.largest);
+      // (a step that waits for a place by now, and for no log, is none of these, though it was refused here before: its handler is run anew at each try)
+      const waits = this.run.oldest(name), log = this.store.log(name)!, f = noneFor(log, waits?.asked ?? log.limits.largest);
       if (!f) its.free ??= now; else if (waits) this.noRoom(f, waits.who);
     }
+    this.noPlace(now);
     for (const log of this.store.logs().map((name) => this.store.log(name)!)) for (const g of log.groups) {
       const e = firstOf(log, g), old = e ? now - e.time : 0, { room, age } = log.limits, { records } = log.pieces[0]!, most = room ? room.bytes * SHARE : Infinity;
       if (this.news(`lag ${g.id}`, old, this.lagOf(log))) this.tell(`log_lag: ${g.name} is ${span(old)} behind in the log ${log.name}. The first message that it has not done is ${placeAt(log, e!.at[3])}${age !== undefined ? `; done or not, a message leaves after ${span(age)}` : ""}`);
@@ -410,20 +414,29 @@ export class Host {
       Object.assign(its, { n: 0, why: new Set<string>(), told: now });
     }
   }
-  /** A log has no room, told when that begins; and while it goes on, after a minute, and then each time that it has lasted twice as long. It is over once there was room for a while (`FREE`). `who`: a step of a component, or an append from outside (`Logs.append`) */
-  private noRoom(f: Full, who = "outside"): void {
-    const log = this.store.log(f.log)!, now = this.run.time(), g = log.groups.find((x) => x.name === f.group), e = g && firstOf(log, g), [component, , port] = who.startsWith("[") ? (valueOf(who) as [string | null, string, string]) : [];
+  /** A log has no room, told when that begins; and while it goes on, after a minute, and then each time that it has lasted twice as long. It is over once there was room for a while (`FREE`). `who`: the step that waits, the first of those that do so there; an append from outside (`Logs.append`);
+   *  none: the step on a message that came by a port, which does not wait */
+  private noRoom(f: Full, who?: string): void {
+    const log = this.store.log(f.log)!, now = this.run.time(), g = log.groups.find((x) => x.name === f.group), e = g && firstOf(log, g), step = who?.startsWith("[") ? (valueOf(who) as [component: string | null]) : undefined;
     let its = this.full.get(f.log);
     if (!its || (its.free !== undefined && now - its.free >= FREE)) this.full.set(f.log, its = { since: now });
     if (its.free !== undefined) { its.again = true; its.free = undefined; }
-    if (port !== undefined) its.step = { who, asked: f.asked };
     const lasted = now - its.since;
     if (its.told !== undefined && lasted < Math.max(MINUTE, 2 * its.told)) return;
     its.told = lasted;
-    this.tell(`log_full: the log ${f.log} has no room${its.again ? " again and again" : ""}${lasted ? ` for ${span(lasted)} now` : ""}: ${port !== undefined ? `a step of ${component ?? "the component"} waits for` : "an append from outside was refused, of"} ${many(f.asked, "byte")}, and of its ${log.limits.room!.bytes} there can be ${f.free} free. ${e ? `In the way is ${g!.name}, which has not done the message ${placeAt(log, e.at[3])}` : log.groups.length ? "What is in the way is done by now" : "No group reads it, and nothing leaves that nobody has read"}`);
+    this.tell(`log_full: the log ${f.log} has no room${its.again ? " again and again" : ""}${lasted ? ` for ${span(lasted)} now` : ""}: ${step ? `a step of ${step[0] ?? "the component"} waits for` : `${who === undefined ? "a step on a message that came by a port" : "an append from outside"} was refused, of`} ${many(f.asked, "byte")}, and of its ${log.limits.room!.bytes} there can be ${f.free} free. ${e ? `In the way is ${g!.name}, which has not done the message ${placeAt(log, e.at[3])}` : log.groups.length ? "What is in the way is done by now" : "No group reads it, and nothing leaves that nobody has read"}`);
+  }
+  /** The places of `max` for which a message waits longer than the lag of its log, told when that begins, and each time that it is twice as long: of each port of an instance the one that has waited longest, with what has the places, or gets the next one */
+  private noPlace(now: number): void {
+    const long = new Map(this.run.longest().map((s) => [s.places, s]));
+    for (const what of this.told.keys()) if (what.startsWith("place ") && !long.has(what.slice(6))) this.told.delete(what);
+    for (const [places, s] of long) {
+      const log = this.store.log(s.log)!, { older } = s;
+      if (this.news(`place ${places}`, now - s.since, this.lagOf(log))) this.tell(`log_stalled: ${groupName(s.component ?? "", s.port)} does not go on with ${messageOf(log, s)} of the log ${s.log}: it has waited ${span(now - s.since)} for a place of its port (max). ${older ? `The next one is kept for ${messageOf(log, older)}, which came to wait before it, and still waits for room${older.logs.length ? ` in the log ${older.logs.join(" and the log ")}` : ""}` : "The component has a message in hand at each of them"}. What is behind it of the same key waits too; and the report of the log has all that wait so, in 'waits'`);
+    }
   }
   private stalls(s: Stalled): void {
-    const log = this.store.log(s.log), at = log ? placeAt(log, s.at[3]) : s.at.join("."), what = s.mark ? `the ${TRUNCATED} that stands for the missing messages of its key up to ${at}` : `the message ${at}`, why = { refused: "its step broke a property or threw, or its body cannot be read (the notice before this one says which), and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
+    const log = this.store.log(s.log), what = messageOf(log, s), why = { refused: "its step broke a property or threw, or its body cannot be read (the notice before this one says which), and nothing of it is kept", again: "it was ended without an Ack each time", window: "a value of it is not in its window yet" }[s.why];
     this.tell(`log_stalled: ${groupName(s.component ?? "", s.port)} does not go on with ${what} of the log ${s.log}: ${why}. It was given ${many(s.times, "time")} so far, and comes again. What is behind it of the same key waits; the other keys go on`);
   }
   private shut({ shut, open, lasted }: Shut): void {

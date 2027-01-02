@@ -5,6 +5,8 @@
 //   outside   appends and reads by chance: page by page a reader gets each message once, in its order, and is told where some have left; what is no message and what is no place;
 //   room      a log without room: the answer names who is in the way, and the host is told once, and again when it lasts;
 //   left      runs by chance in which messages leave: the numbers that the host is told are those of a book of what each group was given;
+//   waits     what the host is told of a step that waits: at a log without room, of the oldest one that waits for it and of no other; and of one that waits long for a place of `max`, with
+//             what has the place, or will have it;
 //   lag       a group that is behind, by time and by room: told at the limit, at twice as much, and anew after it was done;
 //   remove    a group ends in every log, also when that is cut in the middle;
 //   turns     the host makes the turns by itself: messages that are refused come again; an error that cuts one is told, and the run goes on; errors again and again end it, and a later run does;
@@ -19,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as real from "../src/runtime/log/host.js";
 import * as binding from "../src/runtime/log/bind.js";
 import { done } from "../src/runtime/log/rules.js";
-import type { Hand, Reader } from "../src/runtime/log/reader.js";
+import type { Did, Hand, Reader } from "../src/runtime/log/reader.js";
 import type { Asks } from "../src/runtime/log/bind.js";
 import { prepare } from "../src/runtime/store/rule.js";
 import { canonical, newNonce, sizeOf, type Json, type Log, type MemoryStore, type Store } from "../src/runtime/store/index.js";
@@ -70,41 +72,53 @@ const until = async (what: string, f: () => boolean): Promise<void> => { for (co
 
 /** what a component does with a message: it is done with it; it refuses it; it goes on working; its step breaks a property; a function of its host throws; the store is broken. `sends`: what it appends in that step */
 type Act = "ack" | "nack" | "open" | "breaks" | "throws" | "error" | { sends: [port: string, body: string][] };
-/** A component with one instance for each key, that makes its steps as the durable runtime does around one: the instance is read, the log names the message, the log's part is asked, and all is one commit. `got`: what it was done with */
+/** A component with one instance for each key, that makes its steps as the durable runtime does around one: the instance is read, the log names the message, the log's part is asked, and all is one commit. `got`: what it was done with. `max`: it has one instance
+ *  for all keys, which works on so many messages at a time */
 class Worker {
   readonly reader: Reader;
   readonly got: { log: string; key: string; at: number; mark: boolean }[] = [];
   private n = 0;
   private readonly nonce = newNonce();
   private readonly met = new Set<string>();
-  constructor(readonly h: Host, readonly name: string, readonly gen: number, readonly act: (m: Hand) => Act) {
-    this.reader = h.run.serve({ ...h.served(name), of: h.store.view!(name).component, instance: (_port, key) => String(key).slice(1), step: (x, port, key) => this.step(x, port, key) as never });
+  /** the keys whose message it is at work on, where it has one instance */
+  private readonly open = new Set<string>();
+  constructor(readonly h: Host, readonly name: string, readonly gen: number, readonly act: (m: Hand) => Act, private readonly max?: number) {
+    this.reader = h.run.serve({ ...h.served(name), of: h.store.view!(name).component, instance: (_port, key) => (max === undefined ? String(key).slice(1) : "one"), step: (x, port, key) => this.step(x, port, key) as never });
   }
   private step(x: string, port: string, key: unknown): unknown {
     const { h, reader } = this, hand = reader.hand(port, key as never);
     if (!hand) return "none";
-    const act = this.act(hand), k = canonical(hand.key as Json), appends = h.served(this.name);
+    if (this.open.size === this.max) return { outcome: "deferred", reason: "place", events: [], sent: [] };
+    const act = this.act(hand), k = canonical(hand.key as Json);
     if (act === "throws") return "refused";
     if (act === "breaks") return { outcome: "violation", events: [], sent: [] };
     if (act === "error") throw new Error("the store is broken");
-    const sends = typeof act === "object" ? act.sends : [], store = h.store.view ? h.store.view(this.name) : h.store, D = store.read(x), v = (D.state?.v ?? 0) + 1, c = `${this.nonce}.${++this.n}`;
-    const did = {
-      ends: [{ port, key: k, as: act === "nack" ? "again" as const : act === "open" ? "open" as const : "ack" as const, read: hand.read }], rest: [], places: new Map([[port, 1]]),
-      appends: sends.map(([p, b]) => { const body = appends.body(p, "Entry", [b]); return { log: appends.appends.get(p)!, key: k, size: sizeOf(k, body), body }; }),
-    };
-    const part = reader.part(x, v, c, did, reader.who(x, port, key as never));
-    if (part === "full") return "room";
+    const as = act === "nack" ? "again" as const : act === "open" ? "open" as const : "ack" as const, left = this.max === undefined ? 1 : this.max - this.open.size - (as === "open" ? 1 : 0);
+    if (!this.commit(x, k, { ends: [{ port, key: k, as, read: hand.read }], places: new Map([[port, left]]), sends: typeof act === "object" ? act.sends : [] }, reader.who(x, port, key as never))) return "room";
+    if (as === "open") this.open.add(k); else if (as === "ack") this.got.push({ log: hand.log, key: k, at: hand.read.at[3], mark: !!hand.read.mark });
+    return { outcome: "delivered", events: [], sent: [] };
+  }
+  /** it is done with what it was at work on, in a step on something else */
+  ends(port: string, key: string): void { const k = canonical(key); this.open.delete(k); this.commit("one", k, { ends: [{ port, key: k, as: "ack" }], places: new Map([[port, this.max! - this.open.size]]), sends: [] }); }
+  /** a step on a message that came by a port, which appends: whether there was room */
+  asked(key: string, port: string, body: string): boolean { return this.commit(key.slice(1), canonical(key), { ends: [], places: new Map(), sends: [[port, body]] }); }
+  /** the commit of a step; false: there is no room, and nothing has changed */
+  private commit(x: string, k: string, { sends, ...of }: Pick<Did, "ends" | "places"> & { sends: [port: string, body: string][] }, who?: string): boolean {
+    const { h, reader } = this, appends = h.served(this.name), store = h.store.view ? h.store.view(this.name) : h.store, D = store.read(x), v = (D.state?.v ?? 0) + 1, c = `${this.nonce}.${++this.n}`;
+    const did: Did = { ...of, rest: [], appends: sends.map(([p, b]) => { const body = appends.body(p, "Entry", [b]); return { log: appends.appends.get(p)!, key: k, size: sizeOf(k, body), body }; }) };
+    const part = reader.part(x, v, c, did, who);
+    if (part === "full") return false;
     if ("stale" in part) throw new Error(part.stale.join("; "));
     const T = prepare({ read: D, c, g: this.gen, payload: [x, v], step: "receive", index: new Set(), acked: new Set(), firstOfRun: !this.met.has(x), ...(part.logs && { logs: part.logs }), clock: part.clock });
     this.met.add(x);
     const r = store.commit(x, v - 1, this.gen, T), bad = reader.after(x, r, part, did, store.read(x));
+    if (r === "full") return false;
     if (r !== "ok" || bad.length) throw new Error(`a step was answered ${r}: ${bad.join("; ")}`);
-    if (did.ends[0]!.as === "ack") this.got.push({ log: hand.log, key: k, at: hand.read.at[3], mark: !!hand.read.mark });
-    return { outcome: "delivered", events: [], sent: [] };
+    return true;
   }
 }
 
-const A = (out: string) => ({ service: shop, logs: { out } }), R = (jobs: string) => ({ service: mail, logs: { jobs } }), T = (jobs: string) => ({ service: told, logs: { jobs } }), P = (jobs: string, out: string) => ({ service: pass, logs: { jobs, out } });
+const A = (out: string) => ({ service: shop, logs: { out } }), R = (log: string, more: object = {}) => ({ service: mail, logs: { jobs: { log, ...more } } }), T = (jobs: string) => ({ service: told, logs: { jobs } }), P = (jobs: string, out: string) => ({ service: pass, logs: { jobs, out } });
 const entries = (log: Log) => [...log.pieces[0]!.records];
 /** what there is to see of the logs, without what is drawn anew for each folder */
 const shown = (f: Folder): string => f.store.logs().map((n) => { const l = f.log(n); return J([n, l.limits, l.past.length, l.pieces.map((p) => [p.start, p.end, [...p.records].map(({ at, key, size, time }) => [at, key, size, time])]), l.groups.map((g) => [g.name, g.began, g.floors, [...g.rows]])]); }).join("\n");
@@ -374,6 +388,139 @@ async function room(H: Hosting): Promise<string | null> {
   if (J(ahead.groups[0]!.waits) !== J([["#c", 2, 2 * MIN], ["#e", 3, 0]].map(([key, n, ms]) => ({ at: `${ids}:${n}`, key, for: "room", since: e.now - (ms as number) })))) return `the steps that wait for room are in the report as ${J(ahead.groups[0]!.waits)}`;
   if (J([ahead.waits, there.waits, there.groups[0]!.waits]) !== J([{ count: 0 }, { count: 2, since: e.now - 2 * MIN }, []])) return `and the two logs say ${J([ahead.waits, there.waits, there.groups[0]!.waits])}`;
   two.h.close();
+  return null;
+}
+
+// ---------------------------------------------------------------- what waits
+
+const both = service({ jobs: { msgs: ["Entry(b: Body)"], gaps: true } }, { out: { msgs: ["Entry(b: Body)"] }, tries: { msgs: ["Entry(b: Body)"] } });
+async function waits(H: Hosting): Promise<string | null> {
+  const LAG = 10 * MIN, few = { largest: 300, room: { bytes: 900, policy: "refuse" as const } }, of = (b: string, n: number): string => `#${b.repeat(n)}`, bytes = (key: string, b: string): number => sizeOf(`"${key}"`, ["Entry", b]);
+  /** `both` reads `orders`, as one instance that works on `max` messages at a time, and appends to `sent` and to `other`. Each of these has a reader that does nothing until `reads` has the name of its log */
+  const begin = (max: number, act: (key: string) => Act, { age, as }: { age?: number; as?: (s: MemoryStore) => MemoryStore } = {}) => {
+    const f = new Folder(binding), { h, notices } = start(H, f, { create, components: { both: { service: both, logs: { jobs: "orders", out: "sent", tries: "other" } }, mail: R("sent", { stalledAfter: 1e6 }), post: R("other", { stalledAfter: 1e6 }) }, logs: { orders: { largest: 200, lag: LAG, ...(age !== undefined && { age }) }, sent: few, other: few } }, { ...(as && { as }) }), reads = new Set<string>(), heard = { n: 0 };
+    const w = new Worker(h, "both", f.gen, (m) => act(String(m.key)), max);
+    for (const [c, log] of [["mail", "sent"], ["post", "other"]] as const) new Worker(h, c, f.gen, () => (reads.has(log) ? "ack" : "nack"));
+    return {
+      f, h, w, reads, notices,
+      put: async (...keys: string[]): Promise<void> => { for (const k of keys) { await h.logs.orders!.append("Entry", `#${k}`, { b: "#" }); drain(h); } },
+      /** from outside, until there is no room for one more: what the host is told of that one does not count */
+      fill: async (log: string): Promise<void> => { while ((await h.logs[log]!.append("Entry", "#z", { b: of("z", 20) })).outcome === "appended"); heard.n = notices.length; },
+      /** time goes by, and the host looks; what it is told then, by these names */
+      later: (ms: number, ...names: string[]): string[] => { f.now += ms; drain(h); look(h); drain(h); const its = notices.slice(heard.n); heard.n = notices.length; return its.filter((n) => names.includes(n.split(":")[0]!)); },
+      /** the message `n` of `orders` */
+      at: (n: number): string => `${f.log("orders").id}:${n}`,
+    };
+  };
+  const one = (its: readonly string[], ...has: string[]): boolean => its.length === 1 && has.every((t) => its[0]!.includes(t));
+  {
+    // two that wait for the same log: the one that has waited longest is named, with what it asks for
+    const s = begin(1, (key) => ({ sends: [["out", of(key[1]!, key === "#a" ? 190 : 120)]] }));
+    await s.fill("sent");
+    await s.put("a", "b");
+    const told = s.later(MIN, "log_full");
+    if (!one(told, `: a step of both waits for ${bytes("#a", of("a", 190))} bytes`)) return `two wait for room in a log, and the host is told ${J(told)}`;
+    s.reads.add("sent"); s.f.now += 2000; drain(s.h); s.reads.delete("sent");
+    if (s.h.logs.sent!.report().waits.count) return "there is room for both";
+    s.h.close();
+  }
+  {
+    // the one that came first asks for more at its next try, and the log for which the second one waits is a part of it: then it is the first one there
+    let more = false;
+    const s = begin(1, (key) => ({ sends: key === "#a" ? [["tries", of("a", 190)], ...(more ? [["out", of("a", 150)] as [string, string]] : [])] : [["out", of("b", 120)]] }));
+    await s.fill("other"); await s.fill("sent");
+    await s.put("a", "b");
+    let told = s.later(MIN, "log_full");
+    if (told.length !== 2 || !told.some((t) => t.includes(`the log other has no room`) && t.includes(`: a step of both waits for ${bytes("#a", of("a", 190))} bytes`)) || !told.some((t) => t.includes(`the log sent has no room`) && t.includes(`: a step of both waits for ${bytes("#b", of("b", 120))} bytes`))) return `each of two waits for a log of its own, and the host is told ${J(told)}`;
+    more = true;
+    s.reads.add("other"); s.f.now += 2000; drain(s.h); s.reads.delete("other"); await s.fill("other");
+    told = s.later(2 * MIN, "log_full").filter((t) => t.includes("the log sent"));
+    if (!one(told, `: a step of both waits for ${bytes("#a", of("a", 150))} bytes`)) return `the older one waits for the same log by now, and the host is told ${J(told)}`;
+    s.h.close();
+  }
+  {
+    // one that found no room, and at its next try needs a place and no room: it waits for no log. And it waits long, since an older step will need the place
+    let keeps = false;
+    const s = begin(1, (key) => (key === "#a" ? { sends: [["tries", of("a", 190)]] } : keeps ? "open" : { sends: [["out", of("b", 190)]] }));
+    await s.fill("other"); await s.fill("sent");
+    await s.put("a", "b");
+    let told = s.later(MIN, "log_full", "log_stalled");
+    if (told.length !== 2 || !told.some((t) => t.includes("the log sent has no room") && t.includes(": a step of both waits for"))) return `one that waits for room: the host is told ${J(told)}`;
+    keeps = true;
+    s.reads.add("sent"); s.f.now += 2000; drain(s.h); s.reads.delete("sent");
+    const is = s.h.logs.orders!.report().groups[0]!.waits.map((x) => [x.key, x.for]);
+    if (J(is) !== J([["#a", "room"], ["#b", "place"]])) return `the report has ${J(is)}`;
+    await s.fill("sent");
+    told = s.later(5 * MIN, "log_full", "log_stalled").filter((t) => !t.includes("the log other"));
+    if (told.length) return `one that waits for a place and for no log: the host is told ${J(told)}`;
+    // (it has waited for six minutes and two seconds, for the one and then for the other)
+    told = s.later(LAG - 6 * MIN - 2001, "log_stalled");
+    if (told.length) return `before its lag the host is told ${J(told)}`;
+    told = s.later(1, "log_stalled");
+    if (!one(told, `: both.jobs does not go on with the message ${s.at(1)} of the log orders: it has waited 10 minutes for a place`, `kept for the message ${s.at(0)},`, "waits for room in the log other.") || told[0]!.includes("#b")) return `one that has waited for a place for as long as the lag: the host is told ${J(told)}`;
+    await s.put("c");
+    told = s.later(LAG - 1, "log_stalled");
+    if (told.length) return `and then, before that is twice as long, ${J(told)}`;
+    told = s.later(1, "log_stalled");
+    if (!one(told, `the message ${s.at(1)} `, "has waited 20 minutes")) return `after twice as long the host is told ${J(told)}`;
+    // the older one has its room, and `b` the place. Now `c` waits for that, which nobody keeps
+    s.reads.add("other"); s.f.now += 2000; drain(s.h); s.reads.delete("other");
+    const then = s.h.logs.orders!.report().groups[0]!.waits.map((x) => [x.key, x.for]);
+    if (J(then) !== J([["#c", "place"]])) return `and then the report has ${J(then)}`;
+    // (somebody has waited all the time, so it is the same want of a place: told again when it is twice as long as it was told last)
+    told = [...s.later(0, "log_stalled"), ...s.later(2 * LAG, "log_stalled")];
+    if (told.length) return `another one waits by now, and the host is told ${J(told)}`;
+    told = s.later(LAG, "log_stalled");
+    if (!one(told, `the message ${s.at(2)} `, "has waited 40 minutes for a place", "has a message in hand at each of them")) return `one that waits for a place that another one has: the host is told ${J(told)}`;
+    // nobody waits any more: the next time it is told from the start
+    s.w.ends("jobs", "#b");
+    s.later(0);
+    await s.put("d");
+    told = s.later(LAG, "log_stalled");
+    if (!one(told, `the message ${s.at(3)} `, "has waited 10 minutes")) return `where the next one waits as long as the lag the host is told ${J(told)}`;
+    s.h.close();
+  }
+  {
+    // two older ones that wait for room, each in another log: the next place is for the first of them
+    const s = begin(2, (key) => (key === "#c" ? "open" : { sends: [[key === "#a" ? "tries" : "out", of(key[1]!, 190)]] }));
+    await s.fill("other"); await s.fill("sent");
+    await s.put("a", "b", "c");
+    const told = s.later(LAG, "log_stalled");
+    if (!one(told, `the message ${s.at(2)} `, `kept for the message ${s.at(0)},`, "waits for room in the log other.")) return `two places, and two older steps that need one: the host is told ${J(told)}`;
+    s.h.close();
+  }
+  {
+    // the older one waits for the disk, which answers so for a while: no log is named
+    let full = false;
+    const s = begin(1, (key) => (key === "#a" ? { sends: [["tries", of("a", 190)]] } : "open"), { as: (store) => butFor(store, { commit: (...a) => (full ? "full" : store.commit(...a)) }) });
+    full = true;
+    await s.put("a", "b");
+    const is = s.h.logs.orders!.report().groups[0]!.waits.map((x) => [x.key, x.for]);
+    if (J(is) !== J([["#a", "room"], ["#b", "place"]])) return `on a full disk the report has ${J(is)}`;
+    const told = s.later(LAG, "log_stalled", "log_full");
+    if (!one(told, `the message ${s.at(1)} `, `kept for the message ${s.at(0)}, which came to wait before it, and still waits for room. `)) return `the older one waits for the disk, and the host is told ${J(told)}`;
+    s.h.close();
+  }
+  {
+    // both messages leave by age as they wait: what waits then is the marker of each, which needs the same
+    const s = begin(1, (key) => (key === "#a" ? { sends: [["tries", of("a", 190)]] } : "open"), { age: LAG / 2 });
+    await s.fill("other");
+    await s.put("a", "b");
+    for (let n = 1; n < 20; n++) { const told = s.later(MIN / 2, "log_stalled"); if (told.length) return `before its lag the host is told ${J(told)}`; }
+    const told = s.later(MIN / 2, "log_stalled"), marker = (n: number): string => `the Truncated that stands for the missing messages of its key up to ${s.at(n)}`;
+    if (!one(told, `does not go on with ${marker(1)} of the log orders`, `kept for ${marker(0)}, which`)) return `both have left as they waited, and the host is told ${J(told)}`;
+    s.h.close();
+  }
+  {
+    // a step on a message that came by a port: it does not wait, and the host is told what was refused
+    const s = begin(1, () => "ack");
+    await s.fill("other");
+    while (s.w.asked("#x", "out", of("x", 20)));
+    const told = named(s.notices, "log_full");
+    if (told.length !== 2 || !told[0]!.includes(": an append from outside was refused, of ") || !told[1]!.includes(`: a step on a message that came by a port was refused, of ${bytes("#x", of("x", 20))} bytes`)) return `a step on a request that finds no room: the host is told ${J(told)}`;
+    if (s.h.logs.sent!.report().waits.count) return "a step on a request waits";
+    s.h.close();
+  }
   return null;
 }
 
@@ -703,7 +850,7 @@ async function clock(H: Hosting): Promise<string | null> {
 
 // ---------------------------------------------------------------- the gates, and the mutations
 
-const GATES: Record<string, (H: Hosting) => Promise<string | null>> = { start: starts, outside, room, left, lag, remove: removes, turns, clock };
+const GATES: Record<string, (H: Hosting) => Promise<string | null>> = { start: starts, outside, room, waits, left, lag, remove: removes, turns, clock };
 /** `reader`: the text is one of reader.ts, which the host runs on */
 interface Mutation { name: string; gate: string; what: string; from: string; to: string; reader?: true }
 const MUTATIONS: Mutation[] = [
@@ -746,7 +893,21 @@ const MUTATIONS: Mutation[] = [
   { name: "full-waits", gate: "room", what: "of a step that waits on the host is not told again", from: "if (!f) its.free ??= now; else if (waits) this.noRoom(f, waits.who);", to: "if (!f) its.free ??= now;" },
   { name: "full-other", gate: "room", what: "it is not said that there was room in between", from: "its.again = true;", to: "" },
   { name: "full-since", gate: "room", what: "how long there was no room is counted from the last time", from: "const lasted = now - its.since;", to: "const lasted = 0 * its.since;" },
-  { name: "full-who", gate: "room", what: "a step that waits is taken for an append from outside", from: "who.startsWith(\"[\")", to: "false" },
+  { name: "full-who", gate: "room", what: "a step that waits is taken for an append from outside", from: "who?.startsWith(\"[\")", to: "false" },
+  { name: "waits-port", gate: "waits", what: "a step on a message that came by a port is taken for an append from outside", from: "who === undefined ? \"a step", to: "who === \"\" ? \"a step" },
+  { name: "waits-last", gate: "waits", what: "of the steps that wait for a log the last one is named", from: "for (const [who, { logs, appends }] of this.waiting)", to: "for (const [who, { logs, appends }] of [...this.waiting].reverse())", reader: true },
+  { name: "waits-any", gate: "waits", what: "a step that waits for another log is named", from: "if (logs.includes(log)) return { who, asked", to: "if (logs.length) return { who, asked", reader: true },
+  { name: "waits-asked", gate: "waits", what: "what a step asks for in one log is what it asks for in all of them", from: "(a.log === log ? n + a.size : n)", to: "n + a.size", reader: true },
+  { name: "waits-place", gate: "waits", what: "a step that waits for a place, and for no log, is named at a log", from: "if (logs.includes(log)) return { who, asked: ", to: "if (logs.includes(log) || !logs.length) return { who, asked: !logs.length ? 300 : ", reader: true },
+  { name: "place-untold", gate: "waits", what: "nobody hears of a message that waits for a place", from: "    this.noPlace(now);\n", to: "" },
+  { name: "place-lag", gate: "waits", what: "a message that waits for a place is told of after a minute", from: "now - s.since, this.lagOf(log))", to: "now - s.since, MINUTE)" },
+  { name: "place-last", gate: "waits", what: "of those that wait for a place the last one is named", from: "d.for === \"place\" && d.since < (by.get(d.places)?.since ?? Infinity)", to: "d.for === \"place\"", reader: true },
+  { name: "place-room", gate: "waits", what: "a step that waits for room is told of as one that waits for a place", from: "if (d.for === \"place\" && d.since <", to: "if (d.since <", reader: true },
+  { name: "place-forgotten", gate: "waits", what: "a place for which nobody waits any more is not forgotten", from: "if (what.startsWith(\"place \") && !long.has(what.slice(6))) this.told.delete(what);", to: "if (what === \"\") this.told.delete(what);" },
+  { name: "place-older", gate: "waits", what: "it is not said that the next place is kept for an older step", from: "{ for: \"place\", ...(older && { older }) }", to: "{ for: \"place\" }", reader: true },
+  { name: "place-older-last", gate: "waits", what: "the next place is kept for the last one of the older steps", from: "if (free === undefined && !older) rooms.set(", to: "if (free === undefined) rooms.set(", reader: true },
+  { name: "place-older-disk", gate: "waits", what: "one that waits for the disk waits for a log", from: "logs: older.from === undefined ? older.logs : [] }", to: "logs: older.logs }", reader: true },
+  { name: "place-older-mark", gate: "waits", what: "the older one is the message, also where that has left", from: "return n && { at: n.at, ...(n.mark && { mark: true }) }; };", to: "return n && { at: n.at }; };", reader: true },
   { name: "full-open", gate: "room", what: "where an older step waits nothing is free", from: "log.limits.room.bytes - log.pieces[0]!.records.bytes : Infinity", to: "0 : Infinity" },
   { name: "report-held", gate: "room", what: "the report does not say who has a message in hand", from: "flatMap(({ h }) => (h ? [h.by] : []))", to: "flatMap(() => [])" },
   { name: "report-stalled", gate: "room", what: "the report has what stands still in every group", from: "all.filter((s) => s.log === log.name && groupName(s.component ?? \"\", s.port) === group);", to: "[...all];" },
@@ -788,7 +949,7 @@ const MUTATIONS: Mutation[] = [
   { name: "turn-lost", gate: "turns", what: "a later run is not told to the host", from: " o.over?.({ why: \"fenced\" }); }", to: " }" },
   { name: "append-lost", gate: "turns", what: "an append that a later run cut off is a log without room", from: "if (is !== undefined) throw new Error(", to: "if (false) throw new Error(" },
   { name: "stalled-untold", gate: "turns", what: "a message that does not go on is not told of", from: "stalled: (s) => { this.stalls(s); }", to: "stalled: () => { /* nothing */ }" },
-  { name: "stalled-marker", gate: "turns", what: "the marker that does not go on is taken for the message at its place, which is not there", from: "what = s.mark ?", to: "what = !s ?" },
+  { name: "stalled-marker", gate: "turns", what: "the marker that does not go on is taken for the message at its place, which is not there", from: "return mark ? `the ${TRUNCATED}", to: "return !at ? `the ${TRUNCATED}" },
   { name: "served-order", gate: "turns", what: "the values of a message are not given", from: "values: fields(port, m.message).map((f) => m.fields[f])", to: "values: []" },
   { name: "clock-behind", gate: "clock", what: "a clock that is behind is not told of", from: "if (least - own > MINUTE) this.tell(", to: "if (false) this.tell(" },
   { name: "clock-any", gate: "clock", what: "a clock that is a little behind is told of", from: "if (least - own > MINUTE) this.tell(", to: "if (least > own) this.tell(" },
