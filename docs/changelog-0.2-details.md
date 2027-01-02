@@ -99,6 +99,19 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 - **`serveDurable`: a message could be on its way twice at one time.** An error of the runtime itself just after a message was given to the transport counted as an attempt with no answer, so the message was sent again after `retryDelay` while the first request was still open: a copy beyond the
   `dup` of its port, which `onBreach` told. Now the attempt goes on, and its answer is heard. An error while a wake of the adapter was planned could also leave a timer that nothing took back, which kept the process alive for as long as a `Retry-After` asked for; and it could keep the adapter from
   planning any later wake of an instance that is owed. Each wake is kept before it is planned now.
+- **`serveDurable` told a copy that the fault budgets allow as out of place.** On a `provides` port without `dedup` it
+  told each copy that came behind a later message. But a network can hold a copy while later messages come, and the
+  semantics has such runs. Now a copy is a breach only when it comes farther behind its message than any run has one:
+  behind more than N others first taken since. N is 0 with `queue 1`; else `queue` - 1 + min(`loss`, `dup` - 1), with
+  the port's budgets; where the two ends take strict turns, at most `dup` - 1 (docs/design/durable-proof.md 4.7, Lemmas
+  CP and CP2). Once a port has forgotten a message of which a copy may still come, as a keyed port may after `idHorizon`
+  others, `queue` - 1 is added to `loss` (Lemma CP3): a copy of one that it forgot counts as a new message, and must not
+  make another copy a breach. The check of a trace (W4) has the same rule, in the same function. The end of Theorem 1'
+  now has two parts. What `viz check` proved holds wherever a copy stood. That there is a run with the copy as a copy
+  needs two things more, which the theorem now names, and where they fail nothing is told (OP-14, with the ways to close
+  it). Under `order none` or a `reorder` budget, on a keyed port, a copy is told when its original's conversation is not
+  known any more, and the breach now says that, and not that no run has it. No verdict changes, and no step of the
+  runtime: only what it tells. `test/copy-runs.ts` has the runs, found by a search of the step function.
 - **A dead letter could be missed on a port with `dead_letter` and `dup`.** The broker takes the `Nack` of the last delivery, so only the dead letter is left. A copy of that message that the network made then
   runs, and the component sends its `Ack`. The runtime took that `Ack` for an answer to the message. When the broker did not know it (`unknown`), the message ended as acknowledged, the next one of the key ran with no `~DeadLetter` before it, and a
   `precedes` property that `viz check` had proved broke, with no breach. Now that copy is stale, as it is in the model (rule 6): its `Ack` goes out with `VIZ-Answers-Stale` and changes nothing. No verdict changes, and
@@ -1067,10 +1080,9 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   milestone M4b-2).** docs/design/durable-proof.md 4.7, 3.2 and Q10; durable-op6.md section 10 (O2 (b));
   po11-proof.md section 9.
   - *The monitors of 4.7* (`packages/vizlang/src/runtime/durable/`): the payload gains `mon` (a payload written
-    before has counted nothing): on each `provides` port without `dedup`, the ids taken and each queue's last id
-    (`lastId`), and the copies counted against each `dup` budget. A message whose id was taken before on such a port
-    runs its handler as a copy, and is a breach when its id is not its queue's last (a copy out of place, which no
-    resend of the client makes) or when its port has no `dup` left (each copy spends one). A unit handed again
+    before has counted nothing): on each `provides` port without `dedup`, the ids taken and the messages of each queue of which a copy may still come
+    (`near`), and the copies counted against each `dup` budget. A message whose id was taken before on such a port
+    runs its handler as a copy, and is a breach when it comes farther behind its message than a run of the model has a copy (a copy out of place; Lemma CP) or when its port has no `dup` left (each copy spends one). A unit handed again
     (`HandOff.again`) to a receiver that may act on copies is counted, one `dup` of its port per message, by an
     observation commit before it is handed (PUBLISH line 3); a copy beyond the budget is a breach that commit
     records. The new option `copies(queue)` says which receivers may act on copies. Its default is the owner's
@@ -1091,9 +1103,9 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
     gives; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
     own (L4 of durable-proof.md 4.5; the 0.1 runtime still runs it as a new record). A retry beyond the response
     horizon is found on a `provides` port without `dedup` too. A new id is numbered
-    one past the highest kept by a loop (a spread of many ids as call arguments threw a `RangeError`); and an id is the
-    last of one queue at most (the same id in another conversation, a copy out of place, takes that place), so the
-    queues kept are at most the ids kept, whatever conversation keys a client sends. A prune reads each port's ids
+    one past the highest kept by a loop (a spread of many ids as call arguments threw a `RangeError`); and an id is in
+    the list of one queue at most (the queue that took it first), so what is kept of the
+    queues is at most the ids kept, whatever conversation keys a client sends. A prune reads each port's ids
     seen once, as a set, to keep the dropped records whose id is still kept (it built an array of them per dropped
     record: with about 4,000 dropped, each delivery took about 50 ms, now under 1 ms; the same records kept, in the
     same order).
@@ -2081,8 +2093,8 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
   hands it again (a later `lost` does not settle it, unless this answer too was a `lost` already judged to settle it).
   A unit that an `onBreach` settles from the report of its count is not handed. A copy that `order none` or a
   `reorder` budget allows is no longer reported as out of place (one in another conversation than its original still
-  is, and on a keyed port one whose original left the response horizon), and a copy out of place no longer becomes its
-  queue's last message: each further copy of it is reported, and the client's own resend is not. A unit that a VIZ
+  is, and on a keyed port one whose original left the response horizon), and a copy out of place no longer counts as a
+  message of its queue: each further copy of it is reported, and the client's own resend is not. A unit that a VIZ
   receiver deferred, or answered 403, before the port had taken any
   unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
   of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
