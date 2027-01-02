@@ -2720,7 +2720,7 @@ The errors of the folder at the start are `RuntimeError`s with a `code`, before 
 | code | when |
 |---|---|
 | `runtime.store_missing` | the folder does not exist, or holds no store, and `create` is not true. One that a first start has, and has made no store in yet, is `runtime.store_in_use` |
-| `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`) |
+| `runtime.store_in_use` | a live process serves the folder (`pid`, `generation`); or another run, of which no lock tells (in another container, or its lock file was deleted), took it at the same time, or wrote to it each time that the start read it |
 | `runtime.store_other_program` | it has the state of another program (`stored`, `given`, `component`) |
 | `runtime.store_damaged` | a part of what was acknowledged cannot be read, or a file of it is gone, or was cut after its run ended (`why`); or a lock file cannot be read, which is no damage of the state (`why` names the one file to delete) |
 | `runtime.store_moved` | the folder was moved, replaced or deleted once the start had found it (also the error of a service that ends for it, `failed`) |
