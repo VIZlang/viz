@@ -193,6 +193,7 @@ come for a service that is not `durable`, which it did not in 0.1.
   takes `"taken"` (the default) or `"lost"`.
 - **A copy on a port with `dedup` whose record has gone is not run.** `receive` throws a `StepError`, `onBreach` is told, and nothing changes. `serveHttp` answers 500 `runtime.recorded_not_run`. In 0.1 the handler ran
   again, with no word. It can happen in a conversation that has closed, and on a port with `order none`, once 64 newer messages came. If yours has such copies, give `retention.records` a larger number.
+  An id that you use again for a new message is refused in the same way, however late it comes, where you give no `retention`. In 0.1 it ran once 64 newer messages had come. Give each message an id of its own, or a `retention.ids` after which an id is free again.
 - **Each breach is told once**, so a second `tick` no longer gives it again. `tick` calls `onBreach` too, and then without a delivery. A step that throws after
   it found a breach throws a `StepError`, with the first error as its `cause`. A step outside the range of the dates, and two answers of a pure external under
   `checkPure`, are breaches too.

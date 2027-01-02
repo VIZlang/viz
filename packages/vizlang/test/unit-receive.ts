@@ -522,7 +522,7 @@ const MUTATIONS: Mu[] = [
   mu("notices", "a unit counts its notices from the start", "holds: new Map(), last: undefined", "noted: new Map(), holds: new Map(), last: undefined"),
   mu("hooks", "a message leaves as soon as its step is made", "made.ids.add(o.ref ?? o.id); made.sent.push(o); }", "made.ids.add(o.ref ?? o.id); host.output?.(o); }"),
   mu("hooks", "a timer is asked for as soon as its step is made", "made.arms.push({ t, waited: view.waited(t) }); }", "host.schedule?.(t); }"),
-  mu("hooks", "a breach is told before the unit is taken", "made.breach.push(...breach); tells(", "made.breach.push(...breach); host.onBreach?.(x, breach, d); tells("),
+  mu("hooks", "a breach is told before the unit is taken", "made.breach.push(...breach); lists.push(breach); tells(", "made.breach.push(...breach); lists.push(breach); host.onBreach?.(x, breach, d); tells("),
   mu("hooks", "the steps of a unit are made on the instance itself", "[[entity, this.twin(had)]]", "[[entity, had]]"),
   mu("hooks", "the host's functions enter the instance while they are given a unit's messages", "    hold.p = \"out\";\n    for (const o of made.sent) {", "    hold.p = null;\n    for (const o of made.sent) {"),
   mu("hooks", "a function that throws after a unit was taken leaves no answer", "    hold.taken = { e, unit: answer };\n", ""),

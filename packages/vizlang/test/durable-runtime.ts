@@ -196,6 +196,7 @@
 //             each conversation;
 //   records   the `dedup` records that a copy can need (durable-l0.md, Lemma D2), for both runtimes: the bound against the step
 //             function, the copy at the bound and one message later, closed conversations, `order none`, a unit, and `serveHttp`;
+//   records-broker  a broker's message that comes again once its `dedup` record has gone (f9-redelivery-proof.md 9.6, 9.8), in both runtimes, and past the response index;
 //   g1        G1 (8.1): every conformance trace of every example and conformance case, run on the durable runtime
 //             and compared with `viz run` after every step (the harness of test/conformance: events, variables,
 //             protocol, the messages in flight, time, external calls), with no crash, with a crash at every crash
@@ -357,7 +358,7 @@ const MUTATIONS: Mutation[] = [
   { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
     edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
   { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
-    edits: [["else if (!ag && inp.ids.some((_id, k) => this.seenOn(P, inp, k))", "else if (!ag && !unit && inp.ids.some((_id, k) => this.seenOn(P, inp, k))"]] },
+    edits: [["else if (!ag && inp.ids.some((id, k) => this.seenOn(P, inp, k) && !(", "else if (!ag && !unit && inp.ids.some((id, k) => this.seenOn(P, inp, k) && !("]] },
   { name: "unit-of-one-a-delivery", what: "a unit of one message an ordinary delivery: committed and answered as one", file: DUR,
     edits: [["ackOf(o), true);", "ackOf(o), msgs.length > 1);"]] },
   { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
@@ -714,7 +715,7 @@ const MUTATIONS: Mutation[] = [
   { name: "dropped-set-other-port", what: "Q10: a prune reads the ids seen of the first port it meets for every dropped record (one kept on another port is kept or forgotten by the wrong numbers)", file: "runtime/index.ts",
     edits: [["        let nums = kept.get(p);\n", "        let nums = kept.values().next().value;\n"]] },
   { name: "dropped-unrecorded", what: "Q10: a dedup record dropped is forgotten (a copy of it is taken for a new message)", file: "runtime/index.ts",
-    edits: [["        (inst.dropped ??= new Map()).set(ddKey(r.p, r.k, r.id), true);\n", ""]] },
+    edits: [["        marks(inst.dropped ??= new Map(), markAt(s, r.p, r.id), keyText(r.k));\n", ""]] },
   { name: "finding-id-per-run", what: "PO11 (ii): a finding's id carries the run's generation (a later run reports it under another id)", file: DUR,
     edits: [["const b: PendingBreach = { id: findingId(x, inp.port, inp.conv, inp.ids, kind), breach: [text] };","const b: PendingBreach = { id: `${findingId(x, inp.port, inp.conv, inp.ids, kind)}.${this.g}`, breach: [text] };"]] },
   { name: "finding-uncommitted", what: "PO11 (ii): a finding before any step is reported with no commit (a crash before the report loses it)", file: DUR,
@@ -1073,7 +1074,7 @@ const MUTATIONS: Mutation[] = [
   // review of M4b-2, round 3: Q10 within a unit (its earlier members' reports first); the id of a StepError whose
   // breaches were recorded under two ids
   { name: "unit-record-drop-unchecked", what: "Q10: a unit member whose dedup record an earlier member of the same unit dropped is left to the in-process runtime, which refuses it and makes no finding", file: DUR,
-    edits: [["          if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);\n", ""]] },
+    edits: [["          if (this.inner.recordDroppedNow(x, port, m.id, o.key) && ", "          if (false && "]] },
   { name: "unit-finding-drops-earlier", what: "Q10 within a unit: the breaches its earlier members found, committed before the finding, not reported", file: DUR,
     edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));"]] },
   { name: "unit-finding-before-earlier", what: "Q10 within a unit: the finding reported before the breaches its earlier members found (out of the order they were committed in)", file: DUR,
@@ -1306,7 +1307,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recorded-not-run-uncoded", what: "Q10: the 500 to a request with a recorded id and no record not told from a refusal", file: HTTP,
     edits: [["if (finding) {", "if (false) {"]] },
   { name: "recorded-not-run-refusal", what: "D-FT-1: the sender takes a 500 runtime.recorded_not_run as a proof that the unit was not taken (a unit the receiver took settled lost)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (false) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {", "if (false) {"]] },
   { name: "unit-deferral-no-retry-after", what: "11.5: a deferred unit of several messages answered without Retry-After (but for retention by age)", file: HTTP,
     edits: [["{ ...(late ? retryAfterOf(late) : {})", "{ ...(wait ? retryAfterOf(wait) : {})"]] },
   { name: "peer-key-private", what: "11.2: a private key given for a peer in peerAuth.peers taken (its public key derived)", file: HTTP,
@@ -1556,9 +1557,9 @@ const MUTATIONS: Mutation[] = [
   { name: "step-error-coded", what: "D-FT-1: the error of a step not taken answered with the code runtime.recorded_not_run", file: HTTP,
     edits: [["if (finding) {", "if (isA(cause, Error)) {"]] },
   { name: "refusal-500-unknown", what: "D-FT-1: every 500 of a VIZ receiver taken as recorded_not_run (a unit it refuses never settled)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (r.from && r.status === 500) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {", "if (r.from && r.status === 500) {"]] },
   { name: "recorded-not-run-none", what: "a 500 runtime.recorded_not_run read only with keys (under peerAuth \"none\" the unit settled lost)", file: HTTP,
-    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
+    edits: [["if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
   { name: "wake-rearmed-once", what: "a wake that fails twice is armed again once", file: HTTP,
     edits: [["    wake(entity, retryDelay, () => { again.delete(entity); });\n", "    wake(entity, retryDelay, () => {});\n"]] },
   { name: "wakes-pile-up", what: "each failed wake of an instance armed again on its own (one for each queue, without a bound)", file: HTTP,
@@ -7960,14 +7961,15 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       `[${b}] a finding committed and not reported before a crash is reported by the restart, with its id (${String(cut)}; ${JSON.stringify(cCalls)})`);
     // on a provides port with `key exchange` and `dedup`, the record has no key (the 0.1 instance's conversation has
     // none there): a copy whose record was dropped is reported whatever key the host gives with it
-    const xgen = await generatedFor(mod, load(EXCH_DEDUP_SVC, EXCH_DEDUP_COMP), "exchange-dedup");
-    const dx = new mod.D.DurableRuntime(xgen, { store: be.forRun(), generation: 3, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); }, onBreach: () => {} });
+    const xgen = await generatedFor(mod, load(EXCH_DEDUP_SVC, EXCH_DEDUP_COMP), "exchange-dedup"), xCalls: string[] = [];
+    const dx = new mod.D.DurableRuntime(xgen, { store: be.forRun(), generation: 3, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); }, onBreach: (x, br, _d, id) => { if (x === "e") xCalls.push([id, ...br].join()); } });
     dx.start();
     for (let i = 1; i <= 4; i++) dx.receive("e", "cli", "Ask", [], { id: `x${i}`, key: "#k", ack: () => {} });
     const xInst = JSON.stringify(dx.payload("e")?.inst);
-    const ex = tryIt(() => dx.receive("e", "cli", "Ask", [], { id: "x1", key: "#k", ack: () => {} }));
-    f.ok(ex instanceof mod.R.StepError && /record left the retention/.test(ex.message) && JSON.stringify(dx.payload("e")?.inst) === xInst,
-      `[${b}] on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run (${String(ex)})`);
+    // (the step under it refuses such a copy too (L0-F29): what the durable runtime finds before it has the finding's id, and is told once in a run, whatever comes again)
+    const [ex, ex2] = [1, 2].map(() => tryIt(() => dx.receive("e", "cli", "Ask", [], { id: "x1", key: "#k", ack: () => {} })) as RtT.StepError | undefined);
+    f.ok([ex, ex2].every((e) => e instanceof mod.R.StepError && /record left the retention/.test(e.message) && /^f-/.test(e.id ?? "") && e.id === ex!.id) && xCalls.length === 1 && xCalls[0].startsWith(ex!.id!) && JSON.stringify(dx.payload("e")?.inst) === xInst,
+      `[${b}] on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run (${String(ex)}, ${ex?.id}, ${ex2?.id}; told ${xCalls.join("; ")})`);
     // on a keyed dedup port, a copy of an id taken in another conversation finds no record in its own: reported (Q10,
     // L4), with a finding id the same at every attempt, and not run as a new record (the 0.1 runtime runs it: gate f1);
     // the original's conversation still replays it, and a new id in the second conversation is taken
@@ -21020,6 +21022,42 @@ service S { provides a: A max 2 dedup faults { dup 1 on a } }`, comp(true)), "re
       f.ok(x.got.slice(-2).join() === "replayed/replayed,not run/not run" && /\(64 records\)/.test(x.toldIn.join()) && x.toldIn.join() === x.told.join(), `[${b}] a copy whose record has gone by the count is not run, and told: ${what}: ${x.got.slice(-2).join()} (in process ${x.toldIn.join()}; durable ${x.told.join()})`);
   }
   {
+    // one id on two keys: in process each is a message of its own (L0-F29), with a record of its own, and each record leaves its mark, which an export has too
+    const gen = await generatedFor(mod, load(`type K = opaque
+contract A { key k: K message P(n: int[0..99]) queue 2 protocol { initial I  I ? P -> T } }
+service S { provides a: A max 2 dedup faults { dup 1 on a } }`, comp(true)), "records-closed"), closed = Array.from({ length: 66 }, (_x, k): Sent => [`c${k}`, `#${k}`]), copies: Sent[] = [["m", "#a"], ["m", "#b"]];
+    const r = play(gen, [...copies, ...closed, ...copies]), next = new mod.R.Runtime(gen, { onNotice: () => {}, onBreach: () => {} });
+    next.importInstance("x", r.rt.exportInstance("x"));
+    const again = copies.map(([id, key]) => { try { return next.receive("x", "a", "P", [1], { id, key }).outcome; } catch (e) { return /not run \(Q10\)/.test(String(e)) ? "not run" : String(e); } });
+    f.ok(r.got.slice(0, 2).join() === "received/received,received/not run" && r.got.slice(-2).join() === "not run/not run,not run/not run" && again.join() === "not run,not run" && r.rt.exportInstance("x")?.dropped?.filter((t) => /^0\|"#[ab]"\|1$/.test(t)).length === 2,
+      `[${b}] the record of one id in two conversations: ${r.got.slice(0, 2).join()}, each copy once it has gone ${r.got.slice(-2).join()}, and after an export ${again.join()} (${r.rt.exportInstance("x")?.dropped?.slice(0, 3).join()})`);
+  }
+  {
+    // an instance exported before the runtime remembered which records went (with no `retention`): a copy of one that had gone by then runs, with no breach, and one of a record that goes later does not
+    const gen = await generatedFor(mod, load(svc({ queue: 2, faults: "dup 1 on a", order: "order none" }), comp()), "records-any-order"), from = new mod.R.Runtime(gen, { onNotice: () => {} }), told: string[] = [], to = new mod.R.Runtime(gen, { onNotice: () => {}, onBreach: (_x, br) => { told.push(...br); } });
+    const give = (rt: RtT.Runtime, k: number): string => { try { return rt.receive("x", "a", "P", [1], { id: `m${k}` }).outcome; } catch (e) { return /not run \(Q10\)/.test(String(e)) ? "not run" : String(e); } };
+    for (let k = 0; k < 70; k++) give(from, k);
+    const { dropped, ...bare } = from.exportInstance("x")!;
+    to.importInstance("x", bare);
+    const gone = give(to, 0), before = told.length, there = give(to, 69);
+    for (let k = 70; k < 140; k++) give(to, k);
+    const later = give(to, 69);
+    f.ok(!!dropped?.length && gone === "received" && before === 0 && there === "replayed" && later === "not run" && told.length === 1, `[${b}] an instance that does not say which records had gone: a copy of one is ${gone} (${before} breaches), one that has its record ${there}, and once that one has gone ${later} (${told.join()})`);
+  }
+  {
+    // a unit that is refused whole keeps what it observed of the world, on the instance as it was before it: the marks too
+    const gen = await generatedFor(mod, load(svc({ queue: 2, faults: "dup 1 on a" }).replace("type K = opaque", "type H = timeline"), "component C for S { var h: H on a?P(v) { h = now(H) } }"), "records-counter"), found: string[] = [];
+    let at = 20;
+    const rt = new mod.R.Runtime(gen, { onNotice: () => {}, counters: { H: () => at }, retention: { ids: 4096, records: 0 }, onBreach: (_x, br) => { found.push(...br); } }), one = (take: () => unknown) => { try { take(); return "taken"; } catch (e) { return /not run \(Q10\)/.test(String(e)) ? "not run" : String(e); } };
+    for (let k = 0; k < 3; k++) rt.receive("x", "a", "P", [1], { id: `m${k}` });
+    const before = rt.exportInstance("x")?.dropped;
+    at = 10;
+    const unit = one(() => rt.receiveUnit("x", "a", ["u", "m0"].map((id) => ({ msg: "P", values: [1], id })))), after = rt.exportInstance("x")?.dropped, back = found.some((t) => /moved back/.test(t));
+    at = 20;
+    const copy = one(() => rt.receive("x", "a", "P", [1], { id: "m0" }));
+    f.ok(unit === "not run" && back && copy === "not run" && before?.length === 1 && JSON.stringify(after) === JSON.stringify(before), `[${b}] a unit that is refused whole, and observed a breach, leaves the marks as they were: ${unit} (${found.join("; ")}), then the copy ${copy}; ${before?.join()}, then ${after?.join()}`);
+  }
+  {
     // D is not taken in I, and makes no record: it is a message that comes, and no copy, once the state takes it
     const both = `contract A { message P(n: int[0..99]) message D(n: int[0..99]) queue 2 protocol { initial I  I ? P -> O  O ? D -> I } }
 service S { provides a: A dedup faults { dup 1 on a } }`, gen = await generatedFor(mod, load(both, "component C for S { on a?P(v) { } on a?D(v) { } }"), "records-none");
@@ -21054,7 +21092,7 @@ service S { provides a: A max 2 dedup external ok() : bool faults { dup 1 on a }
       const got = [await post("x/a/P", { n: 0 }, "m0"), await post("x/a", { messages: [{ id: "m0", message: "P", fields: { n: 0 } }] })], of = (t: string) => /a copy of 'm0' on 'a'.*not run \(Q10\)/.test(t);
       const where = `${cors ? "with cors" : "with no cors"}, ${hooked ? "with an onBreach" : "with none"}`;
       f.ok(got.every((x) => x === "500 error runtime.recorded_not_run"), `[${b}] over HTTP a copy whose record has gone is answered by its code: ${where}: ${got.join("; ")}`);
-      f.ok((hooked ? told : errors).filter(of).length === 2 && (hooked || !told.length), `[${b}] over HTTP the host is told of it: ${where}: ${told.length} breaches, ${errors.length} errors`);
+      f.ok((hooked ? told : errors).filter(of).length === 2 && !(hooked ? errors : told).some(of), `[${b}] over HTTP the host is told of it once: ${where}: ${told.length} breaches, ${errors.length} errors`);
       // (a function of the host that gives such a copy to an instance, and lets the error through: nothing is said of the request's own message)
       nested = true;
       const its = [await post("y/a/P", { n: 0 }, "y0"), await post("x/a/P", { n: 0 }, "y1")];
@@ -21078,29 +21116,129 @@ MUTATIONS.push(
   { name: "records-gone-untold", what: "Q10: in process a copy whose record has gone is refused, and no breach says so", file: "runtime/index.ts", edits: [["    fresh.push(text);\n    this.unrun.set(", "    this.unrun.set("]] },
   { name: "records-gone-of-no-key", what: "Q10: in process the record of a copy is looked for with no conversation", file: "runtime/index.ts", edits: [["this.onRecord(entity, inst, i, key ?? null, opts.id, fresh)", "this.onRecord(entity, inst, i, null, opts.id, fresh)"]] },
   { name: "records-never-made", what: "Q10: in process a message that has no record, since it was turned away, is one whose record has gone", file: "runtime/index.ts",
-    edits: [["if (!inst.dropped?.has(ddKey(i, k, inst.seen[i].get(id)!))) return;", "if (inst.state.dd!.some((r) => r.p === i && r.id === inst.seen[i].get(id))) return;"]] },
-  { name: "records-gone-with-retention", what: "Q10: with no `retention` nothing says that a record has gone", file: "runtime/index.ts", edits: [["        (inst.dropped ??= new Map()).set(", "        if (keep) (inst.dropped ??= new Map()).set("]] },
+    edits: [["if (!wentOff(inst, i, k, inst.seen[i].get(id)!)) return;", "if (inst.state.dd!.some((r) => r.p === i && r.id === inst.seen[i].get(id))) return;"]] },
+  { name: "records-gone-with-retention", what: "Q10: with no `retention` nothing says that a record has gone", file: "runtime/index.ts", edits: [["        marks(inst.dropped ??= new Map(), ", "        if (keep) marks(inst.dropped ??= new Map(), "]] },
   { name: "records-gone-before-a-unit", what: "Q10: a unit does not know of the records that went before it", file: "runtime/index.ts", edits: [["...(i.dropped ? { dropped: new Map(i.dropped) } : {}), past: {", "past: {"]] },
   { name: "records-http-uncoded", what: "Q10: serveHttp answers a copy whose record has gone as a step that failed", file: HTTP, edits: [["        if (runtime.recordedNotRun(e, entity)) {\n          reply(500,", "        if (false) {\n          reply(500,"]] },
   { name: "records-http-untold", what: "Q10: serveHttp tells a host with no onBreach nothing of a copy whose record has gone", file: HTTP, edits: [["          if (!hookOf(\"onBreach\")) reportTo(opts, cause, path, { method: \"POST\", entity, port, event: msg });\n          return;", "          return;"]] },
   { name: "records-http-uncoded-checked", what: "Q10: serveHttp with its checks answers a copy whose record has gone as a step that failed", file: "runtime/http-frontend.ts", edits: [["        if (!wire && runtime.recordedNotRun(e, entity)) { tellAll(e, false); answer(500, NOT_RUN); return true; }\n", ""]] },
   { name: "records-http-untold-checked", what: "Q10: serveHttp with its checks tells a host with no onBreach nothing of a copy whose record has gone", file: "runtime/http-frontend.ts", edits: [["{ tellAll(e, false); answer(500, NOT_RUN); return true; }", "{ answer(500, NOT_RUN); return true; }"]] },
   { name: "records-http-of-the-host", what: "Q10: the refusal of a copy that a function of the host gave is taken for that of the request", file: "runtime/index.ts", edits: [["return isA(e, StepError) && !ofHost(e) && this.unrun.get(heldBy(e, \"cause\") as object) === entity; }", "const at = (x: unknown): boolean => isA(x, StepError) && (this.unrun.has(heldBy(x, \"cause\") as object) || at(heldBy(x, \"cause\"))); return at(e); }"]] },
+  { name: "records-http-told-twice", what: "serveHttp with its checks tells a host's onRequestError too of a breach of a unit that its onBreach had", file: HTTP, edits: [["return this.given.has(x) || (!!its?.length && its.every((y) => this.given.has(y))); }", "return this.given.has(x) || (!its && false); }"]] },
+  { name: "records-one-mark-for-an-id", what: "Q10: an id with records in two conversations has the mark of the last one alone", file: "runtime/index.ts", edits: [["m.set(at, had === undefined ? key : [...(Array.isArray(had) ? had : [had]), key]); }", "m.set(at, had === undefined ? key : key); }"]] },
+  { name: "records-marks-unread", what: "Q10: an instance that is imported has no mark of the records that went", file: "runtime/index.ts", edits: [["...(x.dropped?.length ? { dropped: marksOf(x.state, x.dropped) } : {})", "...(x.dropped?.length && false ? { dropped: marksOf(x.state, x.dropped) } : {})"]] },
+  { name: "records-gone-after-a-unit", what: "Q10: a unit that is refused whole takes the marks away with what it observed", file: "runtime/index.ts", edits: [["...(had.dropped ? { dropped: had.dropped } : {}), ...(past ?", "...(past ?"]] },
   { name: "records-of-the-closed", what: "Lemma D2: the records of a conversation that has closed are kept whatever the count", file: "runtime/index.ts", edits: [[" && (!!c.conv || this.sem.kind[r.p] === \"plain\"))) continue;", ")) continue;"]] },
 );
 OWN_GATE["records"] = {
   "the copy behind as many messages as it can be is answered from its record: ": ["records-queue-unread", "records-dup-unread", "records-reorder-unread", "records-one-less", "records-of-the-port"],
   "no more records are kept than a copy can need: ": ["records-one-more", "records-budget-anywhere"],
-  "a copy behind one message more has no record, and is not run, and told: ": ["records-gone-run", "records-gone-untold", "records-gone-of-no-key"],
+  "a copy behind one message more has no record, and is not run, and told: ": ["records-gone-run", "records-gone-untold", "records-gone-of-no-key", "records-marks-unread"],
   "a copy whose record has gone by the count is not run, and told: ": ["records-gone-with-retention"],
   "a message that was turned away, and comes again when the state takes it, is taken: ": ["records-never-made"],
+  "an instance that does not say which records had gone: ": ["records-never-made"],
   "a unit with a copy whose record has gone is refused whole, and leaves nothing: ": ["records-gone-before-a-unit"],
   "over HTTP a copy whose record has gone is answered by its code: ": ["records-http-uncoded", "records-http-uncoded-checked"],
-  "over HTTP the host is told of it: ": ["records-http-untold", "records-http-untold-checked"],
+  "over HTTP the host is told of it once: ": ["records-http-untold", "records-http-untold-checked", "records-http-told-twice"],
+  "the record of one id in two conversations: ": ["records-one-mark-for-an-id"],
+  "a unit that is refused whole, and observed a breach, leaves the marks as they were: ": ["records-gone-after-a-unit", "records-gone-before-a-unit"],
   "over HTTP the refusal of a copy that a function of the host gave is not the request's: ": ["records-http-of-the-host"],
   "with no dup budget no copy comes, and the last message's record alone is kept (": ["records-without-dup"],
   "under order none a copy can be behind any number, and the count says how many records are kept (": ["records-any-order-all"],
   "the records of conversations that have closed are kept by the count (": ["records-of-the-closed"],
+};
+/** Q10 on a broker's port (f9-redelivery-proof.md 9.6, 9.8): a message whose `dedup` record has gone, and that the broker sends again. What the ledger says of it comes first, in both runtimes and in a unit whose commit left the response
+ *  index too: one that was acknowledged, or may have been, gets that answer, so that the broker ends it; an enqueue that ended is `told`; another message with its id, or another enqueue of it that the broker names, runs. One that ended
+ *  with no `Ack` and whose enqueue nobody names is not run where a `dup` can have made it, and is told. On the store `b` */
+async function gateRecordsBroker(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const HOWS = ["in process", "durable", "in a unit, past the index"] as const;
+  type Send = [id: string, key: string, delivery: number, enqueued?: string, b?: number];
+  type End = "acked" | "presumed" | "dead";
+  const program = (dedup: boolean, faults: string) => generatedFor(mod, load(`type K = opaque
+contract J { key k: K message Job(b: int[0..9]) message Ack message Nack order none queue 1 protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides j: J max 2 ${dedup ? "dedup " : ""}faults { ${faults} } }`, "component C for S { var n: int[0..999] = 0 on j[k]?Job(b) { n = min(n + 1, 999) if b == 9 { send j[k]!Nack } else { send j[k]!Ack } } }"), `records-broker-${String(dedup)}-${faults.replace(/\W+/g, "-")}`);
+  /** what each of `again` gets, once the message `m` ended as `end` and `later` others were acknowledged after it (70, past the 64 records that are kept, or 5 where none is; `there`: 2, and its record is kept): the outcome, and what the component sent; and the breaches and the notices that were told, by their kinds */
+  const play = (gen: Generated, how: typeof HOWS[number], end: End, later: 70 | 5 | "there", again: readonly Send[]): string => {
+    const sent: string[] = [], told: string[] = [], waits: string[] = [];
+    let word: "taken" | "unknown" = end === "presumed" ? "unknown" : "taken";
+    const hooks = { onNotice: (t: string) => { told.push(t); }, onBreach: (_x: string, br: string[]) => { told.push(...br); } };
+    const rt = how === "in process" ? new mod.R.Runtime(gen, { ...hooks, ...(later === 5 ? { retention: { ids: 4096, records: 0 } } : {}), output: (o) => { sent.push(o.msg); waits.push(o.ref ?? o.id); } }) : undefined;
+    const dr = rt ? undefined : new mod.D.DurableRuntime(gen, { ...hooks, store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, copies: () => false, ...(later === 5 ? { recordHorizon: 0 } : {}), ...(how === "durable" ? {} : { horizon: 4 }),
+      transport: (h) => { sent.push(...h.messages.map((m) => m.msg)); h.done(word === "unknown" ? "absent" : word); } });
+    dr?.start();
+    const take = ([id, key, delivery, enqueued, v = 1]: Send): Delivery => {
+      const o = { delivery, ...(enqueued === undefined ? {} : { enqueued }) };
+      if (rt) return rt.receive("x", "j", "Job", [v], { id, key, ...o });
+      return how === "durable" ? dr!.receive("x", "j", "Job", [v], { id, key, ...o, ack: () => {} }) : dr!.receiveUnit("x", "j", [{ id, msg: "Job", values: [v], ...o }], { key, ack: () => {} }).deliveries[0];
+    };
+    const give = (s: Send): string => {
+      const at = sent.length;
+      let out: string;
+      try { const d = take(s); out = d.outcome + (d.reason ? ` ${d.reason}` : ""); } catch (e) { out = /not run \(Q10\)/.test(String(e)) ? "not run" : String(e); }
+      for (const id of waits.splice(0)) rt!.settle("x", "j", id, word);
+      return [out, ...sent.slice(at)].join(" ");
+    };
+    const named = again.some((s) => s[3] !== undefined) ? "e0" : undefined, v = end === "dead" ? 9 : 1;
+    for (let d = 1; d <= (end === "dead" ? 3 : 1); d++) give(["m", "#0", d, named, v]);
+    if (end === "dead") (rt ?? dr!).deadLetter("x", "j", "Job", [v], { id: "m", key: "#0", delivery: 3, ...(named ? { enqueued: named } : {}) });
+    word = "taken";
+    for (let k = 0; k < (later === "there" ? 2 : later); k++) give([`o${k}`, `#o${k}`, 1, named && `o${k}`]);
+    told.length = 0;
+    const got = again.map(give).join(", "), kinds = told.map((t) => /\b(message_\w+|acknowledged_\w+|dead_letter_\w+|broker_\w+): /.exec(t)?.[1] ?? /whose (dedup record|commit) left/.exec(t)?.[1] ?? t);
+    return kinds.length ? `${got}; ${kinds.join(", ")}` : got;
+  };
+  const DUP = "dup 1 on j, redeliver on j, dead_letter 3 on j", ONCE = "redeliver on j, dead_letter 3 on j", IGN = "ignored acknowledged";
+  const both: Send[] = [["m", "#0", 2], ["m", "#0", 3]], every = (x: string): [string, string, string] => [x, x, x];
+  const rows: [what: string, dedup: boolean, faults: string, end: End, later: 70 | 5 | "there", again: readonly Send[], want: [string, string, string]][] = [
+    ["its Ack was taken", true, DUP, "acked", 70, both, every(`${IGN}, ${IGN}`)],
+    ["its Ack was taken, and the same count comes again", true, DUP, "acked", 5, [["m", "#0", 1]], every(IGN)],
+    ["its Ack was taken, with no dup", true, ONCE, "acked", 5, both, every(`${IGN}, ${IGN}; acknowledged_again`)],
+    ["its Ack may have been taken", true, DUP, "presumed", 5, both, every(`${IGN}, ${IGN}; message_not_run, message_not_run`)],
+    ["its Ack may have been taken, with no dup", true, ONCE, "presumed", 5, both, every(`${IGN}, ${IGN}; message_not_run, message_not_run, acknowledged_again`)],
+    ["the enqueue that the broker names ended, with a dup", true, DUP, "dead", 5, [["m", "#0", 3, "e0", 9]], every("ignored told")],
+    ["the enqueue that the broker names ended", true, ONCE, "dead", 5, [["m", "#0", 3, "e0", 9]], every("ignored told")],
+    ["another enqueue, which the broker names", true, DUP, "dead", 5, [["m", "#0", 1, "e1", 1]], every("received Ack")],
+    ["it ended with no Ack, and may be a copy", true, DUP, "dead", 5, [["m", "#0", 3, undefined, 9]], every("not run; dedup record")],
+    ["another message with its id, on another key", true, DUP, "acked", 5, [["m", "#n", 1, undefined, 5]], every("received Ack; message_id_reused")],
+    ["another message with its id, on another key, while the record is there", true, DUP, "acked", "there", [["m", "#n", 1, undefined, 5]], every("received Ack; message_id_reused")],
+    // (the step answers from the record, and the `Ack` goes out again; for a unit the answer on record comes before the step, and sends nothing: 9.8)
+    ["its Ack was taken, and its record is there", true, DUP, "acked", "there", both, ["replayed Ack, replayed Ack", "replayed Ack, replayed Ack", "received, received"]],
+    // (with no `dedup` a copy runs; past the index the durable runtime cannot tell it from a retry)
+    ["its Ack was taken, on a port with a dup and no dedup", false, DUP, "acked", 5, [["m", "#0", 1]], ["received Ack", "received Ack", "not run; commit"]],
+  ];
+  for (const [what, dedup, faults, end, later, again, want] of rows) {
+    const gen = await program(dedup, faults), got = HOWS.map((how) => play(gen, how, end, later, again));
+    f.ok(got.join(" | ") === want.join(" | "), `[${b}] a broker's message comes again, and its record has gone: ${what}: ${HOWS.map((h, k) => `${h}: ${got[k]}`).join(" | ")}, not ${want.join(" | ")}`);
+  }
+}
+GATES.push(["records-broker", both(gateRecordsBroker)]);
+MUTATIONS.push(
+  { name: "records-broker-acked", what: "9.6, Q10: a message whose Ack was taken is refused as a copy with no record", file: "runtime/index.ts", edits: [["      if (done && !runs) return ignored();", "      if (done && !dup) return ignored();"]] },
+  { name: "records-broker-presumed", what: "9.6, Q10: so is one whose Ack may have been taken", file: "runtime/index.ts", edits: [["      if (is && is !== \"new\" && !runs) {", "      if (is && is !== \"new\" && !dup) {"]] },
+  { name: "records-broker-told", what: "9.6, Q10: so is an enqueue that ended, by its name", file: "runtime/index.ts", edits: [["      if (dead && !runs && (dead.how", "      if (dead && !dup && (dead.how"]] },
+  { name: "records-broker-sends", what: "9.6: with a dup, a send after an Ack that may have been taken is the broker's breach", file: "runtime/index.ts", edits: [["        if (!dup && d !== undefined && this.holes(", "        if (d !== undefined && this.holes("]] },
+  { name: "records-broker-run-noted", what: "9.6: the host is told that a copy runs which is not run", file: "runtime/index.ts", edits: [["      if (copy && runs && is === undefined", "      if (copy && is === undefined"]] },
+  { name: "records-broker-run-said", what: "9.6: the notice on a message whose Ack may have been taken says that it is run", file: "runtime/index.ts", edits: [["\"message_not_run\", i, key, { id }, runs ? \"a message whose Ack", "\"message_run_as_copy\", i, key, { id }, dup ? \"a message whose Ack"]] },
+  { name: "records-broker-gone-first", what: "Q10: the durable runtime asks for the record before the ledger", file: DUR, edits: [["recordDropped(P.inst, pi, k, id) && !ledger(id, n))", "recordDropped(P.inst, pi, k, id))"]] },
+  { name: "records-broker-index-first", what: "Q10: a unit past the response index is refused, whose message was acknowledged", file: DUR, edits: [[" && !(this.noCopyRuns(inp.port) && ledger(id, k) === \"acknowledged\")", ""]] },
+  { name: "records-broker-index-run", what: "Q10: past the response index a copy runs on a port with a dup and no dedup", file: DUR, edits: [["!(this.noCopyRuns(inp.port) && ledger(id, k)", "!(ledger(id, k)"]] },
+  { name: "records-broker-member", what: "Q10: a message of a unit asks for the record before the ledger", file: DUR, edits: [["if (this.inner.recordDroppedNow(x, port, m.id, o.key) && ", "if (this.inner.recordDroppedNow(x, port, m.id, o.key) || void "]] },
+  { name: "records-broker-elsewhere", what: "9.6: a broker's message with the id of one on another key is refused as its copy", file: DUR, edits: [[" && this.inner.sem.ports[pi].dedup && !this.redelivers(inp) ?", " && this.inner.sem.ports[pi].dedup ?"]] },
+  { name: "records-broker-enqueue", what: "9.6: another enqueue that the broker names is refused as a copy", file: "runtime/index.ts", edits: [["!!overOf(new Map([...l.done, ...l.dead]), i, id) ? \"another\" : undefined;", "!!overOf(new Map([...l.done, ...l.dead]), i, id) ? undefined : undefined;"]] },
+  { name: "records-broker-ended", what: "9.6: the durable runtime asks for the record of an enqueue that ended", file: "runtime/index.ts", edits: [[": same && dead.how !== \"replaced\") ? \"over\"", ": false) ? \"over\""]] },
+  { name: "records-broker-maybe", what: "9.6: the durable runtime asks for the record of a message whose Ack may have been taken", file: "runtime/index.ts", edits: [["return (dead.how === \"presumed\" ? this.presumed(l, i, dead, id, enq, o.delivery, c) !== \"new\" :", "return (dead.how === \"presumed\" ? false :"]] },
+  { name: "records-broker-index-asked", what: "9.8: with a dup the answer on record is not asked for a send after the Ack", file: "runtime/index.ts", edits: [["n > done.d && !this.hasFault(i, \"dup\");", "n > done.d;"]] },
+);
+OWN_GATE["records-broker"] = {
+  "a broker's message comes again, and its record has gone: its Ack was taken: ": ["records-broker-acked", "records-broker-gone-first", "records-broker-index-first", "records-broker-member"],
+  "a broker's message comes again, and its record has gone: its Ack was taken, and the same count comes again: ": ["records-broker-index-first"],
+  "a broker's message comes again, and its record has gone: its Ack may have been taken: ": ["records-broker-presumed", "records-broker-sends", "records-broker-run-said", "records-broker-maybe"],
+  "a broker's message comes again, and its record has gone: the enqueue that the broker names ended, with a dup: ": ["records-broker-told", "records-broker-ended"],
+  "a broker's message comes again, and its record has gone: another enqueue, which the broker names: ": ["records-broker-enqueue"],
+  "a broker's message comes again, and its record has gone: it ended with no Ack, and may be a copy: ": ["records-broker-run-noted"],
+  "a broker's message comes again, and its record has gone: another message with its id, on another key: ": ["records-broker-elsewhere"],
+  "a broker's message comes again, and its record has gone: its Ack was taken, and its record is there: ": ["records-broker-index-asked"],
+  "a broker's message comes again, and its record has gone: its Ack was taken, on a port with a dup and no dedup: ": ["records-broker-index-run"],
 };
 // the gates `trace` and `trace-form` (item2-proof.md, section 2)
 const TRACE_TS = "runtime/trace.ts";

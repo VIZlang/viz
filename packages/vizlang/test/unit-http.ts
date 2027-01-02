@@ -487,6 +487,27 @@ async function held(code: Code, f: Fails): Promise<void> {
   }
 }
 
+/** A message alone whose `dedup` record has gone at its receiver, a `serveHttp`, before the next try of it (L0-F29): it is not run again. Its sender, which had no answer to the first try, keeps it, hands it no more in its run, and tells its host once.
+ *  (A `serveHttp` as the sender has each of its messages settled by this answer: the gate `answers` of http-sender.ts) */
+async function lone(code: Code, f: Fails): Promise<void> {
+  const c = "contract C { message M(n: int[0..9])  order none  queue 2  protocol { initial I  I ? M -> I } }";
+  for (const front of [false, true]) {
+    const what = front ? "a host that tells its callers apart" : "a plain host", to = await served(code, "serveHttp", await program("lone-to", `${c}\nservice Q { provides c: C dedup  faults { dup 1 on c } }`, "component Y for Q { var seen: int[0..999] = 0  on c?M(n) { seen = min(seen + 1, 999) } }"), front ? { authenticate: () => "SA" } : {});
+    let asked = 0;
+    // (the first try is taken, its answer is lost, and 70 messages of others come before the next)
+    const peer = await stub(async (n, _ms, _size, _key) => { asked = n; const a = await to.ask("POST", "/v0/e/c/M", { "content-type": "application/json", "message-id": "m" }, '{"n":1}'); if (n > 1) return { status: a.status, body: a.text }; for (let k = 0; k < 70; k++) await to.ask("POST", "/v0/e/c/M", { "content-type": "application/json", "message-id": `o${k}` }, '{"n":2}'); throw new Error("lost"); });
+    const from = await served(code, "serveDurable", await program("lone-from", `contract G { message Go  protocol { initial I  I ? Go -> I } }\n${c}\nservice P { provides go: G  requires c: C  faults { dup 1 on c } }`, "component X for P { on go?Go { send c!M(1) } }"), { peers: { c: peer.url }, retryDelay: 5 }, { copies: () => false });
+    try {
+      await from.ask("POST", "/v0/e/go/Go", { "content-type": "application/json" }, "{}");
+      await until(() => from.told.length > 0);
+      await pause(150); // (some thirty hand-offs, for a sender that made one after each `retryDelay`)
+      const breaches = to.told.filter((t) => /breach a copy of .* not run \(Q10\)/.test(t)).length, unit = /500 runtime\.recorded_not_run.*the unit is (\S+) .*settleUnit/.exec(from.told[0] ?? "")?.[1];
+      f.ok(asked === 2 && inFlight(from) === 1 && from.told.length === 1 && unit !== undefined && breaches === 1 && to.rt.snapshot("e").variables.seen === 71, () => `${what}: ${asked} requests, ${inFlight(from)} in flight, the receiver took ${json(to.rt.snapshot("e").variables)} and told ${json(to.told.slice(0, 2))}, and the sender's host is told ${json(from.told.slice(0, 2))}`);
+      f.said = from.told[0] ?? "";
+    } finally { await from.close(); await to.close(); await peer.close(); }
+  }
+}
+
 /** a server that the test answers for. `on`: what it answers to its request of a number, whose messages these are, in a body of that size, on that conversation */
 interface Reply { status?: number; body: string; headers?: Record<string, string> }
 async function stub(on: (n: number, ms: { id: string }[], size: number, key: string) => Reply | Promise<Reply>): Promise<{ url: string; asked: () => number; joined(): Promise<number>; close(): Promise<void> }> {
@@ -519,7 +540,7 @@ const tookAll = (ms: { id: string }[]): string => json(ms.length > 1 ? { outcome
 
 const REFUSED = '{"outcome":"refused","deliveries":[{"outcome":"received"},{"outcome":"violation","violation":{"kind":"property"}}]}', VIOLATED = '{"outcome":"violation","violation":{"kind":"property"}}', NOT_RUN = '{"outcome":"error","code":"runtime.recorded_not_run"}';
 /** The words of `serveHttp` have no fencing headers, so anything on the way can say them. They are taken only where `serveHttp` can have said them: on a port on which no VIZ store has answered by then, and in the form that it
- *  gives them. By `runtime.recorded_not_run` a unit of several messages is held; by "refused", of a unit whose last delivery is a violation, and "violation", of a message alone, it is known that nothing was taken, and the next try is
+ *  gives them. By `runtime.recorded_not_run` a unit is held, of one message too; by "refused", of a unit whose last delivery is a violation, and "violation", of a message alone, it is known that nothing was taken, and the next try is
  *  no copy. Anywhere else such a 500 says nothing, as any other, and the unit is handed again as one that may have come. `peer`: when the answer of a VIZ store to another conversation comes, before the unit or while its request is under way */
 async function bare(code: Code, f: Fails): Promise<void> {
   const [service, component] = [`type K = opaque
@@ -528,7 +549,7 @@ contract Adm { message Ask(k: K)  protocol { initial I  I ? Ask -> I } }
 service S { requires c: C max 5  provides adm: Adm }`, "component X for S { on adm?Ask(k) { send c[k]!M  send c[k]!N } }"];
   type As = "held" | "not taken" | "unknown";
   const rows: { several: boolean; says: string; as: As; peer?: string; status?: number; headers?: Record<string, string>; what?: string }[] = [
-    { several: true, says: NOT_RUN, as: "held" }, { several: false, says: NOT_RUN, as: "unknown" }, { several: true, says: NOT_RUN, peer: "before", as: "unknown" }, { several: true, says: NOT_RUN, peer: "under way", as: "unknown" },
+    { several: true, says: NOT_RUN, as: "held" }, { several: false, says: NOT_RUN, as: "held" }, { several: true, says: NOT_RUN, peer: "before", as: "unknown" }, { several: false, says: NOT_RUN, peer: "before", as: "unknown" }, { several: true, says: NOT_RUN, peer: "under way", as: "unknown" },
     { several: true, says: NOT_RUN, headers: { "viz-store": "R" }, what: "half of the fencing headers", as: "unknown" },
     { several: true, says: REFUSED, as: "not taken" }, { several: false, says: VIOLATED, as: "not taken" }, { several: true, says: REFUSED, peer: "before", as: "unknown" }, { several: true, says: REFUSED, peer: "under way", as: "unknown" }, { several: false, says: VIOLATED, peer: "before", as: "unknown" },
     { several: true, says: REFUSED, headers: { "viz-store": "R" }, what: "half of the fencing headers", as: "unknown" }, { several: true, says: REFUSED, status: 502, as: "unknown" }, { several: false, says: VIOLATED, status: 502, as: "unknown" },
@@ -552,7 +573,7 @@ service S { requires c: C max 5  provides adm: Adm }`, "component X for S { on a
       await until(() => (as === "held" ? s.told.length > 0 : inFlight(s) === 0));
       await pause(60); // (some ten hand-offs, for a sender that made one after each `retryDelay`)
       const held = s.told.length === 1 && s.told[0].includes("500 runtime.recorded_not_run") && s.told[0].includes("settleUnit");
-      f.ok(other === (peer ? 1 : 0) && (as === "held" ? mine === 1 && inFlight(s) === 2 && held && unknown === 1 : mine === 2 && inFlight(s) === 0 && !s.told.length && unknown === (as === "unknown" ? 1 : 0)), () => `${what}: ${mine} requests of it and ${other} of the other, ${inFlight(s)} in flight, ${unknown} times unknown, and the host is told ${json(s.told)}; and it is ${as}`);
+      f.ok(other === (peer ? 1 : 0) && (as === "held" ? mine === 1 && inFlight(s) === (several ? 2 : 1) && held && unknown === 1 : mine === 2 && inFlight(s) === 0 && !s.told.length && unknown === (as === "unknown" ? 1 : 0)), () => `${what}: ${mine} requests of it and ${other} of the other, ${inFlight(s)} in flight, ${unknown} times unknown, and the host is told ${json(s.told)}; and it is ${as}`);
     } finally { await s.close(); await server.close(); }
   }
   f.said = `${rows.length} answers`;
@@ -744,12 +765,13 @@ async function over(code: Code, f: Fails): Promise<void> {
   }
 }
 
-const GATES = { same, clients, records, turned, despite, brief, cut, held, bare, refusals, read, judged, over, large, apart };
+const GATES = { same, clients, records, turned, despite, brief, cut, held, lone, bare, refusals, read, judged, over, large, apart };
 type Gate = keyof typeof GATES;
 const WHAT: Record<Gate, string> = {
   same: "serveHttp answers a unit as serveDurable does, tells its host the same and leaves the same", clients: "a client that is no durable runtime is answered as before, to the byte; a durable sender with 200, and from its record",
   records: "a unit that is on record in part: the rest runs, and no message runs again", despite: "what throws once a step is taken: the answer says what was taken, and is kept, and the host is told",
   turned: "the message that turns a unit away is the last one of its answer", cut: "a connection that is cut: the unit is taken once, in its order, and nobody is told of a loss or a copy", large: "a unit larger than its receiver takes is lost whole, and its sender is told",
+  lone: "a message alone whose record has gone at a serveHttp: it is handed once more, and the sender's host is told how the wait ends",
   held: "a unit of which its receiver has a later message on record, and not an earlier one: it is handed once, and the sender's host is told how the wait ends",
   bare: "a 500 with no fencing headers and a word of serveHttp: it is taken only where serveHttp can have said it",
   refusals: "a step that serveHttp refuses at each try: no copy is counted, nothing is given up, and the sender's host is told once how the wait ends",
@@ -793,10 +815,10 @@ const MUTATIONS: Mu[] = [
   mu("apart", "http.ts", "a host is not told what a 404 to a unit can mean", "!r.from && several && (r.status === 404 || r.status === 405) ?", "false ?"),
   mu("apart", "http.ts", "a host is told so of a message alone too", "!r.from && several && (r.status === 404", "!r.from && (r.status === 404"),
   mu("apart", "http.ts", "a host is told so of every answer", "several && (r.status === 404 || r.status === 405) ?", "several ?"),
-  mu("held", "http.ts", "a unit that serveHttp cannot answer is handed again for ever", "=== RECORDED_NOT_RUN && (r.from || (several && ofServeHttp(r)))) {", "=== RECORDED_NOT_RUN && r.from) {"),
+  mu("held", "http.ts", "a unit that serveHttp cannot answer is handed again for ever", "=== RECORDED_NOT_RUN && (r.from || ofServeHttp(r))) {", "=== RECORDED_NOT_RUN && r.from) {"),
   mu("held", "http.ts", "every 500 with no fencing headers holds its unit", "if (r.status === 500 && codeOf(r) === RECORDED_NOT_RUN && (r.from ||", "if (r.status === 500 && (r.bare || codeOf(r) === RECORDED_NOT_RUN) && (r.from ||"),
-  mu("bare", "http.ts", "a message alone is held by the word of serveHttp, which never says it of one", "(r.from || (several && ofServeHttp(r)))) {", "(r.from || ofServeHttp(r))) {"),
-  mu("bare", "http.ts", "a unit is held by that word on a port on which a VIZ store answers", "(several && ofServeHttp(r)))) {", "(several && r.bare))) {"),
+  mu("lone", "http.ts", "a message alone is not held by the word of serveHttp, and is handed again for ever", "(r.from || ofServeHttp(r))) {", "(r.from || (several && ofServeHttp(r)))) {"),
+  mu("bare", "http.ts", "a unit is held by that word on a port on which a VIZ store answers", "(r.from || ofServeHttp(r))) {", "(r.from || r.bare)) {"),
   mu("bare", "http.ts", "the same, where that store has answered since the request left", "r.bare && runtime.peerOn(h.entity, h.queue.port) === undefined;", "r.bare && h.peer === undefined;"),
   mu("bare", "http.ts", "an answer with half of the fencing headers is a serveHttp's", "r.bare && runtime.peerOn(h.entity, h.queue.port) === undefined;", "!r.from && runtime.peerOn(h.entity, h.queue.port) === undefined;"),
   mu("bare", "http.ts", "the refusal of a step is believed on a port on which a VIZ store answers", "textOf(r), several) && ofServeHttp(r);", "textOf(r), several);"),
