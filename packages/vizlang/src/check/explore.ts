@@ -2,11 +2,11 @@ import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
 import { instanceWarnings } from "./instances.js";
 import { EVEN, twoLoopsOf } from "./two-loops.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RPort, RService, RType, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
+import { RPort, RService, RType, TRUNCATED, Value, answeredName, isFinal, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
-import { answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
+import { acksLater, answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
@@ -71,7 +71,7 @@ export function faultBudgets(service: RService): FaultBudget[] {
 }
 
 /** What a proof assumes of the parts around the component that the program does not say */
-export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time" | "kept_until_answered" | "instances_apart_at_peer"; ports: string[]; text: string }
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time" | "kept_until_answered" | "instances_apart_at_peer" | "log_in_order" | "log_gap_told" | "append_taken"; ports: string[]; text: string }
 
 /** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
  *  each delivery of a message meets the state that the ones before it left (A5). Its runs have no copy, and no answer to another message,
@@ -89,7 +89,8 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
   const timely = service.ports.filter((p) => has(p.name) && answersInStep(impl, p.name, !!p.dedup)).map((p) => p.name);
   const counted = dead.length === ports.length ? " or has made its last delivery" : dead.length ? `, or on ${dead.join(", ")} has made its last delivery` : "";
-  const required = impl.declaration().per ? service.ports.filter((p) => !p.provided).map((p) => p.name) : [];
+  // (a log that the component appends to gives nothing back: what two instances write there is for its readers, "Logs" in docs/spec.md)
+  const required = impl.declaration().per ? service.ports.filter((p) => !p.provided && !p.append).map((p) => p.name) : [];
   return [...(ports.length ? [{ assumption: "broker_places" as const, ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key" as const, ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
     { assumption: "one_request_per_key" as const, ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
@@ -99,7 +100,24 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
     ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : []),
     { assumption: "kept_until_answered" as const, ports, text: `the broker behind ${ports.join(", ")} keeps each message that it has delivered until it takes the Ack${counted}: it does not remove one before, for its age, for want of space, by a purge${dead.length < ports.length ? " or after a number of deliveries that the program does not declare" : ""}, unless no other message of its key follows` }] : []),
-    ...(required.length ? [{ assumption: "instances_apart_at_peer" as const, ports: required, text: `the peer of ${required.join(", ")} keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there` }] : [])];
+    ...(required.length ? [{ assumption: "instances_apart_at_peer" as const, ports: required, text: `the peer of ${required.join(", ")} keeps the conversations of two instances of the component apart, also where both use the same key or the port has no key: each instance has its own run of the contract there` }] : []),
+    // `log on p`: its own rows, after those of a broker
+    ...logAssumptions(service)];
+}
+
+/** `log on p` (docs/spec.md, "Logs"): what it asks beside the rows of a broker. The verdict rests on the first row alone. Without the others every property that is
+ *  proved still holds, and a message can be missing, come twice or wait for ever: what a log is used for, which no property of the component can say */
+function logAssumptions(service: RService): Assumption[] {
+  const read = service.ports.filter((p) => service.broker && Object.hasOwn(service.broker, p.name) && service.broker[p.name].log), names = (ps: RPort[]) => ps.map((p) => p.name);
+  const told = names(read.filter((p) => p.contract.messages.has(TRUNCATED))), whole = names(read.filter((p) => !p.contract.messages.has(TRUNCATED))), out = names(service.ports.filter((p) => p.append));
+  const own = "VIZ's own log does this by itself; with another log, its adapter has to";
+  return [
+    ...(read.length ? [{ assumption: "log_in_order" as const, ports: names(read), text: `the reader of the log behind ${names(read).join(", ")} hands over the messages of a key in their order, each one that fits the contract, and the next only after the Ack of the one before. A message that the component has had is kept until its Ack, also when the log removes it, and nothing else of its key comes before: after a Nack, a deferral, a restart, a change of reader, or a time without an Ack, it is that message that comes again. An answer counts only for the last delivery that the component has had: once it has had a message again, an answer to an earlier delivery changes nothing, and settles as lost. A delivery that was rejected or deferred is none. The proof rests on this. ${own}` },
+      { assumption: "log_gap_told" as const, ports: names(read), text: `the reader of the log behind ${names(read).join(", ")} passes no message over, takes none as done without its Ack, and lets no key wait for another, except for a place at the port (max) or for room in a log. ${[
+        ...(told.length ? [`On ${told.join(", ")}, where messages of a key are missing, or one cannot be taken, it hands over ${TRUNCATED} in their place: one for all that are missing by then, no message in two of them, and only for messages that the component has not had`] : []),
+        ...(whole.length ? [`The log behind ${whole.join(", ")}, whose contract has no ${TRUNCATED}, removes no message that the component has not had`] : [])].join(". ")}. No property rests on this; without it a message can be missing, come twice or wait for ever. ${own}` }] : []),
+    ...(out.length ? [{ assumption: "append_taken" as const, ports: out, text: `the log behind ${out.join(", ")} takes each message that the component sends there, once, and those of a key in their order; until then there is room for what waits, and the proof looks for no failure that only the wait makes: a full queue there, too many conversations that are over and wait to be taken, and a message that begins a key's next conversation in the step in which the last one ended. ${service.time ? "Only what is proved of a time rests on this: while there is no room the step that appends waits, and a `within` can be broken and a timer be later than its lag, which the runtime tells" : "No property rests on this"}; without it a message can be missing or come twice. VIZ's own log in the same store takes it in the commit of the step; with one in another store, or another log, whoever connects it keeps the message until it is taken` }] : []),
+  ];
 }
 
 /** Why nothing is proved on port `p` with a broker, or null (docs/design/f9-redelivery-proof.md, 4.3): the step function follows the client's side of a
@@ -124,9 +142,10 @@ function withoutProof(service: RService, r: CheckResult, maxStates: number): Che
   if (r.result !== "proved" || !searchHooks.closed) return r;
   const at = service.ports.filter((p) => service.broker && Object.hasOwn(service.broker, p.name)).flatMap((p) => { const why = clientGoesOn(p); return why ? [`port '${p.name}', contract '${p.contract.name}': ${why}`] : []; });
   if (!at.length) return r;
+  const words = [...new Set(Object.values(service.broker!).map((b) => (b.log ? "'log'" : "'redeliver'")))].sort().reverse();
   return {
     result: "inconclusive", states: r.states, max_states: maxStates, ...(r.ms !== undefined ? { ms: r.ms } : {}), code: "limit.broker_client_side", ...(r.acceleration ? { acceleration: r.acceleration } : {}),
-    reason: `no failure was found, and nothing is proved: with 'redeliver', what a client may still send in a conversation after the broker is done with its message is not followed whole (${at.join("; ")}). A larger budget does not help. For a proof, let the client send only in the initial state, let the component send only after it, and end the conversation with the Ack, sent when the work is done`,
+    reason: `no failure was found, and nothing is proved: with ${words.join(" and ")}, what a client may still send in a conversation after the broker is done with its message is not followed whole (${at.join("; ")}). A larger budget does not help. For a proof, let the client send only in the initial state, let the component send only after it, and end the conversation with the Ack, sent when the work is done`,
   };
 }
 
@@ -273,7 +292,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   // (the check took the search of the warnings too, where there is one: a contract with a timeout)
-  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...instanceWarnings(service, impl.declaration()), ...windowWarnings(service), ...loopWarnings(service)];
+  const timed = out.ms !== undefined && service.ports.some((p) => p.contract.timeouts?.size), t1 = timed ? Date.now() : 0, warnings = [...durableWarnings(service), ...instanceWarnings(service, impl.declaration()), ...windowWarnings(service), ...lateAckWarnings(service, impl), ...loopWarnings(service)];
   if (due) warnings.push(standingWarning(due));
   if (timed) out.ms! += Date.now() - t1;
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
@@ -301,6 +320,8 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
   const out: { text: string; code: WarningCode; values: Record<string, unknown> }[] = [];
   const dup = (name: string) => service.faults.list.some((f) => f.kind === "dup" && f.n !== 0 && f.ports.includes(name));
   for (const p of service.ports) {
+    // (a log: what the component appends is in it once, and an `Ack` is of the message that it names, `append_taken` and `answer_to_its_delivery`; and the log is no port for any of the three words)
+    if (p.append || (service.broker && Object.hasOwn(service.broker, p.name) && service.broker[p.name].log)) continue;
     if (!dup(p.name)) out.push({ text: `durable service '${service.name}': port '${p.name}' has no 'dup' budget; a crash after the commit sends the outputs again (faults { dup N on ${p.name} })`, code: "warning.durable_no_dup", values: { port: p.name } });
     if (p.provided && !p.dedup) out.push({ text: `durable service '${service.name}': 'provides' port '${p.name}' has no 'dedup'; after a crash the input comes again, and the inbox answers it (provides ${p.name}: … dedup)`, code: "warning.durable_no_dedup", values: { port: p.name } });
     // a provider with request clauses answers each request once by definition, and takes no 'idempotent' (item 9, RR4)
@@ -309,19 +330,38 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
   return out;
 }
 
+/** the fields of the client's messages whose value can have passed its window when the message comes again; `back`: those with a window that reaches back too */
+function passing(ct: RPort["contract"], back: boolean): { msg: string; field: string; instant: boolean }[] {
+  const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
+  return [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && (back || t.win.lo >= 0)) ? [{ msg: m, field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+}
+
 /** J13 (docs/design/f9-redelivery-proof.md): the ports whose broker sends a message again without end, though the runtime rejects it each time, once a value
- *  that it carries has passed its window. A date or a value of a timeline whose window reaches back is left out: its author chose how old a message may be. */
+ *  that it carries has passed its window. A date or a value of a timeline whose window reaches back is left out: its author chose how old a message may be. Not with
+ *  `log`: there such a message has its `Ack` as the only end (`type.log_window`), and one that is too old before the component has it is a gap. */
 export function windowWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
   return service.ports.flatMap(({ name, contract: ct }) => {
     const b = service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined;
+    if (b?.log) return [];
     if (!b?.redeliver || b.deadLetter !== undefined) return [];
-    const sent = new Set([...ct.trans.values()].flatMap((m) => [...m.keys()]).filter((k) => k.startsWith("?")).map((k) => k.slice(1)));
-    const all = [...ct.messages].filter(([m]) => sent.has(m)).flatMap(([m, { fields }]) => fields.flatMap(({ name: f, type: t }) => (t.k === "time" || ((t.k === "date" || t.k === "timeline") && t.win && t.win.lo >= 0) ? [{ field: `${m}.${f}`, instant: t.k === "time" }] : [])));
+    const all = passing(ct, false);
     if (!all.length) return [];
     // (no window of an instant reaches back, so where there is one only `dead_letter` ends the message)
     const back = all.every((x) => !x.instant) ? `, or give ${all.length > 1 ? "each of them" : "it"} a window that reaches back as far as the broker keeps a message` : "";
     return [{ code: "warning.window_redelivered" as const, values: { port: name, fields: all.map((x) => x.field) },
       text: `port '${name}': a message that comes again keeps its value of ${all.map((x) => `'${x.field}'`).join(", ")}. Once that has passed its window each delivery is rejected, without end, and the later messages of its key wait (faults { dead_letter N on ${name} }${back})` }];
+  });
+}
+
+/** `log on p`: the ports where the `Ack` of a message with a window can come in a later step, one that reaches back too: also that ends while the component works. A reader of a log of somebody else may have sent the message again by then. Each delivery is rejected once the value has passed its window, and
+ *  the `Ack` ends the message only if that reader counts no delivery that was rejected (docs/spec.md, "Logs"). VIZ's own log has nothing to send while the component has the message (`next` in docs/design/log-proof.md, 1.4). */
+export function lateAckWarnings(service: RService, impl: ComponentImpl): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
+  return service.ports.flatMap(({ name, contract: ct }) => {
+    if (!service.broker || !Object.hasOwn(service.broker, name) || !service.broker[name].log) return [];
+    const all = passing(ct, true), fields = all.map((x) => x.field);
+    if (!all.length || !acksLater(impl, name, all.map((x) => x.msg))) return [];
+    return [{ code: "warning.window_ack_later" as const, values: { port: name, fields },
+      text: `port '${name}': the Ack of a message with ${fields.map((x) => `'${x}'`).join(", ")} can come in a later step than the one that took the message. The reader of a log of somebody else can have sent the message again by then, and each delivery is rejected once that value has passed its window. If the reader takes the Ack for one to an earlier delivery, it settles it as lost, and the key stops for ever. Let such a reader count no delivery that was rejected, or let the component send the Ack in the step that takes the message. VIZ's own log does not send a message again while the component has it` }];
   });
 }
 

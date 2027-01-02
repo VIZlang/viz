@@ -1,10 +1,12 @@
 name: CI
 
 # A pull request has its own run; a push has one only where no pull request may follow it.
+# One into `review/**` is there to be read alone: its head is a release branch, whose push has run the same commit, and 20 jobs run at once.
 on:
   push:
     branches: [main, "release/**"]
   pull_request:
+    branches-ignore: ["review/**"]
 
 permissions:
   contents: read
@@ -50,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [general, long, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4, f9-runtime-1, f9-runtime-2, f9-runtime-3, f9-runtime-4, f9-runtime-5, broker-units-1, broker-units-2, broker-units-3, broker-units-4]
+        part: [general, long, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4, f9-runtime-1, f9-runtime-2, f9-runtime-3, f9-runtime-4, f9-runtime-5, broker-units-1, broker-units-2, broker-units-3, broker-units-4, log-engine-1, log-engine-2, log-engine-3, log-engine-4]
     runs-on: ubuntu-latest
     defaults:
       run:

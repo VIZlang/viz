@@ -15,7 +15,7 @@
     "build": "npm run build --workspace vizlang",
     "typecheck": "tsc --noEmit",
     "test": "npm run test --workspace vizlang",
-    "test:examples": "tsx test/examples/check-examples.ts",
+    "test:examples": "tsx test/examples/check-examples.ts && tsx test/examples/order-log.ts",
     "test:replay": "tsx test/replay/replay.ts",
     "test:conformance": "tsx test/conformance/conformance.ts --http && tsx test/conformance/adapter.ts && tsx test/conformance/examples.ts",
     "check": "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance",

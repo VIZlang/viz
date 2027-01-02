@@ -13,8 +13,13 @@
 // The tests of the brokers came after that (2026-12-28): the 180 mutations of test/f9-runtime.ts take 68 minutes on a laptop, those of
 // test/broker-units.ts 17, so the first is split too, and the others are beside its parts. Two days later (2026-12-30) the mutations of
 // test/broker-units.ts took 50 minutes there, and the part `general` 55, of a run of 77: so that test is split in four, and the longest
-// tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. Each run of a
-// part ends with the time of each test, to choose the numbers and the lists again.
+// tests of `general` are beside its parts and those of test/f9-runtime.ts, for parts of 20 to 27 minutes. The tests of the native log
+// (2027-01-01) have four parts of their own, of six minutes at the most each on a laptop: a fourth of test/log-engine.ts --quick takes 1.8 to 3.3
+// there, test/log-store.ts --quick 1.7, log-bind.ts 1, log-rules.ts 1.3, test/examples/order-log.ts 1.4, log-host.ts 1.7, log-serve.ts 2.6 and
+// log-programs.ts 2.2. The full forms are in .github/workflows/sweep.yml.
+// The first run on GitHub had them through in 2 to 7 minutes, and the slowest parts took 41, 40 and 39 (2027-01-02); so the longest tests beside other parts and of `general` are beside these now,
+// for parts of 31 minutes at the most: that is test/f9-runtime.ts --shard 1/5 alone, and nearly the one long test. Each run of a part ends with the time of each test, to choose the
+// numbers and the lists again.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,21 +30,27 @@ import { testCommands, type Command } from "./test-commands.js";
 export interface Part { name: string; commands: Command[] }
 /** a test that is split, by its `--shard K/N`; the name of its parts; and how many */
 export interface Split { test: string; name: string; parts: number }
-export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name: "durable-runtime", parts: 4 }, { test: "test/f9-runtime.ts", name: "f9-runtime", parts: 5 }, { test: "test/broker-units.ts", name: "broker-units", parts: 4 }];
+export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name: "durable-runtime", parts: 4 }, { test: "test/f9-runtime.ts", name: "f9-runtime", parts: 5 }, { test: "test/broker-units.ts", name: "broker-units", parts: 4 },
+  { test: "test/log-engine.ts", name: "log-engine", parts: 4 }];
 /** the tests of the part `long`, with whatever options they are run */
 export const LONG: readonly string[] = ["test/differential/run-timed.ts"];
 /** the tests run beside a part of a split one, by the name of the part, with whatever options they are run */
 export const BESIDE: Readonly<Record<string, readonly string[]>> = {
-  "durable-runtime-2": ["test/durable-l0.ts", "test/tz-host.ts"],
+  "durable-runtime-2": ["test/tz-host.ts"],
   "durable-runtime-3": ["test/honest-peers.ts"],
   "durable-runtime-4": ["test/frontend.ts", "test/conformance/conformance.ts"],
-  "f9-runtime-1": ["test/peer-worlds.ts"],
-  "f9-runtime-2": ["test/broker-ledger.ts", "test/brokers-orbit.ts"],
+  "f9-runtime-2": ["test/brokers-orbit.ts"],
   "f9-runtime-3": ["test/broker-answers.ts", "test/broker-small.ts", "test/broker-closed.ts", "test/broker-lemma-c.ts"],
-  "f9-runtime-4": ["test/broker-lemmas.ts", "test/brokers-native.ts", "test/store-folder.ts"],
+  "f9-runtime-4": ["test/broker-lemmas.ts", "test/brokers-native.ts"],
+  "f9-runtime-5": ["test/broker-ledger.ts"],
+  "broker-units-1": ["test/peer-worlds.ts"],
   "broker-units-2": ["test/request-faults.ts", "test/host-hooks.ts"],
   "broker-units-3": ["test/timeline-zones.ts", "test/frontend-durable.ts", "test/frontend-http.ts", "test/http-sender.ts"],
   "broker-units-4": ["test/parallel.ts", "test/encode-timed.ts"],
+  "log-engine-1": ["test/log-store.ts", "test/log-host.ts"],
+  "log-engine-2": ["test/log-rules.ts", "test/examples/order-log.ts", "test/log-bind.ts", "test/store-folder.ts"],
+  "log-engine-3": ["test/log-serve.ts", "test/unit-http.ts", "test/openapi.ts", "test/log-reader.ts", "test/two-loops.ts"],
+  "log-engine-4": ["test/log-programs.ts", "test/durable-l0.ts", "test/log-durable.ts"],
 };
 
 export function partsOf(all: readonly Command[], split = SPLIT, long = LONG, beside = BESIDE): Part[] {

@@ -2188,6 +2188,15 @@ export class Semantics {
     let c: Conv | undefined = cs[this.convIndex(done, j, key)];
     const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
+    if (pj.append) { // `log on p`, W1: the log takes the message in this step, so no queue has it; and a conversation that is over takes no place
+      const over = tj === pj.contract.initial || final(pj.contract, tj);
+      if (!c && !over) {
+        if (cs.length >= this.max(j)) return { k: "too_many_conversations", ev };
+        cs.push(c = { k: key, o: 1, mv: tj, ev: tj, ci: [], co: [], last: null });
+      }
+      if (c) { if (over) cs.splice(cs.indexOf(c), 1); else c.mv = c.ev = tj; }
+      return { k: "ok", ev };
+    }
     if (!c || c.o === 0) {
       if (cs.filter((x) => x.o === 1).length >= this.max(j)) return { k: "too_many_conversations", ev };
       if (!c) { c = { k: key, o: 1, mv: pj.contract.initial, ev: pj.contract.initial, ci: [], co: [], last: null }; cs.push(c); }
