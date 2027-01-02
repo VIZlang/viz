@@ -200,9 +200,12 @@ export class Engine implements Store {
   readonly left = new Map<string, unknown>();
   /** why the last compaction is to be made later; and how many were put off */
   hindered: unknown;
-  /** The segments that something else has deleted, and that no snapshot covers: no start reads the log without them. This run has in its memory what they said, so a compaction makes up for them. `bodies`: how many records have their bodies there,
-   *  where the second name is gone too: of these it has the hashes alone */
-  readonly missing = new Map<string, { file: string; bodies: number }>();
+  /** The segments that something else has deleted, and that no snapshot covers: no start reads the log without them. This run has in its memory what they said, so a compaction makes up for them */
+  readonly missing = new Set<string>();
+  /** Of each file of bodies that something else has deleted, and that has no name left, how many records have their bodies there: this run has the hashes of these alone, and no start takes the folder without that file */
+  readonly gone = new Map<string, number>();
+  /** The segments whose bodies could not be read by their second name when it was looked at last, each with the error: the first name may be the last one that they have, so it stays */
+  readonly only = new Map<number, unknown>();
   private tries = 0;
   /** how many segments that the base covers are there still: one that is held up keeps those after it */
   kept = 0;
@@ -376,9 +379,9 @@ export class Engine implements Store {
     this.left.delete(name);
     return true;
   }
-  /** counts the segments that a base of `m` covers and that are there still, of those listed before the deletions */
-  private keeps(names: string[], m: number): void {
-    const covered = nums(names, SEG_RE).filter((k) => k <= m), at = covered.findIndex((k) => this.left.has(segName(k)));
+  /** Deletes the segments that a base of `m` covers, of these names, in increasing order (E2): one that is held up keeps those after it, and so does one that may be the last name of its bodies (`only`). Counts those that stay */
+  private sheds(names: string[], m: number): void {
+    const covered = nums(names, SEG_RE).filter((k) => k <= m), at = covered.findIndex((k) => this.only.has(k) || !this.drop(segName(k)));
     this.kept = at < 0 ? 0 : covered.length - at;
   }
   /** What was left and has no order: temporary files, reserves and the marks of runs before this one (the files of the log, and the second names, are listed again by each compaction) */
@@ -606,8 +609,7 @@ export class Engine implements Store {
     // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
     // generations (a lower run that was writing one is fenced: its link fails)
     const names = this.fs.list();
-    for (const k of nums(names, SEG_RE)) if (k <= log.M && !this.drop(segName(k))) break; // in increasing order (E2)
-    this.keeps(names, log.M);
+    this.sheds(names, log.M);
     for (const m of nums(names, BASE_RE)) if (m < log.M) this.drop(baseName(m));
     for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.drop(name); }
     for (const k of nums(names, ROOM_RE)) if (k < h) this.drop(`ROOM-${k}`);
@@ -621,26 +623,35 @@ export class Engine implements Store {
   /** The second names, once the log is read. A segment in which a log has a body has one: it was made before the first body was written, and gets it again from the first name if something else deleted it. One of a segment in which
    *  none has is of no more use. `base`: the last segment that the snapshot covers; `names`: those that were there when this start found itself to be the `last` run. False: it is not any more */
   private named2(files: Map<number, Bodies>, base: number, names: string[], last: () => boolean): boolean {
-    let linked = false;
-    for (const [n, b] of files) {
-      b.named = b.count > 0;
-      if (b.named && !names.includes(bodyName(n))) {
-        const gone = (): EngineError => damage(`${bodyName(n)} is gone: ${b.count} records of the logs have their bodies there`);
-        if (!names.includes(segName(n))) throw gone();
-        try { this.fs.link(segName(n), bodyName(n)); } catch (e) {
-          // (another start may do the same at this moment: one before this one that was held up, or a later one, which then deletes the first name too. It is the same file: nobody gives this name to another one)
-          if (!["EEXIST", "ENOENT", "EPERM"].includes(codeOf(e) ?? "")) throw e;
-          if (!last()) return false;
-          if (!this.fs.exists(bodyName(n))) throw codeOf(e) === "ENOENT" ? gone() : e;
-        }
-      }
-      // (the first name goes soon, where the snapshot covers the segment: by then the second one has to be on the disk, also one that another start gave it a moment ago)
-      if (b.named && (!names.includes(bodyName(n)) || (n <= base && names.includes(segName(n))))) linked = true;
-      if (b.count === 0 && n <= base) files.delete(n);
-    }
-    if (linked) this.fs.syncDir();
+    const again = this.seconds(files);
+    // (another start may do the same at this moment: one before this one that was held up, or a later one, which then deletes the first name too)
+    if ((this.only.size > 0 || this.gone.size > 0) && !last()) return false;
+    for (const [name, count] of this.gone) throw damage(`${name} is gone: ${count} records of the logs have their bodies there`);
+    for (const [n, e] of this.only) if (!this.fs.exists(bodyName(n))) throw e;
+    for (const [n, b] of files) { b.named = b.count > 0; if (!b.named && n <= base) files.delete(n); }
+    // (the first name goes soon, where the snapshot covers the segment: by then the second one has to be on the disk, also one that another start gave it a moment ago)
+    if (again || nums(names, SEG_RE).some((n) => n <= base && files.get(n)?.named)) this.fs.syncDir();
     for (const n of nums(names, BODY_RE)) if (!files.get(n)?.named) this.drop(bodyName(n));
     return true;
+  }
+  /** Looks at each file in which bodies are, by its second name, before a first name goes. The file is opened for that: on Windows a name that was deleted is in the list until nobody has the file open. One that is not there is made again from the first name:
+   *  it is the same file, and nobody gives this name to another one. Where that cannot be: no name is left (`gone`), or it is not known (`only`). Whether one was made, which is then to be synced */
+  private seconds(files: Map<number, Bodies>): boolean {
+    let again = false;
+    this.only.clear(); this.gone.clear();
+    this.fs.release(); // (one that is open still would be read without its name)
+    for (const [n, b] of files) if (b.count > 0) {
+      const look = (): unknown => { try { this.fs.readAt(bodyName(n), 0, 1); return undefined; } catch (e) { if (codeOf(e) === undefined) throw e; return e; } };
+      if (look() === undefined) continue;
+      try { this.fs.link(segName(n), bodyName(n)); again = true; } catch (e) {
+        if (codeOf(e) === undefined) throw e;
+        const now = look(); // (another start may have made it at this moment)
+        if (now === undefined) continue;
+        if (codeOf(now) === "ENOENT" && codeOf(e) === "ENOENT") this.gone.set(bodyName(n), b.count); else this.only.set(n, codeOf(now) === "ENOENT" ? e : now);
+      }
+    }
+    this.fs.release();
+    return again;
   }
 
   /** the fence's creation (durable-op6.md 4.2): list the segments; if the highest has a generation not below `h`,
@@ -894,14 +905,15 @@ export class Engine implements Store {
   private trim(n: number, any = false): void {
     const b = this.files.get(n)!;
     if (!b.rest && !any) return;
-    try { this.fs.cut(n > this.covered ? segName(n) : bodyName(n), b.size); b.rest = 0; }
-    catch (e) {
+    // (both are names of one file: where something else has deleted the first one, the other one holds the bytes still)
+    for (const name of n > this.covered ? [segName(n), bodyName(n)] : [bodyName(n)]) try { this.fs.cut(name, b.size); b.rest = 0; return; } catch (e) {
       if (codeOf(e) === undefined) throw e;
       if (codeOf(e) !== "ENOENT") return;
-      b.rest = 0;
       // (or a later run has deleted it: the compaction finds that. The open one is the writer's check's)
-      if (n > this.covered && n !== this.n) this.missing.set(segName(n), { file: bodyName(n), bodies: b.count && !this.fs.exists(bodyName(n)) ? b.count : 0 });
+      if (name === segName(n) && n !== this.n) this.missing.add(name);
     }
+    b.rest = 0;
+    if (b.count && n !== this.n) this.gone.set(bodyName(n), b.count);
   }
   /** the next segment, whose first frame says where this one ends; `full`: there is no room for it */
   private rolled(): "ok" | "fenced" | "full" {
@@ -1096,13 +1108,15 @@ export class Engine implements Store {
       const tmp = this.tmp(`${baseName(n)}${this.tries ? `.${this.tries}` : ""}`, this.g);
       const first = encodeFrame(FT.SEG, "", head as unknown as Json).length;
       let snap: Buffer, fd: number;
+      // (what makes up for a file that is gone takes the reserve too, which is made again after it, whatever came of it)
+      const gave = this.missing.size > 0 && !this.cramped;
       this.linked = false;
       try {
         snap = this.snapshot(n);
         this.need = snap.length; this.sized = { bytes: snap.length, many: this.idx.many() };
-        const more = this.cramped && !this.missing.size ? this.toMove(snap.length + first) : 0; // (what makes up for a file that is gone is not for the room)
+        const more = this.cramped && !this.missing.size ? this.toMove(snap.length + first) : 0; // (and it is not made for the room)
         if (more === null) return "later";
-        if (this.cramped) this.gives();
+        if (this.cramped || gave) this.gives();
         this.fs.create(tmp, snap);
         if (more && !this.fits(first + more)) { this.drop(tmp); this.tries++; return this.lacks(snap.length + first + more); }
         fd = this.newSegment(n + 1, head, this.g);
@@ -1112,7 +1126,9 @@ export class Engine implements Store {
         this.twin = twin;
         this.hindered = e;
         this.tries++;
-        return this.lacks(this.need + first);
+        if (gave) this.reserve();
+        // (a step that gives room back waits for what it lacks itself, and this is none of these)
+        return this.missing.size ? "later" : this.lacks(this.need + first);
       }
       if (fd < 0) { this.drop(tmp); return this.fenced(), "fenced"; }
       if (!this.stillNamed()) { this.shut("made"); this.drop(tmp); return this.fenced(), "fenced"; } // the roll's check, after the link
@@ -1124,11 +1140,11 @@ export class Engine implements Store {
         if (codeOf(e) === "ENOENT") return this.fenced(), "fenced"; // a higher run removed the temporary file
         throw e;
       }
+      this.seconds(this.files); // (where something else has deleted the second name of bodies, their first one is the last that they have)
       this.fs.syncDir();
       this.drop(tmp);
       const names = this.fs.list();
-      for (const k of nums(names, SEG_RE)) if (k <= n && !this.drop(segName(k))) break; // in increasing order (E2): one that is held up keeps those after it
-      this.keeps(names, n);
+      this.sheds(names, n);
       for (const m of nums(names, BASE_RE)) if (m < n) this.drop(baseName(m));
       this.covered = n; this.moving = [];
       this.freed();
@@ -1136,7 +1152,7 @@ export class Engine implements Store {
       for (const k of nums(names, BODY_RE)) if (k <= n && !this.files.has(k)) this.drop(bodyName(k));
       this.based = snap.length; this.need = this.lack = 0;
       // (what is to be written again first needs the room)
-      if (this.cramped && !this.sizes().spare) this.reserve();
+      if (gave || (this.cramped && !this.sizes().spare)) this.reserve();
       this.hindered = undefined; this.missing.clear();
       return "ok";
     }));
