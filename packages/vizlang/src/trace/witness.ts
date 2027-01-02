@@ -458,7 +458,7 @@ export class Player {
     must(st.outcome !== "replayed" || !!this.sem.ports[q.i].dedup, "a copy is answered from a record on a port that keeps none");
     must(st.outcome !== "discarded" || !this.sem.ports[q.i].provided, "a copy is discarded on a port that the component provides");
     if (st.outcome === "replayed") this.again(q, st);
-    else if (st.outcome === "discarded") must(m.id !== undefined && (this.named.has(name) || this.met.has(name)) || this.sem.kind[q.i] === "exchange", "a copy is discarded of a message that did not come before");
+    else if (st.outcome === "discarded") must(m.id !== undefined && (this.named.has(name) || this.met.has(name)), "a copy is discarded of a message that did not come before");
     else {
       const p = this.sem.ports[q.i], kind = this.sem.kind[q.i], k = kind === "keyed" ? this.key(q).key! : kind === "inst" ? this.s.ik! : null, s = this.s, msg: Msg = { m: m.msg, a: m.values.map((v, n) => this.value(p.contract.messages.get(m.msg)?.fields[n]?.type, v)) };
       const c = kind === "plain" ? undefined : s.cv![q.i].find((x) => x.k === k), one: Conv = { ...(c ?? { k, o: 0, mv: p.contract.initial, ev: p.contract.initial, co: [], last: null }), ci: [msg] };

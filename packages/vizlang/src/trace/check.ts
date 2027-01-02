@@ -95,6 +95,7 @@ export class Search {
   /** by conversation: the messages it is to take, in order; the ids of those it took; the replies of each */
   private readonly ahead = new Map<string, { e: number; s: number; msg: string; copy: boolean }[]>();
   private readonly seen = new Map<string, Set<string>>();
+  /** by conversation: the ids of the messages that came and that it did not take, which the run may have or not */
   private readonly came = new Map<string, Set<string>>();
   /** what each message of a peer is, by conversation and name; and the reverse */
   private readonly words = new Map<string, string>();
@@ -767,7 +768,7 @@ export class Search {
       if (r.k !== "ok" || r.outcome !== "rejected") no("the component takes this message in the model", r.k === "ok" ? r.outcome : r.k, "rejected");
     } else if (st.outcome === "discarded") {
       if (p.provided) no("a copy is discarded on a port that the component requires only", undefined, "discarded");
-      if (!had && !(m.id !== undefined && this.came.get(q.id)?.has(m.id)) && this.sem.kind[q.i] !== "exchange") no("the message is discarded as a copy, and no step took the message before");
+      if (!had && !(m.id !== undefined && this.came.get(q.id)?.has(m.id))) no("the message is discarded as a copy, and no step took the message before");
     } else {
       const want = m.id === undefined ? undefined : this.records.get(`${q.id} ${m.id}`);
       if (!want || !p.dedup) no("the message is answered from a record, and no step took the message before");
@@ -778,19 +779,21 @@ export class Search {
       if (gate) throw new Rejected({ ...gate, at: q });
       if (w.K.px) w.K = { ...w.K, px: st.after!.px ?? [] };
     }
+    // (the run may leave out this step, and each one before it that had the message: it may then have the message for the first time later)
+    const only = st.outcome === "rejected" || (st.outcome === "discarded" && !had);
     if (this.o.early) this.before(w, [q], e, s);
     const Y = this.closed(w, q, e, s), ask = this.asks(w, q, e, s), X = [...this.of(w, q)];
     for (const y of Y) for (const [index, given, of] of this.given(w, q, y, st)) {
       const r = this.make(this.sets.put(w.K, q, given), this.action(act, index), st, () => false);
       if (r.k !== "ok" || r.outcome !== st.outcome) continue;
       const z = this.next(q, y, r.state, e, s, st.sent, ask, { index, took: of !== undefined ? { of, tag: this.inTag(q, m) } : undefined });
-      if (z) X.push(st.outcome === "rejected" && m.id !== undefined && !y.met.includes(m.id) && this.lastOf.get(`${q.id} ${m.id}`)! > e ? normal({ ...z, met: [...z.met, m.id].sort() }) : z);
+      if (z) X.push(only && m.id !== undefined && !y.met.includes(m.id) && this.lastOf.get(`${q.id} ${m.id}`)! > e ? normal({ ...z, met: [...z.met, m.id].sort() }) : z);
     }
     this.put(w, q, X);
     if (!w.tried) {
       this.valued(q, st);
       for (const x of st.sent) this.sent.set(this.outTag(x.ref ?? x.id), { at: q, e, copy: true, msg: x.msg });
-      if (m.id !== undefined) into(st.outcome === "rejected" ? this.came : this.seen, q.id, new Set()).add(m.id);
+      if (m.id !== undefined) into(only ? this.came : this.seen, q.id, new Set()).add(m.id);
     }
     if (!this.share(w)) this.noShare(w);
   }

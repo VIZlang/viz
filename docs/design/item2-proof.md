@@ -1362,6 +1362,7 @@ Each must fail the gate named (G6's discipline in durable-proof.md: a gate that 
 | a replay's copies with new ids (F1 unfixed, `replay-new-ids`) | G10: `rejected` at the replay; G11: W5 |
 | `hprev` over the whole state record read (I2-F5 unfixed) | G10 (i): every log with two commits on an instance is `malformed` W2; G11 as well (`trace-hprev-whole`: W2 on the gate's traces), and the store's own gate `ref` (`commit-hprev-whole`) |
 | the checker asks for no record of `dedup`, or takes a record with other answers, or without the later `Ack` of rule 12 | G10 (ii); and (i) for the last |
+| a message is discarded as a copy that no step had, or on a port that the component provides; one is answered from a record where the port keeps none; a run is held to have a message that was only rejected before its copy was discarded (3.1 (a)) | G10 (ii) |
 | the component part counts the `dedup` records the model does not keep (3.1) | G11 (vi): a settlement that drops a group by age changes the component part (`trace-dropped-records-counted`) |
 | the deletion rule without D3 | G11: a record deleted before its export is missing |
 | the exporter marks before `fsync`, or never | G11: an export cut before its sync, with commits since, loses a record; or the store releases nothing |
@@ -1400,18 +1401,18 @@ none of a run.
 *What `accepted` rests on, by itself* (`test/trace-witness.ts`). Soundness rests on `form.ts`, `says.ts` and
 `witness.ts` (3.5), and where the search makes the same mistake as they do, a test of the whole checker does not see it.
 So here the run that was found for a right trace is played against the trace with one change, and no search comes
-before it. The right traces are 106, of both runtimes, of the writer and by hand, with 450 entries. Each part of each
+before it. The right traces are 107, of both runtimes, of the writer and by hand, with 452 entries. Each part of each
 entry is changed in every way that its kind allows (another value, one that the state holds elsewhere, left out, put in,
 one less, one more, another order), and entries and steps are left out, doubled, exchanged and put together. Of the
 places of one kind in one trace, three are taken, the first, the last and one between (`--long`: each of them):
-43,850 changed traces. Four things are asked.
+44,023 changed traces. Four things are asked.
 
 1. *A change that is accepted is known.* Its kind is in the list `FREE`, each line with its reason: either the part is
    not compared (3.1), or it is compared and the changed trace has a run too. The second is not taken from the witness:
-   where the reference of 7.3 can judge, it has to say so (524 of the 2,956 that are accepted). A part that nothing looks at cannot hide, as its
+   where the reference of 7.3 can judge, it has to say so (541 of the 2,965 that are accepted). A part that nothing looks at cannot hide, as its
    change is accepted and is in no list. (A first form of this gate took the search's word for what is right, and had no list. So it did not see what neither of
    the two compared: `reason`, `replies`, the key of a message, the words of a refusal. The list is what it lacked.)
-2. *Each condition is needed.* Of the 130 conditions of `says.ts` and `witness.ts` each is taken out alone. For 126 there is then a
+2. *Each condition is needed.* Of the 131 conditions of `says.ts` and `witness.ts` each is taken out alone. For 127 there is then a
    changed trace that is taken and that was refused before. The other 4 are in the list `HELD`, with what holds them.
 3. *A fault of the search is told as one.* A run that the witness refuses gives `inconclusive` with `trace.replay`, for
    every right trace, and nothing else.
@@ -1425,24 +1426,24 @@ What was changed, by the part of the entry, and what became of it (`--table` has
 
 | changed | traces | malformed | refused | past the end | accepted |
 |---|---|---|---|---|---|
-| whole entries and steps: left out, twice, exchanged, put together, of another kind; a message that comes again, one name for two | 3,980 | 1,711 | 1,501 | 55 | 713 |
-| the act: its kind, port, key, timer, offsets | 3,225 | 1,801 | 1,395 | 26 | 3 |
-| the message that it takes: name, values | 1,857 | 672 | 1,147 | 17 | 21 |
-| its id and its key, and the broker's words on it | 1,489 | 122 | 794 | 30 | 543 |
-| the instant and the readings | 861 | 203 | 644 | 14 | 0 |
-| the outcome, the reason, `inferred`, `violated` | 1,467 | 927 | 523 | 9 | 8 |
-| the events | 4,872 | 1,422 | 3,383 | 67 | 0 |
-| the calls of externals | 887 | 338 | 539 | 5 | 5 |
-| the messages sent, and the replies | 4,102 | 1,545 | 2,385 | 39 | 133 |
-| the state after: variables, and the instance's key | 2,595 | 649 | 1,931 | 15 | 0 |
-| the state after: protocol states and conversations | 3,790 | 834 | 2,907 | 40 | 9 |
-| the state after: monitors and goals | 3,335 | 718 | 2,511 | 106 | 0 |
-| the state after: time, timers, dates, timelines | 2,098 | 411 | 1,658 | 29 | 0 |
-| the state after: records of `dedup`, and the memo | 1,747 | 559 | 1,120 | 17 | 51 |
-| a refused step, and its violation | 3,435 | 1,872 | 965 | 269 | 329 |
-| `settles`, `left`, `counted` | 2,361 | 2,048 | 52 | 25 | 236 |
-| `answered`, `breach`, `beyond`, `first`, `notes`, `readings` | 1,749 | 245 | 310 | 289 | 905 |
-| all | 43,850 | 16,077 | 23,765 | 1,052 | 2,956 |
+| whole entries and steps: left out, twice, exchanged, put together, of another kind; a message that comes again, one name for two | 4,005 | 1,724 | 1,514 | 55 | 712 |
+| the act: its kind, port, key, timer, offsets | 3,248 | 1,814 | 1,405 | 26 | 3 |
+| the message that it takes: name, values | 1,867 | 678 | 1,151 | 17 | 21 |
+| its id and its key, and the broker's words on it | 1,497 | 122 | 798 | 30 | 547 |
+| the instant and the readings | 865 | 203 | 648 | 14 | 0 |
+| the outcome, the reason, `inferred`, `violated` | 1,481 | 934 | 530 | 9 | 8 |
+| the events | 4,876 | 1,424 | 3,385 | 67 | 0 |
+| the calls of externals | 891 | 340 | 541 | 5 | 5 |
+| the messages sent, and the replies | 4,108 | 1,547 | 2,389 | 39 | 133 |
+| the state after: variables, and the instance's key | 2,613 | 653 | 1,945 | 15 | 0 |
+| the state after: protocol states and conversations | 3,805 | 836 | 2,920 | 40 | 9 |
+| the state after: monitors and goals | 3,345 | 722 | 2,517 | 106 | 0 |
+| the state after: time, timers, dates, timelines | 2,106 | 411 | 1,666 | 29 | 0 |
+| the state after: records of `dedup`, and the memo | 1,751 | 559 | 1,124 | 17 | 51 |
+| a refused step, and its violation | 3,437 | 1,874 | 965 | 269 | 329 |
+| `settles`, `left`, `counted` | 2,367 | 2,054 | 52 | 25 | 236 |
+| `answered`, `breach`, `beyond`, `first`, `notes`, `readings` | 1,761 | 247 | 313 | 290 | 911 |
+| all | 44,023 | 16,142 | 23,863 | 1,053 | 2,965 |
 
 ### 7.3 The bounded checks (PO4-B built with M6c; PO3-B with M6d)
 
@@ -1464,6 +1465,11 @@ timer.
   sets for each conversation and none of the Lemmas P, B and O, and shares only the step function with the checker.
   The checker must give the same answer and the same entry on traces of random runs, on those with one change, and on
   those of a component whose peers keep to no contract; a trace with too many states for it is counted and left out.
+  The same is asked of each outcome of a message on each of the 104 kinds of port that a service can have (each side,
+  kind of key, `request`, `dedup`, `dup`, `redeliver` and `order none`), where a step becomes one of each other outcome
+  and its message comes again with each. Both take `received` and `rejected` on every port, `discarded` only on one that
+  the component requires, `replayed` only on one it provides with `dedup` or `request`, and `refused` only on one it
+  provides with a `key` of the contract's, and no broker (which opens no conversation past `max`), and each of these somewhere.
   PO4-B is the evidence for Lemma C, which is argued above and not mechanized.
 - **PO3-B.** Compute `Runs_d(P)` and `R_d(P)` by the same enumeration, and the schedules the enumerator of the injector
   produces up to `d`, each compared as a whole run (its sequence of actions, every action with its port, key, index

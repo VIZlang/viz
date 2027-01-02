@@ -27,7 +27,7 @@ import type { Hidden, Item, Place } from "../src/trace/sets.js";
 import { Player as Plain, type Played } from "../src/trace/witness.js";
 import { load, semantics, type Pair } from "../../../test/conformance/harness.js";
 import { eachMutant } from "./mutant.js";
-import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, dated, enqueued, late, later, nacks, outside, programs, refused } from "./trace-programs.js";
+import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, dated, enqueued, late, later, nacks, outside, ports, programs, refused } from "./trace-programs.js";
 import { ledgerPrograms } from "./broker-ledger-programs.js";
 import type { Action, Ded, Msg, State, StepResult } from "../src/run/step.js";
 import { judged } from "./trace-reference.js";
@@ -104,7 +104,7 @@ function byHand(): Right[] {
     ...of({ ...asksFirst, name: "a handler that asks, and the host does not answer" }, 2, (es) => { for (const e of es) for (const v of e.refusal ? [e.refusal.violation, e.refusal.steps.at(-1)!.violation!] : []) { delete v.where; Object.assign(v, { host: true, code: "runtime.no_adapter", message: "no adapter for the external 'more'" }); } return chained(es); }),
     ...programs.filter((p) => p.name === "a broker with a dead letter").flatMap((p) => of(p, 2, (es) => { for (const st of es.flatMap(stepsOf)) if (st.outcome === "dead_letter") st.inferred = true; return chained(es); })),
     ...at("a late Ack that the broker took", BEHIND, LATE_ACK, 3), ...at("a late Ack that the broker took while the message was on its way again", BEHIND, LATE_ACK, 2), ...at("Nacks that pass a late Ack", nacks(2), PASSES), ...at("a Nack that passes a late Ack", { ...BEHIND, svc: BEHIND.svc.replace("redeliver on jobs", "redeliver on jobs, reorder 1 on jobs") }, BEFORE_J1),
-    ...broken(), ...full(), ...stopped(),
+    ...broken(), ...full(), ...stopped(), ...nameless(),
     ...programs.filter((p) => p.name === "a broker, and two conversations at its max").flatMap((p) => of(p, 2, enqueued)),
   ].filter((r) => !ONLY || r.name.includes(ONLY));
 }
@@ -129,6 +129,16 @@ function stopped(): Right[] {
     ...of("a port that answers a copy from its record", { ...ONCE, svc: ONCE.svc.replace("provides a: A ", "provides a: A dedup ") }, (pair) => given(pair, [none("m1"), none("m1")])).map((r): Right => ({ ...r, more: [stop(r, "a copy from its record, as one past the budget", past, 0)] })),
     ...of("a step after the range of the dates", DATED, () => [dated(DATED), outside(END)]), ...of("a request that may be due after the range of the dates", DUE, () => [dated(DUE), outside(END - 3_600_000)]),
   ];
+}
+/** An answer without a name that comes before it is asked for, twice, and is rejected each time; and the second as a copy, which only a name can tell */
+function nameless(): Right[] {
+  const p = ports.find((x) => x.name === "requires, no key")!, pair = load(p.svc, p.comp), es = given(pair, ["m1", "m2"].map((id): Given => ({ port: "a", msg: "Nack", values: [], id })));
+  for (const st of es.flatMap(stepsOf)) delete st.message!.id;
+  return right("an answer without a name that is rejected twice, by hand", pair, chained(es), true).map((r): Right => ({ ...r, more: [{ e: 1, kind: "a message without a name that is rejected, as a copy that is discarded", what: "entry 2", found: moved(r.found, 0, (e, s) => (e < 1 ? [e, s] : null)), entries: () => {
+    const xs = structuredClone(r.entries) as TraceEntry[], { reason: _r, ...st } = xs[1].steps![0];
+    xs[1].steps![0] = { ...st, outcome: "discarded" };
+    return xs;
+  } }] }));
 }
 /** A refused unit in which the component takes the message of a broker for which its port has no place: the client sends the one of '#2' again while '#1' has it. The step function takes that for
  *  an opening past `max`, and a broker's message waits until there is a place */
@@ -430,7 +440,8 @@ const FREE: { kind: RegExp; why: string; run?: true; n?: number; no?: number }[]
   { run: true, kind: /^steps\[\]\.sent\[\]\.answers\.stale /, why: "an answer may be late in the run before the runtime knows it" },
   { run: true, kind: /^steps\[\]\.after\.(cv\[\]|dd|px) ?.*in another order$/, why: "conversations and records are sets" },
   { run: true, kind: /^steps\[\]\.after\.(dd|px|px\[\]\.a\[\]) ?.*, (one less|one less from there on|one more|another)$/, why: "when the runtime forgets a record, or an answer about a value that is on its way only, is its own" },
-  { run: true, kind: /^a message again, (which is |of another name, which is (rejected|discarded \(required exchange\)))/, why: "a message may come again where the network copies or its sender repeats it, and is then answered from its record, or changes nothing" },
+  { kind: /^steps\[\]\.message\.id ?.*, put in$/, why: "a message without a name may have one that no other message has" },
+  { run: true, kind: /^a message again, (which is |of another name, which is rejected)/, why: "a message may come again where the network copies or its sender repeats it, and is then answered from its record, or changes nothing" },
   { run: true, kind: /^one name for two /, why: "two messages may be one that came twice, and two values may be the same" },
   { run: true, kind: /^the message before it again, from its record/, why: "where the record is there, the runtime may answer from it" },
   { kind: /^breach, left out$/, why: "the runtime says of its environment where it left the assumptions; an entry that does not say so is compared as any other" },
@@ -456,6 +467,7 @@ const COVER = new Set<string>([
   "a port that answers a copy from its record, by hand",
   "a step after the range of the dates, by hand",
   "a port that is full, by hand",
+  "an answer without a name that is rejected twice, by hand",
   "test/conformance/cases/frontend-keyed/component.viz, run 7 in process",
   "a Nack that passes a late Ack, by hand",
   "examples/htlc-deadline/component-assumes-growth.viz, run 2 in process",

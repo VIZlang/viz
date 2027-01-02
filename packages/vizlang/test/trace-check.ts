@@ -3,7 +3,7 @@
 //      corpus, of the broker's programs and of the small ones, written by test/trace-writer.ts;
 //   2. against every run of the model (PO4-B, test/trace-reference.ts): on short traces of small programs, as they were, with
 //      one change, and of components whose peers keep to nothing, the checker accepts and rejects as the reference does, and
-//      names the same entry;
+//      names the same entry; and, for each kind of port that a service can have, they take the same outcomes of a message (3.1);
 //   3. by hand: one trace, each change of it, and what is said of it; a trace whose form is broken is told apart, by its rule;
 //      (each condition of src/trace/says.ts and src/trace/witness.ts, which have the last word: test/trace-witness.ts)
 //   4. the cost of a long trace.
@@ -19,7 +19,7 @@ import { corpus } from "./broker-corpus.js";
 import { named, program } from "./broker-gates.js";
 import { ledgerPrograms } from "./broker-ledger-programs.js";
 import { chosen, eachMutant, type Mutation } from "./mutant.js";
-import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, change, dated, job, late as LATE, later, nacks, outside, programs, refused } from "./trace-programs.js";
+import { BEFORE_J1, BEHIND, DATED, DAY, DAY3, DUE, LATE_ACK, ONCE, PAIR, PASSES, TOKENS, asksFirst, change, dated, job, late as LATE, later, nacks, outcomes, outside, ports, programs, refused } from "./trace-programs.js";
 import { judged } from "./trace-reference.js";
 import { HEADER, chained, component, given, rng, settlement, text, unplayed, wild, write, type Given } from "./trace-writer.js";
 
@@ -67,6 +67,33 @@ function casesOf(p: typeof programs[number], seed: number, changes: number, most
   return out;
 }
 const cases = (seeds: number, changes: number, most: number): Case[] => programs.flatMap((p) => Array.from({ length: seeds }, (_x, n) => casesOf(p, n + 1, changes, most)).flat());
+
+/** Each outcome on each kind of port: a trace, and each change of `outcomes` once; and more traces until each outcome that a step of the port may have is one that both take. `apart`: where the two say different things; `other`: the ports of which
+ *  they take another outcome than they may, or never take one */
+function table(): { kinds: number; none: number; traces: number; takes: number; beyond: number; apart: string[]; other: string[] } {
+  const sum = { kinds: 0, none: 0, traces: 0, takes: 0, beyond: 0, apart: [] as string[], other: [] as string[] };
+  for (const p of ports) {
+    let pair: Pair;
+    // (the language has no such port: a broker on one that the component requires, records on one whose copies are discarded anyway, and so on)
+    try { pair = load(p.svc, p.comp); } catch { sum.none++; continue; }
+    sum.kinds++;
+    const took = new Set<string>(), had = new Set<string>(), here = (es: readonly TraceEntry[]): string[] => es.flatMap((e) => e.steps ?? []).flatMap((st) => (st.act.type === "deliver" && st.act.port === "a" ? [st.outcome] : []));
+    const ask = (what: string, es: TraceEntry[], to: string[]): void => {
+      const form = readTrace([{ name: "t", text: text(es) }], alone(pair.service)).k === "malformed", r = form ? null : judged(pair, es, 150);
+      if (r?.k === "big") { sum.beyond++; return; }
+      sum.traces++;
+      const want = !r ? "a trace of the form" : r.k === "rejected" ? `rejected at ${r.e + 1}` : r.end === undefined ? "accepted" : `stopped at ${r.end + 1} (dead_letter)`, got = form ? "malformed" : said(checkInstance(pair.service, pair.component, "one", es));
+      if (got !== want) sum.apart.push(`${p.name}, ${what}: ${got}, and not ${want}`); else if (r?.k !== "rejected") for (const o of to) took.add(o);
+    };
+    for (let seed = 1; seed <= 200 && (seed === 1 || p.takes.some((o) => !took.has(o))); seed++) for (const es of [write(pair, seed, { steps: 7, ...(seed % 2 ? {} : { units: true as const }) }).entries, given(pair, wild(pair, rng(seed), 4))]) {
+      if (es.length && (seed === 1 || here(es).some((o) => !took.has(o)))) ask(`trace ${seed}`, es, here(es));
+      if (seed === 1) for (const c of outcomes(es)) { const what = `${c.to}, ${c.what}`; if (c.port === "a" && !had.has(what)) { had.add(what); ask(what, c.entries, [c.to]); } }
+    }
+    sum.takes += took.size;
+    if (p.takes.some((o) => !took.has(o)) || [...took].some((o) => !(p.takes as string[]).includes(o))) sum.other.push(`${p.name}: ${[...took].sort().join(", ")}, and not ${[...p.takes].sort().join(", ")}`);
+  }
+  return sum;
+}
 
 // ---- 3. by hand
 
@@ -133,6 +160,16 @@ function byHand(): Case[] {
   from("a second copy of a message", SHOP, [buy, buy, ...late, buy], "rejected at 4");
   from("a second copy of a message, which the component rejects", SHOP, [buy, buy, buy], "accepted");
   from("a message that is rejected, and that the component would take", SHOP, [buy], "rejected at 1", (es) => { Object.assign(es[0].steps![0], { outcome: "rejected", reason: "protocol", events: [], sent: [] }); return es; });
+  // what came before, for a message that changes nothing (the table of 2 has each kind of port): it is a copy where the component requires the port and a step had it, also one that rejected it, and is answered from a record where the port keeps one
+  {
+    const port = (name: string) => ports.find((x) => x.name === name)!, as = (n: number, outcome: TraceStep["outcome"], sent: (es: TraceEntry[]) => TraceStep["sent"] = () => []) => (es: TraceEntry[]): TraceEntry[] => { const { reason: _r, ...st } = es[n].steps![0]; es[n].steps![0] = { ...st, outcome, events: [], externals: [], sent: sent(es), after: n ? es[n - 1].steps![0].after : st.after }; return es; };
+    const go = (id: string): Given => none(id, "adm", "Go"), nack = (id: string): Given => none(id, "a", "Nack"), yes = (id: string): Given => ({ ...none(id), values: [true] });
+    from("an answer that comes too early and is rejected, a copy of it, and the answer in its turn", port("requires, no key, request"), [nack("m1"), nack("m1"), go("m2"), nack("m1")], "accepted", as(1, "discarded"));
+    from("a copy that is discarded, of an answer in an exchange", port("requires, key exchange"), [go("m1"), nack("m2"), nack("m2")], "accepted", as(2, "discarded"));
+    from("a copy that is discarded in an exchange, and no step had its name", port("requires, key exchange"), [go("m1"), nack("m2"), nack("m3")], "rejected at 3", as(2, "discarded"));
+    from("a copy that is discarded on a port that the component provides", port("provides, no key, dup"), [yes("m1"), yes("m1")], "rejected at 2", as(1, "discarded"));
+    for (const [name, want] of [["provides, no key, dedup, dup", "accepted"], ["provides, no key, dup", "rejected at 2"]] as const) from(`a copy that is answered as from a record, on a port that it ${want === "accepted" ? "keeps" : "does not keep"} one of`, port(name), [yes("m1"), yes("m1")], want, as(1, "replayed", (es) => es[0].steps![0].sent.map((m) => ({ ...m, copy: true as const, ref: `${m.id}~again` }))));
+  }
   const before = BEFORE_J1.slice(0, -1);
   from(BEHIND.name, BEHIND, BEFORE_J1, "rejected at 5");
   from(`${BEHIND.name}, up to there`, BEHIND, before, "accepted");
@@ -618,6 +655,8 @@ if (!MUTATE) {
   // ---- 2
   const list = cases(LONG ? 60 : 8, LONG ? 4 : 2, LONG ? 3000 : 600), bad = list.flatMap((c) => wrong(c, LIB) ?? []), ok = list.filter((c) => /^(accepted|stopped)/.test(c.want)).length, stops = list.filter((c) => c.want.startsWith("stopped")).length, form = list.filter((c) => c.want === "malformed").length, no = list.length - ok - form;
   line(!bad.length && ok > 100 && no > 100, `${ok + no} short traces as the reference has them: ${ok - stops} accepted, ${stops} explained up to the same dead letter, and ${no} rejected at the same entry; ${form} more are malformed (${big} more have too many states for it)${bad.length ? `; ${bad.length} not:\n       ${bad.slice(0, 5).join("\n       ")}` : ""}`);
+  const each = table(), t0 = [...each.apart, ...each.other];
+  line(!t0.length && each.kinds === 104, `each outcome of a message on each of the ${each.kinds} kinds of port that a service can have (${each.none} more are none): of ${each.traces} traces, in which a step becomes one of each other outcome or its message comes again with each, the two say the same, and both take the ${each.takes} outcomes that they may and no other (${each.beyond} more have too many states for it)${t0.length ? `; ${t0.length} not:\n       ${t0.slice(0, 8).join("\n       ")}` : ""}`);
 
   // ---- 3
   for (const c of [...byHand(), ...forms()]) { const no = wrong(c, LIB); line(!no, no ?? `${c.name}: ${c.want}`); }
@@ -677,6 +716,10 @@ if (!MUTATE) {
     { name: "one state of each conversation is kept", file: C, from: "const X = set.list();\n    w.X.set", to: "const X = set.list().slice(0, 1);\n    w.X.set" },
     { name: "the faults are counted for each conversation alone", file: C, from: "if (use.some((n, r) => n > this.budget[r]) || ", to: "if (", unsound: true },
     { name: "a step is not compared with the state after it", file: C, from: "this.stateDiffers(K, st.after!, st, bind) ?? ", to: "", unsound: true },
+    { name: "the run has each message that is discarded, also one that was only rejected before", file: C, from: "into(only ? this.came : this.seen,", to: 'into(st.outcome === "rejected" ? this.came : this.seen,' },
+    { name: "any message of an exchange is discarded as a copy", file: C, from: "if (!had && !(m.id !== undefined && this.came", to: 'if (this.sem.kind[q.i] !== "exchange" && !had && !(m.id !== undefined && this.came', unsound: true },
+    { name: "a copy is discarded on a port that the component provides", file: C, from: 'if (p.provided) no("a copy is discarded', to: 'if (false) no("a copy is discarded', unsound: true },
+    { name: "a copy is answered from a record on a port that keeps none", file: C, from: "if (!want || !p.dedup) no(", to: "if (!want) no(", unsound: true },
     { name: "what a step sends is not compared", file: C, from: "if (!same(sends, sent, bind)) return", to: "if (false) return", unsound: true },
     { name: "the events of a step are not compared", file: C, from: "if (!same(r.events, st.events, bind)) return", to: "if (false) return", unsound: true },
     { name: "the time goes back", file: C, from: "if (now < K.now!) no(", to: "if (false) no(", unsound: true },

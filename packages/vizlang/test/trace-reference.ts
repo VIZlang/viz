@@ -145,6 +145,17 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
     p.names[m.n!] = name;
     return true;
   };
+  /** the messages that a step had before, by conversation and id, whatever became of them */
+  let came = new Set<string>();
+  const comes = ({ act, message: m }: TraceStep): void => { if (act.type === "deliver" && m!.id !== undefined) came.add(`${place(portOf(act.port), act.key)} ${m!.id}`); };
+  /** what each name of a peer's is for: the same name again in one conversation is the same message again, whether the run has it or not (3.1, "Names") */
+  const words = new Map<string, string>();
+  const another = ({ act, message: m }: TraceStep): boolean => {
+    if (!("port" in act) || m?.id === undefined) return false;
+    const name = `${place(portOf(act.port), act.key)} ${m.id}`, t = text([m.msg, m.values]), had = words.get(name) ?? t;
+    words.set(name, had);
+    return had !== t;
+  };
   /** the points after step `st`, each with its result; `ends`: those whose run ends with it */
   const visible = (ps: Point[], st: TraceStep, ends: Point[], is: (r: StepResult & { k: "violation" }, from: State) => boolean): Point[] => {
     const out: Point[] = [], { act, message: m } = st, i = act.type === "timer" ? -1 : portOf(act.port), port = sem.ports[i], k = "key" in act ? act.key : undefined;
@@ -159,19 +170,22 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
         p = clone(p, r.state);
       }
       const c = i < 0 ? undefined : conv(p.s, i, k), again = st.outcome === "rejected" || st.outcome === "discarded" || st.outcome === "replayed";
-      const rec = m && p.recs[`${place(i, k)} ${m.id}`];
-      if (st.outcome === "replayed" && (!rec || rec.length !== st.sent.length || !st.sent.every((x, n) => x.id === rec[n].id && text(said(x)) === text(said(rec[n]))))) continue;
-      if (again && near(component(p.s) as unknown as State) !== near(st.after ?? (component(p.s) as unknown as State))) continue;
+      // 3.1 (a): a step that changes nothing has no event, and what the component did with its message is right, whether the run has the message or leaves it out
       if (again) {
-        // the run may leave it out: a message that the component rejects, or one that it took before
-        let out1 = st.outcome !== "rejected" ? p.names.includes(`${place(i, k)} ${m!.id}`) && Object.hasOwn(p.recs, `${place(i, k)} ${m!.id}`) : false;
+        if (st.events.length || st.externals.length || (st.outcome !== "replayed" && st.sent.length) || near(component(p.s) as unknown as State) !== near(st.after ?? (component(p.s) as unknown as State))) continue;
+        const name = `${place(i, k)} ${m!.id}`, rec = p.recs[name];
+        // (a record answers a copy on a port with `dedup`, and a copy is discarded on one that the component requires)
+        let right = st.outcome === "replayed" ? !!port.dedup && !!rec && rec.length === st.sent.length && st.sent.every((x, n) => x.id === rec[n].id && text(said(x)) === text(said(rec[n]))) : st.outcome === "discarded" && !port.provided && m!.id !== undefined && came.has(name);
         if (st.outcome === "rejected") {
-          const x = structuredClone(p.s), c0 = conv(x, i, k);
-          if (c0) c0.ci.splice(0, c0.ci.length, { m: m!.msg, a: m!.values }); else x.cv![i].push({ k: k ?? null, o: 0, mv: port.contract.initial, ev: port.contract.initial, ci: [{ m: m!.msg, a: m!.values }], co: [], last: null });
+          // (its peer is where it is once it has sent it, which is where a reply finds it)
+          const x = structuredClone(p.s), c0 = conv(x, i, k), sends = (mv: string, ev: string): string => port.contract.trans.get(mv)?.get(`?${m!.msg}`) ?? ev;
+          if (sem.kind[i] === "plain") x.ev[i] = sends(x.mv[i], x.ev[i]); else if (c0) (c0 as Conv).ev = sends((c0 as Conv).mv, (c0 as Conv).ev);
+          if (c0) c0.ci.splice(0, c0.ci.length, { m: m!.msg, a: m!.values }); else x.cv![i].push({ k: k ?? null, o: 0, mv: port.contract.initial, ev: sends(port.contract.initial, port.contract.initial), ci: [{ m: m!.msg, a: m!.values }], co: [], last: null });
           const r = step(x, { type: "deliver", port: port.name, ...(k !== undefined ? { key: k } : {}) });
-          out1 = r?.k === "ok" && r.outcome === "rejected";
+          right = r?.k === "ok" && r.outcome === "rejected";
         }
-        if (out1) { const n = clone(p, p.s); n.absent = [...n.absent, ...st.sent.map((x) => x.ref!)].sort(); out.push(n); }
+        if (!right) continue;
+        { const n = clone(p, p.s); n.absent = [...n.absent, ...st.sent.map((x) => x.ref!)].sort(); out.push(n); }
       }
       // (a message of a broker that has no place on its port waits with the adapter)
       if (act.type === "deliver" && c && "o" in c && (c as Conv).o === 0 && sem.service.broker?.[port.name] && p.s.cv![i].filter((z) => z.o === 1).length >= sem.max(i)) continue;
@@ -224,7 +238,7 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
       const held = new Set<string>(), steps = x.steps ?? [];
       const ends: Point[] = [];
       for (const st of steps) {
-        if (st.sent.some((m) => sentAll.has(m.ref ?? m.id))) return { k: "rejected", e };
+        if (another(st) || st.sent.some((m) => sentAll.has(m.ref ?? m.id))) return { k: "rejected", e };
         X = visible(closure(X, held), st, ends, (_r, from) => {
           // (the event is a fact: the state after it is one all the same)
           const d = st.act.type === "redeliver" ? sem.letter(from, portOf(st.act.port), st.act.key ?? null) : null;
@@ -233,22 +247,28 @@ export function reference(pair: Pair, entries: readonly TraceEntry[], most = 400
         if (ends.length) return { k: "accepted", end: e };
         if (!X.length) return { k: "rejected", e };
         for (const m of st.sent) { held.add(m.ref ?? m.id); sentAll.add(m.ref ?? m.id); }
+        comes(st);
       }
       if (x.refusal) {
         // from which of them a run goes on to the violation: nothing of that is kept but the names that it gave
         const keep = new Map<string, Point>(), { steps: tried, violation: v } = x.refusal;
+        if (tried.some(another)) return { k: "rejected", e };
         for (const p of closure(X, held)) {
           let T = [p];
-          const over: Point[] = [], had = new Set<string>();
+          const over: Point[] = [], had = new Set<string>(), was = came;
+          came = new Set(was);
           for (const [n, st] of tried.entries()) {
             T = visible(closure(T, had), st, over, (r) => n === tried.length - 1 && text({ ...v, host: undefined, copy: undefined }) === text({ kind: r.kind, property: r.property, message: r.message, where: r.where, code: r.code, values: r.values }) && text(r.events) === text(st.events) && text(r.calls ?? []) === text(st.externals));
             for (const m of st.sent) had.add(m.ref ?? m.id);
+            comes(st);
           }
+          came = was;
           for (const z of over) { const y = clone(p, p.s.now === undefined ? p.s : { ...p.s, now: tried.at(-1)!.now! }); y.names = z.names.slice(0, p.names.length); keep.set(key(y), y); }
         }
         X = [...keep.values()];
         if (!X.length) return { k: "rejected", e };
       }
+      for (const a of x.answered ?? []) if (a.id !== undefined) came.add(`${place(portOf(a.port), a.key)} ${a.id}`);
       const about = [...(x.left?.ids ?? []), ...(x.counted ?? []).map((c) => c.id), ...(x.settles?.ids ?? [])];
       if (!about.length) continue;
       if (about.some((id) => !sentAll.has(id)) || x.settles?.ids.some((id) => settled.has(id))) return { k: "rejected", e };

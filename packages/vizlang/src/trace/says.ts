@@ -120,7 +120,7 @@ class Reader {
       must(this.broker(i) || (m.delivery === undefined && m.enqueued === undefined), "trace.message", `the message has the count of a broker, which '${sem.ports[i].name}' has not`);
       // (the key of a message on any other port, one of the instance's key among them, is a word of its sender that the runtime does not read)
       if (kind === "keyed") must(m.key === act.key, "trace.message", "the message is of another conversation than the step", act.key, m.key ?? null);
-      if (this.names(i) && m.key !== undefined && st.outcome !== "discarded") must(past.name[i] === null ? !past.over.has(String(m.key)) : m.key === past.name[i], "trace.message", "the message is of another exchange than the one that is open", past.name[i], m.key);
+      if (this.names(i) && m.key !== undefined) must(past.name[i] === null ? !past.over.has(String(m.key)) : m.key === past.name[i], "trace.message", "the message is of another exchange than the one that is open", past.name[i], m.key);
     }
     const reason = st.outcome === "rejected" ? this.reason(st, i) : undefined;
     must(st.reason === reason, "trace.step", reason ? `the message is rejected for the reason '${reason}' in the model` : `a message that is ${st.outcome} has the reason of one that is rejected`, reason ?? null, st.reason ?? null);

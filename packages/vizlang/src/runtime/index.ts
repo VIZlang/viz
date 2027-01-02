@@ -1095,7 +1095,7 @@ export class Runtime {
         let v: unknown;
         try { v = made[n] ?? gen(type, made, current!); } catch (e) { this.freshThrew = { made, e }; throw e; } finally { this.made = made; this.current = current; }
         // (a host without types may give anything: a null that is kept would be a variable with no value, one that is sent the program's own error, and a text that an external is asked about would go to it: no `new` of the model gives one)
-        if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`the host's 'fresh' gave ${v === undefined ? "undefined" : shownValue(v)} for a value of ${type}, and an opaque value is a text that starts with '#'`, undefined, { code: "runtime.not_opaque" });
+        if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`the host's 'fresh' gave ${shownValue(v)} for a value of ${type}, and an opaque value is a text that starts with '#'`, undefined, { code: "runtime.not_opaque" });
         return (made[n] = v);
       } } : {}),
       keepRecords: true,

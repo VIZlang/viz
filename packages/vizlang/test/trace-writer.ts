@@ -269,7 +269,7 @@ export function write(pair: Pair, seed: number, o: WriteOptions): Written {
       }
       if (took && r.outcome !== "replayed") taken.delete(q);
       // (one that is rejected within a conversation has a record too)
-      if (took && p.dedup && (r.outcome === "received" || (r.outcome === "rejected" && r.state.dd!.some((d) => place(d.p, d.k) === q && names.get(`${q} ${d.id}`) === took!.id)))) taken.set(q, { p: i, k: sem.kind[i] === "keyed" ? a.key! : null, id: Number(took.id.slice(1)), r: sent.filter((x) => r.outcome === "received" && x.port === p.name && place(i, x.key) === q).map((x) => ({ m: x.msg, a: [...x.values] })) });
+      if (took && p.dedup && (r.outcome === "received" || (r.outcome === "rejected" && r.state.dd!.some((d) => place(d.p, d.k) === q && names.get(`${q} ${d.id}`) === took!.id)))) taken.set(q, { p: i, k: sem.kind[i] === "keyed" ? a.key! : sem.kind[i] === "inst" ? s.ik! : null, id: Number(took.id.slice(1)), r: sent.filter((x) => r.outcome === "received" && x.port === p.name && place(i, x.key) === q).map((x) => ({ m: x.msg, a: [...x.values] })) });
       if (took && r.outcome === "received") recs.set(`${q} ${took.id}`, sent.filter((x) => x.port === p.name && place(i, x.key) === q).map((x) => x.id));
       // (rule 12 of the broker: the record of its message has the 'Ack' of a later step too)
       for (const d of s.dd ?? []) {

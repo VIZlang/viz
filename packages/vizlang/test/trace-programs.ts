@@ -63,6 +63,51 @@ export const programs: { name: string; svc: string; comp: string }[] = [
     comp: "component C for S { on jobs[m]?Job { send note[m]!N  send jobs[m]!Ack } }" },
 ];
 
+/** A program for each kind of port that a service can have: on each side, with each kind of key, with requests, with records, with what the network and a broker may do, and in order or in none. `takes`: the outcomes that a step
+ *  with a message of that port may have (a broker opens no conversation past `max`, so that none is refused). Those that the language refuses are among them: no service has such a port */
+export const ports: { name: string; svc: string; comp: string; takes: Outcome[] }[] = ["", "key k: K", "key k: K, per", "key exchange"].flatMap((key) => ["provides", "requires"].flatMap((side) => ["", "request"].flatMap((rr) => ["", "dedup"].flatMap((dedup) => ["", "dup", "redeliver", "redeliver, dup"].flatMap((faults) => ["", "order none"].map((order) => {
+  const per = key.endsWith("per"), keyed = key === "key k: K", broker = faults.startsWith("redeliver"), provided = side === "provides", b = broker ? "" : "(b)", at = keyed ? "[x]" : "", over = keyed || key === "key exchange" ? "E" : "I";
+  // (the peer has a message more that it may send out of its turn, where the contract can have one)
+  const more = !rr && !broker && provided, ways = `I ? P -> J  J ! Ack -> ${broker ? "I" : over}  J ! Nack -> I${more ? "  J ? More -> I" : ""}`;
+  const svc = `type K = opaque\ncontract A { ${key.split(",")[0]}  message P(b: bool)  message Ack${b && "(b: bool)"}  message Nack${more ? "  message More" : ""}  queue 2  ${order}  protocol { initial I  ${ways} }${rr ? "  request P -> Ack within 5ms else Nack" : ""} }\n${provided ? "" : ADM}service S { ${side} a: A${key.startsWith("key k") ? " max 1" : ""} ${dedup}${provided ? "" : "  provides adm: Adm"}${faults ? `  faults { ${faults.split(", ").map((f) => (f === "dup" ? "dup 1 on a" : "redeliver on a")).join(", ")} }` : ""}${rr ? "  time { timer lag 0ms }" : ""} }`;
+  const comp = provided ? `component C for S${per ? " per i: K" : ""} { var n: bool = false  on a${at}?P(b) { if b { send a${at}!Ack${b} } else { if n { send a${at}!Nack } }  n = b }${more ? `  on a${at}?More { n = not n }` : ""} }`
+    : `component C for S${per ? " per i: K" : ""} { var n: bool = false  var g: int[0..2] = 0  on adm?Go { if g < 2 { g = g + 1  send a${keyed ? "[new]" : per ? "[i]" : ""}!P(n) } }  on a${at}?Ack${b} { n = ${b ? "b" : "true"} }  on a${at}?Nack { n = false } }`;
+  return { name: [side, key || "no key", rr, dedup, faults, order].filter(Boolean).join(", "), svc, comp, takes: ["received", "rejected", ...(provided ? [] : ["discarded" as const]), ...(provided && (dedup || rr) ? ["replayed" as const] : []), ...(provided && keyed && !broker ? ["refused" as const] : [])] };
+}))))));
+type Outcome = "received" | "rejected" | "discarded" | "replayed" | "refused";
+/** A trace with each message's step as one of another outcome, and with each message again, or the one before it: with its own name, with another or with none, and as another message of its name. What a step of that outcome has beside it is right, or is what the step had: each
+ *  with the port, the outcome and its name */
+export function* outcomes(entries: readonly TraceEntry[]): Generator<{ port: string; to: Outcome; what: string; entries: TraceEntry[] }> {
+  const all = entries.flatMap((e, k) => (e.steps ?? []).map((st, s) => ({ k, s, st }))), same = (a: TraceStep, b: TraceStep): boolean => a.act.type === "deliver" && b.act.type === "deliver" && a.act.port === b.act.port && a.act.key === b.act.key && a.message!.id === b.message!.id;
+  /** the answers that the first step of the message sent, as a record gives them again */
+  const again = (st: TraceStep): TraceStep["sent"] => (all.find((x) => x.st.outcome === "received" && same(x.st, st))?.st.sent ?? []).filter((m) => m.port === (st.act as { port: string }).port).map((m, n) => ({ ...structuredClone(m), copy: true as const, ref: `${m.id}~again.${n}` }));
+  for (const [n, { k, s, st }] of all.entries()) if (st.act.type === "deliver") for (const to of ["received", "rejected", "discarded", "replayed", "refused"] as const) {
+    const { port } = st.act, as = (x: TraceStep): TraceStep => { const { reason: _r, ...y } = structuredClone(x); return { ...y, outcome: to, ...(to === "rejected" ? { reason: "protocol" } : {}) }; };
+    // (no entry settles or counts what the step sent and now does not send)
+    const gone = new Set(st.sent.map((m) => m.ref ?? m.id)), { replies: _p, ...bare } = st, put = (x: TraceStep): TraceEntry[] => {
+      const es = structuredClone(entries) as TraceEntry[]; es[k].steps![s] = as(x);
+      for (const e of x.sent.some((m) => gone.has(m.ref ?? m.id)) ? [] : es) { if (e.settles) e.settles.ids = e.settles.ids.filter((id) => !gone.has(id)); if (e.counted) e.counted = e.counted.filter((m) => !gone.has(m.id)); }
+      return chained(es.filter((e) => e.settles?.ids.length !== 0 && e.counted?.length !== 0));
+    };
+    const quiet: TraceStep = { ...bare, events: [], externals: [], sent: [], after: all[n - 1]?.st.after ?? st.after };
+    if (to !== st.outcome) {
+      yield { port, to, what: `${st.outcome} before, and the rest as it was`, entries: put(st) };
+      yield { port, to, what: `${st.outcome} before, and nothing changes`, entries: put(quiet) };
+      if (again(st).length) yield { port, to, what: `${st.outcome} before, and the answers again`, entries: put({ ...quiet, sent: again(st) }) };
+    }
+    if (s < entries[k].steps!.length - 1 || entries[k].refusal) continue;
+    for (const [which, of] of [["the message", st], ["the one before it", all[n - 1]?.st]] as const) if (of?.act.type === "deliver") for (const [name, id] of [["its name", of.message!.id], ["another name", "m77"], ["no name", undefined], ["its name, with other values", of.message!.id]] as const) {
+      const other = name.endsWith("values"), turned = (v: NonNullable<TraceStep["message"]>["values"][number]) => (typeof v === "boolean" ? !v : v);
+      if (other && !of.message!.values.some((v) => turned(v) !== v)) continue;
+      const { id: _i, ...words } = of.message!, { now, lines } = st, step: TraceStep = { act: of.act, message: { ...words, ...(other ? { values: words.values.map(turned) } : {}), ...(id !== undefined ? { id } : {}) }, ...(now !== undefined ? { now } : {}), ...(lines ? { lines } : {}), outcome: to, events: [], externals: [], sent: [], after: st.after };
+      const more = (x: TraceStep): TraceEntry[] => { const es = structuredClone(entries) as TraceEntry[], { form, x: one, v, c, g } = es[k]; es.splice(k + 1, 0, { form, x: one, v, c, g, kind: "delivery", steps: [as(x)] } as TraceEntry); return chained(es); };
+      yield { port: of.act.port, to, what: `${which} again, by ${name}`, entries: more(step) };
+      if (again(of).length) yield { port: of.act.port, to, what: `${which} again, by ${name}, and its answers`, entries: more({ ...step, sent: again(of) }) };
+      if (name === "its name") yield { port: of.act.port, to, what: `${which} again, with its events`, entries: more({ ...step, events: structuredClone(of.events) }) };
+    }
+  }
+}
+
 /** A change of a trace that a fault of a runtime, or of its disk, could make, and its name; null where the trace has no place for it */
 export function change(entries: readonly TraceEntry[], rnd: (n: number) => number): [string, TraceEntry[]] | null {
   const es = structuredClone(entries) as TraceEntry[], at = rnd(es.length), e = es[at], steps = es.flatMap((x) => x.steps ?? []), some = <T>(xs: readonly T[]): T => xs[rnd(xs.length)];

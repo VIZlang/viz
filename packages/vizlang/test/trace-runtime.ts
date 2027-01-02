@@ -85,6 +85,11 @@ const NO_OPAQUE = { svc: "type T = opaque\ncontract A { message Ask  message Giv
   messages: ["m1", "m2"].map((id): Parameters<Runtime["receive"]> => ["one", "c", "Ask", [], { id }]), more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : "tok") }; } };
 const NOTHING = { ...NO_OPAQUE, svc: NO_OPAQUE.svc.replace("message Give(t: T)", "message Give(t: T)  message Kept").replace("W ! Give -> I", "W ! Give -> I  W ! Kept -> I"), comp: "component C for S { var v: T  on c?Ask { if v == none { v = new  send c!Kept } else { send c!Give(v) } } }",
   more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : null) as string }; } };
+/** what a host without types may give for an opaque value, and how the text of the refusal has it: also what JSON has no form for, and what throws when it is read */
+const itself: { self?: unknown } = {}; itself.self = itself;
+const ODD: [name: string, v: unknown, said: string][] = [["undefined", undefined, "undefined"], ["null", null, "null"], ["a number", 7, "7"], ["a bigint", 7n, "7n"], ["a symbol", Symbol("x"), "a symbol"], ["a function", () => "#a", "a function"], ["a text that a terminal acts on", "x\u009b\u202e", '"x\\u009b\\u202e"'], ["an object that has itself in it", itself, "a object"],
+  ["a proxy whose traps throw", new Proxy({}, new Proxy({}, { get: () => () => { throw new Error("a trap"); } })), "a object"]];
+const gives = (v: unknown) => ({ ...NO_OPAQUE, more: (_E?: typeof RuntimeError) => { let n = 0; return { fresh: () => (n++ ? "#a" : v) as string }; } }), ITSELF = gives(itself);
 const deep = (n: number): unknown => { let v: unknown = 1; for (let k = 0; k < n; k++) v = [v]; return v; };
 /** hosts that give what no line can hold: an error of an external with a number that is not whole, a `retention` with no end, and one with more than its two numbers */
 const ASKS = { svc: "contract A { message Ask  message Give  queue 1  protocol { initial I  I ? Ask -> W  W ! Give -> I } }\nservice S { provides c: A  external ok(): bool }", comp: "component C for S { on c?Ask { if ok() { send c!Give } } }", messages: NO_OPAQUE.messages };
@@ -160,6 +165,7 @@ if (!MUTATE) {
     // (a value of `new` is the host's where it gives `fresh`: one that is no opaque value is an error of its own, and no step of the model has it)
     await both("a value that the host gave for 'new', which is no opaque value, is refused", NO_OPAQUE.svc, NO_OPAQUE.comp, NO_OPAQUE.messages, NO_OPAQUE.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.host], 'violation,received,["runtime.not_opaque",true],accepted');
     await both("nothing that the host gave for 'new', which the program keeps, is refused", NOTHING.svc, NOTHING.comp, NOTHING.messages, NOTHING.more, ([e, f]) => [e.refusal!.violation.code, e.refusal!.violation.host, f.steps![0].sent[0].msg], 'violation,received,["runtime.not_opaque",true,"Kept"],accepted');
+    for (const [what, v, said] of ODD) { const h = gives(v); await both(`${what}, which the host gave for 'new', is refused`, h.svc, h.comp, h.messages, h.more, ([e]) => [e.refusal!.violation.code, e.refusal!.violation.host, /gave (.*) for a value of/.exec(e.refusal!.violation.message ?? "")?.[1]], `violation,received,["runtime.not_opaque",true,${JSON.stringify(said)}],accepted`); }
     // (what a host gives may be anything, and a line holds whole numbers, and no more lists and objects than the checker reads)
     await both("an error of a host's external with a number that is not whole is written, and exported", HALF.svc, HALF.comp, HALF.messages, HALF.more, ([e]) => e.refusal!.violation.values, 'violation,violation,{"collection":"x","max":"0.5"},accepted');
     for (const [name, h, want] of [["with no end", ENDLESS, '{"records":9}'], ["with a part of the host's own", NOTED, '{"ids":9,"records":9}']] as const) {
@@ -184,12 +190,13 @@ if (!MUTATE) {
 } else {
   const T = "runtime/trace.ts";
   /** `on`: the program that shows it, with all its runs; `host`: the host that shows it, whose trace is then not accepted, or not written */
-  const MUTATIONS: (Mutation & { on?: string; host?: typeof NO_OPAQUE | typeof NOTHING | typeof HALF | typeof ENDLESS | typeof NOTED })[] = [
+  const MUTATIONS: (Mutation & { on?: string; host?: typeof NO_OPAQUE | typeof NOTHING | typeof ITSELF | typeof HALF | typeof ENDLESS | typeof NOTED })[] = [
     { name: "a number that is not whole is written as it is", host: HALF, file: T, from: 'typeof x === "number" && !Number.isSafeInteger(x)', to: "false" },
     { name: "a retention with no end is written as it is", host: ENDLESS, file: T, from: "return Number.isSafeInteger(n) ?", to: "return true ?" },
     { name: "a retention is written with all that the host gave", host: NOTED, file: T, from: "=> r ? Object.fromEntries(", to: "=> r ? r as unknown as Json : r ? Object.fromEntries(" },
     { name: "a value of the host's that is no opaque one is said to be the program's", host: NO_OPAQUE, file: T, from: ', "runtime.not_opaque"]', to: "]" },
     { name: "nothing that the host gave is the value of 'new'", host: NOTHING, file: "runtime/index.ts", from: 'if (typeof v !== "string" || !v.startsWith("#")) throw', to: 'if (v != null && (typeof v !== "string" || !v.startsWith("#"))) throw' },
+    { name: "what the host gave is said by its JSON form alone", host: ITSELF, file: "runtime/index.ts", from: "'fresh' gave ${shownValue(v)} for", to: "'fresh' gave ${JSON.stringify(v)} for" },
     { name: "an entry has no answers of its externals", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, externals: [] }], ...leftOf(left) }" },
     { name: "an entry names the answers given again as new ones", on: "answers from a record", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, sent: st.sent.map((m) => (m.ref ? { ...m, id: m.ref } : m)) }], ...leftOf(left) }" },
     { name: "an entry has no instant", file: T, from: "st.act.type, steps: [st], ...leftOf(left) }", to: "st.act.type, steps: [{ ...st, now: undefined }], ...leftOf(left) }" },
