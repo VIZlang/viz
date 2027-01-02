@@ -57,6 +57,13 @@ The rest is the text that stood under `[Unreleased]` in CHANGELOG.md, unchanged.
 
 ### Fixed
 
+- **`serveDurable`: a message could wait for the next step of its instance when an error of the runtime cut the answer to it.** When a peer cannot be reached, gives no answer, or defers a message, the
+  message stays in the store and the adapter plans its next try. An error of the runtime itself (a full call stack, say) just before that try was planned left the message with no try to come: it was not lost, but it was sent only with the next step of that
+  instance or after a restart, and `onOwed` was not called. Now the instance is owed then: `onOwed` is called, and the message is sent again after `retryDelay` (docs/design/durable-proof.md 3.9). `test/broker-torn.ts` (`waitTorn`) cuts four such
+  answers at each internal call. Before, 34 of 329 single cuts left a message behind. With a transport of the host's own the same came to an answer that waited for the end of a message, where that message then committed nothing (`answerTorn`).
+- **`serveDurable`: a message could be on its way twice at one time.** An error of the runtime itself just after a message was given to the transport counted as an attempt with no answer, so the message was sent again after `retryDelay` while the first request was still open: a copy beyond the
+  `dup` of its port, which `onBreach` told. Now the attempt goes on, and its answer is heard. An error while a wake of the adapter was planned could also leave a timer that nothing took back, which kept the process alive for as long as a `Retry-After` asked for; and it could keep the adapter from
+  planning any later wake of an instance that is owed. Each wake is kept before it is planned now.
 - **A dead letter could be missed on a port with `dead_letter` and `dup`.** The broker takes the `Nack` of the last delivery, so only the dead letter is left. A copy of that message that the network made then
   runs, and the component sends its `Ack`. The runtime took that `Ack` for an answer to the message. When the broker did not know it (`unknown`), the message ended as acknowledged, the next one of the key ran with no `~DeadLetter` before it, and a
   `precedes` property that `viz check` had proved broke, with no breach. Now that copy is stale, as it is in the model (rule 6): its `Ack` goes out with `VIZ-Answers-Stale` and changes nothing. No verdict changes, and
