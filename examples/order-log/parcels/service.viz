@@ -1,0 +1,49 @@
+// Packs a parcel for each order that the log hands over, and writes down each parcel in a log of its own.
+// The contract Entries is that of std/log.viz, with the message of this log. The log keeps every order until it is packed (it has no limit of age or of room that
+// removes one), so no message can be gone before it was read, and the contract has no Truncated.
+type Customer = opaque
+type Goods = opaque
+
+contract Entries {
+  key customer: Customer
+  message Ordered(goods: Goods)
+  message Ack
+  message Nack
+  queue 1
+  protocol {
+    initial Ready
+    Ready ? Ordered -> Working
+    Working ! Ack -> Done
+    Working ! Nack -> Ready
+  }
+}
+
+contract Append {
+  key customer: Customer
+  message Packed(goods: Goods, n: int[1..1000])
+  queue 1
+  protocol {
+    initial Open
+    Open ? Packed -> Open
+  }
+}
+
+service Parcels {
+  provides orders: Entries
+  requires out: Append
+  external in_stock(goods: Goods): bool
+
+  faults { log on orders, log on out }
+
+  // no order is done before its parcel is packed
+  property packed_first: out!Packed(_, _) precedes each orders!Ack
+  // a parcel has what was ordered
+  property same: orders?Ordered(g) precedes each out!Packed(g, _)
+  // and there is one parcel at most for each order that is done
+  property one: per orders!Ack: at_most 1 out!Packed
+  // and once it is packed, the order does not come back
+  property no_second: after out!Packed until orders!Ack: never orders!Nack
+
+  goal packed: reach out!Packed
+  goal waited: reach orders!Nack
+}

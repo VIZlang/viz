@@ -60,6 +60,7 @@ import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
+import { type Later, nativeOf } from "./log/native.js";
 import { recordsWithCopies } from "./place.js";
 import { handedOf, inAnswer, leftOf, offEarly, readerOf, type Handed, type Left, type Reader } from "./left.js";
 import { HookError, brokenBy, calledSafely, giveNotice, heldBy, isA, line, ofHost, optionsOver, ownError, plain, sayNotice, toStderr, ofSteps, refusing } from "./hooks.js";
@@ -358,8 +359,10 @@ export interface Delivery {
    *  `max + 1` conversations and 64 more, closed ones with a message not settled included. On a port with `redeliver`: for
    *  deferred, "acknowledgement", the broker may have taken the `Ack` of the key's last message or may have given that one up, and
    *  the settlement or the report says which; for ignored, "acknowledged" (the broker took the `Ack` of this message: acknowledge this
-   *  delivery there), "told" (the dead letter was told before) or "before_upgrade" (it may have been: nothing says) */
-  reason?: "protocol" | "late" | "window" | "receipt" | "retention" | "acknowledgement" | "acknowledged" | "told" | "before_upgrade";
+   *  delivery there), "told" (the dead letter was told before) or "before_upgrade" (it may have been: nothing says). For deferred, of what a log of
+   *  the store has for a port with `log` (`take`): "place" when the port has none, "window" when a value is not in its window. And for
+   *  deferred, "room": a log that the step appends to, or the disk, has none for its commit, so nothing has changed */
+  reason?: "protocol" | "late" | "window" | "place" | "room" | "receipt" | "retention" | "acknowledgement" | "acknowledged" | "told" | "before_upgrade";
   /** F9', on a port with `dead_letter`: this message showed that the broker had given up on the key's last one, whose report had not
    *  come: the dead letter, told before it, and the properties that it broke */
   inferred?: { event: Event; violated?: string[] };
@@ -1080,6 +1083,8 @@ export class Runtime {
   private readonly left: Left | undefined;
   /** whether a message in flight may have been handed to its peer (./left.ts) */
   private readonly handed: Handed;
+  /** whether each port that reads a log is served by one of the store that has the instances (./log/native.ts) */
+  private readonly native: boolean;
   /** what keeps the trace of the run, if anything does: `lines`, for the host's `trace`, or the durable runtime (`tapOf`, ./trace.ts) */
   private readonly tap: Tap | undefined;
   private readonly lines: TraceLines | undefined;
@@ -1098,7 +1103,10 @@ export class Runtime {
     this.handed = handedOf.get(opts) ?? (() => true);
     const copy = copyOf.get(opts);
     if (copy) copyOf.set(this.opts, copy);
+    this.native = nativeOf.has(opts);
     const tap = tapOf.get(opts), trace = this.opts.trace;
+    // (the entry of such a step says where the log has its message, and only the commit knows that)
+    if (this.native && !tap && trace) throw new Error("internal error: the trace of a port that reads a log of the store is the durable runtime's");
     if (!tap && trace) this.lines = new TraceLines((text) => { saidDone(trace.call(this.opts, text), false); }, () => headerOf(generated, "in-process", { retention: (this.opts.retention ?? null) as Json }), this.run);
     this.tap = tap ?? this.lines;
     const f = this.opts.fresh;
@@ -1198,6 +1206,8 @@ export class Runtime {
     const its = key as string, left = (this.owners.get(its) ?? []).filter((x) => x !== entity);
     if (left.length) this.owners.set(its, left); else this.owners.delete(its);
   }
+  /** the name of the instance with the key, or the one that it will have */
+  ownerOf(key: string): string { return this.owners.get(key)?.[0] ?? key.slice(1); }
   private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
@@ -1316,6 +1326,59 @@ export class Runtime {
       this.sender(entity, "receive", p, `?${msg}`, opts.sender);
     } else if (opts.sender !== undefined) this.noSenders(port);
     return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.unstepped(entity, hold, fresh, false, this.receiveIn(entity, port, msg, values, opts, fresh, hold))));
+  }
+
+  /** The durable runtime, on a port whose log its store has (docs/design/log-proof.md 5.1): the step on what the log names next for `key`. `held`: the component had it before, and ended it without an
+   *  `Ack`. Where the step cannot be made yet, for want of a place or for a value that is not in its window, it is "deferred" (`Later`), and nothing has changed (RD1). Else it is the step function's own:
+   *  the broker of the model sends the message, for the first time or again, and the component takes it (RD2) */
+  take(entity: string, port: string, key: Value, h: { msg: string; values: unknown[]; held?: true }): Delivery & Later {
+    if (!this.fromLog(this.port(port))) throw new Error(plain(`internal error: port '${port}' reads no log of the store`));
+    return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, h.msg, h.values, { key: key as string }, fresh, hold, h)));
+  }
+  /** whether port `i` reads a log of the store that has the instances */
+  private fromLog(i: number): boolean { return this.native && !!this.brokerOf(i)?.log; }
+  /** RD2: the broker of the model sends `m`, or the message that it keeps, at `now`. Its step throws where it cannot. (The time of the instance goes on in `apply`, as before every step) */
+  private logSends(s: State, i: number, key: Value | undefined, m: Msg, held: boolean, now: number): State {
+    const { now: was, dk } = s;
+    if (this.sem.timed) s = { ...s, now, ...(dk && { dk: { ...dk, t: [...dk.t], h: [...dk.h] } }) };
+    if (this.sem.clocks) this.sem.syncDates(s);
+    const to = { port: this.sem.ports[i].name, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, r = this.sem.step(s, held ? { type: "redeliver", ...to } : { type: "env_send", ...to, msg: m.m, values: m.a }), c = r.k === "ok" && this.convOn(r.state, i, key);
+    if (!c || JSON.stringify([c.rd!.m, c.rd!.a]) !== JSON.stringify([m.m, m.a])) throw new Error(plain(`internal error: the log has another message in its hand on '${to.port}' than the instance`));
+    return this.sem.timed ? { ...r.state, now: was, ...(dk && { dk }) } : r.state;
+  }
+  /** RD3: each answer to a log is taken where the step that sent it ends, in order, so nothing is on its way to one in any state that is kept */
+  private logTakes(s: State): State {
+    for (const [i, p] of this.sem.ports.entries()) {
+      if (!this.fromLog(i)) continue;
+      for (let c = s.cv![i].find((x) => x.co.length); c; c = s.cv![i].find((x) => x.co.length)) {
+        const r = this.sem.step(s, { type: "env_receive", port: p.name, ...(this.sem.kind[i] === "keyed" ? { key: c.k } : {}) });
+        if (r.k !== "ok") throw new Error(plain(`internal error: the log does not take an answer on '${p.name}'`));
+        s = r.state;
+      }
+    }
+    return s;
+  }
+  /** RD1: what keeps the message `m` from the component at `now`: a value that is not in its window, which is counted from the delivery. `over`: it will never be again. `in`: after how many ms it may be;
+   *  nobody can say when a timeline is there. Null: each is in it */
+  private logWaits(s: State, i: number, m: Msg, vals: readonly Value[], now: number, reading: number[] | null): Later | null {
+    const w: Later = {}, clocks = this.sem.clocks ? { ...s, now, dk: { ...s.dk!, t: [...s.dk!.t], h: [...s.dk!.h] } } : s;
+    let out = false;
+    if (this.sem.clocks) this.sem.syncDates(clocks);
+    const later = (at?: number): void => { out = true; if (at !== undefined) w.in = Math.max(w.in ?? 0, at - now); };
+    this.sem.ports[i].contract.messages.get(m.m)!.fields.forEach(({ type: t }, k) => {
+      const v = vals[k] as number;
+      if (t.k === "time") {
+        if (v < now + t.lo!) w.over = true; else if (v > now + t.hi!) later(v - t.hi!);
+      } else if (t.k === "date" && t.win) {
+        const c = this.sem.dclocks.findIndex((x) => x.name === t.name), today = clocks.dk!.t[c];
+        if (v < today + t.win.lo) w.over = true; else if (v > today + t.win.hi) later(clocks.dk!.h[c]!);
+      } else if (t.k === "timeline" && t.win) {
+        const n = this.sem.lines.findIndex((l) => l.name === t.name), o = BigInt(v) - BigInt(reading![n]);
+        // (the moves back that it has left may bring it into the window again)
+        if (o < BigInt(t.win.lo) - BigInt(t.R) * BigInt(s.tl!.r[n])) w.over = true; else if (o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) later();
+      }
+    });
+    return w.over ? { over: true } : out ? w : null;
   }
 
   /**
@@ -1757,11 +1820,12 @@ export class Runtime {
     return d;
   }
 
-  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: ReceiveOptions, fresh: string[], hold: Hold): Delivery {
+  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: ReceiveOptions, fresh: string[], hold: Hold, log?: { held?: true }): Delivery & Later {
     hold.reader = readerOf(opts);
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
+    if (!log && this.fromLog(i)) throw new BadMessage(`port '${port}' reads a log: a client appends to the log, and the component gets the message from there`);
     const vals = this.message(port, msg, values);
     // item 9: the sender (`receive` checked it) is the last value of the message, as the step function has it
     if (p.from) vals.push(opts.sender!);
@@ -1829,7 +1893,9 @@ export class Runtime {
     // back an opening past `PEER_AHEAD` more; nothing is recorded: a delay of its sender's send, which the model has. A
     // port it requires does not: the two ends could then wait for each other (L0-F13). A message that opens nothing is
     // the gate's
-    if (kind === "keyed") {
+    if (log) {
+      if (inst.state.cv![i].filter((c) => c.o === 1).length >= this.sem.max(i)) return { outcome: "deferred", reason: "place", events: [], sent: [] };
+    } else if (kind === "keyed") {
       const c = inst.state.cv![i][this.sem.convIndex(inst.state, i, key)];
       if ((!c || !isEntry(c)) && p.contract.trans.get(p.contract.initial)!.has(Semantics.peerSendDir(p) + msg)) {
         if (p.provided && this.opensPast(inst, i)) return { outcome: "deferred", events: [], sent: [] };
@@ -1871,6 +1937,8 @@ export class Runtime {
     }
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
+    const waits = log && this.logWaits(inst.state, i, m, vals, now, reading);
+    if (waits) return { outcome: "deferred", reason: "window", ...waits, events: [], sent: [] };
     // the id this attempt records, if any: a step refused (a violation), which is no step undone (`undone`: what the
     // message showed of the ones before it stays), has its id forgotten again (`forget`), and a retry of the message is delivered as the message, not
     // discarded as a copy. An id new to the port gets the next number (`number`). No other entry on this
@@ -1917,15 +1985,16 @@ export class Runtime {
     };
     const att = { committed: false, refused: forget, window: outside, ...(arrival ? { arrival } : {}), ...(inferred ? { inferred } : {}), ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
-    const s = stateCopy(inst.state);
+    let s: State = stateCopy(inst.state);
     if (had && s.dd) { const { n } = had; s.dd = s.dd.filter((r) => r.p !== i || r.id !== n); }
-    if (kind === "plain") s.ci[i].push(m);
+    if (log) { if (!this.outsideDates(s, now)) s = this.logSends(s, i, key, m, !!log.held, now); } // (else `apply` refuses the step)
+    else if (kind === "plain") s.ci[i].push(m);
     else {
       let c: Conv | undefined = s.cv![i][this.sem.convIndex(s, i, key)];
       if (!c) { c = { k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null }; s.cv![i].push(c); }
       c.ci.push(m);
     }
-    const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
+    const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)]?.mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
     const d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
     // (its answer says so, and is not on record: one that is lost is given by no retry)
@@ -2429,7 +2498,7 @@ export class Runtime {
       // item 9, on a port with request clauses: no reply is in flight (RR-S), so the client's state is known: it moves
       // by its send, the model's rule 1, before the step takes the message
       if (head && att?.request) this.clientSends(s, i, conv, head);
-      const got = head && !att?.request ? this.lazyReceipt(inst, s, i, key, head, !!act.late || !!win, m?.id, att?.arrival, (x) => this.handed(entity, x)) : null;
+      const got = head && !att?.request && !this.fromLog(i) ? this.lazyReceipt(inst, s, i, key, head, !!act.late || !!win, m?.id, att?.arrival, (x) => this.handed(entity, x)) : null;
       // T4'' (durable-l0.md, 6.7, rule 3): too many messages of the component are in flight on the queue to go on. The
       // message is not taken, and its id is not recorded: a delay of the peer's send, which the model has. Its sender
       // sends it again, and settlements make it taken. L0-F11: one that gives it up has sent it all the same, so the
@@ -2536,6 +2605,10 @@ export class Runtime {
       return d;
     }
     if (r.k !== "ok") throw new Error(`internal error: the step gave ${r.k}`);
+    if (this.native) {
+      if (act.type === "deliver" && this.fromLog(i) && r.outcome !== "received") throw new Error(plain(`internal error: what the log gave on '${act.port}' was ${r.outcome}`));
+      r.state = this.logTakes(r.state);
+    }
     this.absoluteLines(inst, r.state);
     hold.half = true;
     hold.seq = this.seq;
@@ -2631,7 +2704,13 @@ export class Runtime {
       for (const e of r.events) {
         if (e.dir !== "!") continue;
         const j = this.port(e.port);
-        if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
+        if (this.fromLog(j)) continue;
+        if (this.sem.ports[j].append) { // `log on p`: no queue has it, since the log takes it in the step that sends it. It goes out at its place among the others, and no settlement is waited for
+          const o: Outbound = { entity, port: e.port, msg: e.msg, values: [...datesOf(this.sem.ports[j].contract.messages.get(e.msg)!.fields, e.values, "out")] as Value[], id: `${entity}:${this.run}:${++this.seq}`, key: e.key! };
+          emitted.push({ j, k: e.key, id: o.id });
+          trace?.sent.push({ port: o.port, key: e.key!, msg: e.msg, values: e.values, id: o.id });
+          sent.push(o);
+        } else if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
       }
       // F1: a new `dedup` record keeps the ids of its replies (the messages the step sent on its port and conversation)
       const rec = dedId !== undefined && act.type === "deliver" ? r.state.dd?.find((x) => x.p === i && x.k === dedK && x.id === dedId) : undefined;
@@ -3956,11 +4035,11 @@ export class Runtime {
     return ordered || got.length > PEER_CONF_MAX ? [...by.values()] : got;
   }
   /** F9: the broker's freedoms on port `i`, by its own name only (never an inherited property) */
-  private brokerOf(i: number): { redeliver?: true; deadLetter?: number } | undefined {
+  private brokerOf(i: number): { redeliver?: true; deadLetter?: number; log?: true } | undefined {
     const b = this.service.broker, name = this.sem.ports[i].name;
     return b && Object.hasOwn(b, name) ? b[name] : undefined;
   }
-  private redelivers(i: number): boolean { return !!this.brokerOf(i)?.redeliver; }
+  private redelivers(i: number): boolean { return !!this.brokerOf(i)?.redeliver && !this.fromLog(i); }
   /** L0-F19: `u` with one more message, which the peer of port `i` sent and that may come later. Out of order, and of a broker, which
    *  may send it again, it may be there any number of times */
   private peerGone(i: number, most = Infinity): (u: string[], m: string) => string[] {
@@ -4770,6 +4849,9 @@ export class Runtime {
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
     const inst: Instance = { ...this.stored(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
+    // (`log on p` puts nothing on a queue: what is on that of a port that appends is of a program without the word, and nothing here would end its conversations)
+    const at = settling ? undefined : [...inst.inflight.keys()].map((qk) => this.sem.ports[Number(qk.slice(0, qk.indexOf("|")))]).find((p) => p.append)?.name;
+    if (at !== undefined) throw new RuntimeErr(plain(`the instance '${entity}' has messages on the queue of port '${at}', from a program without 'log on ${at}'. With it nothing settles them, and their conversations would keep their places of max for ever: settle them in the program that sent them, and export the instance again`), undefined, { code: "runtime.log_unsettled", values: { entity, port: at } });
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) line(() => `viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);

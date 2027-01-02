@@ -408,7 +408,8 @@
           "endCaptures": { "0": { "name": "punctuation.section.block.end.viz" } },
           "patterns": [
             { "include": "#comments" },
-            { "match": "\\b(loss|dup)\\b", "name": "keyword.other.fault.viz" },
+            { "match": "\\b(?:loss|dup|reorder(?=\\s+\\d)|dead_letter(?=\\s+\\d)|(?:redeliver|log)(?=\\s+on\\b))\\b", "name": "keyword.other.fault.viz" },
+            { "match": "\\bon\\b", "name": "keyword.other.on.viz" },
             { "include": "#numbers" },
             { "include": "#punctuation" },
             { "include": "#invalid" }

@@ -5,6 +5,7 @@ import {
 import { DateSpec, InModule, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
 import { namedZone, tzRelease, zoneNames } from "./zones.js";
 import type { Coded, TypeCode } from "../codes/index.js";
+import { mostSends } from "../check/bound.js";
 
 export type RType =
   | { k: "bool" }
@@ -37,10 +38,12 @@ export type SetValue = Value[];
 export interface RTimeout { d: number; dm: string; to: string }
 
 /** The broker's freedoms on a port (F9; the rules, F9', are proved in docs/design/f9-redelivery-proof.md): `redeliver`, a
- *  message may come again until the broker takes its Ack; `dead_letter N`, a message has at most N deliveries. */
+ *  message may come again until the broker takes its Ack; `dead_letter N`, a message has at most N deliveries. `log`, with `redeliver`: the
+ *  port has `log on p` in its place. The model is the same, and what the program may have beside it, and what a proof assumes, is not. */
 export interface BrokerFreedoms {
   redeliver?: true;
   deadLetter?: number;
+  log?: true;
 }
 
 export interface RMessage { name: string; fields: { name: string; type: RType }[] }
@@ -84,6 +87,10 @@ export interface RPort {
   max?: number;
   /** a copy of a message already handled is not delivered; the replies recorded for it are sent again */
   dedup?: boolean;
+  /** `log on p` on a port that the component requires: what it sends there is taken in the step that sends it, and no queue has it (W1) */
+  append?: true;
+  /** with `append`, where the component is known: the most messages that one step of it can send there, or more (check/bound.ts) */
+  most?: number;
   /** item 9: the service budget of a request/response port, in ms */
   serve?: number;
   /** item 9: the port's senders. The messages the component receives on the port, and its reads, then have the sender
@@ -791,30 +798,79 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (a.event.binds || a.event.key !== undefined || a.event.from || (a.event.dir !== "?" && a.event.dir !== "@")) err("type.sender_value", `an entry of 'allow' names a message the component receives or a read, alone: write ${port.name}?Msg by … or ${port.name}@Read by …`, a.loc, undefined, { values: { port: port.name, value: a.by === "any" ? "any" : a.by[0].name } });
   }
   // ---- the broker's freedoms (F9): on a keyed provides port whose contract has Ack (and Nack, for dead_letter),
-  // sent by the component
+  // sent by the component. And a log: on such a port it is a broker, and on a requires port what the component sends is appended
   let broker: RService["broker"];
+  const declOf = (p: RPort) => allDecls.find((x) => x.d.kind === "contract" && x.d.name === p.contract.name)!.d as ContractDecl;
   for (const b of s.broker ?? []) {
     if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up after N deliveries, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
     for (const o of b.on) {
       const p = portByName.get(o.name);
       if (!p) err("type.unknown_port", `'${b.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
-      if (!p.provided) err("type.broker_port_not_provided", `'${b.kind} on ${o.name}': the broker delivers to the component, so the port is one it provides`, o.loc, undefined, { values: { port: o.name } });
-      if (!p.contract.key) err("type.broker_port_needs_key", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs 'key k: K', one conversation per message`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name } });
-      for (const m of b.kind === "redeliver" ? ["Ack"] : ["Ack", "Nack"]) {
+      if (!p.provided && b.kind !== "log") err("type.broker_port_not_provided", `'${b.kind} on ${o.name}': the broker delivers to the component, so the port is one it provides`, o.loc, undefined, { values: { port: o.name } });
+      if (!p.contract.key) err("type.broker_port_needs_key", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs 'key k: K', ${b.kind === "log" ? "since a log keeps the order of the messages of one key" : "one conversation per message"}`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name } });
+      if (!p.provided) {
+        if (p.append) err("type.duplicate_broker_fault", `'log' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } });
+        appendsTo(p, o.loc);
+        p.append = true;
+        continue;
+      }
+      for (const m of b.kind === "dead_letter" ? ["Ack", "Nack"] : ["Ack"]) {
         if (compDir(p, m) !== "!") err("type.broker_port_needs_message", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs the message '${m}', sent by the component`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name, message: m } });
       }
-      const second = secondMessage(allDecls.find((x) => x.d.kind === "contract" && x.d.name === p.contract.name)!.d as ContractDecl);
+      const second = secondMessage(declOf(p));
       if (second) err("type.broker_second_message", `state '${second.from}' takes '${second.msg}' while '${second.first}' can still have no 'Ack' or 'Nack': with '${b.kind}' on '${o.name}' the broker keeps one message of a conversation at a time. Answer '${second.first}' before this transition, or remove it: a message delivered again needs no transition here. Messages that the component works on together need a key each`, second.loc, undefined, { values: { port: o.name, contract: p.contract.name, state: second.from, message: second.msg, first: second.first } });
       // no prototype: a port may be named __proto__ or constructor
       broker ??= Object.create(null) as NonNullable<RService["broker"]>;
       const x = (Object.hasOwn(broker, o.name) ? broker[o.name] : (broker[o.name] = {}));
-      if (b.kind === "redeliver") { if (x.redeliver) err("type.duplicate_broker_fault", `'redeliver' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.redeliver = true; }
+      if (b.kind === "log") { if (x.log) err("type.duplicate_broker_fault", `'log' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.log = true; }
+      else if (b.kind === "redeliver") { if (x.redeliver) err("type.duplicate_broker_fault", `'redeliver' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.redeliver = true; }
       else { if (x.deadLetter !== undefined) err("type.duplicate_broker_fault", `'dead_letter' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.deadLetter = b.n!; }
     }
   }
   for (const b of s.broker ?? []) for (const o of b.on) {
+    const p = portByName.get(o.name)!;
+    if (b.kind === "log") { if (p.provided) { readsLog(p, o.loc); broker![o.name].redeliver = true; } continue; }
+    if (broker![o.name].log) {
+      err("type.log_excludes", b.kind === "redeliver" ? `'redeliver on ${o.name}' beside 'log on ${o.name}', which has all that it says: remove 'redeliver on ${o.name}'`
+        : `'dead_letter ${b.n} on ${o.name}' beside 'log on ${o.name}': a log counts no deliveries and gives no message up. Remove 'dead_letter ${b.n} on ${o.name}'; for a message that fails each time, send 'Ack' and append it to a log of its own`, o.loc, undefined, { values: { port: o.name, with: b.kind } });
+    }
     if (b.kind === "dead_letter" && !broker![o.name].redeliver) err("type.dead_letter_needs_redeliver", `'dead_letter ${b.n} on ${o.name}' without 'redeliver on ${o.name}': a broker counts the deliveries of a message that it delivers again. Add 'redeliver on ${o.name}'`, o.loc, undefined, { values: { port: o.name, n: b.n } });
   }
+  /** `log on p` where the component reads (docs/design/0.4-log.md, 2.1, G3 to G6): the model is that of `redeliver on p`, and these are the
+   *  rules under which each run with a log is one of it. */
+  function readsLog(p: RPort, at: Loc) {
+    const d = declOf(p), values = { port: p.name, contract: d.name }, over = (to: string) => to === d.initial || isFinal(p.contract, to);
+    if (p.dedup) err("type.log_excludes", `'log on ${p.name}' on a port with 'dedup': the log knows which message of a key had its 'Ack' last, so none comes again after it, and the record of a 'Nack' would refuse the same message for ever. Remove 'dedup' from port '${p.name}'`, at, undefined, { values: { port: p.name, with: "dedup" } });
+    if (p.contract.orderNone) err("type.log_excludes", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log hands over the messages of a key in their order. Remove 'order none' from the contract`, at, undefined, { values: { port: p.name, with: "order none" } });
+    const gap = d.messages.find((m) => m.name === TRUNCATED);
+    if (gap) {
+      const bad = (why: string, loc: Loc) => err("type.log_truncated", `with 'log on ${p.name}', '${TRUNCATED}' of contract '${d.name}' is how the log says that messages of a key are missing, ${why}`, loc, undefined, { values });
+      if (gap.fields.length) bad("and it knows no more than that: remove its fields", gap.loc);
+      if (p.contract.msgDir.get(TRUNCATED) !== "?") bad(`so the log sends it: write it with '?', for example ${d.initial} ? ${TRUNCATED} -> …`, d.transitions.find((t) => t.msg === TRUNCATED)!.loc);
+      if (!p.contract.trans.get(d.initial)!.has(`?${TRUNCATED}`)) bad(`and it can be the next thing of any key: add the transition ${d.initial} ? ${TRUNCATED} -> …`, gap.loc);
+    }
+    // (an instant, a value of a timeline, or a date with a window: what has to be in time when the message is handed over)
+    const late = d.messages.flatMap((m) => (p.contract.msgDir.get(m.name) === "?" ? p.contract.messages.get(m.name)!.fields.filter((f) => f.type.k === "time" || ((f.type.k === "date" || f.type.k === "timeline") && f.type.win)).map((f) => ({ message: m.name, field: f.name })) : []))[0];
+    if (!late) return;
+    const its = `'${late.message}.${late.field}' of contract '${d.name}' has a window`, more = { values: { ...values, ...late } };
+    if (!gap) err("type.log_window", `'log on ${p.name}': ${its}, which can be over before the log hands the message over. Something has to come in its place: add the message '${TRUNCATED}', and ${d.initial} ? ${TRUNCATED} -> …`, at, undefined, more);
+    const ends = d.transitions.find((t) => over(t.to) && !(t.dir === "!" && t.msg === "Ack" && t.after === undefined));
+    if (ends) err("type.log_window", `'log on ${p.name}': ${its}, and '${written(ends)}' ends the component's part of a conversation without an 'Ack'. The log then hands the same message over again, when that window can be over, and the key would stop for ever. Let that part end only with 'Ack': to try again later, keep the message and start a timer`, ends.loc, undefined, more);
+  }
+  /** `log on p` where the component sends (W1): the log takes each message in the step that sends it, and says nothing. So no state of the contract waits for it,
+   *  and a conversation that is back at the start, or at an end, is over in the send itself and takes no place: where each message leads there, 'max' says nothing. */
+  function appendsTo(p: RPort, at: Loc) {
+    const d = declOf(p), bad = (message: string, why: string, loc: Loc) => err("type.log_append_contract", `'log on ${p.name}', on a port that the component requires: ${why}`, loc, undefined, { values: { port: p.name, contract: d.name, message } });
+    const asked = d.requests?.[0]?.msg ?? d.reads?.[0]?.name;
+    if (asked !== undefined) bad(asked, `contract '${d.name}' has ${d.requests?.length ? "request clauses" : "reads"}, and a log gives no reply. Remove 'log on ${p.name}', or use a contract with the appended messages alone`, at);
+    const more = d.transitions.find((x) => x.dir === "!" || x.after !== undefined);
+    if (more) bad(more.msg, `in '${written(more)}' of contract '${d.name}' ${more.after !== undefined ? "a time ends" : "the peer sends"}, and a log only takes what is appended, in the step that sends it. Remove the transition, or 'log on ${p.name}' for a peer that answers`, more.loc);
+    const gap = d.messages.find((m) => m.name === TRUNCATED);
+    if (gap) bad(TRUNCATED, `'${TRUNCATED}' says that messages are missing, which only the log itself can say: a component does not append it. Use another name in contract '${d.name}'`, gap.loc);
+    if (p.contract.orderNone) err("type.log_excludes", `'log on ${p.name}': contract '${d.name}' has 'order none', and a log takes the messages of a step in the order in which it sends them. Remove 'order none' from the contract`, at, undefined, { values: { port: p.name, with: "order none" } });
+    if (p.max === undefined && d.transitions.every((x) => x.to === d.initial || isFinal(p.contract, x.to))) p.max = 1;
+  }
+
   // the fields of a message the broker gives up on: those of the one message the component receives on the port
   function deadFields(p: RPort) {
     const ins = [...p.contract.messages.values()].filter((m) => compDir(p, m.name) === "?");
@@ -837,10 +893,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         if (!p) err("type.unknown_port", `'${f.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
         if (names.includes(o.name)) err("type.duplicate_fault_port", `port '${o.name}' is named twice in '${f.kind} … on'`, o.loc, undefined, { values: { port: o.name } });
         if (f.kind === "reorder" && p.contract.orderNone) err("type.reorder_on_order_none", `'reorder' on port '${o.name}': its contract '${p.contract.name}' has 'order none', where any order is already possible`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name } });
+        if (p.append) err("type.log_excludes", `'${f.kind} … on ${o.name}' beside 'log on ${o.name}': what the component sends there is taken in the step that sends it, so none of it is on its way, to be lost, copied or passed. Remove '${o.name}' from '${f.kind} … on'`, o.loc, undefined, { values: { port: o.name, with: f.kind } });
         names.push(o.name);
       }
     } else {
-      names = ports.filter((p) => (f.kind === "loss" ? p.provided : f.kind === "reorder" ? !p.contract.orderNone : true)).map((p) => p.name);
+      names = ports.filter((p) => !p.append && (f.kind === "loss" ? p.provided : f.kind === "reorder" ? !p.contract.orderNone : true)).map((p) => p.name);
     }
     for (const n of names) {
       const k = `${f.kind} ${n}`;
@@ -1088,6 +1145,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   for (const p of service.ports) for (const m of p.contract.messages.values()) for (const f of m.fields) noteLine(f.type);
   noteZones();
   const lines = [...lineUse.values()].map((t) => ({ name: t.name, R: t.R, N: t.N }));
+  for (const p of service.ports) if (p.append) p.most = mostSends({ vars, handlers }, p.name);
   return { service, component: { name: c.name, vars, handlers, enumLits, timers, ...(per ? { per } : {}), ...(clocks.length ? { clocks } : {}), ...(lines.length ? { lines } : {}), ...(reads.size ? { reads } : {}) } };
 }
 
@@ -1285,6 +1343,11 @@ function buildContract(
     ...(reads.length ? { reads } : {}),
   };
 }
+
+/** The message that a log puts in the place of those of a key that it has no more, or that cannot be taken (docs/design/0.4-log.md, 2.3) */
+export const TRUNCATED = "Truncated";
+/** A transition as it is written, for an error */
+const written = (t: Transition): string => `${t.from} ${t.after !== undefined ? `after ${t.after}ms ` : ""}${t.dir} ${t.msg} -> ${t.to}`;
 
 /** F9'-8 (a) (docs/design/f9-redelivery-proof.md, 1.2): the first transition, in the order written, that takes a message of the client in a state that
  *  a conversation can reach after another one, `first`, with no `Ack` or `Nack` of the component since; or undefined. A timeout ends the conversation, so

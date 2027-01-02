@@ -216,5 +216,6 @@ calendar and proves.
 
 - [A tour of 0.1](tour-0.1.md): keys and instances, time, arithmetic, external predicates in properties, brokers,
   timelines and wide integer ranges, each with an example.
+- [Logs](logs.md): several components that read and write messages that stay, each at its own speed.
 - [The language reference](../spec.md): every form, the semantics the checker explores, and the output.
 - [Known limitations](../limitations.md) of this preview.

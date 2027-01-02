@@ -1,0 +1,72 @@
+// The contracts of a log in VIZ 0.2 (docs/spec.md "Logs"). VIZ has no imports: copy the contracts you use into your
+// service file, and give Body the fields of your messages.
+//
+// A log keeps the messages of a key in their order, also once they are read. `log on p`, in the service's faults, says that the
+// peer of p is one. It is one word for both sides:
+//   on a port that the component provides, it reads: a message comes again until the component's Ack, and nothing else of
+//   its key comes before. It is the model of `redeliver on p`, without dead_letter, dedup and order none
+//   on a port that the component requires, it appends: each message is taken in the step that sends it, with no answer
+// A copy, in one step for each message:
+//   service Copy {
+//     provides jobs: Entries
+//     requires out: Append
+//     faults { log on jobs, log on out }
+//   }
+//   component Map for Copy per m: MsgKey {
+//     on jobs?Entry(b) { send out[m]!Entry(b)  send jobs!Ack }
+//     on jobs?Truncated { send jobs!Ack }
+//   }
+
+type MsgKey = opaque
+type Body = opaque
+
+// The reader's side (`provides jobs: Entries`): each message is a conversation of its own, keyed by the message's key. The
+// component is done with it (Ack, the conversation ends), or refuses it (Nack, the log hands the same one over again). Truncated
+// stands where messages of the key are missing: the log has removed them, or one cannot be taken. It is a message like
+// any other, so that the component can act on it. Without it in the contract, the port is for a log that removes no message before it is read.
+contract Entries {
+  key m: MsgKey
+  message Entry(b: Body)
+  message Truncated
+  message Ack
+  message Nack
+  queue 1
+  protocol {
+    initial Ready
+    Ready   ? Entry     -> Working
+    Ready   ? Truncated -> Working
+    Working ! Ack       -> Done
+    Working ! Nack      -> Ready
+  }
+}
+
+// The same for a message with a value that is right for a time only: an instant, or a date or a timeline value with a window. One whose time is over
+// before the component has it is a gap, so Truncated is needed; and one that the component has had cannot be refused, since
+// its time can be over when it comes again: there is no Nack. To try again later, keep the message and start a timer. (The reader of
+// a log of somebody else then has to count no delivery that was rejected: docs/spec.md "Logs".)
+contract TimedEntries {
+  key m: MsgKey
+  message Entry(b: Body, by: time[0s..1h])
+  message Truncated
+  message Ack
+  queue 1
+  protocol {
+    initial Ready
+    Ready   ? Entry     -> Working
+    Ready   ? Truncated -> Working
+    Working ! Ack       -> Done
+  }
+}
+
+// The writer's side (`requires out: Append`): what the component appends. A message has the name and the fields that it has in
+// the log, so a component that reads the same log takes it as it is. The log says nothing back. For a log that can refuse a
+// message later, use a contract with an answer, as Publish of std/broker.viz, and not this word.
+contract Append {
+  key m: MsgKey
+  message Entry(b: Body)
+  queue 1
+  protocol {
+    initial Open
+    Open ? Entry -> Open
+  }
+}
