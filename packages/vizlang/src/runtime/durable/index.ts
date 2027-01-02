@@ -62,7 +62,7 @@ import { performance } from "node:perf_hooks";
 import { type Places, type Reason, noStep } from "../broker.js";
 import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type UnitAnswer, type Value, type Violation } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
-import { handedOf, inAnswer, readThere } from "../left.js";
+import { handedOf, inAnswer, readBy, readThere, readerOf, type Reader } from "../left.js";
 import { copyOf } from "../copy.js";
 import { FORM, componentPart, entryOf, headerOf, lossesOf, sinkOf, tapOf, violationOf, type Loss, type Seen, type TraceAnswered, type TraceEntry, type TraceSink, type TraceStep } from "../trace.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
@@ -633,8 +633,8 @@ interface Mem {
    *  it. A later `lost` settles none of them (Lemma U, durable-proof.md 3.5). Memory is enough:
    *  what this run handed and did not settle is a head unit at the next run's restart */
   unknown: Set<RecordKey>;
-  /** the unsettled outbox entries whose message the answer of their step has (`inAnswer`, ../left.ts). Memory is enough: what an earlier run committed it may have handed, and settles by no such answer */
-  answered?: Set<RecordKey>;
+  /** the unsettled outbox entries whose message the answer of their step has (`inAnswer`, ../left.ts), and the request that it answers. Memory is enough: what an earlier run committed it may have handed, and settles by no such answer */
+  answered?: Map<RecordKey, Reader>;
   /** rule O (3.9), the mark: `all` once an operation of the store on x, the clock of a step on it, or a publisher before
    *  its hand-off threw: a timer of
    *  the committed state may not be armed, a breach not reported, a unit not handed; `units` once a payment has armed and
@@ -1948,7 +1948,7 @@ export class DurableRuntime {
   private *receiveSteps(x: string, port: string, msg: string, values: unknown[], o: ReceiveOptions): Gen<Delivery> {
     yield* this.admitSteps(x, port, [{ msg, values }], o.sender);
     const ids = o.id !== undefined ? [o.id] : [];
-    return yield* this.stepSteps(x, { port, sends: [sentOf(o)], what: [{ msg, values }], conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), ...askedOf(o), retry: o.retry === true }, () => [this.inner.receive(x, port, msg, values, { ...(o.id !== undefined ? { id: o.id } : {}), ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) })],
+    return yield* this.stepSteps(x, { port, sends: [sentOf(o)], what: [{ msg, values }], conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), ...askedOf(o), retry: o.retry === true }, () => [this.inner.receive(x, port, msg, values, readBy(readerOf(o), { ...(o.id !== undefined ? { id: o.id } : {}), ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) }))],
       (a, entryIds) => asDelivery(a, o.id, entryIds), ackOf(o), false);
   }
   private *reportSteps(x: string, port: string, msg: string, values: unknown[], o: ReportOptions): Gen<Delivery> {
@@ -1981,7 +1981,7 @@ export class DurableRuntime {
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
           if (this.inner.recordDroppedNow(x, port, m.id, o.key) && !this.inner.byLedgerNow(x, port, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(m), what: { msg: m.msg, values: m.values } })) throw new RecordGone(m.id);
           had.push(this.inner.takenNow(x, port, m.id));
-          const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(m), unit: true });
+          const d = this.inner.receive(x, port, m.msg, m.values, readBy(readerOf(o), { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(m), unit: true as const }));
           ds.push(d);
           if (refused(d)) break;
         }
@@ -2949,7 +2949,7 @@ export class DurableRuntime {
       if (inst) m.none = false;
       this.unsure.delete(x);
       m.committed = true;
-      for (const [k, s] of (o.sent ?? []).entries()) if (inAnswer.has(s)) (m.answered ??= new Set()).add(outboxKey(T.outbox[k].v, T.outbox[k].c, T.outbox[k].j));
+      for (const [k, s] of (o.sent ?? []).entries()) { const reader = inAnswer.get(s); if (reader) (m.answered ??= new Map()).set(outboxKey(T.outbox[k].v, T.outbox[k].c, T.outbox[k].j), reader); }
       m.acked = new Set();
       m.exported = new Set();
       m.lostTold.clear();
@@ -2985,7 +2985,7 @@ export class DurableRuntime {
     if (m.unknown.size || m.answered?.size) {
       const open = new Set((after.state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled").map((e) => e.key));
       for (const k of [...m.unknown]) if (!open.has(k)) m.unknown.delete(k);
-      for (const k of [...(m.answered ?? [])]) if (!open.has(k)) m.answered!.delete(k);
+      for (const k of [...(m.answered?.keys() ?? [])]) if (!open.has(k)) m.answered!.delete(k);
     }
     if (res === "conflict") {
       // with one executor, a conflict is itself a breach (K0 of the check after it, or this report)
@@ -3430,7 +3430,9 @@ export class DurableRuntime {
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => { if (p.token === token) p.got = token; try { this.answered(x, p, token, how, from, seen, bare); } catch (e) { if (!p.handing) { if (p.busy && p.token === token) p.cut = true; this.cutAnswer(x, p, token, e); } throw e; } }, // (one that waits for the check after its hand-off is heard there)
       };
-      if (u.keys.every((k) => m.answered?.has(k))) inAnswer.add(h);
+      // (the messages of a unit are of one step, so of one request)
+      const reader = m.answered?.get(u.keys[0]);
+      if (reader && !reader.unread) inAnswer.set(h, reader);
       p.h = h;
       p.hold = undefined;
       p.counted = undefined;

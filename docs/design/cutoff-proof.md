@@ -334,8 +334,8 @@ Why. All that the runtime keeps is in the three tables below and the two of sect
 |---|---|
 | `open` | the step that runs: the log that undoes it. An entry on another entity has its own, and puts this one back |
 | `tops` | by the table of ids of one instance |
-| `answering` | by runtime: the entity whose step a request takes now. A step reads it once, to ask whether it is its own entity. An entry on another entity, within it or around it, has put another name there or none, for which the answer is no, as if nobody had; and it puts back what was there as it ends. So a step on `a` finds what the call on `a` has put there |
-| `inAnswer`, `readThere` | by one message, or by one hand-off of one instance: the step that made it puts it there, or the adapter that has it, and it is asked for by that object alone |
+| `inAnswer`, `readThere` | by one message, or by one hand-off of one instance: the step that made it puts it there, or the adapter that has it, and it is asked for by that object alone. It gives the request that the message is an answer to, which is of the same step |
+| `READER` | a name that holds nothing: that of the request in the options of one entry, which no other entry is given |
 | `offEarly`, `refusing`, `threw`, `stored` | by one message, violation or error |
 | `ofSteps` | by the list of the breaches of one unit: the lists of its steps, which are of the unit's own instance |
 | `ageOf`, `copyOf`, `handedOf`, `leftOf`, `tapOf`, `heard`, `layers` | by the options or a function of one host |

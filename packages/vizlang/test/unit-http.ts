@@ -795,6 +795,8 @@ async function homeless(code: Code, f: Fails): Promise<void> {
     { what: "the answer has it", asks: [go, go, go], want: ["unknown", "unknown", "unknown"] },
     { what: "the answer has it, and the same request again", asks: [["cli/Go", "{}", "#k", "1"], ["cli/Go", "{}", "#k", "1"]], want: ["unknown"] },
     { what: "the answer to a unit has it", asks: [["cli", unit(["Go", "1"], ["Go", "2"]), "#k"]], want: ["unknown", "unknown"] },
+    { what: "the answer has it, and no try is made of any message", asks: [go], want: ["unknown"], opts: { attempts: 0 } },
+    { what: "a message of a timer's step, of which no try is made", asks: [["ask/Wait", "{}"]], want: ["lost"], opts: { attempts: 0 } },
     { what: "a message of another conversation", asks: [["cli/Pass", "{}", "#k"]], want: ["lost"] },
     { what: "a message of a request on another port", asks: [tell], want: ["lost"] },
     { what: "a message of a timer's step", asks: [["ask/Wait", "{}"]], want: ["lost"] },
@@ -806,6 +808,7 @@ async function homeless(code: Code, f: Fails): Promise<void> {
     { what: "a durable sender, which reads the outcome alone", asks: [go], want: ["lost"], headers: VIZ },
     { what: "a unit of a durable sender", asks: [["cli", unit(["Go", "1"], ["Go", "2"]), "#k"]], want: ["lost", "lost"], headers: VIZ },
     { what: "a URL whose peer answers 404", asks: [go], want: ["lost"], opts: at(404) },
+    { what: "the same, where no try is made", asks: [go], want: ["lost"], opts: { ...at(404), attempts: 0 } },
     { what: "a URL whose peer answers 422, in a port with a loss", asks: [go, go], want: ["lost", "lost"], loss: 1, opts: at(422) },
     { what: "an Ack, which the broker takes by its own request alone", asks: [job], want: ["lost"], headers: FIRST, program: BROKER("redeliver on jobs"), breach: "ack_refused" },
     { what: "a message to a broker that is no answer, and that the answer has", asks: [job], want: ["unknown"], headers: FIRST, program: LOGS() },
@@ -862,6 +865,69 @@ async function homeless(code: Code, f: Fails): Promise<void> {
   f.said = `${rows.length} cases on each host`;
 }
 
+/** The same of an answer that nobody can have. A message that the host gives the same instance while it takes a request, from a hook, is of no request: what its step sends reaches nobody. An adapter that the host closes within the step answers nothing. A store that throws
+ *  at the read after the commit has `serveDurable` end the request with no answer: where the request has an id on a port that the component provides, the same one again has the answer from its record, so nobody knows; any other one is a new message, and what the first one sent is lost.
+ *  `none`: the request has no answer; `want`: how the message of its step settles; `also`: how the message of the host's own settles */
+async function unheard(code: Code, f: Fails): Promise<void> {
+  const LAGS: [string, string] = [HOMELESS()[0].replace("lag 1h", "lag 1ms"), HOMELESS()[1]];
+  const TURNS: [string, string] = ["contract C { message Ask  message Ans  protocol { initial I  I ? Ask -> W  W ! Ans -> I } }\ncontract Go { message Go  protocol { initial I  I ? Go -> I } }\nservice S { requires up: C  provides go: Go }", "component X for S { on go?Go { send up!Ask }  on up?Ans { send up!Ask } }"];
+  const CLI = { "conversation-key": "#k" }, Q = { "message-id": "q", "idempotency-key": "q" };
+  const rows: { what: string; on: How[]; program: [string, string]; target: string; headers: Record<string, string>; before?: string; own?: true; closes?: true; cut?: true; none: boolean; want: string; also?: string }[] = [
+    { what: "a message of the host to the same instance, from onBreach", on: [...HOWS], program: LAGS, target: "cli/Go", headers: { ...CLI, ...Q }, before: "ask/Wait", own: true, none: false, want: "unknown", also: "lost" },
+    { what: "an adapter that the host closes within the step", on: ["serveHttp"], program: ASKS, target: "cli/Go", headers: Q, closes: true, none: true, want: "lost" },
+    { what: "no answer, to a request with an id", on: ["serveDurable"], program: HOMELESS(), target: "cli/Go", headers: { ...CLI, ...Q }, cut: true, none: true, want: "unknown" },
+    { what: "no answer, to a request with no id", on: ["serveDurable"], program: HOMELESS(), target: "cli/Go", headers: CLI, cut: true, none: true, want: "lost" },
+    { what: "an answer, to a request with no id", on: ["serveDurable"], program: HOMELESS(), target: "cli/Go", headers: CLI, none: false, want: "unknown" },
+    { what: "no answer, to a message with an id on a port that the component requires", on: ["serveDurable"], program: TURNS, target: "up/Ans", headers: { "message-id": "q" }, before: "go/Go", cut: true, none: true, want: "lost" },
+  ];
+  for (const { what, on, program: [service, component], target, headers, before, own, closes, cut, none, want, also } of rows) for (const how of on) {
+    const lines: string[] = [], kept = new code.S.MemoryStore();
+    let now = 1_000, armed = false, made = false, ending: Promise<void> | undefined;
+    const store = new Proxy(kept, { get: (t: Any, k) => (typeof t[k] !== "function" ? t[k] : (...a: unknown[]) => {
+      if (k === "read" && made) { made = false; throw new Error("the disk is away"); }
+      const r = t[k](...a) as unknown;
+      if (k === "commit" && armed && cut) { armed = false; made = true; }
+      return r;
+    }) });
+    const s: Served = await served(code, how, await program(`unheard-${service.length}-${component.length}`, service, component), how === "serveDurable" ? { store } : {}, {
+      clock: () => now, schedule: () => {}, unschedule: () => {}, onRequestError: () => {}, externals: { ok: () => { if (closes) ending ??= s.close(); return true; } },
+      onBreach: (_e: string, b: string[]) => { if (armed && own && b.some((x) => x.includes("past its deadline"))) { armed = false; s.rt.receive("e", "cli", "Go", [], { id: "own", key: "#z", ack: () => {} }); } },
+      trace: how === "serveHttp" ? (l: string) => { lines.push(l); } : () => ({ write: (l: string) => { lines.push(l); }, sync: () => {} }) });
+    const ends = (): { id: string; how: string }[] => { if (how === "serveDurable" && !ending) s.rt.exportTrace(); const by = new Map<string, Any>(); for (const l of lines) { const e = JSON.parse(l) as Any; if (e.settles) by.set(`${e.x as string} ${e.v as number}`, e.settles); } return [...by.values()].flatMap((x) => (x.ids as string[]).map((id) => ({ id, how: x.how as string }))); };
+    const ask = (to: string, more: Record<string, string>) => s.ask("POST", `/v0/e/${to}`, { "content-type": "application/json", ...more }, "{}").catch(() => null);
+    const real = console.error;
+    console.error = () => {};
+    try {
+      if (before) { const a = await ask(before, { "message-id": "b", "idempotency-key": "b" }); f.ok(a?.status === 200, () => `${how}, ${what}: the first request has ${a ? said(a).slice(0, 200) : "no answer"}`); }
+      await until(() => inFlight(s) === 0);
+      const had = ends().length, all = had + (also ? 2 : 1);
+      now += 1_000;
+      armed = true;
+      const a = await ask(target, headers);
+      f.ok(none ? a === null : a?.status === 200, () => `${how}, ${what}: the request has ${a ? said(a).slice(0, 200) : "no answer"}`);
+      await until(() => ends().length >= all);
+      const its = ends().slice(had), ids = a ? (JSON.parse(a.text) as { sent: string[] }).sent : its.map((x) => x.id), got = its.filter((x) => ids.includes(x.id)).map((x) => x.how), other = its.filter((x) => !ids.includes(x.id)).map((x) => x.how);
+      f.ok(json([got, other]) === json([[want], also ? [also] : []]), () => `${how}, ${what}: the message of the request settles as ${json(got)}, and not "${want}"${also || other.length ? `, and that of the host as ${json(other)}` : ""}`);
+    } finally { console.error = real; await (ending ?? s.close()); }
+  }
+  // (a message that waits behind another of its queue is handed over once its request has had the answer, and by then the host's `peers` can have no URL for the port)
+  let url: string | undefined, goes!: () => void;
+  const first = new Promise<void>((go) => { goes = go; }), peer = await stub(async (_n, ms) => { await first; return { body: tookAll(ms) }; }), lines: string[] = [];
+  url = peer.url;
+  const s = await served(code, "serveDurable", await program(`unheard-${HOMELESS()[0].length}-${HOMELESS()[1].length}`, ...HOMELESS()), { peers: { get cli() { return url; } } }, { trace: () => ({ write: (l: string) => { lines.push(l); }, sync: () => {} }) });
+  try {
+    for (const k of [1, 2]) { const a = await s.ask("POST", "/v0/e/cli/Go", { "content-type": "application/json", ...CLI }, "{}"); f.ok(a.status === 200, () => `a message that waits behind another: the request ${k} has ${said(a).slice(0, 200)}`); }
+    await until(() => peer.asked() === 1);
+    url = undefined;
+    goes();
+    await until(() => inFlight(s) === 0);
+    s.rt.exportTrace();
+    const by = new Map(lines.map((l) => JSON.parse(l) as Any).filter((e) => e.settles).map((e) => [e.v as number, e.settles.how as string])), got = [...by.values()];
+    f.ok(json(got) === json(["taken", "unknown"]), () => `a message that waits behind another, until the port has no URL: the two settle as ${json(got)}`);
+  } finally { goes(); await s.close(); await peer.close(); }
+  f.said = `${rows.reduce((n, r) => n + r.on.length, 0) + 1} cases`;
+}
+
 /** What an adapter writes of a breach has no key, and is made in a time that grows with the text and no faster. A key that has the text before a key again and again may bring it to read the rest from each such place.
  *  What that takes is measured here by a loop which does so, on the same text: some thousand times as long, so the two are told apart on a slow machine too */
 async function long({ K }: Code, f: Fails): Promise<void> {
@@ -882,7 +948,7 @@ async function long({ K }: Code, f: Fails): Promise<void> {
   f.said = `${rows.length} texts, of up to ${Math.max(...rows.map((r) => r[1].length)).toLocaleString("en")} characters; the loop makes ${Math.round(steps / 1e6)} million steps`;
 }
 
-const GATES = { same, clients, records, turned, despite, brief, cut, held, lone, bare, refusals, read, judged, over, large, apart, homeless, long };
+const GATES = { same, clients, records, turned, despite, brief, cut, held, lone, bare, refusals, read, judged, over, large, apart, homeless, unheard, long };
 type Gate = keyof typeof GATES;
 const WHAT: Record<Gate, string> = {
   same: "serveHttp answers a unit as serveDurable does, tells its host the same and leaves the same", clients: "a client that is no durable runtime is answered as before, to the byte; a durable sender with 200, and from its record",
@@ -897,15 +963,16 @@ const WHAT: Record<Gate, string> = {
   over: "a unit that the peer's message settled first: the host is told nothing of the answer that comes after it; and its wait for a next try is over with it, as with the adapter",
   apart: "a peer that has no path for a unit: the sender's host is told what its answer can mean",
   homeless: "a message on a port with no URL: one that the answer to the request of its step has is no loss, and any other is one",
+  unheard: "a message on a port with no URL, in an answer that nobody can have: it is lost, and so is one that the host has the same instance send meanwhile",
   long: "a breach on standard error has no key, and a long one that a peer made takes no longer than its length",
 };
 
 // ---------------------------------------------------------------- the mutations
 
 type Mu = Mutation & { by: Gate };
-const mu = (by: Gate, file: "http.ts" | "http-frontend.ts" | "index.ts" | "left.ts" | "hooks.ts" | "durable/index.ts", name: string, from: string, to: string): Mu => ({ by, name, file: `runtime/${file}`, from, to });
+const mu = (by: Gate, file: "http.ts" | "http-frontend.ts" | "index.ts" | "left.ts" | "hooks.ts" | "durable/index.ts", name: string, from: string, to: string, also?: Mutation["also"]): Mu => ({ by, name, file: `runtime/${file}`, from, to, ...(also ? { also } : {}) });
 const MUTATIONS: Mu[] = [
-  { by: "despite", name: "a unit that was taken has no answer where something throws after it", file: "runtime/http.ts", from: "run: (rest) => stepOf(() => taken(() => within(errors, () => runtime.receiveUnit(entity, port, rest, key))), (e) => runtime.unitDespite(entity, e),", to: "run: (rest) => stepOf(() => taken(() => within(errors, () => runtime.receiveUnit(entity, port, rest, key))), () => undefined," },
+  { by: "despite", name: "a unit that was taken has no answer where something throws after it", file: "runtime/http.ts", from: "readBy(reader, { ...key }))), (e) => runtime.unitDespite(entity, e),", to: "readBy(reader, { ...key }))), () => undefined," },
   { by: "despite", name: "nor has a message alone", file: "runtime/http.ts", from: "(e) => runtime.takenDespite(entity, e), (e) => { errors.push(...errorsOf(e)); });", to: "() => undefined, (e) => { errors.push(...errorsOf(e)); });" },
   { by: "despite", name: "the same for a host with cors, of a unit", file: "runtime/http-frontend.ts", from: "(e) => runtime.unitDespite(entity, e), tellAll)", to: "() => undefined, tellAll)" },
   { by: "despite", name: "the same for a host with cors, of a message alone", file: "runtime/http-frontend.ts", from: "(e) => runtime.takenDespite(entity, e), tellAll)", to: "() => undefined, tellAll)" },
@@ -980,25 +1047,34 @@ const MUTATIONS: Mu[] = [
   mu("over", "http.ts", "the close of the adapter leaves the wait", "    pauses.cut();\n    for (const h of timers.values())", "    for (const h of timers.values())"),
   mu("over", "http.ts", "it ends the wait and leaves its timer", "clearTimeout(p.h); p.go(); }", "p.go(); }"),
   mu("over", "http.ts", "the settlement of the unit does so", "cut = () => { clearTimeout(p.h); this.held", "cut = () => { this.held"),
-  mu("homeless", "index.ts", "no message is known to be in an answer", "if (act.type === \"deliver\" && qk === this.qkey(i, key) && !toBroker && isAnswering(this.self(), entity)) inAnswer.add(o);", ""),
+  mu("homeless", "index.ts", "no message is known to be in an answer", "if (act.type === \"deliver\" && qk === this.qkey(i, key) && !toBroker && hold.reader) inAnswer.set(o, hold.reader);", ""),
   mu("homeless", "index.ts", "a message of another conversation is taken for one of the answer", "if (act.type === \"deliver\" && qk === this.qkey(i, key) &&", "if (act.type === \"deliver\" && i === j &&"),
   mu("homeless", "index.ts", "so is one on another port", "if (act.type === \"deliver\" && qk === this.qkey(i, key) &&", "if (act.type === \"deliver\" && (i !== j || qk === this.qkey(i, key)) &&"),
-  mu("homeless", "index.ts", "so is one of a timer's step", "if (act.type === \"deliver\" && qk === this.qkey(i, key) && !toBroker && isAnswering(this.self(), entity))", "if ((act.type !== \"deliver\" || (qk === this.qkey(i, key) && isAnswering(this.self(), entity))) && !toBroker)"),
-  mu("homeless", "index.ts", "so is an Ack, which its broker reads nowhere", "&& !toBroker && isAnswering(this.self(), entity)) inAnswer.add(o);", "&& isAnswering(this.self(), entity)) inAnswer.add(o);"),
-  mu("homeless", "index.ts", "so is one of a step that the host takes itself", "&& !toBroker && isAnswering(this.self(), entity)) inAnswer.add(o);", "&& !toBroker) inAnswer.add(o);"),
-  mu("homeless", "index.ts", "no message to a broker is taken for one of the answer", "&& !toBroker && isAnswering(this.self(), entity)) inAnswer.add(o);", "&& !this.redelivers(j) && isAnswering(this.self(), entity)) inAnswer.add(o);"),
+  mu("homeless", "index.ts", "so is one of a timer's step", "if (act.type === \"deliver\" && qk === this.qkey(i, key) && !toBroker && hold.reader) inAnswer.set(o, hold.reader);", "if ((act.type !== \"deliver\" || (qk === this.qkey(i, key) && hold.reader)) && !toBroker) inAnswer.set(o, hold.reader ?? {});"),
+  mu("homeless", "index.ts", "so is an Ack, which its broker reads nowhere", "&& !toBroker && hold.reader) inAnswer.set(", "&& hold.reader) inAnswer.set("),
+  mu("homeless", "index.ts", "so is one of a step that the host takes itself", "&& !toBroker && hold.reader) inAnswer.set(o, hold.reader);", "&& !toBroker) inAnswer.set(o, hold.reader ?? {});"),
+  mu("homeless", "index.ts", "no message to a broker is taken for one of the answer", "&& !toBroker && hold.reader) inAnswer.set(", "&& !this.redelivers(j) && hold.reader) inAnswer.set("),
   mu("homeless", "index.ts", "a message to a broker that is no answer counts nowhere", "(!this.redelivers(j) || (q[k].m !== \"Ack\"", "(!this.redelivers(j) || (q[k].m === \"?\""),
-  mu("homeless", "left.ts", "a request counts for each instance whose step is taken meanwhile", "answering.get(runtime) === entity;", "answering.has(runtime);"),
+  mu("homeless", "index.ts", "a request counts for each instance whose step is taken meanwhile", "    hold.reader = readerOf(opts);", "    const all = this.self() as { asks?: Reader };\n    hold.reader = all.asks = readerOf(opts) ?? all.asks;"),
   mu("homeless", "http.ts", "serveHttp counts each message with no URL as lost", "absent || (homeless && flight.answered", "absent || (false && flight.answered"),
+  mu("homeless", "http.ts", "one of which no try is made counts as lost where the answer has it", "if (homeless === undefined && flight.answered) try {", "if (homeless && flight.answered) try {"),
+  mu("homeless", "http.ts", "one of which no try is made is taken for one of the answer on a port with a URL too", "try { homeless = peerUrl(opts.peers, o.port) === undefined; } catch { homeless = false; }", "homeless = true;"),
   mu("homeless", "http.ts", "it takes one that its peer refused for one of the answer", "(homeless && flight.answered && end", "(flight.answered && end"),
   mu("homeless", "http.ts", "it takes each message with no URL for one of the answer", "(homeless && flight.answered && end", "(homeless && end"),
-  mu("homeless", "http.ts", "a host with cors is taken for one whose answers have events", "refused: (v) => new RefusedStep(v), within }), \"serveHttp\");", "refused: (v) => new RefusedStep(v), within: (errors, entry) => within(errors, () => answeredWith(runtime, \"e\", entry)) }), \"serveHttp\");"),
-  mu("homeless", "http.ts", "a durable sender is taken for a client that reads the events", "(fromDurable(req.headers) ? entry() : answeredWith(runtime, entity, entry))", "answeredWith(runtime, entity, entry)"),
-  mu("homeless", "http.ts", "so it is by serveDurable", "(sender.from === undefined ? answeredWith(runtime.inner, entity, step) : step())", "answeredWith(runtime.inner, entity, step)"),
+  mu("homeless", "http-frontend.ts", "a host with cors is taken for one whose answers have events", "runtime.receive(entity, port, event, values, of)), (e)", "runtime.receive(entity, port, event, values, readBy({}, of))), (e)", [["import { Malformed, TARGET,", "import { readBy } from \"./left.js\";\nimport { Malformed, TARGET,", "runtime/http-frontend.ts"]]),
+  mu("homeless", "http.ts", "a durable sender is taken for a client that reads the events", "const reader: Reader | undefined = fromDurable(req.headers) ? undefined : {};", "const reader: Reader | undefined = {};"),
+  mu("homeless", "http.ts", "so it is by serveDurable", "const reader: Reader | undefined = sender.from === undefined ? {} : undefined;", "const reader: Reader | undefined = {};"),
   mu("homeless", "http.ts", "serveDurable counts each message with no URL as lost", "if (!base && inAnswer.has(h)) readThere.add(h);", "void readThere;"),
   mu("homeless", "http.ts", "it takes each one for one of the answer", "if (!base && inAnswer.has(h)) readThere.add(h);", "if (!base) readThere.add(h);"),
   mu("homeless", "http.ts", "it takes one that its peer refuses for one of the answer", "if (!base && inAnswer.has(h)) readThere.add(h);", "if (inAnswer.has(h)) readThere.add(h);"),
   mu("homeless", "durable/index.ts", "it says that no receiver took a message that the answer has", "...(told.length && !there ? { lost:", "...(told.length ? { lost:"),
+  mu("unheard", "index.ts", "a message that the host gives the same instance while it takes a request counts as one of that request", "    hold.reader = readerOf(opts);", "    const all = this.self() as { asks?: Map<string, Reader | undefined> }, asks = (all.asks ??= new Map<string, Reader | undefined>());\n    hold.reader = readerOf(opts) ?? asks.get(entity);\n    asks.set(entity, hold.reader);"),
+  mu("unheard", "http.ts", "serveHttp takes a message for one of an answer that it was closed before", "answered: inAnswer.has(o) && !closed,", "answered: inAnswer.has(o),"),
+  mu("unheard", "http.ts", "serveDurable keeps no request in mind that ended with no answer", "if (once && reader && !given) reader.unread = true;", "void once;"),
+  mu("unheard", "http.ts", "it says of each request that it ended with no answer", "if (once && reader && !given) reader.unread = true;", "if (once && reader) reader.unread = true;"),
+  mu("unheard", "http.ts", "it forgets that a request with an id has its answer from the record later", "if (once && reader && !given) reader.unread = true;", "if (reader && !given) reader.unread = true;"),
+  mu("unheard", "http.ts", "it takes a port that the component requires for one whose requests have that", "})), !retry);", "})), id === undefined);"),
+  mu("unheard", "durable/index.ts", "the hand-off of a message takes no account of it", "if (reader && !reader.unread) inAnswer.set(h, reader);", "if (reader) inAnswer.set(h, reader);"),
   mu("homeless", "hooks.ts", "standard error has the key of a conversation", "=> keyless(text).replace(", "=> text.replace("),
   mu("long", "hooks.ts", "the key is looked for from each place that looks like one", "=> keyless(text).replace(", `=> text.replace(/^(\\w+: .*? \\(port '\\w+', key )(?:"(?:[^"\\\\]|\\\\.)*"(?=(?:, id "(?:[^"\\\\]|\\\\.)*")?(?:, delivery \\d+)?\\))|.*(?=\\)))/s, "$1...").replace(`),
   mu("long", "hooks.ts", "a key that is no string is left out up to its first bracket", ": text.lastIndexOf(\")\");", ": text.indexOf(\")\", at);"),

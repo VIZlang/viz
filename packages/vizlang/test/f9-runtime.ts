@@ -106,10 +106,10 @@ const OURS: Under = { Runtime, DurableRuntime, MemoryStore, Engine, serveHttp, s
 const ABOUT = /: (message_not_run|message_run_as_copy|dead_letter_after_ack|dead_letter_again|dead_letter_out_of_order|dead_letter_inferred|acknowledged_dead|answer_in_time|broker_sends_lost|broker_sends|broker_places|message_id_reused|message_replaced|message_dropped|acknowledged_again|ack_refused|nack_refused|report_before_upgrade): |broke the property/;
 async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Promise<Host> {
   const notices: string[] = [], onNotice = (text: string) => { if (ABOUT.test(text)) notices.push(text); };
-  const breaches: string[] = [], violations: string[] = [], answers: Answer[] = [], lines: string[] = [];
+  const breaches: string[] = [], violations: string[] = [], answers: Answer[] = [], lines: string[] = [], /** the entries of the trace that count a loss past the budget, and have no breach of it */ silent: string[] = [];
   let gen = await generated(p), clock = 1000;
   const opts = {
-    ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onNotice, trace: (l: string) => { lines.push(l); }, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); } }),
+    ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onNotice, trace: (l: string) => { lines.push(l); const e = JSON.parse(l) as { losses?: { over?: number; finding?: string }[]; notes?: string[] }; if (e.losses?.some((x) => x.over && !x.finding) && !e.notes?.some((x) => x.includes("This breach was told before"))) silent.push(l); }, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); } }),
     output: (o: Outbound) => {
       went.set(o.ref ?? o.id, o.msg);
       if (o.port === "jobs") answers.push({ id: o.ref ?? o.id, msg: o.msg, key: o.key as string, of: o.answers?.id, enq: o.answers?.enqueued, ...(o.answers?.receipt !== undefined ? { rec: o.answers.receipt } : {}), nth: o.answers && String(o.answers.delivery), stale: o.answers && String(o.answers.stale), places: heads(o.places) });
@@ -157,7 +157,7 @@ async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Pr
       if (got !== "received") throw new Error(`the timeout is ${got}`);
       again();
     },
-    async close() {},
+    async close() { if (silent.length) throw new Error(`a loss past the budget is counted, and told to nobody: ${silent[0].slice(0, 400)}`); },
   };
 }
 
@@ -1475,6 +1475,15 @@ const scripts: Script[] = [
     is([kinds(h), h.breaches.every((b) => b.includes('id "j1"') && b.includes('key "#k"') && b.includes("delivery 1"))], [told ? "nack_refused" : "", true], "what the host is told");
     is(h.lost!(), what.includes("`dup`") ? [] : ["Nack"], "what is lost, in the trace");
   } })),
+  // What one delivery or one report shows to be lost is one sum (docs/design/item2-proof.md 4.8): the sends before it and the `Ack` of an earlier one, each past the `loss` is told, also where either alone has room
+  ...([
+    ["a send and the Ack before it, with one", `${N3}, loss 1 on jobs`, "j#1:ack j#3:ack>answer_in_time"],
+    ["the same, with two", `${N3}, loss 2 on jobs`, "j#1:ack j#3:ack"],
+    ["two sends and the Ack, with one", `${N5}, loss 1 on jobs`, "j#1:ack j#4:ack>broker_sends_lost,answer_in_time"],
+    ["at a report, two sends and the Ack, with two", `${N3}, loss 2 on jobs`, "j#1:ack unknown !j>answer_in_time"],
+    ["the same, with one", `${N3}, loss 1 on jobs`, "j#1:ack unknown !j>broker_sends_lost,answer_in_time"],
+    ["at the next message, a send that never came of the one before, and one of its own", `${N3}, loss 2 on jobs`, "j#2:nack taken j2#2:nack>broker_sends_lost"],
+  ] as const).map(([what, faults, moves]) => scene(`L5: the losses that come to light together: ${what}`, { faults, max: 4 }, moves)),
   // A message beside the answers that the broker refuses (docs/design/item2-proof.md 4.8): a loss, but where the broker may have been done with the job before it came. Each move is a delivery with what its step does, a later step (`go`), the
   // component's timeout, or a message with its word; `http`: the word is told over HTTP too, where nothing is handed before what is in front of it has its word, so more is known there
   ...([
@@ -2397,7 +2406,7 @@ const made0 = { checks: 0 };
 
 const I = "runtime/index.ts" as Mutation["file"], BR = "runtime/broker.ts" as Mutation["file"], DU = "runtime/durable/index.ts";
 /** `by`: the script, or the walk, that is there for this mutation, and fails with it */
-const m = (name: string, from: string, to: string, file: string = I, by?: string): Mutation & { by?: string } => ({ name, file: file as Mutation["file"], from, to, ...(by ? { by } : {}) });
+const m = (name: string, from: string, to: string, file: string = I, by?: string, also?: Mutation["also"]): Mutation & { by?: string } => ({ name, file: file as Mutation["file"], from, to, ...(by ? { by } : {}), ...(also ? { also } : {}) });
 const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L1 sets nothing for a rejected message", "  private arrived(c: Conv, i: number, head: Msg, a: Arrival, L: Ledger, qk: string): void {\n", "  private arrived(c: Conv, i: number, head: Msg, a: Arrival, L: Ledger, qk: string): void {\n    if (a.is === \"new\" && c.o === 1) return;\n"),
   m("a hole is not counted: it spends no loss", "    this.spends(inst, fresh, i, this.keyIn(inst, i, qk) ?? undefined, name.id, a.holes);\n", ""),
@@ -2406,7 +2415,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3 reads an unsettled Ack as taken after the last send", "      if (ack && N !== undefined && (Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, \"loss\") ||", "      if (ack && N !== undefined && (this.hasFault(i, \"loss\") ||"),
   m("L3 infers a dead letter with a send left", "      else if (N !== undefined && !this.holes(inst, i, lost, false)) {", "      else if (N !== undefined) {"),
   m("L3 infers no dead letter", "      else if (N !== undefined && !this.holes(inst, i, lost, false)) {", "      else if (N !== undefined && c.nk! > N + 1) {"),
-  m("L3: the sends that were lost before a dead letter spend no loss", "        if (!passes) this.spends(inst, fresh, i, key, kept?.id, lost);\n        this.tellLate", "        this.tellLate"),
+  m("L3: the sends that were lost before a dead letter spend no loss", "        if (!passes) this.losesSends(inst, fresh, i, key, { id: kept?.id }, lost);\n        this.tellLate", "        this.tellLate"),
   m("L3: the next message waits only where all the sends came", "kept?.came ?? 0) >= N || this.hasFault(i, \"loss\") ||", "kept?.came ?? 0) >= N ||"),
   m("L3: an Ack that is off its queue is forgotten", " || this.ackOff(inst, qk, kept), old", ", old"),
   m("L3: the next message shows a receipt on any port", "held?.id !== undefined && !held.late && this.exact(i)", "held?.id !== undefined && !held.late"),
@@ -2519,7 +2528,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3: with `dup` and no order as many sends may be missing at the next message as the `dup` has, and no more", "lostOf(gapsPast(came.gaps, Math.max(came.d, came.came ?? 0), N + 1), N, this.dups(i)).lost", "Math.max(0, notCome(came, N) - this.dups(i))", I, "holes: `dup` and `reorder`: a next message comes before two sends"),
   m("L3: with `dup` and no order the last send that the `dup` explains is lost at the next message", "N + 1), N, this.dups(i)).lost", "N + 1), N, this.dups(i) - 1).lost", I, "holes: `dup` and `reorder`: a next message comes before two sends"),
   m("L3: with `dup` and no order one send more than the `dup` explains may be on its way at the next message", "N + 1), N, this.dups(i)).lost", "N + 1), N, this.dups(i) + 1).lost", I, "holes: `dup` and `reorder`: more sends are missing at a next message"),
-  m("L3: with `dup` and no order a lost send is taken off twice", "        if (!passes) this.spends(inst, fresh, i, key, kept?.id, lost);", "        this.spends(inst, fresh, i, key, kept?.id, lost);", I, "holes: `dup` and `reorder`: the `loss` is spent at the report, and not at the next message too"),
+  m("L3: with `dup` and no order a lost send is taken off twice", "        if (!passes) this.losesSends(inst, fresh, i, key, { id: kept?.id }, lost);", "        this.losesSends(inst, fresh, i, key, { id: kept?.id }, lost);", I, "holes: `dup` and `reorder`: the `loss` is spent at the report, and not at the next message too"),
   // (and by the walks alone, whose account is made with no look at the ledger)
   m("by a walk: one more send than the `dup` explains tells nothing", "const from = last - dup;", "const from = last - dup - 1;", BR, "walk: sends that pass each other"),
   m("by a walk: the last send that the `dup` explains tells a lost one", "const from = last - dup;", "const from = last - dup + 1;", BR, "walk: sends that pass each other"),
@@ -2542,8 +2551,8 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.5: a send that comes late is lost all the same, where the next version of the program keeps the order", "if (!passes && d <= last && !x.gaps) return;", "if (!passes && d <= last) return;", I, "holes: `dup` and `reorder`, and in order from the next version on: a send that comes late"),
   m("the sends that the next message left to the report are told to no one, where the next version of the program has no `dup`", " || (x as Over).inferred === 2) { x.gaps", ") { x.gaps", I, "holes: `dup` and `reorder`, and in order, with no `dup`, from the next version on: the last send"),
   m("with `dup` and no order the sends that have not come are forgotten at the end of the message", ", ...(k.gaps && (how === \"presumed\" || how === \"dead\") ? { gaps: k.gaps } : {})", "", "runtime/broker.ts", "holes: `dup` and `reorder`: a send that never came is told at the report, past a next message"),
-  m("9.5: with `dup` a copy that finds no place counts as lost", "this.spends(inst, fresh, i, key, id, arrival.holes); this.cameToo(i, record, d, arrival.gaps); }", "this.spends(inst, fresh, i, key, id, arrival.holes); }", I, "9.5: with `dup` a copy of a message that is `presumed` finds no place"),
-  m("9.5: with `dup` the sends before a copy that finds no place are lost with no word", "{ this.tellHoles(inst, fresh, i, key, of, arrival.holes); this.spends(inst, fresh, i, key, id, arrival.holes); this.cameToo(i, record, d, arrival.gaps); }", "this.cameToo(i, record, d, arrival.gaps);", I, "9.5: with `dup` a send that is missing before a copy that finds no place"),
+  m("9.5: with `dup` a copy that finds no place counts as lost", "this.losesSends(inst, fresh, i, key, of, arrival.holes); this.cameToo(i, record, d, arrival.gaps); }", "this.losesSends(inst, fresh, i, key, of, arrival.holes); }", I, "9.5: with `dup` a copy of a message that is `presumed` finds no place"),
+  m("9.5: with `dup` the sends before a copy that finds no place are lost with no word", "{ this.losesSends(inst, fresh, i, key, of, arrival.holes); this.cameToo(i, record, d, arrival.gaps); }", "this.cameToo(i, record, d, arrival.gaps);", I, "9.5: with `dup` a send that is missing before a copy that finds no place"),
   m("with `dup` and no order a late send of a message that is held, and that finds no place, counts as lost", "if (arrival.is !== \"again\" && record && d", "if (arrival.is === \"stale\" && record && d", I, "holes: `dup` and `reorder`: a send that comes late finds no place"),
   m("L5: a copy that runs once the last Nack was not known is an answer to it", " || (a.is === \"copy\" && over)", "", I, "L5: a copy that runs once the last Nack was not known is stale"),
   m("9.5: with `dup` the sends before a copy are lost with no word", "copy && dead!.how === \"presumed\" && d !== undefined ? Math.max(0, d - Math.max(dead!.d, dead!.came ?? 0) - 1) : 0", "0", I, "9.5: with `dup` a send between two that ran"),
@@ -2565,6 +2574,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.5: what a dead letter broke is not told where the host has no onViolation", "    sayNotice(this.opts, brokenBy(entity, v));\n", "", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
   m("9.5: a dead letter that a delivery showed is lost with its step", "        hold.alone?.();\n", "", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
   m("9.4: answer_in_time is named for an Ack of a later step", "if (!now || this.hasFault(j, \"dup\")", "if (this.hasFault(j, \"dup\")", I, "9.4: answer_in_time is not named"),
+  m("4.8: the sends before a delivery are counted after the Ack that it shows to be lost, and one past the `loss` is told to nobody", "    this.spends(inst, fresh, i, this.keyIn(inst, i, qk) ?? undefined, name.id, a.holes);\n    // (L3: it took", "    // (L3: it took", I, "L5: the losses that come to light together", [["    if (a.past) this.nowPast(L, qk, a.past);\n", "    if (a.past) this.nowPast(L, qk, a.past);\n    this.spends(inst, fresh, i, this.keyIn(inst, i, qk) ?? undefined, name.id, a.holes);\n", I as Mutation["file"]]]),
   m("9.4: answer_in_time is named with a `loss` that is left", "if (!this.spends(inst, fresh, i, key, acks[0]?.[0] ?? id, 1)) return false;", "this.spends(inst, fresh, i, key, acks[0]?.[0] ?? id, 1);", I, "9.4: answer_in_time is not named"),
   m("9.4: answer_in_time is named with `dup`", " || this.hasFault(j, \"dup\") || (kept.was", " || (kept.was", I, "9.4: answer_in_time is not named"),
   m("9.4: answer_in_time is named after a Nack of the delivery", "if ((kept.own && !this.hasFault(j, \"loss\")) || (last && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;", "if (kept.own) return;", I, "9.4: answer_in_time is not named of an Ack that follows a Nack"),
@@ -2600,7 +2610,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.8: the durable runtime tells no notice that changes nothing", " || (!whole && cap.told.length)) {", ") {", DU, "9.6: each notice is told: the report comes twice"),
   m("L5: it is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(inst, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note", I, "9.6: a message that was given up after its step failed"),
   m("9.6: what may be a new enqueue is told only where the sends that made no step fit the loss", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes([...this.instances.values()].find((y) => y.broker === L)!, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\"", I, "9.6: a message that was given up after its step failed"),
-  m("9.5: a dead letter after the next message is not told where a send made no step", "      this.spends(inst, fresh, i, key, id, lost);\n      if (!this.tellLate", "      if (!this.spends(inst, fresh, i, key, id, lost) && !this.tellLate", I, "9.4, L3: the next message shows nothing of the one before it where a send"),
+  m("9.5: a dead letter after the next message is not told where a send made no step", "      this.losesSends(inst, fresh, i, key, { id }, lost);\n      if (!this.tellLate", "      this.tellHoles(inst, fresh, i, key, { id }, lost);\n      if (!this.spends(inst, fresh, i, key, id, lost) && !this.tellLate", I, "9.4, L3: the next message shows nothing of the one before it where a send"),
   m("what may be a new enqueue is not told", "? \"maybe\" : \"over\";", "? \"over\" : \"over\";"),
   m("a copy of a dead message is new work", "      const copy = !!dead && dup && is !== \"new\";", "      const copy = false;"),
   m("a copy of a dead message is not told", "      if (copy && runs && is === undefined &&", "      if (copy && is === null &&"),

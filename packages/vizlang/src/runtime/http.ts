@@ -107,7 +107,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { UNIT_PATH, answerOf as stepOf, boundary, contentOf, fromDurable, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, toldOf, unitAnswered, unitNames, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
 import { HookError, answeredBreach, badMessage, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, ofHost, optionsOver, ownError, ownRefusal, plain, textsOf, say, sayNotice, toStderr, unkeyed, ofSteps, refusing } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
-import { answeredWith, handedOf, inAnswer, leftOf, offEarly, readThere } from "./left.js";
+import { handedOf, inAnswer, leftOf, offEarly, readBy, readThere, type Reader } from "./left.js";
 import type { DurableHttp as StoreHttp, DurableHttpOptions as StoreHttpOptions } from "./http-store.js";
 import { openFolder, type Ending } from "./store/folder.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -521,7 +521,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
     // `known`: what became of it, where it is given up
-    let known = true, absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, homeless = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
+    let known = true, absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, homeless: boolean | undefined, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
     const own = o.ref ?? o.id;
@@ -616,6 +616,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         notice(`message '${o.id}' (${o.msg} of '${o.entity}' to port '${o.port}') is not settled after ${tries} ${tries === 1 ? "try" : "tries"}: ${why}. ${open ? "A try of it may still be taken, so it" : "It"} is sent again ${deferred ? "when its receiver asks" : `after longer and longer waits, up to ${Math.max(1, retryDelay) * 2 ** LONGER} ms`}, and those behind it on its queue wait; once it is known what became of it, settleMessage ends this`);
       }
     }
+    // (with no try, `attempts` 0, nothing has asked yet whether the port has a URL)
+    if (homeless === undefined && flight.answered) try { homeless = peerUrl(opts.peers, o.port) === undefined; } catch { homeless = false; }
     // (the host settled it after an answer that ends it had come, and before this: it knows, and is told nothing)
     if (end === "lost" && !turn.word && settledBy(flight)) end = "gone";
     turns.delete(o.id);
@@ -780,7 +782,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, answered: inAnswer.has(o), left: offEarly.has(o) ? "settled" : undefined };
+      // (`answered`: the request that the step is of waits for its answer now. Where the host closed the adapter within the step, it gets none)
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, answered: inAnswer.has(o) && !closed, left: offEarly.has(o) ? "settled" : undefined };
       flights.set(flight.id, flight);
       let run: Promise<void>;
       if (!waiting) {
@@ -887,7 +890,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         return;
       }
       const errors: unknown[] = [], tellErrors = () => { for (const e of errors) reportTo(opts, e, (req.url ?? "").split("?")[0], { method: "POST", entity, port, event: msg }); };
-      const taken = <T>(entry: () => T): T => (fromDurable(req.headers) ? entry() : answeredWith(runtime, entity, entry));
+      // (a durable sender reads the outcome alone)
+      const reader: Reader | undefined = fromDurable(req.headers) ? undefined : {};
       /** the answer to an entry that threw `e` */
       const threw = (e: unknown): void => {
         tellErrors();
@@ -912,7 +916,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         let a: ReturnType<typeof unitAnswered>;
         try {
           a = unitAnswered(runtime, kept, { entity, port, msgs, ...key, by: [] }, broker,
-            { body: (d, of) => deliveryBody(d, port, of), status: statusOf, run: (rest) => stepOf(() => taken(() => within(errors, () => runtime.receiveUnit(entity, port, rest, key))), (e) => runtime.unitDespite(entity, e), (e) => { errors.push(...errorsOf(e)); }) });
+            { body: (d, of) => deliveryBody(d, port, of), status: statusOf, run: (rest) => stepOf(() => within(errors, () => runtime.receiveUnit(entity, port, rest, readBy(reader, { ...key }))), (e) => runtime.unitDespite(entity, e), (e) => { errors.push(...errorsOf(e)); }) });
         } catch (e) { threw(e); return; }
         tellErrors();
         for (const d of a.met) tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
@@ -926,7 +930,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       let d: Delivery;
       try {
         const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
-        d = stepOf(() => taken(() => within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of)))), (e) => runtime.takenDespite(entity, e), (e) => { errors.push(...errorsOf(e)); });
+        d = stepOf(() => within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, readBy(reader, of)))), (e) => runtime.takenDespite(entity, e), (e) => { errors.push(...errorsOf(e)); });
       } catch (e) { threw(e); return; }
       tellErrors();
       tellRefused(opts, told, d, path, { method: "POST", entity, port, event: msg });
@@ -2236,7 +2240,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
     // a run that has stopped answers nothing (R6): the connection is closed
     const dropped = () => closed || runtime.isStopped;
     if (dropped()) { req.socket.destroy(); return; }
-    let answered = false;
+    let answered = false, given = false;
     const vizHeaders = () => ({ "viz-store": runtime.storeId, "viz-generation": String(runtime.g) });
     /** 11.2: the request's string m(q), once its body is read whole; with keys, every answer from then on is signed over
      *  a(q, r), and the answers before (404, 405, 413) carry no fencing header and no signature */
@@ -2259,6 +2263,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (keyed && mq) hs["viz-signature"] = signed(answerString(status, headerOf(hs), mq, text), auth.key!);
       res.writeHead(status, { ...hs, "content-length": String(text.length) });
       lastOf(req, res, text, headers);
+      given = true;
     };
     const safe = boundary(req, res, opts, (status, body) => { reply(status, body); });
     safe(() => { serve(safe); })();
@@ -2332,14 +2337,16 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
-      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve */
-      const enter = (step: () => Delivery | UnitAnswer): void => {
-        // (a durable sender reads the outcome alone)
-        const entry = () => (sender.from === undefined ? answeredWith(runtime.inner, entity, step) : step());
+      // (a durable sender reads the outcome alone)
+      const reader: Reader | undefined = sender.from === undefined ? {} : undefined;
+      /** the entry of the request, whose hooks' errors and refused steps go to the host, as in every way to serve. `once`: the same request again has no answer from the record */
+      const enter = (entry: () => Delivery | UnitAnswer, once = false): void => {
         const errors: unknown[] = [], where = { method: "POST", entity, port, event: msg };
         let its: Delivery | UnitAnswer | undefined;
         unreturned.delete(runtime);
         try { its = within(errors, entry); } finally {
+          // (its step may have been committed, and an error after it, of the store say, have cut the answer: what it sent is handed later than this)
+          if (once && reader && !given) reader.unread = true;
           // (an entry that throws a hook's error leaves its delivery, as in `take`; read first: the host may take a step as it is told)
           its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
           for (const e of errors) reportTo(opts, e, path, where);
@@ -2424,16 +2431,17 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
+        // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
+        // of a reply is discarded by the step (rule 3), as in 0.1
+        const retry = id !== undefined && p.provided;
         try {
-          enter(() => runtime.receive(entity, port, msg, values, {
+          enter(() => runtime.receive(entity, port, msg, values, readBy(reader, {
             ...(id !== undefined ? { id } : {}), ...key, ...send, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
-            // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
-            // of a reply is discarded by the step (rule 3), as in 0.1
-            retry: id !== undefined && p.provided,
-            ack: (d, replayed) => {
+            retry,
+            ack: (d: Delivery, replayed?: boolean) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...placesHeader(d.places), ...(replayed || d.replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          }));
+          })), !retry);
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -2442,9 +2450,9 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
       let msgs: ReturnType<typeof messagesOf>;
       try { msgs = messagesOf(p, port, body); } catch (e) { unread(e); return; }
       try {
-        enter(() => runtime.receiveUnit(entity, port, msgs, {
+        enter(() => runtime.receiveUnit(entity, port, msgs, readBy(reader, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
-          ack: (a: UnitAnswer, replayed) => {
+          ack: (a: UnitAnswer, replayed?: boolean) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
             // age, its retry_in in the body too, where a VIZ sender reads it
             const late = a.turned?.outcome === "deferred" ? a.turned : undefined;
@@ -2452,7 +2460,7 @@ async function serveStore(generated: Generated, opts: StoreHttpOptions): Promise
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: toldOf(a.deliveries, a.turned !== undefined, (d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        }));
+        })));
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });

@@ -59,7 +59,7 @@ export interface Ev { by: "job" | "go" | "letter"; n?: number; sends: string[] }
 export interface Out { bad: string | null; law?: string; log: string[]; kept: boolean; trace: Ev[] }
 
 /** the kinds of what the host is told, each with what has to be so at the broker */
-type Truth = { x: string; id: string | undefined; of: Enq[]; r: Told; /** more was lost than the port's `loss` allows: sends that made no step, and answers that the broker refused */ beyond: boolean };
+type Truth = { x: string; id: string | undefined; of: Enq[]; r: Told; /** more was lost than the port's `loss` allows when it was told: sends that made no step, and answers that the broker refused, the one whose word tells of it included */ beyond: boolean };
 interface Told { /** the answers that the broker refused, each */ lost: number; late: Set<string>; refused: Set<string>; notRun: Set<string>; twice: Set<string>; back: Set<string>; /** reported while the broker held a later one of the key */ later: Set<string> }
 const TRUE: Record<string, (t: Truth) => boolean> = {
   // (one that took the Ack and sends the message all the same breaks its rules in another way, which looks the same)
@@ -94,7 +94,7 @@ function share(mod: CrossMod, shape: Shape, rt: unknown): void {
  *  everything, sends again what is not over, reports what it gave up, and a last job z of the key comes */
 export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   const { shape } = run, N = shape.letter, gen = await program(shape, tmp);
-  const log: string[] = [], told: string[] = [], hands: Hand[] = [], made = new Map<string, { msg: Msg; tries: number; came: number; inStep: boolean; mid: boolean; job: string; flew?: true }>(), enqs: Enq[] = [], trace: Ev[] = [], store = new mod.S.MemoryStore();
+  const log: string[] = [], told: string[] = [], past: boolean[] = [], hands: Hand[] = [], made = new Map<string, { msg: Msg; tries: number; came: number; inStep: boolean; mid: boolean; job: string; flew?: true }>(), enqs: Enq[] = [], trace: Ev[] = [], store = new mod.S.MemoryStore();
   const r: Told = { lost: 0, late: new Set(), refused: new Set(), notRun: new Set(), twice: new Set(), back: new Set(), later: new Set() }, events = new Map<string, number>();
   let cur: Enq | null = null, endless = false, noticed = false, copies = 0, before = new Set<string>(), up = true, g = 0, kept = true, bad: string | null = null, law = "", loss = shape.fault === "loss" ? 1 : 0, waits: (() => boolean) | null = null;
   const fail = (l: string, what: string) => { if (!bad) { bad = what; law = l; } };
@@ -124,6 +124,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     }
     if (up) undone.delete(x); else if (!told.includes(x)) undone.add(x);
     told.push(x);
+    past.push(r.lost > loss);
     log.push(`told ${x.slice(0, 90)}`);
     // (the step of the delivery that showed the end of the one before threw: the notice is where its event is told, 9.5)
     // (told at least once: a run after a stop can tell it again)
@@ -349,12 +350,12 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       for (const e of enqs) {
         if (!e.ran && !e.event && !words(e)) fail("b", `${e.id}${e.no} has no step, no event and no word`);
       }
-      for (const x of told) {
+      for (const [n, x] of told.entries()) {
         const kind = /(?:^|: )(\w+): /.exec(x)?.[1] ?? "", id = /, id "(\w+)"/.exec(x)?.[1], of = enqs.filter((e) => e.id === id), test = TRUE[kind];
         // (the room of a proved program is that of a broker that keeps its duties: after a breach the queue may be full until its answers settle)
         if (x === "violation" && !kept && told.slice(0, told.indexOf(x)).some((y) => /^(answer_in_time|ack_refused|nack_refused|message_lost|broker_sends_lost|message_replaced|message_dropped|acknowledged_again): /.test(y))) continue;
         if (/is settled lost/.test(x)) { if (!r.refused.size) fail("c", `"${x.slice(0, 160)}", and the broker refused nothing`); } else if (!test) fail("c", `"${x.slice(0, 200)}" is of a kind that no broker here gives cause for`);
-        else if (!test({ x, id, of, r, beyond: r.lost > loss })) fail("c", `"${x.slice(0, 260)}" is not so`);
+        else if (!test({ x, id, of, r, beyond: past[n] })) fail("c", `"${x.slice(0, 260)}" is not so`);
       }
       // (more of its sends made no step than the port's `loss` allows: the count of a later send (`passes`: of the second one), or the report, shows it, where no new enqueue can be taken for the one before, 9.6)
       if (loss < 0) kept = false;

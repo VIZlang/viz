@@ -351,8 +351,19 @@ const UNTOLD: Walk["first"] = [
   (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "unknown"); },
   (h) => { const [t] = h.asked.values(); h.now = t.at; return () => h.rt.timeout("e", t.port, t.msg, t.generation, t.key); },
 ];
+/** the `Ack` of a delivery is refused once another one of the message made a step that sent none, and which the broker gave no name: nobody can say then that it is of the same enqueue, so the message still has the mark of that `Ack` */
+const UNNAMED: Walk["first"] = [
+  (h) => { h.says.ack = true; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 1 }); },
+  (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "lost"); },
+  (h) => () => h.rt.deadLetter("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", reason: "purged" }),
+  (h) => { h.says.ack = true; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 1, enqueued: "e" }); },
+  (h) => { h.says.ack = h.says.nack = false; return () => h.rt.receive("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 2 }); },
+  (h) => { const m = h.sent.shift(); return () => h.rt.settle("e", "jobs", m.id, "lost"); },
+  (h) => () => h.rt.deadLetter("e", "jobs", "Job", ["#b"], { id: "j", key: "#k", delivery: 2, enqueued: "e" }),
+];
 const WALKS: Walk[] = [
   broker("a limit", "redeliver on jobs, dead_letter 2 on jobs"), broker("no limit", "redeliver on jobs"), broker("loss", "redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs"), broker("dup", "redeliver on jobs, dead_letter 2 on jobs, dup 1 on jobs"),
+  { ...broker("loss, and a delivery that has no name", "redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs"), first: UNNAMED },
   broker("no order", "redeliver on jobs, dead_letter 2 on jobs", { loose: true }), broker("a More before each answer", "redeliver on jobs, dead_letter 2 on jobs", { more: true }), broker("a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true }), broker("no order and a Nack after each Ack", "redeliver on jobs, dead_letter 2 on jobs", { undo: true, loose: true }), { ...broker("a wait after the Ack", "redeliver on jobs, dead_letter 2 on jobs", { last: true }), first: UNTOLD },
   broker("dedup", "redeliver on jobs, dead_letter 2 on jobs", { dedup: true }, { ids: 3, records: 1 }),
   { name: "ports without a broker", src: PLAIN, keep: { ids: 4, records: 1 }, moves: (h, pick) => { const n = pick(8), does = pick(5); return does < 2 ? () => h.rt.receive("e", "a", "Inc", [n], { id: `i${n}` }) : does < 3 ? () => h.rt.receive("e", "p", "Q", [], { id: `q${n}`, key: `#${n}` }) : common(h, pick); } },

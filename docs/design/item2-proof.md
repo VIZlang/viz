@@ -939,6 +939,12 @@ last delivery, or, where the port keeps no order, beside an `Ack` with no word y
 port has a `dup`; a late `Ack` (rule 9 there: its `lose` spends nothing); a `Nack` before the last delivery; and what
 a contract timeout discarded.
 
+*One sum.* A delivery can show a send before it that reached no step and an `Ack` that was lost. Each is held against what
+the others left of the `loss`, in the order in which they are told: the sends first. (They were counted last, and the one
+past the budget was told to nobody: shown, with `loss 1` and `dead_letter 3`, by delivery 1, its `Ack` with no word, and
+delivery 3.) `test/ledger-source.ts` reads in the source that no place takes a loss off the budget without looking whether
+it is past it, and the scripts of `test/f9-runtime.ts` that no entry of the trace has an `over` with no breach.
+
 A breach is told when `L` is greater than `loss`, and for a port with no budget at the first loss. That is EA2 broken:
 no run of the model has that loss. The entry of the trace has the losses that its commit counted, in `losses`.
 
@@ -1004,11 +1010,14 @@ step sends the `Ack`, with `dead_letter` 3, 4 and none, on a port with `loss 1` 
 
 **A port with no URL.** Both adapters take a port that `peers` has no URL for, and hand nothing over there. The
 plainest client works so: it sends a request, and reads in `events` of the answer what the step sent. So not each
-message of such a port is lost. The adapter says when it takes a step for such a request (`answeredWith`), and the
-runtime marks the messages that the step then sends on the port of the request, in its conversation (`inAnswer`,
-src/runtime/left.ts), on a port with `redeliver` too, but for an `Ack` and a `Nack`. Where the answer has them, the message settles as `unknown`: the peer may have read it, a run of
-the model in which it took it explains all that follows, and nothing is counted (`L` stays a lower bound). Each other
-message of the port settles as `lost`, and counts:
+message of such a port is lost. One question decides: was the message in an answer that somebody may have read? The
+adapter puts the request on the options of the entry that takes it (`readBy`, src/runtime/left.ts), and the runtime marks
+the messages that this step sends on the port of the request, in its conversation (`inAnswer`), on a port with
+`redeliver` too, but for an `Ack` and a `Nack`. The mark is on the options, and nowhere that a step could find by the name
+of its instance: a message that the host gives the same instance meanwhile, from `onBreach` say, has options of its own.
+A marked message settles as `unknown`: the peer may have read it, a run of the model in which it took it explains all
+that follows, and nothing is counted (`L` stays a lower bound). With `attempts: 0` too, where no try asks for the URL.
+Each other message of the port settles as `lost`, and counts:
 
 | The message | The answer | |
 |---|---|---|
@@ -1016,7 +1025,10 @@ message of the port settles as `lost`, and counts:
 | of such a step, where the host gives `authenticate` or `cors`, or the program has reads or senders | has the outcome alone (item9-proof.md 3.9) | a loss |
 | of such a step, where the sender is a durable runtime (`Viz-Store`, `Viz-Generation`) | has it, and the sender reads the outcome alone | a loss |
 | of the step of a request on another port, or of another conversation | has it, and it is for somebody else | a loss |
-| of the step of a timer, a timeout or a call of the host | there is none | a loss |
+| of the step of a timer, a timeout or a call of the host, also one for the same instance while it takes a request | there is none | a loss |
+| of the step of a request whose answer was never sent: the host closed `serveHttp` within the step. Or the store of `serveDurable` threw at the read after the commit, and the request has no id, or is of a port that the component requires: the same request again is another message, or is discarded | there is none, and there will be none | a loss |
+| the same of `serveDurable`, where the request has an id on a port that the component provides | the same request again has it, from the record | no loss: nobody knows whether it comes again |
+| of the step of a request whose connection broke | was written, or may have been | no loss: nobody knows how much of it was read |
 | an `Ack` or a `Nack` to a broker | has it, and a broker takes one by its own request alone (`Answers-Message`) | `ack_refused`, `nack_refused` |
 
 The durable runtime keeps the mark in memory, from the commit of the step to its settlement. A later run of the store does
@@ -1024,7 +1036,7 @@ not have it, and does not need it to be right: it settles no unit `lost` that an
 durable-proof.md), so it counts nothing. The unit then stays in flight until the peer's next message shows that it was
 taken. Until then the run reports it once as a unit that is handed again beyond `dup`, though nothing was ever handed.
 Open item, older than this count, with its solution: on a port with no URL such a unit settles as `unknown`, by the input
-that its commit record has. `test/unit-http.ts` (`homeless`) has each row of the table over HTTP on both hosts.
+that its commit record has. `test/unit-http.ts` (`homeless`, and `unheard` for an answer that nobody can have) has each row of the table over HTTP on both hosts.
 
 **Who is told.** A settlement finds a loss, so the result of no step has the breach. `onBreach` is told, in the durable
 mode with its id. A host with no `onBreach` reads it on standard error under both adapters, and `Runtime.settle`
@@ -1043,6 +1055,13 @@ have ended its job had no word when the broker refused the message, and turns ou
 reported as a dead letter before its word came. Open item, with its solution: the record of that `Ack` names such
 messages, as it does a `Nack` behind it, and they count with the word `lost`; and at the report each message still on
 its way, which no answer before it can have made stale, is marked as one whose refusal is a loss.
+
+The sends of a message that is over stay out of it too. A send that comes after the `Ack` of its message makes no step
+(f9-redelivery-proof.md 9.4, L4). Those between it and the last one that came are held against the `loss` that is left,
+with the breach `acknowledged_again`, and taken off it nowhere. So with `loss 1` a broker can lose one such send of each
+message, and nobody is told. Open item, with its solution: the record of the end keeps the last count that was held
+against the budget, as it keeps the last one that came for a message that is `presumed`, and each later send spends what
+is new.
 
 One more is for a transport of the host's own alone, which says of a later message that it was taken, and then of an
 earlier one of the same queue that it was lost. In order the first word settles both, so the second finds nothing, and
