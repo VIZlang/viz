@@ -171,6 +171,7 @@ interface KeptUnit { n: number }
 
 /** the answer to a unit with an id of another request, and the one to a unit with a message whose answer is kept no longer (`unitAnswered`) */
 const UNIT_REUSE = { outcome: "rejected", code: "runtime.id_reuse", error: "the id names another request" };
+const NOT_RUN = { outcome: "error", code: "runtime.recorded_not_run", error: "the id is on record, and no answer to this request is" };
 const UNIT_NOT_RUN = { outcome: "error", code: "runtime.recorded_not_run", error: "a later message of the unit is on record, and one before it is not: it may have been taken before, with an answer that is kept no longer. Nothing was run" };
 /** A unit as an adapter in memory has it once its checks are passed: its messages, each with the hash of what it asks (`contentOf`), and `by`, its caller where the host is asked for it */
 export interface UnitAsked { entity: string; port: string; msgs: { msg: string; values: Value[]; id: string; content: string }[]; key?: string; by: Value[]; sender?: Value }
@@ -436,7 +437,10 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       if (contract !== undefined && contract !== its.hash) { answer(409, { outcome: "rejected", code: "runtime.contract_mismatch", error: `the client was made for another version of the contract of '${port}'` }); return; }
 
       /** a name with no instance whose key is another's (3.12): the answer, which tells nothing of the other */
-      const other = (e: unknown): boolean => { const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined; };
+      const other = (e: unknown): boolean => {
+        if (!wire && runtime.recordedNotRun(e, entity)) { tellAll(e, false); answer(500, NOT_RUN); return true; }
+        const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined;
+      };
       /** what a caller is told of a step (3.9, 3) */
       const bodyOf = (d: Delivery): Record<string, unknown> => ({ outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.code ? { code: d.code } : {}), ...(d.reason === "retention" ? { retry_in: d.retryIn } : {}), ...(d.violated ? { violated: d.violated } : {}), ...(d.violation ? { violation: violation(d.violation) } : {}) });
       /** a host that cannot say who a VIZ peer is: "not taken yet", so that the peer keeps its unit (3.11, 3) */
